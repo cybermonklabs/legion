@@ -17,6 +17,7 @@ const router = createCodexUserTurnRouter({
   sessionId: () => "s1",
   state,
   dispatch: async () => client,
+  nativeAdmission: { ready: () => true, held: () => false },
   reply: async (delivery, result) => {
     await client.messageReply(delivery.id, {
       actor: { kind: "session", id: "s1" },

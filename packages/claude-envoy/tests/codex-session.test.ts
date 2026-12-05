@@ -35,7 +35,11 @@ import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
-import { dispatchPrompt } from "../src/codex/codex-message-id"
+import {
+  admissionHookCommand,
+  dispatchPrompt,
+  hookContextEntry,
+} from "../src/codex/codex-message-id"
 import { callingThread, waitForResumedSession } from "../src/codex/codex-server"
 import {
   codexHome,
@@ -52,7 +56,11 @@ import {
   sharedAppServer,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import {
+  CODEX_ADMISSION_REFUSAL,
+  CODEX_COMMAND_REFUSAL,
+  createCodexUserTurnRouter,
+} from "../src/codex/codex-user-turns"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
 import { type CodexServer, codexHomes, startCodexServer } from "./codex-server-process"
@@ -686,6 +694,7 @@ describe("the Codex router of a person's messages", () => {
     /** Settles at the first warning: the last thing a BTW or a `/` reply that failed does. */
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
+      nativeAdmission: { ready: () => true, held: () => false },
       ask: async (question) => {
         asked.push(question)
         return `answer to ${question}`
@@ -892,7 +901,7 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
       kind: "hook-context",
       id: "native-context",
       at: 1,
-      text: `Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch:\n${dispatchPrompt(MESSAGE, "stored words")}`,
+      text: hookContextEntry(MESSAGE, "stored words"),
     })
     expect(written).toEqual(["native-context"])
   } finally {
@@ -930,7 +939,7 @@ test("a resumed Codex reservation with a live native claimant is not enqueued ag
     },
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
-    admission: { ready: () => true, held: () => true },
+    nativeAdmission: { ready: () => true, held: () => true },
     sessionId: () => "s1",
     state: resumed,
     dispatch: async () => client,
@@ -976,7 +985,7 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
     }),
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
-    admission: { ready: () => true, held: () => false },
+    nativeAdmission: { ready: () => true, held: () => false },
     sessionId: () => "s1",
     state: resumed,
     dispatch: async () => client,
@@ -1076,7 +1085,7 @@ test("a positive receipt lost after frame settlement recovers on restart without
     sessionId: () => "s1",
     state,
     dispatch: async () => client,
-    admission: { ready: () => true, held: () => false },
+    nativeAdmission: { ready: () => true, held: () => false },
     deliver: async () => {
       deliveries++
     },
@@ -1127,53 +1136,79 @@ test("a positive receipt lost after frame settlement recovers on restart without
 })
 
 for (const capability of ["missing", "disabled", "untrusted", "unknown"] as const) {
-  test(`a ${capability} native admission hook leaves the accepted Send unconfirmed and never requeues`, async () => {
-    const file = userTurnStateFile(directory, `hook-${capability}`)
-    const state = userTurnState(file, await readUserTurnState(file))
-    await state.handle(`${MESSAGE}#1`)
-    await state.queuedAtHost(`${MESSAGE}#1`)
-    let queued = 0
-    const warnings: string[] = []
-    const router = createCodexUserTurnRouter({
-      sessionId: () => "s1",
-      state,
-      dispatch: async () =>
-        ({
-          recoverMessageDelivery: async () => ({
-            body: "words",
-            delivery: "steer",
-            message_id: MESSAGE,
-            write_receipt: "pending",
-          }),
-        }) as unknown as DispatchClient,
-      admission: {
-        ready: () => {
-          if (capability === "unknown") throw new Error("lookup failed")
-          return false
+  for (const reserved of [false, true]) {
+    test(`Codex ${capability} admission explicitly refuses a ${reserved ? "reserved" : "fresh"} Send without accept or queue`, async () => {
+      const file = userTurnStateFile(directory, `hook-${capability}-${reserved}`)
+      const state = userTurnState(file, await readUserTurnState(file))
+      if (reserved) {
+        await state.handle(`${MESSAGE}#1`)
+        await state.queuedAtHost(`${MESSAGE}#1`)
+      }
+      let accepts = 0
+      let queued = 0
+      const replies: { body?: string; error?: string }[] = []
+      const router = createCodexUserTurnRouter({
+        sessionId: () => "s1",
+        state,
+        dispatch: async () =>
+          ({
+            acceptMessageDelivery: async () => {
+              accepts++
+              throw new Error("unavailable admission must precede acceptance")
+            },
+            recoverMessageDelivery: async () => ({
+              body: "words",
+              delivery: "steer",
+              message_id: MESSAGE,
+              write_receipt: "pending",
+            }),
+          }) as unknown as DispatchClient,
+        nativeAdmission: {
+          ready: () => {
+            if (capability === "unknown") throw new Error("lookup failed")
+            return false
+          },
+          held: () => false,
         },
-        held: () => false,
-      },
-      expect: () => undefined,
-      deliver: async () => {
-        queued++
-      },
-      reply: async () => {
-        throw new Error("no stored refusal")
-      },
-      ask: async () => {
-        throw new Error("no model")
-      },
-      warn: (text) => {
-        warnings.push(text)
-      },
+        expect: () => {
+          throw new Error("a refusal expects no native row")
+        },
+        deliver: async () => {
+          queued++
+        },
+        reply: async (_delivery, result) => {
+          replies.push(result)
+        },
+        ask: async () => {
+          throw new Error("no model")
+        },
+        warn: () => undefined,
+      })
+      if (reserved) {
+        await router.recover()
+        await router.recover()
+      } else {
+        const prepared = await router.prepare(
+          frame("steer", "words"),
+          () => undefined,
+          () => undefined,
+        )
+        expect(prepared?.acceptedKind).toBeUndefined()
+        await prepared?.handoff()
+      }
+      expect(accepts).toBe(0)
+      expect(queued).toBe(0)
+      expect(replies).toEqual([
+        {
+          error:
+            capability === "unknown"
+              ? `${CODEX_ADMISSION_REFUSAL} Capability check: lookup failed`
+              : CODEX_ADMISSION_REFUSAL,
+        },
+      ])
+      expect(state.receiptAttempts()).toEqual([])
     })
-    await router.recover()
-    await router.recover()
-    expect(queued).toBe(0)
-    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
-    expect(warnings).toHaveLength(2)
-    expect(warnings.every((text) => text.includes("remains unconfirmed"))).toBe(true)
-  })
+  }
 }
 
 test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery", async () => {
@@ -1196,7 +1231,7 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
           throw refusal
         },
       }) as unknown as DispatchClient,
-    admission: { ready: () => true, held: () => false },
+    nativeAdmission: { ready: () => true, held: () => false },
     expect: () => undefined,
     deliver: async () => {
       queued++
@@ -1289,7 +1324,24 @@ test("the Codex server's lost-accept fallback keeps native identity and recovers
     const log = join(root, "queued")
     const transcript = join(homes.codexHome, "rollout.jsonl")
     writeFileSync(transcript, "")
-    writeFileSync(executable, `#!/bin/sh\nprintf '%s\\0' "$@" >> '${log}'\n`)
+    writeFileSync(
+      executable,
+      `#!${process.execPath}
+import {appendFileSync} from "node:fs";
+import {createInterface} from "node:readline";
+if (process.argv[2] === "app-server") {
+  for await (const line of createInterface({input: process.stdin})) {
+    const request = JSON.parse(line);
+    if (request.id === undefined) continue;
+    const result = request.method === "hooks/list" ? {data:[{hooks:[{
+      key:"fixture",currentHash:"fixture",eventName:"userPromptSubmit",handlerType:"command",
+      command:${JSON.stringify(admissionHookCommand(root))},async:false,enabled:true,trustStatus:"trusted"
+    }]}]} : {};
+    console.log(JSON.stringify({id:request.id,result}));
+  }
+} else appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join("\\0")+"\\0");
+`,
+    )
     chmodSync(executable, 0o755)
     await writeCodexSessionRecord(codexSessionRecordFile(homes.pluginData, process.pid), {
       codex_executable: executable,
@@ -1434,6 +1486,7 @@ test("permanent Codex refusals survive restart as handled cards without heartbea
       sessionId: () => "s1",
       state,
       dispatch: async () => client,
+      nativeAdmission: { ready: () => true, held: () => false },
       expect: () => {
         throw new Error("a refused frame has no native row")
       },
@@ -1475,3 +1528,296 @@ test("permanent Codex refusals survive restart as handled cards without heartbea
     expect(recoveries).toBe(0)
   }
 })
+
+for (const boundary of ["transcript", "capability", "credentials", "accept", "handoff"] as const) {
+  for (const change of ["actor", "relay"] as const) {
+    test(`Codex rechecks ${change} after the awaited ${boundary} boundary`, async () => {
+      const file = userTurnStateFile(directory, `boundary-${boundary}-${change}`)
+      const state = userTurnState(file, await readUserTurnState(file))
+      const entered = Promise.withResolvers<void>()
+      const released = Promise.withResolvers<void>()
+      let session = "s1"
+      let open = true
+      let accepts = 0
+      let deliveries = 0
+      let replies = 0
+      const pause = async (at: typeof boundary): Promise<void> => {
+        if (boundary !== at) return
+        entered.resolve()
+        await released.promise
+      }
+      const client = {
+        acceptMessageDelivery: async () => {
+          accepts++
+          await pause("accept")
+          return {
+            message_id: MESSAGE,
+            body: "stored words",
+            delivery: "steer",
+            write_receipt: "pending",
+          }
+        },
+      } as unknown as DispatchClient
+      const router = createCodexUserTurnRouter({
+        sessionId: () => session,
+        state,
+        nativeReady: () => pause("transcript"),
+        nativeAdmission: {
+          ready: async () => {
+            await pause("capability")
+            return true
+          },
+          held: () => false,
+        },
+        dispatch: async () => {
+          await pause("credentials")
+          return client
+        },
+        deliver: async () => {
+          deliveries++
+        },
+        reply: async () => {
+          replies++
+        },
+        expect: () => undefined,
+        ask: async () => {
+          throw new Error("not a BTW")
+        },
+        warn: () => undefined,
+      })
+      const check = (): void => {
+        if (!open) throw new Error("relay closed")
+      }
+      const preparing = router.prepare(frame("steer", "frame"), check, check)
+      // Attach a rejection handler before releasing a boundary that must throw.
+      const result = preparing.then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      if (boundary === "handoff") await preparing
+      else await entered.promise
+      if (change === "actor") session = "s2"
+      else open = false
+      released.resolve()
+      if (boundary === "handoff") {
+        const prepared = await preparing
+        await expect(Promise.resolve().then(() => prepared?.handoff())).rejects.toThrow()
+      } else {
+        expect("error" in (await result)).toBe(true)
+      }
+      expect(deliveries).toBe(0)
+      expect(replies).toBe(0)
+      expect(accepts).toBe(boundary === "accept" || boundary === "handoff" ? 1 : 0)
+    })
+  }
+}
+
+test("a Codex refusal whose HTTP answer is lost settles once and never becomes a native write", async () => {
+  const file = userTurnStateFile(directory, "refusal-landed")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(`${MESSAGE}#1`)
+  let replies = 0
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => ({
+          message_id: MESSAGE,
+          body: "words",
+          delivery: "steer",
+          write_receipt: "pending",
+        }),
+      }) as unknown as DispatchClient,
+    nativeAdmission: { ready: () => false, held: () => false },
+    reply: async () => {
+      replies++
+      throw REPLY_LANDED
+    },
+    deliver: async () => {
+      throw new Error("refused Send was queued")
+    },
+    expect: () => {
+      throw new Error("refused Send has no native receipt")
+    },
+    ask: async () => {
+      throw new Error("not a BTW")
+    },
+    warn: () => undefined,
+  })
+  await router.recover()
+  await router.recover()
+  expect(replies).toBe(1)
+  expect(state.receiptAttempts()).toEqual([])
+  expect(state.nativeWritten(`${MESSAGE}#1`)).toBe(false)
+})
+
+test("a refused Codex Send stays consumed after hook enablement and restart; a new attempt can reach the agent", async () => {
+  const file = userTurnStateFile(directory, "refusal-replay")
+  const state = userTurnState(file, await readUserTurnState(file))
+  let ready = false
+  let accepts = 0
+  let deliveries = 0
+  const replies: { body?: string; error?: string }[] = []
+  const options = {
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => ready, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          accepts++
+          return {
+            message_id: MESSAGE,
+            body: "stored",
+            delivery: "steer",
+            write_receipt: "pending",
+          }
+        },
+        recoverMessageDelivery: async () => {
+          throw new Error("a settled refusal needs no recovery")
+        },
+      }) as unknown as DispatchClient,
+    reply: async (_delivery: DispatchDelivery, result: { body?: string; error?: string }) => {
+      replies.push(result)
+    },
+    expect: () => undefined,
+    deliver: async () => {
+      deliveries++
+    },
+    ask: async () => {
+      throw new Error("not a BTW")
+    },
+    warn: () => undefined,
+  }
+  const first = createCodexUserTurnRouter(options)
+  const refusal = await first.prepare(
+    frame("steer", "words"),
+    () => undefined,
+    () => undefined,
+  )
+  await refusal?.handoff()
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+  ready = true
+  const restored = userTurnState(file, await readUserTurnState(file))
+  const resumed = createCodexUserTurnRouter({ ...options, state: restored })
+  const replay = await resumed.prepare(
+    frame("steer", "words"),
+    () => undefined,
+    () => undefined,
+  )
+  expect(replay).toBeDefined()
+  await replay?.handoff()
+  expect(accepts).toBe(0)
+  expect(deliveries).toBe(0)
+  const retry = frame("steer", "words")
+  if (retry.delivery === undefined) throw new Error("the fixture has no direct delivery")
+  const fresh = await resumed.prepare(
+    {
+      ...retry,
+      delivery: { ...retry.delivery, attempt: 2 },
+    },
+    () => undefined,
+    () => undefined,
+  )
+  await fresh?.handoff()
+  expect(accepts).toBe(1)
+  expect(deliveries).toBe(1)
+})
+
+test("Codex rechecks native admission after a legacy accept and never queues without the claim", async () => {
+  const file = userTurnStateFile(directory, "legacy-admission-changed")
+  const state = userTurnState(file, await readUserTurnState(file))
+  let ready = true
+  const replies: { body?: string; error?: string }[] = []
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => ready, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          ready = false
+          return { message_id: MESSAGE, body: "stored", delivery: "steer" }
+        },
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result) => {
+      replies.push(result)
+    },
+    deliver: async () => {
+      throw new Error("a legacy answer bypassed native admission")
+    },
+    expect: () => {
+      throw new Error("a refusal expects no native row")
+    },
+    ask: async () => {
+      throw new Error("not a BTW")
+    },
+    warn: () => undefined,
+  })
+  const prepared = await router.prepare(
+    frame("steer", "words"),
+    () => undefined,
+    () => undefined,
+  )
+  await prepared?.handoff()
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+})
+
+for (const change of ["actor", "relay"] as const) {
+  test(`Codex returns a legacy accept's disposition across a ${change} change but refuses its handoff`, async () => {
+    const file = userTurnStateFile(directory, `legacy-accept-boundary-${change}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    const accepting = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    let session = "s1"
+    let open = true
+    let accepts = 0
+    const router = createCodexUserTurnRouter({
+      sessionId: () => session,
+      state,
+      nativeAdmission: { ready: () => true, held: () => false },
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (
+            _id: string,
+            _attempt: number,
+            input: { actor: { id: string; kind: string } },
+          ) => {
+            expect(input.actor).toEqual({ id: "s1", kind: "session" })
+            accepts++
+            accepting.resolve()
+            await released.promise
+            return { message_id: MESSAGE, body: "stored words", delivery: "steer" }
+          },
+        }) as unknown as DispatchClient,
+      deliver: async () => {
+        throw new Error("a stale legacy accept reached the host")
+      },
+      expect: () => {
+        throw new Error("a stale legacy accept expected a native row")
+      },
+      reply: async () => {
+        throw new Error("the original relay owns the moved reply")
+      },
+      ask: async () => {
+        throw new Error("not a BTW")
+      },
+      warn: () => undefined,
+    })
+    const check = (): void => {
+      if (!open) throw new Error("relay closed")
+    }
+    const preparing = router.prepare(frame("steer", "words"), check, check)
+    await accepting.promise
+    if (change === "actor") session = "s2"
+    else open = false
+    released.resolve()
+    const prepared = await preparing
+    expect(prepared?.acceptedKind).toBe("plain")
+    if (prepared?.acceptedKind !== "plain") throw new Error("the legacy acceptance was lost")
+    expect(prepared.unconfirmedWrite).toBeUndefined()
+    await expect(Promise.resolve().then(() => prepared.handoff())).rejects.toThrow()
+    expect(accepts).toBe(1)
+  })
+}

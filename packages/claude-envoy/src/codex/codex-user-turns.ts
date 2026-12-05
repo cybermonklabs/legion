@@ -1,9 +1,11 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  isUserTurnCandidate,
   recoverReservations,
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -54,7 +56,7 @@ export interface CodexUserTurnOptions {
   readonly warn: (text: string) => void
   readonly wasWritten?: (messageId: string) => boolean
   readonly nativeReady?: () => Promise<void>
-  readonly admission?: {
+  readonly nativeAdmission?: {
     ready(): boolean | Promise<boolean>
     held(messageId: string): boolean
   }
@@ -65,13 +67,50 @@ const ACCEPT_TIMEOUT_MS = 10_000
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
+export const CODEX_ADMISSION_REFUSAL =
+  "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again."
+
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
   // A queue can be repeated after a restart, but need not be flooded within this server lifetime.
   const submitted = new Set<string>()
   let recovering: Promise<void> | undefined
 
-  const handoff = async (accepted: AcceptedUserTurnDelivery, eventId?: string): Promise<void> => {
+  const checkActor = (actorId: string): void => {
+    if (options.sessionId() !== actorId) throw new Error("the Codex session changed before handoff")
+  }
+  const unavailable = async (): Promise<string | undefined> => {
+    try {
+      if ((await options.nativeAdmission?.ready()) === true) return undefined
+      return CODEX_ADMISSION_REFUSAL
+    } catch (error) {
+      return `${CODEX_ADMISSION_REFUSAL} Capability check: ${messageFor(error)}`
+    }
+  }
+  const refuse = async (
+    delivery: DispatchDelivery,
+    reason: string,
+    check: () => void,
+    reserved = false,
+  ): Promise<void> => {
+    check()
+    try {
+      // An error reply is an explicit no-delivery outcome, never a command or write receipt.
+      await options.reply(delivery, { error: reason })
+    } catch (error) {
+      if (!(error instanceof DispatchWriteLandedError)) throw error
+      warn(replyWarning(delivery.id, error))
+    }
+    check()
+    if (reserved) await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+  }
+
+  const handoff = async (
+    accepted: AcceptedUserTurnDelivery,
+    check: () => void,
+    eventId?: string,
+  ): Promise<void> => {
+    check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (accepted.receipt === "written" || accepted.receipt === "settled") {
@@ -83,6 +122,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       (state.nativeWritten(key) || options.wasWritten?.(turn.messageId) === true)
     ) {
       await state.settleNativeWrite(key, accepted.confirmWrite)
+      return
+    }
+    const reason = await unavailable()
+    check()
+    if (reason !== undefined) {
+      await refuse(delivery, reason, check, accepted.receipt === "unwritten")
       return
     }
     options.expect(
@@ -99,21 +144,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
     )
     if (submitted.has(key)) return
-    if (accepted.receipt === "unwritten") {
-      try {
-        const admission = options.admission
-        if (admission === undefined || (await admission.ready()) !== true)
-          throw new Error(
-            "the native UserPromptSubmit admission hook has not run, is disabled, untrusted, absent, or its configuration changed",
-          )
-        if (admission.held(turn.messageId)) return
-      } catch (error) {
-        warn(
-          `Dispatch message ${delivery.id} remains unconfirmed: ${messageFor(error)}; nothing was queued`,
-        )
-        return
-      }
-    } else if (state.hostQueued(key)) return // Legacy accepts retain their once-only queue convention.
+    if (options.nativeAdmission?.held(turn.messageId) === true) return
+    if (accepted.receipt === "legacy" && state.hostQueued(key)) return
     // Recorded before the queue call, so a heartbeat recovery racing this handoff queues nothing.
     submitted.add(key)
     try {
@@ -127,24 +159,34 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       throw error
     }
     await state.queuedAtHost(key)
+    check()
   }
 
   const recover = async (): Promise<void> => {
     const actorId = options.sessionId()
     await options.nativeReady?.()
+    checkActor(actorId)
     await recoverCommandReplies(options, CODEX_COMMAND_REFUSAL, actorId)
     await recoverReservations({
       actorId,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: async () => {
+        checkActor(actorId)
+        const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        checkActor(actorId)
+        return client
+      },
       state,
       recovery: {
         kind: "handoff",
         async handoff(accepted) {
+          checkActor(actorId)
           const { delivery, turn } = accepted
           const key = handledAttemptKey(delivery.id, delivery.attempt)
           if (turn.body.startsWith("/")) {
             await state.queueCommand(key)
+            checkActor(actorId)
             await state.settleCommand(key, async () => {
+              checkActor(actorId)
               await options.reply(delivery, {
                 body:
                   typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL }) ??
@@ -152,7 +194,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               })
               return true
             })
-          } else await handoff(accepted)
+          } else await handoff(accepted, () => checkActor(actorId))
         },
       },
       warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
@@ -178,16 +220,42 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
       const actorId = options.sessionId()
+      const check = (): void => {
+        checkRecipient()
+        checkActor(actorId)
+      }
+      check()
       await options.nativeReady?.()
+      check()
+      if (isUserTurnCandidate(rendered)) {
+        const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
+        if (state.handled(key) && state.canRecover(key) && !state.receiptAttempts().includes(key))
+          return { handoff: startHandoff }
+        const reason = await unavailable()
+        check()
+        if (reason !== undefined) {
+          const { delivery } = rendered
+          await state.handle(handledAttemptKey(delivery.id, delivery.attempt))
+          check()
+          return {
+            handoff: async () => {
+              check()
+              startHandoff()
+              await refuse(delivery, reason, check, true)
+            },
+          }
+        }
+      }
+      const recoveringAttempt =
+        rendered.delivery !== undefined &&
+        state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt))
       const accepted = await acceptUserTurn({
         actorId,
-        checkRecipient,
+        checkRecipient: check,
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
-        recoverHandled:
-          rendered.delivery !== undefined &&
-          state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)),
+        recoverHandled: recoveringAttempt,
         receiptMode: state.receiptMode,
         rendered,
         warn: (refusal) => {
@@ -200,7 +268,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           )
         },
       })
-      if (accepted === undefined) return undefined
+      // A legacy accept has no receipt recovery. Return its disposition even after closure so
+      // the original relay can post its moved-Send reply; handoff still checks before any work.
+      if (accepted?.receipt !== "legacy") check()
+      if (accepted === undefined) return recoveringAttempt ? { handoff: startHandoff } : undefined
       const { delivery, turn } = accepted
       if (accepted.receipt === "settled" || accepted.receipt === "written") {
         await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
@@ -210,6 +281,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         return {
           acceptedKind: "command",
           handoff: () => {
+            check()
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               void options.reply(delivery, { body: said }).catch((error: unknown) => {
@@ -223,8 +295,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         ...(accepted.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
         handoff: async () => {
+          check()
           startHandoff()
-          await handoff(accepted, rendered.envelope?.event_id)
+          await handoff(accepted, check, rendered.envelope?.event_id)
         },
       }
     },

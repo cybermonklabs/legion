@@ -17,6 +17,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import type { Subprocess } from "bun"
 import { z } from "zod"
@@ -37,11 +38,17 @@ import {
   readCodexSessionRecord,
   resumedSessionRecord,
 } from "../src/codex/codex-session-record"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { CODEX_ADMISSION_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 
 const codex = z.string().min(1).parse(process.env["LEGION_TEST_CODEX"])
 const built = z.string().min(1).parse(process.env["LEGION_TEST_CODEX_PLUGIN"])
+const served = process.argv[2] === "--served"
+if (process.argv.length > (served ? 3 : 2))
+  throw new Error("usage: codex-native-admission.ts [--served]")
+const servedConfig = served
+  ? z.string().min(1).parse(process.env["LEGION_TEST_ENVOY_CONFIG"])
+  : undefined
 const root = mkdtempSync(join(tmpdir(), "codex-native-admission-"))
 const version = Bun.spawnSync([codex, "--version"]).stdout.toString().trim()
 assert.equal(version, "codex-cli 0.154.0")
@@ -188,6 +195,7 @@ process.stdout.write(output);`,
     TERM: "xterm-256color",
     LANG: "C.UTF-8",
     XDG_CONFIG_HOME: join(home, ".config"),
+    ...(servedConfig === undefined ? {} : { ENVOY_CONFIG_FILE: servedConfig }),
     XDG_STATE_HOME: join(home, ".local", "state"),
   }
   for (const args of [
@@ -329,6 +337,8 @@ function nativeRouter(options: {
   child: Subprocess
   state: ReturnType<typeof userTurnState>
   messageId: string
+  onAccept?: () => void
+  reply?: (result: { readonly body?: string; readonly error?: string }) => Promise<void>
   onReceipt: () => void
   deliver: (text: string) => Promise<void>
   warn: (text: string) => void
@@ -339,6 +349,15 @@ function nativeRouter(options: {
     state,
     dispatch: async () =>
       ({
+        acceptMessageDelivery: async () => {
+          options.onAccept?.()
+          return {
+            message_id: messageId,
+            body: "native-proof",
+            delivery: "steer",
+            write_receipt: "pending",
+          }
+        },
         recoverMessageDelivery: async () => ({
           message_id: messageId,
           body: "native-proof",
@@ -355,7 +374,7 @@ function nativeRouter(options: {
           }
         },
       }) as unknown as DispatchClient,
-    admission: {
+    nativeAdmission: {
       ready: () =>
         nativeAdmissionReady(
           admission,
@@ -375,14 +394,15 @@ function nativeRouter(options: {
     ask: async () => {
       throw new Error("no side question")
     },
-    reply: async () => {
-      throw new Error("no refusal")
+    reply: async (_delivery, result) => {
+      if (options.reply === undefined) throw new Error("no refusal")
+      await options.reply(result)
     },
     warn: options.warn,
   })
 }
 
-try {
+async function nativeProof(): Promise<void> {
   const duplicate = await prepare("duplicate")
   const first = await start(duplicate)
   const before = requests.filter((request) => request.thread_id === first.record.session_id).length
@@ -686,11 +706,10 @@ try {
     // The host ran a prompt and this plugin's admission hook did not run for it.
     assert.equal(decisions(rig).length, 0)
     let enqueued = 0
+    let accepts = 0
+    const replies: { readonly body?: string; readonly error?: string }[] = []
     const file = userTurnStateFile(rig.stateDirectory, sessionId)
     const state = userTurnState(file, await readUserTurnState(file))
-    await state.handle(`${messageId}#1`)
-    await state.queuedAtHost(`${messageId}#1`)
-    const warnings: string[] = []
     const options = {
       stateDirectory: rig.stateDirectory,
       sessionId,
@@ -702,28 +721,71 @@ try {
       child,
       state,
       messageId,
+      onAccept: () => {
+        accepts++
+      },
       onReceipt: () => {
         throw new Error(`the ${capability} control must confirm no receipt`)
       },
       deliver: async () => {
         enqueued++
       },
+      reply: async (result) => {
+        replies.push(result)
+      },
       warn: (text) => {
-        warnings.push(text)
+        throw new Error(text)
       },
     })
+    const prepared = await router.prepare(
+      {
+        content: "native-proof",
+        delivery: {
+          id: messageId,
+          attempt: 1,
+          resource: "message",
+          issueKey: null,
+          mode: "steer",
+          body: "native-proof",
+        },
+        dispatchActor: { kind: "user", id: "native-proof" },
+        envelope: { source: "dispatch", event_id: `hook-${capability}` },
+      } as unknown as RenderInboundResult,
+      () => undefined,
+      () => undefined,
+    )
+    assert.ok(prepared, "the refusal must consume the Send rather than deliver a hidden card")
+    assert.equal(prepared.acceptedKind, undefined)
+    await prepared.handoff()
     await router.recover?.()
     await router.recover?.()
+    assert.equal(child.exitCode, null, "the host stays live when its hook cannot admit a Send")
+    assert.equal(accepts, 0, "readiness must be checked before the first accept")
     assert.equal(enqueued, 0)
-    assert.equal(warnings.length, 2)
+    assert.deepEqual(replies, [{ error: CODEX_ADMISSION_REFUSAL }])
     assert.equal(userCopies(transcript, messageId), 0)
-    assert.deepEqual(state.receiptAttempts(), [`${messageId}#1`])
+    assert.deepEqual(state.receiptAttempts(), [])
+    // Reservations left by an older plugin settle visibly too, without another native handoff.
+    await state.handle(`${messageId}#2`)
+    await state.queuedAtHost(`${messageId}#2`)
+    await router.recover?.()
+    await router.recover?.()
+    assert.equal(accepts, 0)
+    assert.equal(enqueued, 0)
+    assert.deepEqual(replies, [
+      { error: CODEX_ADMISSION_REFUSAL },
+      { error: CODEX_ADMISSION_REFUSAL },
+    ])
+    assert.deepEqual(state.receiptAttempts(), [])
     console.log(
       JSON.stringify({
         case: `native-hook-${capability}`,
         version,
         hostAlive: child.exitCode === null,
         hookExecutions: 0,
+        accepts,
+        explicitRefusals: replies.length,
+        refusal: replies[0]?.error,
         repeatEnqueues: enqueued,
         positiveReceipts: 0,
       }),
@@ -834,7 +896,30 @@ try {
   bypassChild.kill("SIGKILL")
   await bypassChild.exited
   bypassTerminal.close()
+}
 
+try {
+  if (served) {
+    // The browser uses the installed MCP server, listener relay and real DispatchClient, not
+    // nativeRouter's isolated fake client. The configuration belongs to the parent's served stack.
+    const rig = await prepare("served-hook-missing", true)
+    const live = await start(rig)
+    console.log(
+      JSON.stringify({
+        case: "served-hook-missing-ready",
+        version,
+        sessionId: live.record.session_id,
+        pid: live.child.pid,
+        transcriptPath: live.options.transcriptPath,
+        stateDirectory: rig.stateDirectory,
+        installed: rig.installed,
+        evidence: root,
+      }),
+    )
+    // The parent holds stdin open until it captures the browser and HTTP evidence.
+    await Bun.stdin.text()
+    assert.equal(live.child.exitCode, null, "the published host must stay live during the proof")
+  } else await nativeProof()
   console.log(JSON.stringify({ evidence: root, result: "passed" }))
 } finally {
   for (const child of children)

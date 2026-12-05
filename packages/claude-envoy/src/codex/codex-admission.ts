@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { z } from "zod"
 import type { NativeConfigLayer, NativeHook } from "./codex-cli"
-import { dispatchMessageId, hookMessageIds } from "./codex-message-id"
+import { admissionHookCommand, messageIdsOf } from "./codex-message-id"
 import {
   codexExecutable,
   codexHome,
@@ -82,12 +82,8 @@ export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, s
     if (!line.trim()) continue
     const value: unknown = JSON.parse(line)
     for (const event of transcriptEventsFromValue(value)) {
-      if (event.kind === "user" || event.kind === "native-user") {
-        const id = dispatchMessageId(event.text)
-        if (id !== undefined) rows.set(id, event.id)
-      } else if (event.kind === "hook-context") {
-        for (const id of hookMessageIds(event.text)) rows.set(id, event.id)
-      }
+      if (!("id" in event)) continue
+      for (const id of messageIdsOf(event)) rows.set(id, event.id)
     }
   }
   return rows
@@ -192,8 +188,7 @@ export function observeAdmissionHook(
     !handlers.some(
       (handler) =>
         // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex expands this native hook variable.
-        handler.command === 'bun "${PLUGIN_ROOT}/dist/codex-admission-hook.js"' &&
-        handler.async !== true,
+        handler.command === admissionHookCommand("${PLUGIN_ROOT}") && handler.async !== true,
     )
   ) {
     throw new Error("the plugin has no synchronous native admission hook")
@@ -389,7 +384,7 @@ export function admissionHookResolved(
   pluginRoot: string,
   bypassesTrust = false,
 ): boolean {
-  const command = `bun "${join(pluginRoot, "dist", "codex-admission-hook.js")}"`
+  const command = admissionHookCommand(pluginRoot)
   return hooks.some(
     (hook) =>
       hook.eventName === "userPromptSubmit" &&
@@ -400,6 +395,10 @@ export function admissionHookResolved(
       (bypassesTrust || hook.trustStatus === "trusted" || hook.trustStatus === "managed"),
   )
 }
+
+// One verdict (including a failed lookup) per actual host start and configuration. A native
+// execution observation is checked first, so it can prove capability without another RPC.
+const readiness = new Map<number, { fingerprint: string; answer: Promise<boolean> }>()
 
 /**
  * Whether the host will admit this session's next marked prompt: it has already run the
@@ -419,8 +418,21 @@ export async function nativeAdmissionReady(
   readLayers: (overrides: readonly string[]) => Promise<readonly NativeConfigLayer[]>,
 ): Promise<boolean> {
   if (admissionHookReady(options, host, cwd, pluginRoot, env)) return true
-  if (argv === undefined) return false
-  const overrides = await hookResolutionArguments(argv, env, readLayers)
-  if (overrides === undefined) return false
-  return admissionHookResolved(await listHooks(overrides), pluginRoot, hostBypassesTrust(argv))
+  if (!claimantAlive(host)) return false
+  const configuration = configurationFingerprint(cwd, pluginRoot, env)
+  const fingerprint = JSON.stringify([host.pid, host.started, cwd, pluginRoot, argv, configuration])
+  const cached = readiness.get(host.pid)
+  if (cached?.fingerprint === fingerprint) return cached.answer
+  const answer = (async () => {
+    if (argv === undefined) return false
+    const overrides = await hookResolutionArguments(argv, env, readLayers)
+    if (overrides === undefined) return false
+    const hooks = await listHooks(overrides)
+    // Configuration can change while the host resolves it. Never use that old answer.
+    if (!claimantAlive(host) || configurationFingerprint(cwd, pluginRoot, env) !== configuration)
+      return false
+    return admissionHookResolved(hooks, pluginRoot, hostBypassesTrust(argv))
+  })()
+  readiness.set(host.pid, { fingerprint, answer })
+  return answer
 }

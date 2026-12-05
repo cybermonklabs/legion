@@ -6,7 +6,7 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
-import { dispatchMessageId, hookMessageIds, withoutDispatchMarker } from "./codex-message-id"
+import { messageIdsOf, withoutDispatchMarker } from "./codex-message-id"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**
@@ -112,14 +112,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         .confirmWrite(row)
         .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
   }
-  const tagFor = (text: string, row: string): string | undefined => {
-    const messageId = dispatchMessageId(text)
+  const tagFor = (event: Extract<CodexTranscriptEvent, { kind: "user" }>): string | undefined => {
+    const [messageId] = messageIdsOf(event)
     if (messageId !== undefined) {
-      confirm(messageId, row)
       return messageId
     }
     // Equal text remains a legacy view-only tag. It must never confirm a modern reservation.
-    const key = comparableLines(text).join("\n")
+    const key = comparableLines(event.text).join("\n")
     const index = expected.findIndex((entry) => entry.receipt === "legacy" && entry.key === key)
     if (index < 0) return undefined
     return expected.splice(index, 1)[0]?.dispatchMessageId
@@ -159,16 +158,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event) {
       if (control.stopped) return
+      if ("id" in event) {
+        for (const messageId of messageIdsOf(event)) confirm(messageId, event.id)
+      }
       if (event.kind === "user" || event.kind === "hook-context") nativeRows.add(event.id)
       switch (event.kind) {
         case "native-user": {
           nativeRows.add(event.id)
-          const messageId = dispatchMessageId(event.text)
-          if (messageId !== undefined) confirm(messageId, event.id)
           return
         }
         case "hook-context":
-          for (const messageId of hookMessageIds(event.text)) confirm(messageId, event.id)
           return
         case "settings":
           if (event.model !== model) {
@@ -184,7 +183,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
               tag: event.id,
               timestamp: at(event.at),
             },
-            tagFor(event.text, event.id),
+            tagFor(event),
           )
           return
         case "assistant":

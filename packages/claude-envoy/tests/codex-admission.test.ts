@@ -18,7 +18,13 @@ import {
 } from "../src/codex/codex-admission"
 import type { NativeConfigLayer } from "../src/codex/codex-cli"
 import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "../src/codex/codex-inbox"
-import { dispatchPrompt } from "../src/codex/codex-message-id"
+import {
+  admissionHookCommand,
+  dispatchPrompt,
+  hookContextEntry,
+  hookMessageIds,
+  messageIdsOf,
+} from "../src/codex/codex-message-id"
 import { processStarted } from "../src/codex/codex-session-record"
 
 const scratch = temporaryDirectories("codex-admission")
@@ -28,6 +34,7 @@ afterEach(() => mock.restore())
 
 function setup() {
   const root = scratch()
+  process.env["CODEX_HOME"] = root
   const transcriptPath = join(root, "rollout.jsonl")
   writeFileSync(transcriptPath, "")
   return { stateDirectory: root, sessionId: "session", transcriptPath }
@@ -208,8 +215,8 @@ test("a declaration is not hook capability; native observation is bound to host 
     JSON.stringify({
       hooks: {
         UserPromptSubmit: [
-          // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook command.
-          { hooks: [{ command: 'bun "${PLUGIN_ROOT}/dist/codex-admission-hook.js"' }] },
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
+          { hooks: [{ command: admissionHookCommand("${PLUGIN_ROOT}") }] },
         ],
       },
     }),
@@ -227,7 +234,7 @@ test("a declaration is not hook capability; native observation is bound to host 
 test("the hook Codex resolves for the session decides a host that has run no prompt", async () => {
   const options = setup()
   const plugin = join(options.stateDirectory, "plugin")
-  const command = `bun "${join(plugin, "dist", "codex-admission-hook.js")}"`
+  const command = admissionHookCommand(plugin)
   const resolved = {
     key: "codex-envoy@native-proof:hooks/hooks.json:user_prompt_submit:0:0",
     currentHash: "sha256:one",
@@ -394,4 +401,86 @@ test("an app server that cannot list hooks leaves the capability unknown", async
       async () => [],
     ),
   ).rejects.toThrow("app server exited 1")
+})
+
+test("Codex caches a false or failed capability lookup until host, hook, trust or configuration changes", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const cwd = join(options.stateDirectory, "work")
+  mkdirSync(join(plugin, "hooks"), { recursive: true })
+  mkdirSync(join(plugin, "dist"))
+  mkdirSync(cwd)
+  const manifest = join(plugin, "hooks", "hooks.json")
+  const bundle = join(plugin, "dist", "codex-admission-hook.js")
+  writeFileSync(manifest, "{}")
+  writeFileSync(bundle, "hook")
+  const env = { ...process.env, CODEX_HOME: options.stateDirectory }
+  const hooks = mock(async (_args: readonly string[]) => [])
+  const layers = mock(async (_args: readonly string[]): Promise<NativeConfigLayer[]> => [])
+  const ready = (argv: readonly string[] = ["codex"]) =>
+    nativeAdmissionReady(options, host, cwd, plugin, env, argv, hooks, layers)
+  expect(await Promise.all([ready(), ready()])).toEqual([false, false])
+  expect(hooks).toHaveBeenCalledTimes(1)
+  writeFileSync(join(options.stateDirectory, "config.toml"), "[hooks.state.test]\nenabled=false")
+  expect(await ready()).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(2)
+  writeFileSync(manifest, '{"hooks":{}}')
+  expect(await ready()).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(3)
+  writeFileSync(bundle, "changed hook")
+  expect(await ready()).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(4)
+  expect(await ready(["codex", "--disable", "hooks"])).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(5)
+  hooks.mockImplementation(async () => {
+    throw new Error("native loader unavailable")
+  })
+  writeFileSync(bundle, "another hook")
+  await expect(ready()).rejects.toThrow("native loader unavailable")
+  await expect(ready()).rejects.toThrow("native loader unavailable")
+  expect(hooks).toHaveBeenCalledTimes(6)
+  // A genuine hook execution proves capability even after that cached failed query.
+  writeFileSync(
+    manifest,
+    JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [
+          {
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
+            hooks: [{ command: admissionHookCommand("${PLUGIN_ROOT}") }],
+          },
+        ],
+      },
+    }),
+  )
+  observeAdmissionHook(options, host, cwd, plugin)
+  expect(await ready()).toBe(true)
+  expect(hooks).toHaveBeenCalledTimes(6)
+})
+
+test("Codex hook receipt framing survives prose changes and ignores equal unframed words", () => {
+  const entry = hookContextEntry("m / 1", "ordinary words")
+  expect(
+    hookMessageIds(entry.replace("A person wrote to you from Dispatch:", "Changed prose:")),
+  ).toEqual(["m / 1"])
+  expect(hookMessageIds("ordinary words")).toEqual([])
+  expect(hookMessageIds(dispatchPrompt("m / 1", "ordinary words"))).toEqual([])
+  expect(
+    hookMessageIds(
+      `A person wrote to you from Dispatch:\n${dispatchPrompt("m / 1", "ordinary words")}`,
+    ),
+  ).toEqual([])
+  expect(
+    messageIdsOf({
+      kind: "hook-context",
+      id: "unframed",
+      at: 0,
+      text: `A person wrote to you from Dispatch:\n${dispatchPrompt("m / 1", "ordinary words")}`,
+    }),
+  ).toEqual([])
+  expect(messageIdsOf({ kind: "user", id: "u", at: 0, text: "ordinary words" })).toEqual([])
+  expect(messageIdsOf({ kind: "hook-context", id: "h", at: 0, text: entry })).toEqual(["m / 1"])
+  expect(
+    messageIdsOf({ kind: "native-user", id: "u", at: 0, text: dispatchPrompt("m", "words") }),
+  ).toEqual(["m"])
 })

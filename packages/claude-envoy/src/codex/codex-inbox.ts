@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
-import { dispatchPrompt } from "./codex-message-id"
+import { hookContextEntry } from "./codex-message-id"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -209,7 +209,7 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `A person wrote to you from Dispatch:\n${dispatchPrompt(item.dispatchMessageId, item.content)}`,
+        : hookContextEntry(item.dispatchMessageId, item.content),
     ),
   ].join("\n\n")
 }

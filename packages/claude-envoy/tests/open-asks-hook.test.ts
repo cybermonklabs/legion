@@ -2198,6 +2198,14 @@ const REVIEWED_WAIT_SITES: readonly {
   bound: string
 }[] = [
   {
+    file: "packages/claude-envoy/src/codex/codex-transcript.ts",
+    text: 'for await (const file of glob.scan({ absolute: true, cwd: join(home, "sessions") }))',
+    count: 1,
+    bound:
+      "the native rollout discovery scan in findTranscript; it reads local files, is never " +
+      "called by the open-asks hook, and moved with the Codex transcript reader",
+  },
+  {
     file: "packages/claude-envoy/hooks/session-hook.ts",
     text: 'Bun.spawn([process.execPath, Bun.main, "answers-refresh"',
     count: 1,

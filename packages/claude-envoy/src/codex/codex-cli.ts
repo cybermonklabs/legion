@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { StringDecoder } from "node:string_decoder"
 import { z } from "zod"
 
 /**
@@ -49,13 +50,9 @@ export function listNativeHooks(
   overrides: readonly string[] = [],
   timeoutMs: number = HOOKS_LIST_TIMEOUT_MS,
 ): Promise<readonly NativeHook[]> {
-  return nativeConfigurationRequest(
-    command,
-    overrides,
-    "hooks/list",
-    { cwds: [cwd] },
-    timeoutMs,
-  ).then((answer) => NativeHooksAnswer.parse(answer).data[0]?.hooks ?? [])
+  return appServer(command, overrides, timeoutMs, async ({ call }) => {
+    return NativeHooksAnswer.parse(await call("hooks/list", { cwds: [cwd] })).data[0]?.hooks ?? []
+  })
 }
 
 /** The layers Codex actually loaded for `cwd`, including its reason for disabling a layer.
@@ -65,13 +62,10 @@ export function readNativeConfigLayers(
   cwd: string,
   overrides: readonly string[],
 ): Promise<readonly NativeConfigLayer[]> {
-  return nativeConfigurationRequest(
-    command,
-    overrides,
-    "config/read",
-    { cwd, includeLayers: true },
-    HOOKS_LIST_TIMEOUT_MS,
-  ).then((answer) => z.object({ layers: z.array(NativeConfigLayerSchema) }).parse(answer).layers)
+  return appServer(command, overrides, HOOKS_LIST_TIMEOUT_MS, async ({ call }) => {
+    const answer = await call("config/read", { cwd, includeLayers: true })
+    return z.object({ layers: z.array(NativeConfigLayerSchema) }).parse(answer).layers
+  })
 }
 
 const NativeConfigLayerSchema = z.object({
@@ -92,92 +86,6 @@ const NativeConfigLayerSchema = z.object({
   disabledReason: z.string().nullish(),
 })
 export type NativeConfigLayer = z.infer<typeof NativeConfigLayerSchema>
-
-/** Both calls use Codex's configuration loader, not a second project/trust resolver. */
-function nativeConfigurationRequest(
-  command: CodexCommand,
-  overrides: readonly string[],
-  method: "hooks/list" | "config/read",
-  params: unknown,
-  timeoutMs: number,
-): Promise<Record<string, unknown>> {
-  const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>()
-  const child = spawn(command.executable, ["app-server", ...overrides], {
-    env: childEnv(command),
-    stdio: ["pipe", "pipe", "pipe"],
-  })
-  let settled = false
-  let stderr = ""
-  const finish = (error: Error | undefined, answer?: Record<string, unknown>): void => {
-    if (settled) return
-    settled = true
-    clearTimeout(timer)
-    child.kill("SIGTERM")
-    if (error !== undefined) reject(error)
-    else resolve(answer ?? {})
-  }
-  const timer = setTimeout(
-    () => finish(new Error(`${method} did not answer within ${timeoutMs} ms`)),
-    timeoutMs,
-  )
-  let next = 1
-  const pending = new Map<number, (message: JsonRpcMessage) => void>()
-  const call = (method: string, params: unknown): Promise<Record<string, unknown>> => {
-    const answer = Promise.withResolvers<Record<string, unknown>>()
-    const id = next++
-    pending.set(id, (message) => {
-      if (message.error !== undefined) {
-        answer.reject(new Error(`${method}: ${message.error.message ?? "refused"}`))
-      } else answer.resolve(message.result ?? {})
-    })
-    child.stdin.write(`${JSON.stringify({ id, jsonrpc: "2.0", method, params })}\n`)
-    return answer.promise
-  }
-  let buffer = ""
-  child.stdout.on("data", (chunk: Buffer) => {
-    buffer += chunk.toString()
-    let newline = buffer.indexOf("\n")
-    while (newline >= 0) {
-      const line = buffer.slice(0, newline)
-      buffer = buffer.slice(newline + 1)
-      newline = buffer.indexOf("\n")
-      let message: JsonRpcMessage
-      try {
-        message = JSON.parse(line) as JsonRpcMessage
-      } catch {
-        continue
-      }
-      if (message.id !== undefined && message.method === undefined) {
-        pending.get(message.id)?.(message)
-        pending.delete(message.id)
-      }
-    }
-  })
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString()).slice(-2000)
-  })
-  child.stdin.on("error", () => undefined)
-  child.on("error", (error) =>
-    finish(new Error(`could not run ${command.executable} app-server: ${error.message}`)),
-  )
-  child.on("close", (code) =>
-    finish(
-      new Error(
-        `${command.executable} app-server exited ${code} before ${method}: ${stderr.trim()}`,
-      ),
-    ),
-  )
-  void (async () => {
-    try {
-      await call("initialize", { clientInfo: { name: "claude-envoy-hooks", version: "1" } })
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
-      finish(undefined, await call(method, params))
-    } catch (error) {
-      finish(error instanceof Error ? error : new Error(String(error)))
-    }
-  })()
-  return promise
-}
 
 const NativeHooksAnswer = z.object({
   data: z
@@ -328,6 +236,119 @@ interface JsonRpcMessage {
   readonly error?: { readonly message?: string }
 }
 
+/** One process, framing loop and pending-call table for every app-server operation. The callback
+ * owns protocol semantics; this scope owns initialization, failure and unconditional cleanup. */
+function appServer<T>(
+  command: CodexCommand,
+  args: readonly string[],
+  timeoutMs: number,
+  run: (rpc: {
+    call(method: string, params: unknown): Promise<Record<string, unknown>>
+  }) => Promise<T>,
+  notification: (message: JsonRpcMessage) => void = () => undefined,
+): Promise<T> {
+  const { promise, resolve, reject } = Promise.withResolvers<T>()
+  const child = spawn(command.executable, ["app-server", ...args], {
+    env: childEnv(command),
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  let settled = false
+  let stderr = ""
+  let next = 1
+  const pending = new Map<
+    number,
+    {
+      method: string
+      resolve: (value: Record<string, unknown>) => void
+      reject: (error: Error) => void
+    }
+  >()
+  const finish = (error: Error | undefined, answer?: T): void => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    // This process is disposable. SIGKILL also bounds cleanup when it ignores SIGTERM.
+    child.kill("SIGKILL")
+    for (const call of pending.values()) call.reject(error ?? new Error("app-server closed"))
+    pending.clear()
+    if (error !== undefined) reject(error)
+    else resolve(answer as T)
+  }
+  const timer = setTimeout(
+    () => finish(new Error(`codex app-server did not answer within ${timeoutMs} ms`)),
+    timeoutMs,
+  )
+  const write = (value: unknown): void => {
+    child.stdin.write(`${JSON.stringify(value)}\n`)
+  }
+  const call = (method: string, params: unknown): Promise<Record<string, unknown>> => {
+    if (settled) return Promise.reject(new Error("app-server closed"))
+    const answer = Promise.withResolvers<Record<string, unknown>>()
+    const id = next++
+    pending.set(id, { method, resolve: answer.resolve, reject: answer.reject })
+    write({ id, jsonrpc: "2.0", method, params })
+    return answer.promise
+  }
+  let buffer = ""
+  const decoder = new StringDecoder("utf8")
+  child.stdout.on("data", (chunk: Buffer) => {
+    buffer += decoder.write(chunk)
+    let newline = buffer.indexOf("\n")
+    while (!settled && newline >= 0) {
+      const line = buffer.slice(0, newline)
+      buffer = buffer.slice(newline + 1)
+      newline = buffer.indexOf("\n")
+      let message: JsonRpcMessage
+      try {
+        message = JSON.parse(line) as JsonRpcMessage
+      } catch {
+        continue
+      }
+      if (typeof message !== "object" || message === null || Array.isArray(message)) continue
+      if (message.id !== undefined && message.method === undefined) {
+        const waiting = pending.get(message.id)
+        pending.delete(message.id)
+        if (waiting === undefined) continue
+        if (message.error !== undefined)
+          waiting.reject(new Error(`${waiting.method}: ${message.error.message ?? "refused"}`))
+        else waiting.resolve(message.result ?? {})
+      } else if (message.id !== undefined) {
+        // A side question never approves a tool or accepts input from the terminal.
+        write({ id: message.id, jsonrpc: "2.0", error: { code: -32601, message: "not supported" } })
+      } else {
+        try {
+          notification(message)
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+    }
+  })
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-2000)
+  })
+  child.stdin.on("error", (error) => finish(new Error(`app-server stdin: ${error.message}`)))
+  child.on("error", (error) =>
+    finish(new Error(`could not run ${command.executable} app-server: ${error.message}`)),
+  )
+  child.on("close", (code) =>
+    finish(
+      new Error(
+        `${command.executable} app-server exited ${code} before answering: ${stderr.trim()}`,
+      ),
+    ),
+  )
+  void (async () => {
+    await call("initialize", { clientInfo: { name: "claude-envoy", version: "1" } })
+    write({ jsonrpc: "2.0", method: "initialized" })
+    return run({ call })
+  })().then(
+    (answer) => finish(undefined, answer),
+    (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
+  )
+  return promise
+}
+
 /**
  * Answers `question` in a throwaway copy of the session `threadId`'s conversation and resolves
  * with what the model wrote. The copy runs in a `codex app-server` of its own with plugins and
@@ -341,121 +362,49 @@ export function askSideQuestion(
   question: string,
   timeoutMs: number = SIDE_QUESTION_TIMEOUT_MS,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks"],
-      { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
-    )
-    let settled = false
-    let stderr = ""
-    const finish = (error: Error | undefined, answer?: string): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.kill("SIGTERM")
-      if (error !== undefined) reject(error)
-      else resolve(answer ?? "")
-    }
-    const timer = setTimeout(
-      () => finish(new Error(`the side question had no answer after ${timeoutMs} ms`)),
-      timeoutMs,
-    )
-    let next = 1
-    const pending = new Map<number, (message: JsonRpcMessage) => void>()
-    const call = (method: string, params: unknown): Promise<Record<string, unknown>> =>
-      new Promise((done, fail) => {
-        const id = next++
-        pending.set(id, (message) => {
-          if (message.error !== undefined) {
-            fail(new Error(`${method}: ${message.error.message ?? "refused"}`))
-          } else done(message.result ?? {})
-        })
-        child.stdin.write(`${JSON.stringify({ id, jsonrpc: "2.0", method, params })}\n`)
+  let forkId: string | undefined
+  let turnId: string | undefined
+  const answers: string[] = []
+  const completed = Promise.withResolvers<string>()
+  return appServer(
+    command,
+    ["--disable", "plugins", "--disable", "hooks"],
+    timeoutMs,
+    async ({ call }) => {
+      const fork = await call("thread/fork", {
+        approvalPolicy: "never",
+        ephemeral: true,
+        excludeTurns: true,
+        sandbox: "read-only",
+        threadId,
       })
-    let forkId: string | undefined
-    let turnId: string | undefined
-    const answers: string[] = []
-    let buffer = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString()
-      let newline = buffer.indexOf("\n")
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline)
-        buffer = buffer.slice(newline + 1)
-        newline = buffer.indexOf("\n")
-        let message: JsonRpcMessage
-        try {
-          message = JSON.parse(line) as JsonRpcMessage
-        } catch {
-          continue
+      const thread = fork["thread"] as Record<string, unknown> | undefined
+      forkId = typeof thread?.["id"] === "string" ? thread["id"] : undefined
+      if (forkId === undefined) throw new Error("thread/fork answered no thread")
+      const turn = await call("turn/start", {
+        input: [{ text: question, text_elements: [], type: "text" }],
+        threadId: forkId,
+      })
+      const started = turn["turn"] as Record<string, unknown> | undefined
+      turnId = typeof started?.["id"] === "string" ? started["id"] : undefined
+      return completed.promise
+    },
+    (message) => {
+      const params = message.params ?? {}
+      if (forkId === undefined || params["threadId"] !== forkId) return
+      if (message.method === "item/completed") {
+        const item = params["item"] as Record<string, unknown> | undefined
+        if (item?.["type"] === "agentMessage" && typeof item["text"] === "string")
+          answers.push(item["text"])
+      } else if (message.method === "turn/completed") {
+        const turn = params["turn"] as Record<string, unknown> | undefined
+        if (turnId !== undefined && turn?.["id"] !== turnId) return
+        if (turn?.["status"] === "failed") {
+          const error = turn["error"] as { message?: string } | null | undefined
+          throw new Error(`the side question's turn failed: ${error?.message ?? "no reason given"}`)
         }
-        if (message.id !== undefined && message.method === undefined) {
-          pending.get(message.id)?.(message)
-          pending.delete(message.id)
-          continue
-        }
-        const params = message.params ?? {}
-        if (params["threadId"] !== forkId) continue
-        if (message.method === "item/completed") {
-          const item = params["item"] as Record<string, unknown> | undefined
-          if (item?.["type"] === "agentMessage" && typeof item["text"] === "string") {
-            answers.push(item["text"])
-          }
-        } else if (message.method === "turn/completed") {
-          const turn = params["turn"] as Record<string, unknown> | undefined
-          if (turnId === undefined || turn?.["id"] === turnId) {
-            const status = turn?.["status"]
-            if (status === "failed") {
-              const error = turn?.["error"] as { message?: string } | null | undefined
-              finish(
-                new Error(
-                  `the side question's turn failed: ${error?.message ?? "no reason given"}`,
-                ),
-              )
-            } else finish(undefined, answers.join("\n\n"))
-          }
-        }
+        completed.resolve(answers.join("\n\n"))
       }
-    })
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-2000)
-    })
-    // A write to an app server that has died raises EPIPE here; its `close` says why it ended.
-    child.stdin.on("error", () => undefined)
-    child.on("error", (error) =>
-      finish(new Error(`could not run ${command.executable} app-server: ${error.message}`)),
-    )
-    child.on("close", (code) => {
-      finish(
-        new Error(
-          `${command.executable} app-server exited ${code} before answering: ${stderr.trim()}`,
-        ),
-      )
-    })
-    void (async () => {
-      try {
-        await call("initialize", { clientInfo: { name: "claude-envoy-btw", version: "1" } })
-        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
-        const fork = await call("thread/fork", {
-          approvalPolicy: "never",
-          ephemeral: true,
-          excludeTurns: true,
-          sandbox: "read-only",
-          threadId,
-        })
-        const thread = fork["thread"] as Record<string, unknown> | undefined
-        forkId = typeof thread?.["id"] === "string" ? thread["id"] : undefined
-        if (forkId === undefined) throw new Error("thread/fork answered no thread")
-        const turn = await call("turn/start", {
-          input: [{ text: question, text_elements: [], type: "text" }],
-          threadId: forkId,
-        })
-        const started = turn["turn"] as Record<string, unknown> | undefined
-        turnId = typeof started?.["id"] === "string" ? started["id"] : undefined
-      } catch (error) {
-        finish(error instanceof Error ? error : new Error(String(error)))
-      }
-    })()
-  })
+    },
+  )
 }

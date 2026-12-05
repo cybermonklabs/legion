@@ -46,7 +46,7 @@ packages/.gitattributes
 
 # The bundles' sources and the workspace packages they reach: sources, manifests, tsconfig, license
 # and notice files (scripts/third-party-notices.ts). Also this package's build.ts, verify-build.sh
-# and this list.
+# and this list. codex-message-id.ts also bundles codex/hooks/hooks.json as its command source.
 packages/claude-envoy
 packages/envoy-client
 packages/contracts

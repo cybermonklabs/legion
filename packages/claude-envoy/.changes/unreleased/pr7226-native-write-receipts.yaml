@@ -4,6 +4,9 @@ body: |-
   Claude Code and Codex confirm native transcript writes separately from acceptance and recover replies that Dispatch did not store before process death.
   Codex uses a durable UserPromptSubmit admission claim to prevent duplicate native turns when an accepted Send is queued again after a resume.
   Both hosts keep one durable receipt lifecycle, retry uncertain writes, and remove final-refusal reservations without allowing repeated or forged frames to become native turns.
+  A legacy Codex acceptance that finishes during a session change keeps its original-session moved-Send reply and starts no work in the replacement session.
+  If Codex's admission hook is missing, disabled or untrusted, a Send is refused before acceptance or queueing and the live view immediately says it did not reach the agent.
+  After updating the plugin, enable and trust its new UserPromptSubmit hook in /hooks, then resend any refused Send.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

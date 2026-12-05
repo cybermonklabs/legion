@@ -1,12 +1,12 @@
 // This hook must remain synchronous: Codex 0.154.0 runs it before recording or sampling a prompt.
 import { z } from "zod"
 import { claimAdmission, hookHost, observeAdmissionHook } from "../src/codex/codex-admission"
-import { dispatchMessageId } from "../src/codex/codex-message-id"
+import { DISPATCH_MARKER, dispatchMessageId } from "../src/codex/codex-message-id"
 
 const stdin = await Bun.stdin.text()
 // Decided before parsing: an error may block only a prompt that can bear a Send's marker. Every
 // other prompt, including one of a fork or ephemeral session with no transcript, continues.
-let marked = stdin.includes("[[dispatch-message:")
+let marked = stdin.includes(DISPATCH_MARKER)
 try {
   const input = z
     .object({

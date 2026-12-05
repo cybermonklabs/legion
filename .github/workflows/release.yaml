@@ -91,6 +91,7 @@ env:
     skills/legion-worker/ skills/simplify-settled-diff/
     scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
   # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
+  # packages/claude-envoy/ includes the Codex hook manifest bundled by codex-message-id.ts.
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/

@@ -384,8 +384,14 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   Native `config/read` layers, not files discovered by the plugin, decide which trusted project
   and session settings override a profile; a disabled or untrusted project layer cannot erase
   the profile's disabling feature.
-  Missing native hook-execution evidence, a changed hook/configuration/trust input or
-  unreadable admission state leaves the Send unconfirmed with a warning and queues nothing.
+  A missing, disabled, untrusted or unverifiable admission hook refuses a Send before acceptance,
+  with no queue or inbox handoff.
+  The live view immediately says it did not reach the agent and how to fix the hook.
+  After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then
+  resend any refused Send.
+  The same refusal settles older accepted-but-unwritten reservations while the host lives.
+  A false capability verdict is cached for the actual host start and configuration fingerprint,
+  and a hook/configuration/trust change invalidates it.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.

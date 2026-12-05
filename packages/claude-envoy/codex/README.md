@@ -40,13 +40,18 @@ A declaration in `hooks.json` alone is insufficient.
 A host that already ran the hook for this session carries that execution record, bound to the host, session and local hook/configuration/trust files; a change invalidates it until the native hook runs again.
 A host that has run no prompt yet, such as a resumed terminal, is asked instead: `codex app-server`'s `hooks/list` says which hooks Codex resolves for the session's directory, with each hook's enablement and trust state, and the host's own `-c`, `--enable` and `--disable` arguments are replayed into that call.
 Only the installed synchronous admission hook, enabled and trusted or managed, permits a queue.
-An absent, disabled, untrusted, modified or asynchronous hook leaves the Send unconfirmed, warns on stderr, and queues nothing.
+An absent, disabled, untrusted, modified or asynchronous hook refuses a Send before acceptance: nothing enters the native queue or inbox.
+The live view immediately shows an error reply saying that the Send did not reach the agent, why, and how to enable and trust the hook in `/hooks`.
+An accepted but unwritten reservation from an earlier plugin gets the same explicit refusal.
 A host that runs with `--dangerously-bypass-hook-trust` in its own arguments runs its enabled hooks without their recorded trust, so an untrusted hook there still permits a queue; the same words inside a prompt's text are no argument of the host and change nothing.
 A `--profile` is replayed as its features, which is all of a profile that reaches hook loading; a profile Codex finds no file for layers nothing.
 Before replaying those features, the plugin asks `config/read` for the native loader's configuration layers for this directory, with the host's own overrides.
 Only an active project, session or higher-priority managed layer overrides a profile feature; an untrusted project's file, an excluded ancestor and a layer with `disabledReason` cannot do so.
 A profile file that cannot be read or parsed, unreadable arguments, an unknown native layer type, and an app server that cannot answer all leave the capability unknown, which queues nothing.
-Trust the plugin's hooks in `/hooks`, which records each hook's trusted hash, so a resumed session recovers without a prompt.
+A false or failed readiness lookup is cached for the native host's PID, process start and configuration fingerprint, not repeated for each Send or heartbeat.
+Changes to the hook, its bundle, configuration or trust files invalidate that verdict; an actual native hook execution can also prove capability.
+After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then resend any refused Send.
+This is required even if the plugin's older hooks were already trusted.
 An unreadable claim, rollout or process identity is not proof of loss and does not permit readmission.
 
 The focused native proof uses the published Codex 0.154.0 binary, an isolated installed plugin, a local model fixture, and a wrapper that can hold the shipped hook's control output after its durable claim.
@@ -56,7 +61,8 @@ Two queued copies must then produce two native user rows.
 Another case kills the host after its claim but before the row, then resumes it idle with `resume --last` and no prompt.
 Recovery must produce one native user row, one model request and one positive receipt.
 The controls also start live hosts with missing, disabled, untrusted or profile-disabled admission hooks.
-Those hosts run no admission hook, repeat no queue entry and confirm no receipt.
+Those hosts run no admission hook, accept no fresh Send, queue nothing, and return the explicit refusal while still alive.
+The same controls settle reservations left by an older plugin without a queue or a native-write receipt.
 The profile controls include an untrusted project's `hooks=true` colliding with a profile's `hooks=false`, and the two positive precedence cases: a trusted project and a host argument each overriding the profile.
 It also checks a host whose untrusted hook runs because it bypasses hook trust (one hook execution and one native row).
 Build outside the repository, then run:
@@ -70,6 +76,29 @@ LEGION_TEST_CODEX=/absolute/path/to/codex \
 
 Use a new or empty build output directory.
 The proof prints counts and its isolated evidence directory; it contacts no model service.
+
+For the served Chromium proof, use the same driver with the real local listener/Dispatch configuration:
+
+```bash
+LEGION_TEST_CODEX=/absolute/path/to/codex \
+  LEGION_TEST_CODEX_PLUGIN="$TMPDIR/codex-admission-plugin" \
+  LEGION_TEST_ENVOY_CONFIG=/absolute/path/to/local-envoy.json \
+  bun packages/claude-envoy/tests/codex-native-admission.ts --served
+```
+
+Keep the command's stdin open.
+The JSON `served-hook-missing-ready` record gives the native session id, PID, transcript, plugin state directory and evidence directory.
+The installed plugin's actual MCP server reads the supplied configuration, registers with the local listener and receives Sends through its production relay and `DispatchClient`; the isolated driver's fake HTTP client is not used in this mode.
+The configuration must enable Envoy and Dispatch and supply their local URLs and credentials, including the local NATS connection or listener relay settings the served stack uses.
+Wait for that session to appear on the served Agents page, open its live view in Chromium and send a unique plain Send.
+Capture the refusal text, the delivery's error outcome, zero accept calls, zero native user rows with that message id, and no inbox or native queue handoff while the reported PID is still live.
+Close stdin only after capturing the browser and HTTP evidence; the driver then checks that the host is still live and stops it.
+
+For the negative control, build the Codex plugin from `f63050977edcb3e6191aead14d7d1e6338accc0b` into a separate empty output directory and run this head's `--served` driver with `LEGION_TEST_CODEX_PLUGIN` naming that old build.
+The driver removes only `UserPromptSubmit` in both cases.
+With the old build, the same served live view must remain on “Waiting for the session to confirm…” while its reported PID lives.
+The parent proof owns the served stack, Chromium, message and HTTP assertions; a fake client or the manual native counts alone do not prove the UI.
+
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion

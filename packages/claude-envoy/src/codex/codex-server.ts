@@ -43,6 +43,7 @@ import {
   executeEnvoyTool,
   MCP_SERVER_INFO,
   mcpResult,
+  postDispatchReply,
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
@@ -709,7 +710,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply) =>
+        router: (state) =>
           createCodexUserTurnRouter({
             ask: (question) => askSideQuestion(command(), id.id, question),
             deliver: (item) => codexDelivery.deliver(item),
@@ -721,11 +722,19 @@ export async function runCodexEnvoyServer(): Promise<void> {
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
             expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
-            reply,
+            // Freeze the reply's actor before a credential lookup can move the live identity.
+            reply: (delivery, result) =>
+              postDispatchReply(
+                { id: id.id, directory: id.directory },
+                configFile,
+                delivery,
+                result,
+                CODEX_ENVOY_USER_AGENT,
+              ),
             sessionId: () => id.id,
             state,
             nativeReady: () => follower?.caughtUp ?? transcriptReady.promise,
-            admission: {
+            nativeAdmission: {
               ready: async () => {
                 const current = record ?? bound
                 if (current.transcript_path === null || current.codex_started === null) return false
@@ -735,7 +744,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
                   { pid: codexPid, started: current.codex_started },
                   cwd,
                   pluginRoot,
-                  command().env,
+                  { ...command().env, CODEX_HOME: current.codex_home },
                   codexArguments(codexPid),
                   (overrides) => listNativeHooks(command(), cwd, overrides),
                   (overrides) => readNativeConfigLayers(command(), cwd, overrides),

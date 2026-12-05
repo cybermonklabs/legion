@@ -429,6 +429,7 @@ async function paneSendHarness(
           if (options.host === "Codex") {
             return createCodexUserTurnRouter({
               ...shared,
+              nativeAdmission: { ready: () => true, held: () => false },
               ask: async (question) => {
                 sideTurns.push(question)
                 return question
