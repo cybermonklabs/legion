@@ -1,13 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import {
   type Cleanup,
   deliveryFor,
+  describeDifference,
+  firstRequestDifference,
   isSummarization,
   messageStream,
   ompRoot,
   type Request,
+  resumeId,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
@@ -24,8 +28,14 @@ const onActions = process.env.GITHUB_ACTIONS === "true";
 /** The Dispatch token a session with Dispatch is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-/** One thing the session is told over RPC, in order: a user prompt, or a manual compaction. */
-type Step = { readonly prompt: string } | { readonly compact: true };
+/** One thing the session is told over RPC, in order: a user prompt, or a manual compaction. A
+ *  relaunch ends omp, writes its text as the plugin copy's dispatch-first skill file, and starts
+ *  omp again over the same session (`--resume`), as a pod's next life resumes the session on an
+ *  image whose plugin build has another skill text. */
+type Step =
+  | { readonly prompt: string }
+  | { readonly compact: true }
+  | { readonly relaunch: string };
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -38,17 +48,66 @@ function markers(request: Request): number {
 }
 
 /**
+ * A copy of this plugin under `root` in the packed layout a worker image carries: the bundle the
+ * package's `build` script makes, `dist/envoy.js`, with the same `--external` host packages, and
+ * its skills at `dist/skills`, where that bundle reads the dispatch-first skill at load
+ * (`resolveSkillsDirectory` in envoy.ts). The skill file holds `skill`. Returns the bundle and
+ * the skill file, which a relaunch writes again.
+ */
+async function pluginCopy(
+  root: string,
+  skill: string
+): Promise<{ readonly entry: string; readonly skill: string }> {
+  const manifest: { readonly scripts: { readonly build: string } } = await Bun.file(
+    path.join(import.meta.dir, "..", "package.json")
+  ).json();
+  const external = [...manifest.scripts.build.matchAll(/--external (\S+)/g)].map(
+    ([, name]) => name
+  );
+  const outdir = path.join(root, "plugin", "dist");
+  const built = await Bun.build({
+    entrypoints: [path.join(import.meta.dir, "envoy.ts")],
+    outdir,
+    target: "bun",
+    format: "esm",
+    external,
+  });
+  if (!built.success) throw new AggregateError(built.logs, "the plugin copy did not build");
+  const skillPath = path.join(outdir, "skills", "dispatch-first", "SKILL.md");
+  await mkdir(path.dirname(skillPath), { recursive: true });
+  await writeFile(skillPath, skill);
+  return { entry: path.join(outdir, "envoy.js"), skill: skillPath };
+}
+
+/** A dispatch-first skill file whose body is `line`. Every file a case writes has the same
+ *  frontmatter, so two lives' skills differ in the text the plugin injects alone. */
+function skillFile(line: string): string {
+  return [
+    "---",
+    "name: dispatch-first",
+    "description: Search Dispatch first.",
+    "---",
+    "",
+    line,
+    "",
+  ].join("\n");
+}
+
+/**
  * Runs an ordinary session (the Envoy extension from this checkout, no Legion environment) through
  * `steps` on the real Oh My Pi, against one stand-in that is the model gateway, the Envoy listener
  * and, with `dispatch`, Dispatch. Each prompt is answered `Answer N.`, each compaction summary call
- * with `summary`. Returns the conversation's Messages requests and the summary calls, in order.
+ * with `summary`. With `skill`, every life loads a copy of the plugin (`pluginCopy`) whose
+ * dispatch-first skill file is `skill` until a relaunch writes another. Returns the
+ * conversation's Messages requests and the summary calls, in order.
  */
 async function runSession(
   binary: string,
   steps: readonly Step[],
-  options: { readonly dispatch: boolean; readonly summary?: string }
+  options: { readonly dispatch: boolean; readonly summary?: string; readonly skill?: string }
 ): Promise<{ readonly turns: Request[]; readonly summaries: Request[] }> {
-  const { home, workspace, sessions } = await ompRoot(binary, "dispatch-first-omp-", cleanup);
+  const { home, workspace, sessions, root } = await ompRoot(binary, "dispatch-first-omp-", cleanup);
+  const copy = options.skill === undefined ? undefined : await pluginCopy(root, options.skill);
 
   let answered = 0;
   const { requests, base } = serveStandin(cleanup, (url, body) => {
@@ -92,27 +151,40 @@ async function runSession(
   // A prompt has settled at its terminal agent_end, a compaction at its RPC response.
   let settle: ((frame: object) => boolean) | undefined;
   let stepSettled = Promise.withResolvers<void>();
-  const rpc = spawnRpc(
-    binary,
-    {
-      extensions: [path.join(import.meta.dir, "envoy.ts")],
-      home,
-      workspace,
-      sessions,
-      env: {
-        ENVOY_URL: base,
-        ...(options.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
+  const start = (args: readonly string[]) =>
+    spawnRpc(
+      binary,
+      {
+        extensions: [copy?.entry ?? path.join(import.meta.dir, "envoy.ts")],
+        home,
+        workspace,
+        sessions,
+        env: {
+          ENVOY_URL: base,
+          ...(options.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
+        },
+        args,
+        onFrame: (frame) => {
+          if (settle?.(frame)) {
+            settle = undefined;
+            stepSettled.resolve();
+          }
+        },
       },
-      onFrame: (frame) => {
-        if (settle?.(frame)) {
-          settle = undefined;
-          stepSettled.resolve();
-        }
-      },
-    },
-    cleanup
-  );
+      cleanup
+    );
+  let rpc = start([]);
   for (const step of steps) {
+    if ("relaunch" in step) {
+      if (copy === undefined)
+        throw new Error("a relaunch writes the skill of a plugin copy: pass `skill`");
+      // omp exits once its stdin closes, and the next process resumes the session from its
+      // transcript, as the pod's next life does.
+      await rpc.end();
+      await writeFile(copy.skill, step.relaunch);
+      rpc = start(["--resume", await resumeId(sessions)]);
+      continue;
+    }
     stepSettled = Promise.withResolvers<void>();
     let compactError: unknown;
     settle =
@@ -183,5 +255,45 @@ test.skipIf(omp === undefined && !onActions)(
 
     expect(session.turns).toHaveLength(1);
     expect(markers(session.turns[0] as Request)).toBe(0);
+  }
+);
+
+// A relaunch onto another plugin build (a pod update, `replace_pod`, a stale-plugin relaunch, an
+// image move) loads another dispatch-first text. The session sends the text it sent before at the
+// head, and the new text once after its last message (src/dispatch-first.ts), so the first
+// request after the relaunch repeats every byte the last request before it sent. Both lives load
+// one copy of the plugin, whose skill file the relaunch rewrites, so nothing else in the plugin
+// moves.
+test.skipIf(omp === undefined && !onActions)(
+  "INFRA-6536 L2: the first request after a relaunch onto a build with another dispatch-first text repeats the last request before it and carries the new text at its tail",
+  async () => {
+    if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+    const oldText = "SKILL-TEXT-A: search Dispatch before you act.";
+    const newText = "SKILL-TEXT-B: search Dispatch, then read each hit.";
+    const session = await runSession(
+      omp,
+      [
+        { prompt: "First question." },
+        { relaunch: skillFile(newText) },
+        { prompt: "Second question." },
+        { prompt: "Third question." },
+      ],
+      { dispatch: true, skill: skillFile(oldText) }
+    );
+
+    const [before, after, next, ...rest] = session.turns as [Request, Request, Request];
+    expect(rest).toEqual([]);
+    expect(describeDifference(firstRequestDifference(before.body, after.body))).toBeUndefined();
+    const sent = before.body.messages;
+    const resumed = after.body.messages;
+    if (!Array.isArray(sent) || !Array.isArray(resumed)) {
+      throw new Error("a request has no list of messages");
+    }
+    const tail = JSON.stringify(resumed.slice(sent.length));
+    expect(tail).toContain(newText);
+    expect(tail).not.toContain(oldText);
+    // The new text goes once: the next request repeats this one, the new text where it went.
+    expect(describeDifference(firstRequestDifference(after.body, next.body))).toBeUndefined();
+    expect(JSON.stringify(next.body).split(newText)).toHaveLength(2);
   }
 );

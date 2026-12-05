@@ -62,20 +62,23 @@ export function branchHoldsWorkspaceRecreatedNotice(
 }
 
 /**
- * `messages`, one provider request's, with every copy of the notice `id` names but the first left
+ * `messages`, one provider request's, with every copy of the notice `id` names but the last left
  * out, or undefined when it holds at most one. A recovery that took the saved copy off the branch
  * leaves it in the process's live context, so the copy sent again for the stored branch would
- * otherwise reach the model twice in every later request of that process. A notice an earlier
- * recreation left in the history is history, and stays.
+ * otherwise reach the model twice in every later request of that process. The copy sent again is
+ * the last one, and it is the one the branch holds: the session's next process builds its requests
+ * from the branch, so a request that kept the earlier copy would differ from that process's first
+ * request from the earlier copy's place on. A notice an earlier recreation left in the history is
+ * history, and stays.
  */
 export function withoutRepeatedWorkspaceRecreatedNotice(
   messages: readonly unknown[],
   id: string
 ): unknown[] | undefined {
-  const first = messages.findIndex((message) => isNoticeCopy(message, "message", id));
-  if (first === -1) return undefined;
+  const last = messages.findLastIndex((message) => isNoticeCopy(message, "message", id));
+  if (last === -1) return undefined;
   const kept = messages.filter(
-    (message, index) => index <= first || !isNoticeCopy(message, "message", id)
+    (message, index) => index >= last || !isNoticeCopy(message, "message", id)
   );
   return kept.length === messages.length ? undefined : kept;
 }

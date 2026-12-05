@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Legion session whose workspace was recreated and whose first prompt recovered an empty
+  `length` stop off its branch now keeps the resent copy of its recreated-workspace notice in
+  every request of that process, rather than the earlier copy that recovery left in live context
+  alone (dispatch://INFRA-6536). Because the branch holds only the resent copy, keeping the
+  earlier copy made the session's next process after a relaunch send the notice at another place,
+  changing an earlier message and making the provider write the prompt cache again.
+time: 2026-12-04T02:11:40Z
+custom:
+  Issue: INFRA-6536

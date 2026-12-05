@@ -11,15 +11,20 @@ import {
   call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  describeDifference,
+  firstRequestDifference,
   isSummarization,
   messageStream,
   newestMessage,
   ompNatsGuard,
   ompRoot,
   type Request,
+  type Rpc,
+  resumeId,
   sendRelayFrame,
   serveStandin,
   spawnRpc,
+  textsOf,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -68,6 +73,12 @@ afterEach(async () => {
 /** A Messages request's conversation, as one string to find texts and their order in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
+}
+
+/** The text in `request`'s messages that holds `summary`, a card's, as the session sent it. */
+function cardTextIn(request: Request, summary: string): string | undefined {
+  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  return messages.flatMap(textsOf).find((piece) => piece.includes(summary));
 }
 
 function text(reply: string): Block {
@@ -153,6 +164,14 @@ const RpcStateSchema = z.object({
   queuedMessages: z.object({ steering: z.array(z.string()) }),
 });
 
+/** What a life of omp starts with beside Envoy's listener, which every life has, so every life
+ *  registers the same Envoy tools: Envoy's NATS server, which turns Envoy's inbound messages on,
+ *  and Dispatch. */
+interface LaunchSettings {
+  readonly inbound: boolean;
+  readonly dispatch: boolean;
+}
+
 /** A running session with pi-envoy, a real NATS connection to it, and what it sent the stand-in. */
 interface CardSession {
   readonly root: string;
@@ -176,6 +195,12 @@ interface CardSession {
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   /** Resolves once `get_state` reports the session settled. */
   settled(): Promise<void>;
+  /**
+   * Ends omp, which exits once its stdin closes, and starts it again over the same session
+   * (`--resume`) with `settings`, as a pod's next life resumes the session. Its requests join
+   * `turns`, and every command and wait goes to it from then on.
+   */
+  relaunch(settings: LaunchSettings): Promise<void>;
   /** The session file's `envoy-message` custom messages, as raw JSON lines, read once that file
    * ends on a finished line, so an exact count of them is not one short (`readCardLines`). */
   cardEntries(): Promise<string[]>;
@@ -231,9 +256,15 @@ async function startSession(
     readonly config?: readonly string[];
     readonly holdStartup?: boolean;
     readonly holdSetup?: boolean;
+    /** The `Date` header of every answer the stand-in listener gives, read at each answer. Unset,
+     *  the server writes the present time. */
+    readonly listenerDate?: () => string;
   } = {}
 ): Promise<CardSession> {
-  const { config = [], holdStartup = false, holdSetup = false } = options;
+  const { config = [], holdStartup = false, holdSetup = false, listenerDate } = options;
+  /** What every answer of the stand-in listener carries beside its body. */
+  const listenerAnswer = (): ResponseInit | undefined =>
+    listenerDate === undefined ? undefined : { headers: { date: listenerDate() } };
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
 
@@ -329,13 +360,16 @@ async function startSession(
       // Every registration the listener accepts is answered the consumer it gave the session,
       // and one it can give none is refused (INFRA-771): a session receives only what its own
       // consumer holds, and the plugin fails a registration answered no delivery.
-      return Response.json({
-        ...interest,
-        topics: [],
-        ...deliveryFor(url.pathname, body, id),
-      });
+      return Response.json(
+        {
+          ...interest,
+          topics: [],
+          ...deliveryFor(url.pathname, body, id),
+        },
+        listenerAnswer()
+      );
     }
-    return Response.json({ ...interest, topics: [] });
+    return Response.json({ ...interest, topics: [] }, listenerAnswer());
   });
   // A request still held at the end (an aborted one, a held registration or open-asks read) is
   // answered, so the server stops at once.
@@ -350,41 +384,52 @@ async function startSession(
 
   const frames: object[] = [];
   const responses = new Map<string, HeldAnswer<Record<string, unknown>>>();
-  const closed: { error?: unknown } = {};
-  const rpc = spawnRpc(
-    binary,
-    {
-      extensions: [path.join(import.meta.dir, "envoy.ts")],
-      home,
-      workspace,
-      sessions,
-      env: {
-        ENVOY_URL: base,
-        ENVOY_NATS_URL: nats,
-        DISPATCH_URL: base,
-        DISPATCH_TOKEN,
-        // A held startup's registration pass gets the row's time left as its deadline, so the
-        // pass never ends the hold, only the bounds `startupEnded` names.
-        ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
-      },
-      onFrame: (frame) => {
-        frames.push(frame);
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          const waiting = responses.get(String(frame.id));
-          waiting?.resolve(frame as Record<string, unknown>);
-        }
-      },
-    },
-    cleanup
-  );
-  rpc.closed.catch((error: unknown) => {
-    closed.error = error;
-  });
+  // How the running omp ended, once it has: every wait of the row then fails on it at once.
+  const closed: { error: unknown } = { error: undefined };
   // Whether the pane may still be appending to its session file, which decides whether a read of
   // that file withholds a last line with no newline yet (`cardEntries`).
-  let running = true;
-  void rpc.exited.then(() => {
-    running = false;
+  let running = false;
+  /** The variables a life of omp starts with under `settings`. */
+  const variables = ({ inbound, dispatch }: LaunchSettings): Record<string, string> => ({
+    ENVOY_URL: base,
+    ...(inbound ? { ENVOY_NATS_URL: nats } : {}),
+    ...(dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
+  });
+  /** Starts omp with `env`, and `args` after the harness's flags. */
+  const launch = (env: Record<string, string>, args: readonly string[] = []): Rpc => {
+    const life = spawnRpc(
+      binary,
+      {
+        extensions: [path.join(import.meta.dir, "envoy.ts")],
+        home,
+        workspace,
+        sessions,
+        env,
+        args,
+        onFrame: (frame) => {
+          frames.push(frame);
+          if ("type" in frame && frame.type === "response" && "id" in frame) {
+            const waiting = responses.get(String(frame.id));
+            waiting?.resolve(frame as Record<string, unknown>);
+          }
+        },
+      },
+      cleanup
+    );
+    running = true;
+    life.closed.catch((error: unknown) => {
+      closed.error = error;
+    });
+    void life.exited.then(() => {
+      running = false;
+    });
+    return life;
+  };
+  let rpc = launch({
+    ...variables({ inbound: true, dispatch: true }),
+    // A held startup's registration pass gets the row's time left as its deadline, so the pass
+    // never ends the hold, only the bounds `startupEnded` names.
+    ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
   });
 
   const sid = await until(
@@ -545,6 +590,15 @@ async function startSession(
         async () => ((await session.state()).isSettled ? true : undefined),
         closed
       );
+    },
+    async relaunch(settings) {
+      const ended = rpc;
+      await settled("omp's exit once its stdin closed", ended.end());
+      // The handler `launch` gave the ended life runs once its stream has closed: the error it
+      // sets is that life's, which no wait of the next life fails on.
+      await ended.closed.catch(() => undefined);
+      closed.error = undefined;
+      rpc = launch(variables(settings), ["--resume", await resumeId(sessions)]);
     },
     async cardEntries() {
       // The pane's state is read before the file and never after: a read that caught half a
@@ -981,3 +1035,90 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
   woken.reply([text("Read the startup cards.")]);
   await probe(session, woken.index + 1);
 });
+
+// A card's `delivered:` line gains a `clocks:` line when the Envoy listener's replies show this
+// machine's clock 15 minutes or more off the listener's (src/card-age.ts, `MATERIAL_WAIT_MS`). The
+// session reads the listener's clock from the `Date` header of each listener reply
+// (src/server-clock.ts, `ServerClock`). Here the stand-in listener's replies carry no time until the
+// card's first request has gone out. Then a listener call shows this machine's clock an hour ahead.
+// The next request must repeat the first up to its last message, the card included: otherwise the
+// provider writes every message from the card on to its cache again. A card the session first
+// shows after that call carries the `clocks:` line, which shows that the call measured the hour.
+test.skipIf(skip)(
+  "INFRA-6536 L5: a card shown before the listener's clock was known reads the same after a listener reply shows this machine's clock an hour ahead",
+  async () => {
+    let listenerBehind = false;
+    const session = await startSession({
+      listenerDate: () =>
+        listenerBehind ? new Date(Date.now() - 3_600_000).toUTCString() : "no time",
+    });
+    const card = await session.card("l5");
+    const first = await session.nextTurn("the turn the card's wake started");
+    const shown = cardTextIn(first.request, card);
+    expect(shown).toContain("\n  delivered: ");
+    expect(shown).not.toContain("clocks:");
+
+    // The model's tool call is a listener call, and its reply carries the listener's clock an
+    // hour behind this machine's.
+    listenerBehind = true;
+    first.reply([call("envoy_role_get", { role: "card-delivery" })]);
+    const second = await session.nextTurn("the request after the listener call");
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(first.request.body, second.request.body)
+      ),
+      card: cardTextIn(second.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    second.reply([text("Read the card.")]);
+    await session.settled();
+
+    const later = await session.card("l5-later");
+    const third = await session.nextTurn("the turn the later card started");
+    expect(cardTextIn(third.request, later)).toContain(
+      "this machine's clock runs 1 h 0 min ahead of the Envoy listener's"
+    );
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(second.request.body, third.request.body)
+      ),
+      card: cardTextIn(third.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    third.reply([text("Read the later card.")]);
+    await session.settled();
+  }
+);
+
+// Every request shows each card with the time this session got it (src/card-age.ts), and the
+// session records that time in its file. A launch with Dispatch and Envoy's inbound messages both
+// off takes no new card, but it still sends the cards an earlier launch took, and must show each
+// with the lines that launch showed: otherwise its first request stops repeating the last request
+// before it at the card, and the provider writes every message from the card on to its cache
+// again. Here the first launch, with both on, takes a card and sends one request. The second
+// resumes the session with Envoy's listener alone: it registers the same Envoy tools, and it has
+// no NATS server, which turns Envoy's inbound messages off, and no Dispatch.
+test.skipIf(skip)(
+  "INFRA-6536 L8: a card an earlier launch showed with its delivered line keeps that line at a launch with Dispatch and Envoy's inbound messages both off",
+  async () => {
+    const session = await startSession();
+    const card = await session.card("l8");
+    const last = await session.nextTurn("the turn the card's wake started");
+    const shown = cardTextIn(last.request, card);
+    expect(shown).toContain("\n  delivered: ");
+    last.reply([text("Read the card.")]);
+    await session.settled();
+    // That request was the first launch's last.
+    expect(session.turns).toHaveLength(last.index + 1);
+
+    await session.relaunch({ inbound: false, dispatch: false });
+    await session.command({ type: "prompt", message: "Go on." });
+    const first = await session.nextTurn("the first request of the launch with both off");
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(last.request.body, first.request.body)
+      ),
+      card: cardTextIn(first.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    first.reply([text("Went on.")]);
+    await session.settled();
+  }
+);

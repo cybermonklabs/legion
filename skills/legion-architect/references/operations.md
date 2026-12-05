@@ -28,7 +28,7 @@ EOF
   Wait for nothing: the rest of your tree's work goes on.
 
 - `provider-errors`: six turns of the agent in a row ended in a provider error, and the daemon keeps the task.
-  The daemon tells the controller too, which compacts the agent or starts it in a fresh session: ask it for nothing.
+  The daemon tells the controller too, which acts as its `provider-errors` wake says: ask it for nothing.
   For a rate limit or an overload, do nothing.
   For a refusal of the content, ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
 

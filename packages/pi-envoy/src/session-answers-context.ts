@@ -267,12 +267,13 @@ export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undef
  * The custom type of the session entry (`pi.appendEntry`) that records one answers message a
  * main-loop request sent (`AnswersSent`): a list, the "no item" list, or the failure line. The copy
  * of this extension that decides a request writes one when it appends a message after the
- * request's last message (`SessionAnswersRequest.record`), and every later main-loop request of the
- * session, in this process or in one that resumed the session, rebuilds each message the branch
- * records at its old place with its old bytes (`withSessionAnswers`). Oh My Pi builds no context
- * message from a `custom` entry, so the model reads each one only as a request carries it. A
- * change to the data's shape takes a new custom type: a reader passes over an entry it cannot
- * read, and the message it recorded then leaves the request.
+ * request's last message (`SessionAnswersRequest.record`), and every later conversion of the
+ * session's conversation, in this process or in one that resumed the session, rebuilds each
+ * message the branch records at its old place with its old bytes (`withSessionAnswers`): every
+ * main-loop request, a side turn, the handoff prompt and both conversions of a remote compaction.
+ * Oh My Pi builds no context message from a `custom` entry, so the model reads each one only as a
+ * request carries it. A change to the data's shape takes a new custom type: a reader passes over
+ * an entry it cannot read, and the message it recorded then leaves the request.
  */
 export const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
 
@@ -454,6 +455,26 @@ function rebuilt(
 }
 
 /**
+ * `messages` with every answers message the branch `entries` record rebuilt where it went
+ * (`rebuilt`), and no other change: no read, nothing appended after the last message and nothing
+ * recorded. This is what a conversion that `withSessionAnswers` reads nothing for carries: a side
+ * turn and the handoff prompt, whose last message must stay their own prompt, a remote
+ * compaction's conversion up to its cut, and the repeat of a conversion while the session
+ * compacts. Each converts the conversation the main loop's requests sent, so with the messages
+ * they sent at the same places it repeats their bytes up to its own new messages. Undefined when
+ * the request holds none of them. A result is added to `decided`, so no other copy of this
+ * extension rebuilds them a second time.
+ */
+function withSentRebuilt(
+  messages: readonly unknown[],
+  entries: readonly unknown[]
+): unknown[] | undefined {
+  const result = rebuilt(messages, entries)?.messages;
+  if (result !== undefined) decided.add(result);
+  return result;
+}
+
+/**
  * The failure episode rule for `carried`, the read a request is decided with (this copy's own, or
  * an older copy's list): a read Dispatch answered ends the session's episode (`episodes`); the
  * first failed read of an episode tells `request.readFailed` why it failed, and whether the
@@ -481,28 +502,6 @@ function tellFailure(
   request.readFailed(reason, shown);
 }
 
-/**
- * `messages` for a request made while a compaction may be converting the conversation: the read's
- * text after the last message, as a request that holds no answers message sent appends it
- * (`addedBlocks`), with none of the messages sent rebuilt and nothing recorded; undefined when the
- * read gave no text. A remote compaction keeps only as many messages of its whole conversion as
- * its cut's conversion holds, so a message before the cut would push one out. A main-loop request
- * beside a running speculative compaction therefore carries none of the messages sent where they
- * went, and its bytes differ from the request before it from the first of them on: the known
- * limit of this path. The next request made with no compaction running rebuilds every message
- * sent whose anchor it holds, and compares its read with the newest of them, so a change this path
- * showed is appended again.
- */
-function whileCompacting(
-  messages: readonly unknown[],
-  carried: CarriedAnswers | undefined,
-  request: SessionAnswersRequest
-): unknown[] | undefined {
-  const added = addedBlocks([], carried);
-  tellFailure(carried, request, added !== undefined);
-  return added === undefined ? undefined : [...messages, userTextMessage(...added)];
-}
-
 /** The blocks of the answers message `carried` appends after `present`, the answers messages sent
  *  that the request holds, in branch order, under `withAnswersSent`'s rule; undefined when it
  *  appends none. */
@@ -527,7 +526,7 @@ function addedBlocks(
 }
 
 /**
- * `messages` for a main-loop request with `carried`, the read it is decided with, under the one
+ * `messages` for a request that read, with `carried`, the read it is decided with, under the one
  * rule this copy's own reads and an older copy's list (`placedLegacy`) both follow. Every answers
  * message the branch `entries` record whose anchor the request holds is rebuilt where it went,
  * with its bytes (`rebuilt`), and one is appended after the last message only when the read shows
@@ -547,45 +546,48 @@ function addedBlocks(
  *
  * The message appended is recorded (`request.record`) with the key of the request's last message
  * and the read's words, so the next request rebuilds it right after that message and compares its
- * own read with it; the request carries it whether or not the write happened. The read's failure
- * episode is told whether a message is appended (`tellFailure`). Undefined when the request
- * carries no answers message at all.
+ * own read with it; the request carries it whether or not the write happened. While a compaction
+ * may be converting the conversation (`compacting`) nothing is recorded, so both conversions of a
+ * remote compaction rebuild from the same entries. The next request made with no compaction
+ * running compares its read with the newest message sent, so a change appended while compacting
+ * is appended again then, and recorded. The read's failure episode is told whether a message is
+ * appended (`tellFailure`). Undefined when the request carries no answers message at all.
  */
 function withAnswersSent(
   messages: readonly unknown[],
   entries: readonly unknown[],
   carried: CarriedAnswers | undefined,
-  request: SessionAnswersRequest
+  request: SessionAnswersRequest,
+  compacting: boolean
 ): unknown[] | undefined {
   const sent = rebuilt(messages, entries);
   const added = addedBlocks(sent?.present ?? [], carried);
   tellFailure(carried, request, added !== undefined);
   if (added === undefined) return sent?.messages;
-  const words = carried?.words;
-  request.record({
-    after: messageKey(messages.at(-1)),
-    blocks: added,
-    ...(words === undefined ? {} : { words }),
-  });
+  if (!compacting) {
+    const words = carried?.words;
+    request.record({
+      after: messageKey(messages.at(-1)),
+      blocks: added,
+      ...(words === undefined ? {} : { words }),
+    });
+  }
   return [...(sent?.messages ?? messages), userTextMessage(...added)];
 }
 
-/** `messages` decided with `carried`: through the compaction path (`whileCompacting`) when
- *  `compacting`, else through the rule over the answers messages the branch `entries` record
- *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
+/** `messages` decided with `carried` under `withAnswersSent`'s rule over the answers messages the
+ *  branch `entries` record, recording nothing when `compacting`. `withSessionAnswers` hands it the
  *  branch read again after the read, once every earlier request of the session has decided
  *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. A result is added
  *  to `decided`, so no other copy of this extension decides the request again. */
 function decide(
   messages: readonly unknown[],
-  entries: () => readonly unknown[],
+  entries: readonly unknown[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   compacting: boolean
 ): unknown[] | undefined {
-  const result = compacting
-    ? whileCompacting(messages, carried, request)
-    : withAnswersSent(messages, entries(), carried, request);
+  const result = withAnswersSent(messages, entries, carried, request, compacting);
   if (result !== undefined) decided.add(result);
   return result;
 }
@@ -594,10 +596,11 @@ export interface SessionAnswersRequest {
   /** The session's branch entries (`sessionManager.getBranch`), or undefined once the host is on
    *  another session than the one the request was built from (`id`), whose branch holds none of
    *  this request's answers messages. `withSessionAnswers` reads it before the read, for where the
-   *  request ends (`branchPosition`), and again after it, once every earlier request of the
-   *  session has decided, for every answers message an earlier request of the session sent
-   *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
-   *  first. */
+   *  request ends (`branchPosition`) and, on a conversion it reads nothing for, for the answers
+   *  messages sent that it rebuilds (`withSentRebuilt`); and again after the read, once every
+   *  earlier request of the session has decided, for every answers message an earlier request of
+   *  the session sent (`ANSWERS_SENT_ENTRY`). When the second read gives undefined, the request
+   *  decides from the first. */
   readonly branch: () => readonly unknown[] | undefined;
   /** The session the request is for (its `sessionManager`): the key of its last conversion, and
    *  with `id` the key of its failure episode. */
@@ -636,26 +639,27 @@ export interface SessionAnswersRequest {
 }
 
 /**
- * The messages one main-loop provider request carries, with what people wrote to the session as
- * separate user messages that no later request moves, edits or takes out. Every answers message a
- * request appends is recorded in the session (`ANSWERS_SENT_ENTRY`, through `request.record`),
- * except while a compaction may be converting the conversation (below), and each later request
- * rebuilds every one whose anchor it still holds right after that message, from the blocks
- * recorded (`withAnswersSent`). A read that shows a change appends one more message after the last
- * message and records it: a list, when the request holds no message sent or the list shows
- * something the newest of them did not, with the sentence `SESSION_ANSWERS_REPLACES` as its second
- * block, so the model reads only the newest as current; the failure line, when the request holds
- * no message sent or the newest is a list, so a run of failed reads appends it once; the "no item"
- * list (`SESSION_ANSWERS_NO_ITEM`), when a read with no text shows an item of the newest list sent
- * withdrawn inside the window. Nothing else is appended: a failed read that gives the cached list
- * with the same items keeps the bytes sent, and a recovery to an empty window keeps the failure
- * line sent as the newest message. So a request whose read shows nothing new carries the same
- * bytes as the request before it, a request whose read shows a change carries them up to its new
- * message, and the first request of a process that resumed the session rebuilds the same messages
- * from the session file. An answers message whose anchor a compaction summarized, or that the
- * branch moved away from, leaves the request and the comparison, so the next read with text goes
- * after the last message. The first failed read of a failure episode is told to
- * `request.readFailed`, which the extension logs, and not again until a read answers.
+ * The messages one conversion of the session's conversation carries, with what people wrote to
+ * the session as separate user messages that no later conversion moves, edits or takes out. Every
+ * answers message a main-loop request appends is recorded in the session (`ANSWERS_SENT_ENTRY`,
+ * through `request.record`), except while a compaction may be converting the conversation
+ * (below), and each later conversion, of whatever kind, rebuilds every one whose anchor it still
+ * holds right after that message, from the blocks recorded (`rebuilt`). A read that shows a change
+ * appends one more message after the last message and records it: a list, when the request holds
+ * no message sent or the list shows something the newest of them did not, with the sentence
+ * `SESSION_ANSWERS_REPLACES` as its second block, so the model reads only the newest as current;
+ * the failure line, when the request holds no message sent or the newest is a list, so a run of
+ * failed reads appends it once; the "no item" list (`SESSION_ANSWERS_NO_ITEM`), when a read with
+ * no text shows an item of the newest list sent withdrawn inside the window. Nothing else is
+ * appended: a failed read that gives the cached list with the same items keeps the bytes sent, and
+ * a recovery to an empty window keeps the failure line sent as the newest message. So a request
+ * whose read shows nothing new carries the same bytes as the request before it, a request whose
+ * read shows a change carries them up to its new message, and the first request of a process that
+ * resumed the session rebuilds the same messages from the session file. An answers message whose
+ * anchor a compaction summarized, or that the branch moved away from, leaves the request and the
+ * comparison, so the next read with text goes after the last message. The first failed read of a
+ * failure episode is told to `request.readFailed`, which the extension logs, and not again until a
+ * read answers.
  *
  * The branch is read before the read, for where the request ends (`branchPosition`), and again
  * after it, for the answers messages sent, once every earlier request of the session has decided
@@ -674,30 +678,41 @@ export interface SessionAnswersRequest {
  * extension's `record` writes nothing.
  *
  * While a compaction may be converting the conversation (`request.compacting`, or the request
- * right after a remote compaction's cut) the request carries none of the messages sent, and the
- * read's text goes after the last message and is not recorded (`whileCompacting`): such a
- * request's bytes differ from the request before it from the first message sent on, this path's
- * known limit. Undefined when the request carries no answers message: the read appends nothing and
- * the request holds no message sent, or one of these, for which `read` is not called and which
- * takes no place in that order:
+ * right after a remote compaction's cut) the request rebuilds the messages sent as any request
+ * does, and a read that shows a change still goes after the last message, but nothing is recorded
+ * (`withAnswersSent`). A remote compaction converts the conversation up to its cut, counts the
+ * result, and keeps that many messages of its whole conversion (below). Every conversion puts each
+ * message sent at the same place, the cut's own conversion included, so the count covers the same
+ * messages in both, and a message appended after the whole conversion's last message falls past
+ * the cut, which the compaction leaves out. So a main-loop request beside a speculative
+ * compaction, which can come between the cut's conversion and the whole one, repeats the bytes of
+ * the request before it, and so does the compaction's own request, up to its cut.
  *
- * - another copy of this extension already decided this request: it added its answers messages
- *   (and passed on the array it returned), or it read and found none to carry, or the request is
- *   one of those below;
+ * `read` is not called for these, which take no place in that order:
+ *
+ * - a request another copy of this extension already decided: it added its answers messages
+ *   (and passed on the array it returned), or it found none to carry, and this copy passes it on;
  * - a side turn, whose last message must stay its prompt and which must not wait on a read;
  * - the handoff prompt, whose last message must stay that prompt;
  * - a conversion of the conversation up to a remote compaction's cut: it ends at a message the
  *   branch holds a later one after (`branchPosition`);
  * - a remote compaction's whole conversion when it keeps no tail: then it converts the same
  *   messages as its cut, both ending at the branch's last message, so the second of the two is a
- *   repeat of the conversion before it, over the same branch, while the session compacts. With no
- *   list on that one, the compaction keeps no list whatever the first carried:
+ *   repeat of the conversion before it, over the same branch, while the session compacts. With
+ *   nothing appended on that one, the compaction keeps nothing the first appended:
  *     const ve = (await this.convertMessagesToLlm(Se, ce, pe)).length;
  *     const Re = await this.agent.buildSideRequestContext(await this.convertMessagesToLlm([...Se, ...le], ce, pe));
  *     for (let Ue = 0;Le < Re.messages.length && Ue < ve; Le++) ...
  *     return { ...Re, messages: Re.messages.slice(0, Le) };
  *   A repeat right after a cut is the main loop's next request beside a speculative compaction
- *   with a tail, whose whole conversion it matches, and carries the read's list.
+ *   with a tail, whose whole conversion it matches, and is read for as any request is.
+ *
+ * Each of the last four carries every answers message sent whose anchor it holds, rebuilt where it
+ * went from the branch as it is, and nothing else (`withSentRebuilt`): it converts the
+ * conversation the main loop's requests sent, so it repeats their bytes up to its own new
+ * messages. Undefined when the request carries no answers message: the read appends nothing and
+ * the request holds no message sent; or the request is the first of these; or it is one of the
+ * other four and holds no message sent.
  *
  * No answers message is ever at the head, and none is ever merged into a message of the
  * conversation, whose bytes and cache anchors are the conversation's. Oh My Pi marks a message a
@@ -712,18 +727,18 @@ export async function withSessionAnswers(
   if (decided.has(messages)) return undefined;
   decided.add(messages);
   if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request);
+  const entries = request.branch() ?? [];
   if (
     isSideTurn(messages) ||
     hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
   ) {
-    return undefined;
+    return withSentRebuilt(messages, entries);
   }
-  const entries = request.branch() ?? [];
   const position = branchPosition(messages, entries);
   const previous = conversions.get(request.session);
   if (position.at === "before") {
     conversions.set(request.session, "cut");
-    return undefined;
+    return withSentRebuilt(messages, entries);
   }
   // What the request converted, for telling a repeat of it apart: the branch's last message and
   // each message's role and timestamp.
@@ -737,7 +752,7 @@ export async function withSessionAnswers(
     !previous.afterCut &&
     request.compacting()
   ) {
-    return undefined;
+    return withSentRebuilt(messages, entries);
   }
   const earlier = deciding.get(request.session);
   const decision = decidedInTurn(messages, entries, earlier, previous, request);
@@ -759,7 +774,8 @@ export async function withSessionAnswers(
  * undefined because the host is on another session. A read that throws still waits on `earlier`
  * before this decision fails with its error, so the request after it never decides ahead of the
  * one before it. `previous` is the session's conversion before this request (`conversions`):
- * right after a remote compaction's cut, the request goes through the compaction path.
+ * right after a remote compaction's cut, the request records nothing, as one made while the
+ * session compacts does.
  */
 async function decidedInTurn(
   messages: readonly unknown[],
@@ -771,23 +787,23 @@ async function decidedInTurn(
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
   const compacting = previous === "cut" || request.compacting();
-  return decide(messages, () => request.branch() ?? entries, read.value, request, compacting);
+  return decide(messages, request.branch() ?? entries, read.value, request, compacting);
 }
 
 /**
  * The request an older copy of this extension, which puts the list after the last message of
  * every request, already gave its list: that list stands in for this copy's read, with no read of
  * this copy's own, and the request without it goes through the same rule as this copy's reads
- * (`withAnswersSent`), or the compaction path (`whileCompacting`). So the messages sent are
- * rebuilt where they went, and the older copy's list is appended, and recorded as this copy's
- * message with the sentence, only when it shows something the newest message sent did not. The
- * older copy decided which requests carry one. A list it rendered from its cache names the failed
- * read on its second line (`As read at …; this read failed: …`); that failure is the read's
- * `reason` (`readLineFailure`), so `readFailed` is told it under the same episode rule as this
- * copy's own reads. Every renderer writes a list without that line only for a read Dispatch
- * answered, so such a list ends the session's failure episode, as this copy's own answered read
- * does, and the next failure an older copy's list names is told again. An older copy's failure
- * line names no reason here and ends no episode.
+ * (`withAnswersSent`), which records nothing while a compaction may be converting the
+ * conversation. So the messages sent are rebuilt where they went, and the older copy's list is
+ * appended, and recorded as this copy's message with the sentence, only when it shows something
+ * the newest message sent did not. The older copy decided which requests carry one. A list it
+ * rendered from its cache names the failed read on its second line (`As read at …; this read
+ * failed: …`); that failure is the read's `reason` (`readLineFailure`), so `readFailed` is told it
+ * under the same episode rule as this copy's own reads. Every renderer writes a list without that
+ * line only for a read Dispatch answered, so such a list ends the session's failure episode, as
+ * this copy's own answered read does, and the next failure an older copy's list names is told
+ * again. An older copy's failure line names no reason here and ends no episode.
  *
  * It decides at once, with no await: nothing can come between its read of the branch and its
  * record, so it takes no place in the order in which the session's requests that read decide
@@ -813,5 +829,5 @@ function placedLegacy(
     reason,
     answered: reason === undefined && isList(text),
   };
-  return decide(messages.slice(0, -1), () => request.branch() ?? [], carried, request, compacting);
+  return decide(messages.slice(0, -1), request.branch() ?? [], carried, request, compacting);
 }

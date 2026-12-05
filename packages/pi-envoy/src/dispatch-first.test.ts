@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { withDispatchFirst } from "./dispatch-first";
+import { type DispatchFirstRequest, withDispatchFirst } from "./dispatch-first";
 
 // Message shapes as Oh My Pi hands them to a `context` handler.
 const SKILL = `${DISPATCH_FIRST_MARKER}\nSearch Dispatch first.\n</dispatch-first-skill>`;
@@ -21,13 +21,18 @@ const readResult = {
   timestamp: 3,
 };
 
+/** A request of a session whose branch holds `entries`, in a process that loaded `SKILL`. */
+function requestOf(entries: readonly unknown[]): DispatchFirstRequest {
+  return { entries, loaded: SKILL, record: () => {} };
+}
+
 test("the first request gets the skill ahead of the conversation", () => {
-  expect(withDispatchFirst([ask], SKILL)).toEqual([skill, ask]);
+  expect(withDispatchFirst([ask], requestOf([]))).toEqual([skill, ask]);
 });
 
 test("a tool result quoting the marker does not switch the skill off", () => {
   const messages = [ask, readCall, readResult];
-  expect(withDispatchFirst(messages, SKILL)).toEqual([skill, ...messages]);
+  expect(withDispatchFirst(messages, requestOf([]))).toEqual([skill, ...messages]);
 });
 
 test("a delivered message quoting the marker does not switch the skill off", () => {
@@ -38,12 +43,12 @@ test("a delivered message quoting the marker does not switch the skill off", () 
     display: true,
     timestamp: 2,
   };
-  expect(withDispatchFirst([ask, delivered], SKILL)).toEqual([skill, ask, delivered]);
+  expect(withDispatchFirst([ask, delivered], requestOf([]))).toEqual([skill, ask, delivered]);
 });
 
 test("the model's own reply quoting the marker does not switch the skill off", () => {
   const reply = { role: "assistant", content: [{ type: "text", text: quoting }], timestamp: 2 };
-  expect(withDispatchFirst([ask, reply], SKILL)).toEqual([skill, ask, reply]);
+  expect(withDispatchFirst([ask, reply], requestOf([]))).toEqual([skill, ask, reply]);
 });
 
 test("a first user message that mentions the marker still gets the skill ahead of it", () => {
@@ -52,15 +57,15 @@ test("a first user message that mentions the marker still gets the skill ahead o
     content: [{ type: "text", text: `Why does ${DISPATCH_FIRST_MARKER} show up?` }],
     timestamp: 1,
   };
-  expect(withDispatchFirst([mention], SKILL)).toEqual([skill, mention]);
+  expect(withDispatchFirst([mention], requestOf([]))).toEqual([skill, mention]);
 });
 
 test("a request another copy of the extension already gave the skill gets no second one", () => {
-  expect(withDispatchFirst([skill, ask], SKILL)).toBeUndefined();
+  expect(withDispatchFirst([skill, ask], requestOf([]))).toBeUndefined();
 });
 
 test("after a compaction the skill goes right after the summaries", () => {
   const summary = { role: "compactionSummary", summary: "Earlier work.", timestamp: 0 };
-  expect(withDispatchFirst([summary, ask], SKILL)).toEqual([summary, skill, ask]);
-  expect(withDispatchFirst([summary, skill, ask], SKILL)).toBeUndefined();
+  expect(withDispatchFirst([summary, ask], requestOf([]))).toEqual([summary, skill, ask]);
+  expect(withDispatchFirst([summary, skill, ask], requestOf([]))).toBeUndefined();
 });

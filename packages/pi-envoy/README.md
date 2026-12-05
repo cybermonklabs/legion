@@ -368,7 +368,13 @@ set -g set-clipboard on
 
 A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent —
 sends extra user messages with every model request of its conversation. At the head, after
-any compaction summary, it sends the `dispatch-first` skill, whose text never changes. It also
+any compaction summary, it sends the `dispatch-first` skill. The session file records the text
+of the first one it sent, or of the first one after its latest compaction, and every later
+request sends that text byte for byte, also in a process that resumed the session on another
+plugin build, and also at a launch with Dispatch off. When the plugin's own skill text differs
+from it, the session gets the plugin's text once, as a hidden message after its last message
+that says the text replaces the earlier one. The first request after the next compaction sends
+the plugin's own text. It also
 sends what people wrote to the session in the last 72
 hours that Dispatch delivered to it: answers to its asks, replies on them and in its comment
 threads, comments on its documents and routed issues, mentions, and messages, newest first and
@@ -434,25 +440,30 @@ message sent.
 When a compaction summarizes the message an answers message followed, or the branch moves away
 from it, that answers message leaves the request and is no longer compared. When none is left,
 the next read with a list or the failure line adds its text after the last message. While Oh My
-Pi compacts the session, a request carries none of the answers messages sent: its read's list or
-failure line goes after its last message and is not recorded. So a request made while a
-speculative compaction runs in the background changes bytes from the first answers message sent
-on, which is a known limit. On Anthropic, Oh My Pi puts no cache anchor on a message the
-extension adds, so every byte before the answers message that a change adds, the answers
-messages sent before it included, is in the cached prefix of the request before it.
+Pi compacts the session, a request still carries every answers message sent where it went, and a
+read that shows a change still goes after its last message, but is not recorded: the next
+request made with no compaction running adds it again and records it. A remote compaction
+converts the conversation up to its cut, counts the messages, and keeps that many of its whole
+conversion. Both conversions carry the answers messages sent at the same places, so the
+compaction keeps every message before its cut and nothing added after it. On Anthropic, Oh My Pi
+puts no cache anchor on a message the extension adds, so every byte before the answers message
+that a change adds, the answers messages sent before it included, is in the cached prefix of the
+request before it.
 
 Oh My Pi also builds requests that are not turns of the conversation from it; those carry the
-skill but no answers message, and record none: a side turn (a Dispatch BTW, the stop-time
-self-check, `/btw`), whose last message stays its question and which waits on no read; the
-handoff, whose last message stays the handoff prompt and which waits on no read either; and a
-remote compaction's request, which ends where the compaction cuts the conversation. Two others
-that the extension cannot tell from a turn, Oh My Pi's LLM-request dump and Codex live steering,
-can add and record a list after their own last message, and so can a request the host never
-sends (a stop or an abort after the extension ran). The next request then carries that list
-after that message, and no byte already sent changes. The requests of one session decide in the
-order they started. So when a new request starts while a stopped one still waits on its read,
-the new request decides after the stopped one and reads the session file again first: it
-carries the stopped request's list where it went, and the two never both add the same change.
+skill and every answers message sent where it went, add no answers message and record none: a
+side turn (a Dispatch BTW, the stop-time self-check, `/btw`), whose last message stays its
+question and which waits on no read; the handoff, whose last message stays the handoff prompt
+and which waits on no read either; and a remote compaction's request, which ends where the
+compaction cuts the conversation. So each repeats the bytes of the turn before it up to its own
+new messages. Two others that the extension cannot tell from a turn, Oh My Pi's LLM-request dump
+and Codex live steering, can add and record a list after their own last message, and so can a
+request the host never sends (a stop or an abort after the extension ran). The next request then
+carries that list after that message, and no byte already sent changes. The requests of one
+session decide in the order they started. So when a new request starts while a stopped one still
+waits on its read, the new request decides after the stopped one and reads the session file
+again first: it carries the stopped request's list where it went, and the two never both add the
+same change.
 
 ## The run-end self-check
 
