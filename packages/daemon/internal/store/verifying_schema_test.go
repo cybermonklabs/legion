@@ -18,8 +18,8 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // and the three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the sixteen above it:
-// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// 20261201223437_done_by_checks. It lacks that one and the seventeen above it:
+// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
 // 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 // 20261203110224_claim_session_agent, 20261203085337_phase_step_key,

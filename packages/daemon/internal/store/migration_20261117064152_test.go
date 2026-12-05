@@ -143,8 +143,8 @@ func (s rollBackStore) recordID(place string) string {
 // that keys a phases row by its step runs that migration's way back before this one
 // (docs/rollbacks/20261203085337_phase_step_key.md) and after the ways back of newer migrations.
 // It writes the key (issue, role) again, which the earlier release's upsert needs.
-// The store holds the nine newer migrations, 20261204223521_plan_added,
-// 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
+// The store holds the ten newer migrations, 20261205170634_claim_role_entries,
+// 20261204223521_plan_added, 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
 // 20261204062900_join_wait, 20261204000300_delivery_branch, 20261204000201_waited_starts,
 // 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, which
 // creates the function claim_agent_from_steps over step_starts and plan_steps and whose way back

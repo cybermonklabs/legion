@@ -3047,6 +3047,14 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		if !hasStartPlanTask {
 			t.Fatal("claims.start_plan_task is missing")
 		}
+		for _, column := range []struct{ table, name string }{{"claims", "role_entries"}, {"pending_task_deliveries", "role"}} {
+			var has bool
+			must(t, tx.QueryRow(ctx, `select exists (select 1 from information_schema.columns
+				where table_schema = 'public' and table_name = $1 and column_name = $2)`, column.table, column.name).Scan(&has))
+			if !has {
+				t.Fatalf("%s.%s is missing", column.table, column.name)
+			}
+		}
 		for table, expected := range want {
 			rows, err := tx.Query(ctx, `select column_name from information_schema.columns where table_schema = 'public' and table_name = $1`, table)
 			must(t, err)

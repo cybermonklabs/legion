@@ -42,8 +42,8 @@ const (
 // from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347, so none of the ten above it,
-// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// The store holds no migration above 20261203030347, so none of the eleven above it,
+// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
 // 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 // 20261203110224_claim_session_agent and 20261203085337_phase_step_key, whose own ways back would
@@ -167,8 +167,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds none
-// of the ten migrations above the outbox kinds, whose ways back would run first:
-// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// of the eleven migrations above the outbox kinds, whose ways back would run first:
+// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
 // 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 // 20261203110224_claim_session_agent and 20261203085337_phase_step_key. So

@@ -343,8 +343,8 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
 // check last, and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. The store holds none of the ten above 20261203030347, whose ways back would run
-// first in this order: 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// defects. The store holds none of the eleven above 20261203030347, whose ways back would run
+// first in this order: 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait,
 // 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
 // 20261204000100_task_held, 20261203110224_claim_session_agent and 20261203085337_phase_step_key.
@@ -421,8 +421,8 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds ten migrations above the outbox kinds, whose ways back seeded skips:
-	// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+	// The store holds eleven migrations above the outbox kinds, whose ways back seeded skips:
+	// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 	// 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
 	// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 	// 20261203110224_claim_session_agent and 20261203085337_phase_step_key. No test row uses the plan
@@ -517,8 +517,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the sixteen above it:
-// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// version recorded. The migrations it lacks are this one and the seventeen above it:
+// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
 // 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 // 20261203110224_claim_session_agent, 20261203085337_phase_step_key, outbox_kinds,
