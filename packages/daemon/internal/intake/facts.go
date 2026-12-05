@@ -74,11 +74,13 @@ type DispatchIssue struct {
 	// by its daemon-authored todo event.
 	ActorSession string
 	DaemonActor  bool
-	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
-	// nonempty id as decoded, or the operator's own write through its grant (api's
-	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
-	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
-	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
+	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
+	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
+	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
+	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
+	// system actor, for an event naming no actor, and for a view or listing, which no one event
+	// wrote. A Dispatch user's own event is DispatchUser: a confirmation that work never merged and
+	// the asker of a request need that, never PersonActor alone.
 	PersonActor string
 	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
 	// controller's set_status, an architect's rerun_child or release_children, or a person's,
@@ -260,6 +262,17 @@ func ParentKey(parent *string) string { return deref(parent) }
 // and neither is a setter nothing read.
 func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
+}
+
+// DispatchUser is the Dispatch user whose own event wrote the state (PersonActor), and empty for
+// the daemon's own write (DaemonActor), whose PersonActor the operator's grant gives and no
+// Dispatch user wrote. Only a Dispatch user's own event confirms that work never merged, names the
+// asker of a request, and is the person of a done that ends a request.
+func (i DispatchIssue) DispatchUser() string {
+	if i.DaemonActor {
+		return ""
+	}
+	return i.PersonActor
 }
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
@@ -1452,9 +1465,8 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
 // the newest merged pull request that names the issue, as GitHub answered it, in the snapshot's
 // fields (record.Store.PutMergeSnapshot), with a field GitHub did not answer left zero. The
-// executor posts no fact for a read with no answering candidate: an unread merge is no merge. No
-// handler has a case for it, the workflow's included, so applying it changes nothing of the issue
-// (daemon's answerMergeRead).
+// executor posts no fact for a read with no answering candidate: an unread merge is no merge. The
+// workflow applies it under the fact lock, where it rereads who asked from the standing row.
 type MergeRead struct {
 	Issue      string
 	Generation uint64
@@ -1462,6 +1474,19 @@ type MergeRead struct {
 }
 
 func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
+
+// MergeUnread is the outbox's read of an older issue's merge (record.MergeRead) ending with no
+// candidate that answers it, or stopping after its third failed attempt, carried back once as a
+// fact: never decoded from an event. Issue and Generation are the pending row's, and Cause is what
+// the read waits on. The workflow tells the project's controller (merge-unread) while the request
+// still stands, since a person ends that wait.
+type MergeUnread struct {
+	Issue      string
+	Generation uint64
+	Cause      string
+}
+
+func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
 
 // ConflictConfirmDone is the outbox's second read of a conflicting head (record.ConflictConfirm)
 // finishing with no answer that decides: never decoded from an event. GitHub answered UNKNOWN for

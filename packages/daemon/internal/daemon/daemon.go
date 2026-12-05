@@ -1368,10 +1368,12 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. The two processes of legion that trade at the
-// broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
-// and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+// so a caller calls it before it reads its identity. Two of the three processes of legion that
+// trade at the broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with
+// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
+// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
+// route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
+// report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }

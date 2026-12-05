@@ -329,9 +329,10 @@ type Issue struct {
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
 	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
 	ChildrenWaitedAt *time.Time
-	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
-	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
-	// are still to be brought back (dispatch://INFRA-5471). admit's readmit sets it. It is cleared
+	// MembersOwed says that a re-admission, or the next change a request started, started this
+	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
+	// members reopened at done, are still to be brought back (dispatch://INFRA-5471). admit's
+	// readmit and continueChange set it. It is cleared
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
 	// that finds its tree running before any promotion while the root is still handed to Legion
@@ -340,9 +341,9 @@ type Issue struct {
 	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
 	// that mark and starts nothing. A root whose label a person takes off while it waits stops
 	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow keeps
-	// its root queued whatever the gate says (ran).
-	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
+	// tree whose lifecycle is not open under the workflow, and a root on the next change a request
+	// started (OnNextChange) whatever its lifecycle, keep the root queued whatever the gate says (ran).
+	// It is false on a child's row and on every root neither started. Only Store.OweMembers
 	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
@@ -380,7 +381,9 @@ type Issue struct {
 	// tells the controller only where it is set.
 	ClosedOnChecksAt *time.Time
 	// NextChange is the generation of the next change of the issue that is open: one that started
-	// and has neither merged nor ended with no pull request. It is 0 while none is open.
+	// and has neither merged, nor ended with no pull request, nor been ended by a person's done
+	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
+	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
@@ -429,6 +432,11 @@ type Issue struct {
 	// its own, and every write site that records the issue holds a copy read before its own fact,
 	// which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
+	// MergeReadWaits says that a request for new work on the issue waits for its merge read: a
+	// merge_read outbox row of the issue stands (Store.PendingMergeRead). It is read beside the
+	// record and never written by PutIssue. Such a root is no queued root (QueuedRoot), since its
+	// record stands at done and nothing of its tree may open before the read places it.
+	MergeReadWaits bool
 }
 
 // Merge is one merge of an issue's work as the record keeps it: the pull request's number, the
@@ -3913,6 +3921,27 @@ type Store interface {
 	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot and every clear
 	// of a generation take it as well, and PutIssue keeps it.
 	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
+	// PendingMergeRead is issue's standing merge_read row, locked until the transaction ends, nil
+	// for none: the request that waits for its merge read.
+	PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string) (*PendingMergeRead, error)
+	// QueueMergeRead queues read as its issue's one merge_read row where none stands, and answers
+	// whether it queued one.
+	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
+	// TakeOverMergeRead writes a later request's asker, text and person over issue's standing
+	// merge_read row, so it takes over the request that waits. Its caller has read that the row
+	// stands, and judges whose request may take it over.
+	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) error
+	// RefreshMergeRead asks issue's standing merge_read row for one read of the issue's links, due at
+	// now, and answers whether one stood.
+	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
+	// CancelMergeRead deletes issue's standing merge_read row, where one stands.
+	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
+	// UnreadMergeReads is each standing merge_read row of project whose read ended unread or
+	// stopped, by issue.
+	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
+	// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
+	// id's empty read (MergeRead.ToldAt).
+	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
@@ -3925,13 +3954,16 @@ type Store interface {
 	// Defect is the defect id of issue, of any kind and whether or not it holds still, nil where
 	// issue holds no defect of that id: the one read that tells a withdrawal what it would end.
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
-	// ClearWaitWithdrawals takes out of issue's stored wait (issues.close_wait, StoredWait.Withdrawn)
-	// each withdrawal of shown, matched by its defect and its time: the withdrawals a version of
-	// close-wait.md that Dispatch took said, so the next version does not say them again. A
-	// withdrawal the wait gained since that version was rendered stays. The caller holds the lock
-	// the workflow writes the wait under (treelifecycle.Serialize), so no write of it falls between
-	// this read and this write.
-	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
+	// ClearWaitShown takes out of issue's stored wait (issues.close_wait) what shown, the wait a
+	// version of close-wait.md that Dispatch took rendered, said once, so the next version does not
+	// say it again: each withdrawal of shown (StoredWait.Withdrawn), matched by its defect and its
+	// time, and the end of a change shown said (StoredWait.Ended) where the wait still holds that
+	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
+	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
+	// that version was rendered stays. It writes the wait only where it takes something out. The
+	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
+	// write of it falls between this read and this write.
+	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
 	// check's reason, one already withdrawn, or one a merged change carried. The reason is
@@ -3943,9 +3975,14 @@ type Store interface {
 	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
 	// change that carried it merged, so it holds the close no more.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends each open defect of issue, of any kind, as closed by a person
-	// (DefectClosedByPerson) at at: a person's done closed the issue. It answers how many it ended.
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error)
+	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
+	// defect of issue that a done whose person is person (empty for a session's done the workflow
+	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// or any person where it names none, and every other defect whoever closed. A person's done
+	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
+	// the defects it ended, in order, and the rows it left open, oldest first: each open request of
+	// a person this done did not end.
+	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
 	// PutCheckRead stores read as the issue's newest read of the checks' states, where no read of a
 	// later moment stands. It answers whether it was stored.
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
@@ -4294,8 +4331,9 @@ type Store interface {
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of
 	// (admit's releaseTreeSlots).
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
-	// OweMembers sets Issue.MembersOwed on the root key: its re-admission has started a generation
-	// whose members are still to be brought back (admit's readmit).
+	// OweMembers sets Issue.MembersOwed on the root key: its re-admission, or the next change a
+	// request started, has started a generation whose members are still to be brought back (admit's
+	// readmit and continueChange).
 	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
 	// ClearMembersOwed sets Issue.MembersOwed back to false on the root key: its members came back
 	// with its promotion, or with the pass that found its tree running first.

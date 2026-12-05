@@ -151,8 +151,9 @@ type CheckApproval struct {
 	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
 }
 
-// checkBlockType is the block type of a check in a document version's blocks.
-const checkBlockType = "check"
+// CheckBlockType is the block type of a check in a document version's blocks, as Dispatch's block
+// schema spells it (pmdoc/schema/blocks.json, block `check`).
+const CheckBlockType = "check"
 
 // The two attributes a check block may gain after its approval without rewording the check,
 // where the approved block held neither: what the check reads, and the program it reads.
@@ -425,13 +426,13 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	}
 	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
 	for _, block := range approval.Current {
-		if block.Type == checkBlockType {
+		if block.Type == CheckBlockType {
 			current[block.ID] = block
 		}
 	}
 	var unapproved []string
 	for _, approved := range approval.Approved {
-		if approved.Type != checkBlockType {
+		if approved.Type != CheckBlockType {
 			continue
 		}
 		if now, kept := current[approved.ID]; !kept || !sameCheckBlock(approved, now) {

@@ -62,8 +62,9 @@ const (
 //  7. release_children of two backlog children over a person's icebox of the second after the
 //     release read it is refused 409 ISSUE_CHANGED naming the second: Dispatch shows the first todo
 //     and the second icebox;
-//  8. rerun_child of a done child after a comment on it lands: Dispatch shows it todo and the record
-//     is in its next run;
+//  8. rerun_child of a done child after a person's backlog of it, which confirms that the closed
+//     child's work never merged, and a comment on it lands: Dispatch shows it todo and the record is
+//     in its next run;
 //  9. rerun_child over a person's icebox after the rerun read the child is refused 409
 //     ISSUE_CHANGED, and Dispatch keeps the icebox;
 //  10. rerun_child whose write meets a stopped Dispatch, and set_status while it is stopped, are
@@ -342,7 +343,12 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Logf("row 7: release_children of %s and %s, over a person's icebox of %s, answered %d %s", first, second, second, got.status, bytes.TrimSpace(got.body))
 
 	// 8. A comment on a done child moves its sequence and no status; the rerun reads it in the
-	// request and lands at that reading.
+	// request and lands at that reading. The person closed the child, and its record holds no merge,
+	// so a todo on it would wait for its merge read; the person's backlog first confirms that its
+	// work never merged (workflow's closedHistoryMove), so the rerun's todo runs it again as today
+	// (workflow's RouteRequest). The comment after it is the last event the rerun reads.
+	setDispatchStatus(t, baseURL, commented, "backlog")
+	settled(t, d, "take the person's backlog of "+commented, func(s api.State) bool { return s.Issues[commented].Status == "backlog" })
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+commented+"/comments", map[string]any{"body": "A note on the warmed paths."}, nil)
 	commentedAt := scratchIssueOf(t, baseURL, commented).LastSeq
 	if status, body = d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: commented}, false); status != http.StatusOK ||

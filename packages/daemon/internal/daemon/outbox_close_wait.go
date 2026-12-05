@@ -34,10 +34,11 @@ const closeWaitStaleAttempts = 5
 // close-wait.md (record.CloseWaitPublish). It renders the wait the issue's row holds when the row
 // runs (record.CloseWaitDocument), not the one it held when the row was queued, so one row that
 // stands while the wait changes writes the newest wait. The withdrawals that wait holds
-// (record.StoredWait.Withdrawn) are said once: the workflow keeps each in the wait until a version
-// holding it is written, and once Dispatch takes this version the row takes the withdrawals it
-// showed out of the wait (record.Store.ClearWaitWithdrawals), under the lock the workflow writes
-// the wait under, keeping any the wait gained while the row ran.
+// (record.StoredWait.Withdrawn) and the end of a change it holds (record.StoredWait.Ended) are
+// said once: the workflow keeps each in the wait until a version holding it is written, and once
+// Dispatch takes this version the row takes the withdrawals and the end it showed out of the wait
+// (record.Store.ClearWaitShown), under the lock the workflow writes the wait under, keeping any
+// the wait gained while the row ran.
 //
 // Each write names the document's whole-document token, read just before (ArtifactToken), so it
 // replaces exactly the version it read. The first write names none, since no document stands. A
@@ -93,7 +94,7 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		}
 		return r.closeWaitFailed(row, err)
 	}
-	if len(shown.Withdrawn) == 0 {
+	if len(shown.Withdrawn) == 0 && shown.Ended == nil {
 		return nil
 	}
 	// A failure here fails the run, and the row writes the same version again before it clears.
@@ -101,9 +102,9 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		return r.records.ClearWaitWithdrawals(ctx, tx, row.Issue, shown.Withdrawn)
+		return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
 	}); err != nil {
-		return fmt.Errorf("take the withdrawals close-wait.md of %s showed out of its stored wait: %w", row.Issue, err)
+		return fmt.Errorf("take what close-wait.md of %s showed once out of its stored wait: %w", row.Issue, err)
 	}
 	return nil
 }

@@ -30,12 +30,14 @@ import (
 // no merged pull request (close_root, a human's done) is finished, so each of its claims is
 // closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
 // the disk it ran on with it, so its Sandbox is deleted either way (record.IssueSuspend), while
-// its parent keeps running in a pod of its own. A merged child closes on its checks once its
-// production check closed in verifying; a person's done after its merge can close it with that
-// check still to open or open, which the close spares the checking role for (podFree, below). A
-// project whose `production_check` is off checks nothing in production, so its merged child
-// close is like any other done: every claim is closed and the Sandbox deleted with the pod and the
-// disk it ran on.
+// its parent keeps running in a pod of its own. The one exception is a merged child parked while
+// its check runs, in verifying or at done: it keeps its checking role and its pod, so the look
+// finishes there and the check's close then retires that claim and frees the pod, and every other
+// claim is suspended. A merged child closes on its checks once its production check closed in
+// verifying; a person's done after its merge can close it with that check still to open or open,
+// which the close spares the checking role for (podFree, below). A project whose
+// `production_check` is off checks nothing in production, so its merged child close is like any
+// other done: every claim is closed and the Sandbox deleted with the pod and the disk it ran on.
 // A done child set back to todo opens a new run, and each of its claims comes back on the session
 // it kept when a start of its role reaches it: the architect's and the planner's at its next first
 // phase start. Every claim above is one of Legion's own; the issue's Dispatch claim is the
@@ -53,11 +55,12 @@ import (
 // merged child, which holds the pod while that child's check of its generation and merge is still
 // to open or open; a check that closed already, as one that closed while the child waited in
 // verifying, leaves the pod to the close, which writes the one IssueSuspend where nothing else is
-// spared (podFree). It opens the retro once its stops are queued (openRetroAfterClose); the
-// retro's end stops that agent and writes the suspension (finishRetroAfterClose). A retro running
-// at the close keeps its turn, and the agent of a retro after an earlier close that is still open
-// is spared by any later move of the issue too. A root whose park lingered its tree leaves no
-// second time, but its later done is the close that owes its retro.
+// spared (podFree); only a done opens the check. It opens the retro once its stops are queued
+// (openRetroAfterClose); the retro's end stops that agent and writes the suspension
+// (finishRetroAfterClose). A retro running at the close keeps its turn, and the agent of a retro
+// after an earlier close that is still open is spared by any later move of the issue too. A root
+// whose park lingered its tree leaves no second time, but its later done is the close that owes
+// its retro.
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in verifying while any issue beneath it is in the workflow (its close's
@@ -201,9 +204,14 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
+	// A done of a child whose pull request merged is its close; a park of it keeps a check that
+	// still runs (the exception above). Only the close reads the path the check takes
+	// (checkPathAtClose), since only the close opens the check or records its wait: a park spares a
+	// check that still runs whatever the recorded merges say, so it follows no stacked merge.
+	merged := pr != nil && pr.State == record.PullRequestMerged
+	closing := status == "done" && merged
 	var path stackedCheckPath
-	if merged {
+	if closing {
 		path, err = e.checkPathAtClose(ctx, tx, pr)
 		if err != nil {
 			return err
@@ -221,7 +229,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// child's check of this generation and merge is still to open or open, or while the check waits
 	// for its base to merge; a check that closed already, as one that closed while the child waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
-	// writes the one IssueSuspend (podFree).
+	// writes the one IssueSuspend (podFree). That is the first branch below; a park's is the second,
+	// which reads no path.
 	var spared []claim.Token
 	if plan.kind != retroCloseNone {
 		spared = spareClaim(spared, plan.agent)
@@ -243,6 +252,22 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 		spared = spareClaim(spared, checking)
+	}
+	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
+	// and the pod only while the check is open, and follows no stacked merge.
+	if merged && !closing && e.checkRole() != "" {
+		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if check != nil && check.Open() {
+			podFree = false
+			checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+			if err != nil {
+				return err
+			}
+			spared = spareClaim(spared, checking)
+		}
 	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
@@ -311,7 +336,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 		return err
 	}
-	if !merged {
+	if !closing {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)

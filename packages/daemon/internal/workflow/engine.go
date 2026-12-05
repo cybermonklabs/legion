@@ -411,6 +411,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
 		return e.closeChecksRead(ctx, tx, fact)
+	case intake.MergeRead:
+		return e.mergeRead(ctx, tx, fact)
+	case intake.MergeUnread:
+		return e.mergeUnread(ctx, tx, fact)
 	case intake.DispatchResultChanged:
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
@@ -616,9 +620,23 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	// A request that waits for its merge read hears each newer event of its issue, an edit among
+	// them (D17): any of them asks one read of the links, and a person's later request takes over a
+	// pending request of the controller or an architect, or is kept beside a pending request of a
+	// person (pendingRequestEvent).
+	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
+	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
-	if fact.Status == issue.Status {
+	// One such event is still a move: a done in Dispatch, not the daemon's own write, on an issue at
+	// done that the record holds closed while Dispatch showed another status, as closedHistoryMove
+	// keeps a closed issue over a move that confirms nothing. That done goes on below, on the one
+	// path every done takes: a session's write the workflow does not act on is set back
+	// (sessionStatusWrite), and any other done ends what a done may end (doneOnClosed).
+	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
+		fact.Status != issue.DispatchStatus && !fact.DaemonActor
+	if fact.Status == issue.Status && !closedAgain {
 		return intake.Result{}, nil
 	}
 	// An event carries the whole issue, so it writes a status only when its status differs from the
@@ -642,18 +660,52 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
+		// A closed issue's move out of todo ends the request that waits for its merge read, keeping a
+		// person's request as its row, and only a person's backlog moves one with no proof of its
+		// merge as today (closedHistoryMove).
+		if issue.Phase == phase.Done {
+			if kept, err := e.closedHistoryMove(ctx, tx, *issue, fact); err != nil || kept {
+				return intake.Result{}, err
+			}
+		}
 		// The move is the issue's status now, so no status write the daemon queued before it lands
 		// over it: a set-back queued over an outside backlog would otherwise find a person's later
 		// backlog on Dispatch and write over that.
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if issue.Phase == phase.Verifying && fact.Status == record.DoneStatus {
-			if err := e.personClosedPast(ctx, tx, issue); err != nil {
-				return intake.Result{}, err
+		// A done ends each open reason it may end, and a request of a person only on that person's
+		// own done (DispatchUser). On an issue that waits for its checks, or whose next change is
+		// open, it is the close of D16's door 6, which names what waited (personClosedPast). On an
+		// issue at done no wait of the close stands (doneOnClosed). A done on an issue whose record
+		// already holds done, which the status fence above lets through, leaves no second time: the
+		// close that wrote that status ran the leave.
+		if fact.Status == record.DoneStatus {
+			switch {
+			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
+				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+					return intake.Result{}, err
+				}
+			case issue.Phase == phase.Done:
+				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+					return intake.Result{}, err
+				}
+			}
+			if closedAgain {
+				return intake.Result{}, nil
 			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
+	}
+	// A todo on an issue in verifying or at done is a request for new work (D17). Where its change
+	// starts in place (RequestInPlace: a root in verifying whose tree does not linger, or a child of
+	// a live tree), the engine's door decides and places it (requestDoor), and today's path below
+	// takes what it leaves. A root at done, a lingering root and a child of a tree that is not live
+	// or has no root record are admission's, which runs after this handler.
+	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
+		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
+			return intake.Result{}, err
+		}
 	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
@@ -1111,6 +1163,11 @@ func recordedResolution(issue record.Issue) Resolution {
 // only a report that gives the id of the check's current look, which that look's own task alone
 // gave, is one (dispatch://INFRA-3518). So every claim stays live, and a report of the look its
 // role read still counts while the child runs.
+//
+// A re-entry is a todo's rerun as today, the path a request takes on a child whose work never
+// merged, so the new run carries each open request of the child, whatever earlier run carried it
+// (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
+// them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -1143,6 +1200,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	if err := e.enterChild(ctx, tx, *root, fact, next, recordedResolution(child)); err != nil {
+		return err
+	}
+	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
@@ -4186,12 +4246,12 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // (transition on noPlanScope).
 //
 // A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the plain start (childArchitectStart), with no phase, task,
-// entry or slot mark, so it waits for the branch row as every start of the issue does and for no
-// slot. It is queued before the first worker's start because the outbox runs an issue's starts one
-// at a time, oldest first, so the architect's claim exists by that worker's launch. That is the
-// order the outbox tries, not one it holds to: a start that fails and backs off holds back none of
-// the rows behind it.
+// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
+// slot mark and a task only while the open next change carries a request (RequestedTask), so it
+// waits for the branch row as every start of the issue does and for no slot. It is queued before
+// the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
+// so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
+// one it holds to: a start that fails and backs off holds back none of the rows behind it.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
@@ -4200,7 +4260,11 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
+		start, err := e.childArchitectStart(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return err
 		}
 	}
