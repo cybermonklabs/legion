@@ -64,12 +64,7 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 // and not already run by a self-contained batch's commit, then ends tx: it rolls back after an
 // item's failure and commits otherwise.
 func sampleBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, tx pgx.Tx, contained bool, end func(error) error) pgx.BatchResults {
-	sampled := make([]bool, batch.Len())
-	for i, item := range batch.QueuedQueries {
-		control := contained && (i == 0 || i == batch.Len()-1)
-		sampled[i] = !control && !strings.HasPrefix(item.SQL, conflictComment)
-	}
-	return &sampledBatch{ctx: ctx, census: census, tx: tx, contained: contained, end: end, items: batch.QueuedQueries, sampled: sampled}
+	return &sampledBatch{ctx: ctx, census: census, tx: tx, contained: contained, end: end, items: batch.QueuedQueries}
 }
 
 type sampledBatch struct {
@@ -79,12 +74,11 @@ type sampledBatch struct {
 	contained bool
 	end       func(error) error
 	items     []*pgx.QueuedQuery
-	sampled   []bool
 	next      int
 	pending   pgx.Rows
 	// err is the first error, which each later read answers.
 	err error
-	// failed is whether an item failed in the database, so that no later item runs.
+	// failed is whether an item failed, so no later item runs and end rolls back.
 	failed bool
 	closed bool
 }
@@ -124,7 +118,6 @@ func (b *sampledBatch) closeRows() {
 	}
 }
 
-// take takes the next item for a read, which answers the batch's first error, once there is one.
 func (b *sampledBatch) take() (int, error) {
 	b.closeRows()
 	if b.err != nil {
@@ -138,7 +131,7 @@ func (b *sampledBatch) take() (int, error) {
 }
 
 func (b *sampledBatch) observe(i int) *statementObservation {
-	if !b.sampled[i] {
+	if strings.HasPrefix(b.items[i].SQL, conflictComment) {
 		return nil
 	}
 	return observeStatement(b.census, b.ctx, b.tx, RanStatement{SQL: b.items[i].SQL})
@@ -153,13 +146,17 @@ func (b *sampledBatch) control(i int) (pgconn.CommandTag, error, bool) {
 	case i == 0:
 		return pgconn.NewCommandTag("BEGIN"), nil, true
 	default:
-		end := b.end
-		b.end = nil
-		if end == nil {
-			return pgconn.NewCommandTag("COMMIT"), nil, true
-		}
-		return pgconn.NewCommandTag("COMMIT"), end(nil), true
+		return pgconn.NewCommandTag("COMMIT"), b.endTransaction(nil), true
 	}
+}
+
+func (b *sampledBatch) endTransaction(err error) error {
+	end := b.end
+	b.end = nil
+	if end == nil {
+		return err
+	}
+	return end(err)
 }
 
 func (b *sampledBatch) exec(i int) (pgconn.CommandTag, error) {
@@ -228,15 +225,11 @@ func (b *sampledBatch) Close() error {
 		_, _ = b.exec(b.next - 1)
 	}
 	b.closed = true
-	if b.end != nil {
-		var failure error
-		if b.failed {
-			failure = b.err
-		}
-		end := b.end
-		b.end = nil
-		b.answer(end(failure))
+	var failure error
+	if b.failed {
+		failure = b.err
 	}
+	b.answer(b.endTransaction(failure))
 	return b.err
 }
 

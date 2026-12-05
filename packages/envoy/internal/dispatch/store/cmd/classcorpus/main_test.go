@@ -101,8 +101,8 @@ func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 // A relation the observed transaction created is in no pg_class the census's own connection reads,
 // so its RowExclusiveLock comes back unresolved, with no name or kind. A zero-row INSERT into it
 // then holds that lock alone, and the label is Write, the class a write into any table would take.
-// The same lock read with an empty kind and no mark, as the sample read it before the mark, labels
-// the INSERT a Lock: the mark is what keeps the census from understating the write.
+// The same lock with an empty kind and no mark labels the INSERT a Lock: the mark is what keeps
+// the census from understating the write.
 func TestAWriteIntoARelationTheTransactionCreatedIsLabelledWrite(t *testing.T) {
 	t.Parallel()
 	const insert = "insert into fresh select 1 where false"
