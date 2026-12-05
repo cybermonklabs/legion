@@ -466,10 +466,8 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
 // pull request already merged, into no other issue's branch, before the move into merging
 // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
-// not closed and waits in verifying until the terms of its close are met (record.CloseWait: each
-// issue beneath it and each open child, its checks, read fresh and as approved, its production
-// check, its defects and requests, and an open next change), and the retro moves the issue nowhere
-// and holds no close.
+// not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
+// the retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
@@ -636,16 +634,19 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 }
 
 // EndOpenRetro ends issue's open retro of no phase, where it has one, as stopped by cause with no
-// rating, at the start of a new run of the issue, issue being the record of that run. A todo
-// (record.RetroEndTodo) takes the issue into a new run, as a child's re-entry (ReenterChild) and
-// admission's re-admission (admit's readmit) each do, and the closed run's retro ends there, as
-// the task of an open production check's look does (RetireOpenLook). The start of a next change
-// (record.RetroEndNextChange, StartNextChange) takes the issue into its next generation, which
-// takes no task of the retro beside the merge that went on while the issue verified
-// (record.RetroTaskHolds), and that retro ends there. Its step row ends stopped at the fact's
-// settle. The end then takes the path every end of a retro of no phase takes
-// (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at either
-// cause: those are the new run's.
+// rating, at the start of a new run of the issue. Admission's re-admission (admit's readmit) and
+// the start of a next change (StartNextChange) call it with the record of the new run, written
+// before the call; a child's re-entry (ReenterChild) calls it before it writes the new generation,
+// with the child's record at the generation it leaves. So it reads no generation of issue and
+// ends whatever retro of no phase is open. A todo (record.RetroEndTodo) takes the issue into a new
+// run, as a child's re-entry (ReenterChild) and admission's re-admission (admit's readmit) each
+// do, and the closed run's retro ends there, as the task of an open production check's look does
+// (RetireOpenLook). The start of a next change (record.RetroEndNextChange, StartNextChange) takes
+// the issue into its next generation, which takes no task of the retro beside the merge that went
+// on while the issue verified (record.RetroTaskHolds), and that retro ends there. Its step row
+// ends stopped at the fact's settle. The end then takes the path every end of a retro of no phase
+// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at
+// either cause: those are the new run's.
 //
 // What the tree the ended row names kept for its retros is decided there by that tree's own state,
 // whatever issue's record says now (stopTreeAfterRetro). A child of a tree that lingers or is past
@@ -665,9 +666,10 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || !ok {
 		return err
 	}
-	// issue is the record of the run the todo or the next change takes it into, which says
-	// nothing of where it stood in the retro's run, so the log names the retro by its run, as
-	// record.RetroName names a retro of a run before the issue's own.
+	// issue is the record of the new run (readmit, StartNextChange) or of the run a re-entered
+	// child leaves (ReenterChild), neither of which says where it stood in the retro's run, so the
+	// log names the retro by its run, as record.RetroName names a retro of a run before the
+	// issue's own.
 	e.logOnCommit(ctx, "workflow: the issue's new run ended the open retro of the run before it", "issue", issue.Key,
 		"run", open.Generation, "agent", open.Agent, "cause", cause)
 	return e.finishRetroAfterClose(ctx, tx, issue, ended)
