@@ -229,8 +229,9 @@ type Claim struct {
 	Abandoned AbandonedSession
 	// CyberPolicySessions is every session of this claim whose content OpenAI refused under its
 	// cyber policy, oldest first and each once: the session the claim recorded when it failed
-	// under CauseCyberPolicy, or when it forgot a session while still held for such a failure, or,
-	// for a held claim that records no session, the session it left behind since the failure
+	// under CauseCyberPolicy, which this daemon does for no refusal (classifyProviderError), or
+	// when it forgot a session while still held for such a failure, which an earlier daemon made,
+	// or, for a held claim that records no session, the session it left behind since the failure
 	// (holdCyberPolicySession). Nothing clears it, a retry least of all. The retry that
 	// launches a held claim's agent again forgets that session and clears the failure
 	// (freshSession, retry), so the claim is held no more (HeldForCyberPolicy), but the session's
@@ -2590,9 +2591,9 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 // TurnOutcomeAnswer is what one turn-outcome report's decision left, read under that decision's
 // own lock (HandleTurnOutcome): the claim's run of refused turns (Claim.RefusedRun), and whether
 // this report failed the claim, which only the report of a turn that ran no prompt of the
-// daemon's does, refused with a status that cannot clear or with the class of OpenAI's
-// cyber-policy refusal (RequestTurnOutcome.Code), whatever its status (unpromptedTurnEnded,
-// classifyProviderError).
+// daemon's does, refused with a status that cannot clear (unpromptedTurnEnded,
+// classifyProviderError). One with the class of OpenAI's cyber-policy refusal
+// (RequestTurnOutcome.Code) fails nothing, whatever its status.
 type TurnOutcomeAnswer struct {
 	RefusedRun int
 	Failed     bool
@@ -5704,11 +5705,12 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // that the claim still holds has nothing left to say, and its next send retires it (sendPending).
 //
 // A claim still held for OpenAI's cyber-policy refusal when its session is forgotten records that
-// session as refused first (holdCyberPolicySession): fail recorded it already where this release
-// failed the claim, and a claim a release that recorded none failed is recorded here, by the
-// decided retry that ends the hold (revive, on the copy it admits and then on memory) or by the
-// operator's forget-session (forgetSession). A held claim whose session that release already
-// forgot records none, and the retry records the session it left behind instead.
+// session as refused first (holdCyberPolicySession). This daemon fails no claim under that cause
+// (classifyProviderError), so a held claim is one an earlier daemon failed, which recorded no
+// refused session, and the session is recorded here, by the decided retry that ends the hold
+// (revive, on the copy it admits and then on memory) or by the operator's forget-session
+// (forgetSession). A held claim whose session that daemon already forgot records none, and the
+// retry records the session it left behind instead.
 //
 // It puts the claim's run of provider-error turns back to zero as well (Claim.ProviderErrorRun).
 // The run counts the turns one session had refused in a row, and the new session has had none, so
@@ -5736,18 +5738,19 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 
 // holdCyberPolicySession records c's session, once, as one whose content OpenAI refused for cyber
 // policy (Claim.CyberPolicySessions), so it stays held after the retry that forgets it: fail calls
-// it in the write that fails the claim under CauseCyberPolicy, and forgetStored for a claim still
-// held whose session it forgets, on revive's admitted copy and on memory alike. A held claim that
-// records no session records the session it abandoned after it failed instead (Claim.Abandoned,
-// FailedAt): the release before this one, which records no refused session, forgets a held
-// claim's session with its forget-session, under the asker's sentence (forgottenBy), and the claim
-// stays held. The migration that adds the record writes such a session of a claim held when it
-// runs (20261202073006_claim_cyber_policy_sessions), and this is the record of one that release
-// forgot during a rollback after it. A session abandoned before the failure was not the one
-// refused, and one beside a failure whose moment the claim does not record (a zero FailedAt, which
-// the store reads a null failed_at as) is not known to be, since nothing says it was abandoned
-// after the failure: neither is recorded, as the migration's leg for a held claim with no session
-// records neither.
+// it in the write that fails the claim under CauseCyberPolicy, which no refusal of this daemon's
+// reaches (classifyProviderError), and forgetStored for a claim still held, which an earlier
+// daemon failed, whose session it forgets, on revive's admitted copy and on memory alike. A held
+// claim that records no session records the session it abandoned after it failed instead
+// (Claim.Abandoned, FailedAt): the release before this one, which records no refused session,
+// forgets a held claim's session with its forget-session, under the asker's sentence
+// (forgottenBy), and the claim stays held. The migration that adds the record writes such a
+// session of a claim held when it runs (20261202073006_claim_cyber_policy_sessions), and this is
+// the record of one that release forgot during a rollback after it. A session abandoned before the
+// failure was not the one refused, and one beside a failure whose moment the claim does not record
+// (a zero FailedAt, which the store reads a null failed_at as) is not known to be, since nothing
+// says it was abandoned after the failure: neither is recorded, as the migration's leg for a held
+// claim with no session records neither.
 // The list is clipped first, so the append never writes into an array a copy of the claim still
 // holds.
 func holdCyberPolicySession(c *Claim) {
