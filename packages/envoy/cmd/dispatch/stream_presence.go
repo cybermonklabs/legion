@@ -1,0 +1,157 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
+const (
+	startStreamConnectWait = 5 * time.Second
+	startStreamReadWait    = 5 * time.Second
+	streamFollowEvery      = 10 * time.Second
+	streamFollowRead       = 5 * time.Second
+)
+
+type streamState uint32
+
+const (
+	streamUnknown streamState = iota
+	streamPresent
+	streamMissing
+)
+
+type streamStartReader interface {
+	AwaitConnected(context.Context) bool
+	StreamExists(context.Context) (bool, error)
+}
+
+// checkStreamAtStart returns missing only for a definite not-found answer. A bus that does not
+// answer or cannot answer a stream read leaves presence unknown and Dispatch still serves.
+func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) streamState {
+	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
+	connected := publisher.AwaitConnected(connectCtx)
+	cancelConnect()
+	if !connected {
+		log.Info("dispatch: NATS did not answer at start; serving, and the stream is read once it answers")
+		return streamUnknown
+	}
+
+	readCtx, cancelRead := clock.WithShownTimeout(clk, ctx, startStreamReadWait)
+	exists, err := publisher.StreamExists(readCtx)
+	cancelRead()
+	if err != nil {
+		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", bus.Stream, "error", err)
+		return streamUnknown
+	}
+	if !exists {
+		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", bus.Stream)
+		return streamMissing
+	}
+	return streamPresent
+}
+
+type streamPresenceReader interface {
+	ConnectionChanged() <-chan struct{}
+	Connected() bool
+	StreamExists(context.Context) (bool, error)
+}
+
+// streamPresence is the last accepted stream reading, written only by follow after the start
+// check seeds it. A probe or scrape reads it without taking the NATS client's locks or asking the
+// bus. A nil watcher (NATS disabled) has the same reading as a watcher that has no answer yet.
+type streamPresence struct {
+	current atomic.Uint32
+}
+
+func newStreamPresence(state streamState) *streamPresence {
+	p := &streamPresence{}
+	p.current.Store(uint32(state))
+	return p
+}
+
+func (p *streamPresence) state() streamState {
+	if p == nil {
+		return streamUnknown
+	}
+	return streamState(p.current.Load())
+}
+
+// follow reads on the first connection it sees, after every connection change, and on each
+// period while connected. A period starts before its read, so a slow read does not push the next
+// poll later than streamFollowEvery after this one. No timer or request runs while disconnected.
+func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
+	var timer clock.Timer
+	for ctx.Err() == nil {
+		// A status read must not lose a change that arrives before the loop starts to wait.
+		changed := publisher.ConnectionChanged()
+		if !publisher.Connected() {
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			}
+			continue
+		}
+		if timer == nil {
+			timer = clk.NewTimer(streamFollowEvery)
+		} else {
+			timer.Reset(streamFollowEvery)
+		}
+		p.followRead(ctx, changed, publisher, clk, log)
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-timer.C():
+		}
+		timer.Stop()
+	}
+}
+
+// followRead uses the change signal taken before the connected check. If a connection changed
+// while the read ran, its answer says nothing about the connection the next pass will read.
+func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Timeouts, log *slog.Logger) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-changed:
+		return
+	default:
+	}
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, streamFollowRead)
+	exists, err := publisher.StreamExists(readCtx)
+	cancel()
+	select {
+	case <-ctx.Done():
+		return
+	case <-changed:
+		return
+	default:
+	}
+
+	var next streamState
+	switch {
+	case err != nil:
+		next = streamUnknown
+	case exists:
+		next = streamPresent
+	default:
+		next = streamMissing
+	}
+	previous := p.state()
+	if previous == next {
+		return
+	}
+	p.current.Store(uint32(next))
+	switch {
+	case next == streamMissing:
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until a provisioning step makes the stream again", "stream", bus.Stream)
+	case next == streamPresent && previous == streamMissing:
+		log.Info("dispatch: the NATS stream is back", "stream", bus.Stream)
+	case next == streamUnknown:
+		log.Warn("dispatch: could not read the NATS stream; its presence is unknown", "stream", bus.Stream, "error", err)
+	}
+}

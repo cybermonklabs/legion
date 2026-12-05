@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -168,14 +170,16 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// startLiveDispatch starts a NATS server whose authorization holds Dispatch's user (grant), the
-// test client's (testClientPermissions) and the session's (core.SessionPermissions), seeds the
-// delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits for it to
-// answer healthy, and connects the test client as its own user, the session as its own, and a
-// second connection as Dispatch's.
+// startLiveDispatch starts a NATS server and provisions the notification stream as the listener.
+// It seeds the delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits
+// for it to answer healthy, and connects the test client as its own user, the session as its own,
+// and a second connection as Dispatch's.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
+		Environment: testnats.SeedOnly(seeds.listener),
+	})
 	databaseURL := testpg.URL(t)
 	seedDispatchDeliverySettings(t, databaseURL)
 	github := newDispatchGitHub(t)
@@ -191,28 +195,30 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
-// dispatchSeeds are the nkey seeds of the three users the live server holds: Dispatch's own, the
-// test client's and the session's.
-type dispatchSeeds struct{ dispatch, client, session string }
+// dispatchSeeds are the nkey seeds of the four users the live server holds.
+type dispatchSeeds struct{ dispatch, client, session, listener string }
 
-// startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
-// test client's, holding testClientPermissions with a seed of its own, and the session's, holding
-// SessionPermissions with a third, as a session on a deployment holds it. It returns the three
-// seeds, the server and its client URL.
+// startDispatchServer runs image with separate users for Dispatch, the test client, the session
+// and the listener. Only the listener's user provisions the notification stream. It returns the
+// four seeds, the server and its client URL.
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
 	clientSeed, clientKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
 	client, session := testClientPermissions(), core.SessionPermissions()
+	const listenerMachineID = "example-dispatch-test-listener"
+	listenerSeed, listenerKey := testnats.User(t)
+	listener := core.ListenerPermissions(listenerMachineID)
 	config, err := core.Authorization{Users: []core.User{
 		{Name: dispatchMachineID, NKey: dispatchKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: testClientMachineID, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
+		{Name: listenerMachineID, NKey: listenerKey, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed}, server, uri
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed}, server, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a

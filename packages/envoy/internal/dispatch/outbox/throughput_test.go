@@ -29,6 +29,7 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
@@ -552,16 +553,23 @@ func runProxyClock(t *testing.T, c proxyChunkClock) {
 func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	direct, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect directly to seed role holders: %v", err)
+	}
+	t.Cleanup(direct.Close)
+	seedRoleHolders(t, direct, map[string]string{"reviewer": throughputHolder})
+
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
 	runProxyClock(t, chunks)
-	client, err := bus.ConnectOwningStream([]string{proxied})
+	client, err := bus.Connect([]string{proxied})
 	if err != nil {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	reader := testnats.Connect(t, url)
-	t.Cleanup(reader.Close)
+	reader := direct.Connection()
 	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {
@@ -575,28 +583,16 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 		t.Fatalf("subscribe the role's holder: %v", err)
 	}
 	flushSubscriber(t, reader)
-	seedRoleHolders(t, reader, map[string]string{"reviewer": throughputHolder})
 	return rig
 }
 
 // seedRoleHolders writes live self-subscribed holders directly to the buckets
 // the outbox reads. It does not start the listener's registry watchers.
-func seedRoleHolders(t *testing.T, conn *natsgo.Conn, holders map[string]string) {
+func seedRoleHolders(t *testing.T, client *bus.Client, holders map[string]string) {
 	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the role fixture: %v", err)
-	}
-	ctx := testwait.Context(t)
 	stamp := fixtureTime.UnixMilli()
-	claims, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("open the role claim bucket: %v", err)
-	}
-	sessions, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("open the session bucket: %v", err)
-	}
+	claims := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	sessions := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
 	put := func(kv bus.KeyValue, key string, entry any) {
 		t.Helper()
 		value, err := json.Marshal(entry)

@@ -137,8 +137,8 @@ if [ -z "$nats_version" ]; then
   echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
   exit 1
 fi
-GOBIN="$work/bin" go install "github.com/nats-io/nats-server/v2@$nats_version"
-mark "built legionbench and nats-server $("$work/bin/nats-server" --version)"
+go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+mark "built legionbench and natsd (nats-server $nats_version)"
 
 # The two trees. The probe is this head's (main's refuses a legion view), with its dependencies.
 tree_of() {
@@ -198,12 +198,12 @@ start_server() {
 
 # start_nats starts arm name's NATS server with JetStream on 127.0.0.1, its store in a directory
 # of the arm's own ($work/nats-<name>), so the stream and the durables the head's server binds are
-# its own and none of main's, and waits for its monitoring port's /healthz, which answers once
-# JetStream is ready. Its output goes to $work/nats-<name>.log.
+# its own and none of main's. Wait for /healthz on the monitoring port and then for natsd to say
+# it has provisioned the stream. Its output goes to $work/nats-<name>.log.
 nats_pid=""
 start_nats() {
   local name=$1 log=$work/nats-$1.log
-  "$work/bin/nats-server" -js -a 127.0.0.1 -p "$nats_port" -m "$nats_monitor_port" -sd "$work/nats-$name" >"$log" 2>&1 &
+  "$work/bin/natsd" -envoy-stream -js -p "$nats_port" -m "$nats_monitor_port" -sd "$work/nats-$name" >"$log" 2>&1 &
   nats_pid=$!
   pids+=("$nats_pid")
   local started=$SECONDS
@@ -215,7 +215,15 @@ start_nats() {
     fi
     sleep 1
   done
-  mark "nats-server $nats_pid serving JetStream on nats://127.0.0.1:$nats_port after $((SECONDS - started)) s, its store $work/nats-$name, logging to $log"
+  until grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$log"; do
+    if ! kill -0 "$nats_pid" 2>/dev/null || [ $((SECONDS - started)) -gt 60 ]; then
+      echo "FAIL r8 arm=$name natsd did not provision ENVOY_NOTIFICATIONS within 60 s; the end of $log:"
+      tail -n 40 "$log"
+      return 1
+    fi
+    sleep 1
+  done
+  mark "natsd $nats_pid provisioned ENVOY_NOTIFICATIONS on nats://127.0.0.1:$nats_port after $((SECONDS - started)) s, its store $work/nats-$name, logging to $log"
 }
 
 # stop_pid stops a process with SIGTERM and waits for it.

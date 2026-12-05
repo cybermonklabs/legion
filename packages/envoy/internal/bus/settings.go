@@ -43,10 +43,10 @@ const MaxSenderMessagesPerMinute = 60000
 // ParseNATSReplicas reads ReplicasEnvVar, the deployment's replica count: unset or blank is 1,
 // and otherwise a whole number from 1 to MaxReplicas. Anything else (0, a negative number, more
 // than NATS keeps, a word) is refused naming the variable and the value, at load rather than as a
-// server's refusal at the stream. envoy-listener (config.Load in
-// github.com/sjawhar/envoy/internal/config) and envoy-dispatch read the setting through it. Every
-// program of a deployment carries the same value: one with a lower value can lower the stream
-// until the others' keepers raise it back (ConnectOwningStream).
+// server's refusal. envoy-listener (config.Load) uses it for the notification stream and its
+// buckets; envoy-dispatch uses it only for the webhook redelivery bucket. Give each shared
+// listener the same count: a concurrent ensure can write back the count it read before another
+// listener raised it, until the next keeper pass restores it (ConnectOwningStream).
 func ParseNATSReplicas(raw string) (int, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -62,8 +62,8 @@ func ParseNATSReplicas(raw string) (int, error) {
 // ParseStreamMaxBytes reads StreamMaxBytesEnvVar, the stream's byte limit: unset or blank is 0,
 // which sets no limit (a deployed stream keeps the one it has), and otherwise a positive whole
 // number of bytes. 0, a negative number or a word is refused naming the variable and the value.
-// envoy-listener (config.Load) and envoy-dispatch read the setting through it. A deployed limit is
-// never lowered (WithStreamMaxBytes), so programs with different limits leave the largest.
+// Only envoy-listener (config.Load) reads it. A deployed limit is never lowered
+// (WithStreamMaxBytes), so listeners with different limits leave the largest.
 func ParseStreamMaxBytes(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {

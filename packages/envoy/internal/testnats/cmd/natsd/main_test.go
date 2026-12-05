@@ -1,14 +1,81 @@
 package main
 
 import (
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "natsd")
+	const provisioned = "natsd: provisioned " + bus.Stream
+
+	t.Run("ready with the same stream as Provision", func(t *testing.T) {
+		_, url := testnats.Start(t)
+		want, err := testnatsstream.Provision([]string{url}, testnatsstream.Settings{
+			Replicas: 1, Environment: testnats.SeedOnly(""),
+		})
+		require.NoError(t, err)
+
+		proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream"))
+		proc.WaitForOutput(t, provisioned)
+		output := proc.Output.String()
+		port := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`).FindStringSubmatch(output)
+		require.Len(t, port, 2, "natsd output:\n%s", output)
+		conn := testnats.Connect(t, "nats://"+port[1])
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		// Read once, with no wait for the stream to appear: the line promised it already exists.
+		info, err := js.StreamInfo(bus.Stream)
+		require.NoError(t, err)
+		got := info.Config
+		require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey])
+		for _, metadata := range []map[string]string{want.Metadata, got.Metadata} {
+			maps.DeleteFunc(metadata, func(key, _ string) bool {
+				return key == bus.StreamIDMetadataKey || strings.HasPrefix(key, "_nats.")
+			})
+		}
+		require.Equal(t, want, got)
+	})
+
+	t.Run("refuses callout keys", func(t *testing.T) {
+		proc := cmdtest.Start(t, "natsd with conflicting flags", exec.Command(binary,
+			"-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-callout-keys", t.TempDir()))
+		proc.WaitExit(t, "the conflicting flags")
+		output := proc.Output.String()
+		require.Equal(t, 1, proc.Cmd.ProcessState.ExitCode(), "%s", output)
+		require.Contains(t, output, "-envoy-stream")
+		require.Contains(t, output, "-callout-keys")
+		require.NotContains(t, output, "Starting nats-server")
+	})
+
+	t.Run("a failed provision never reports success", func(t *testing.T) {
+		proc := cmdtest.Start(t, "natsd whose bus requires a token", exec.Command(binary,
+			"-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-auth", "test-token"))
+		proc.WaitExit(t, "the provisioning client was refused")
+		output := proc.Output.String()
+		require.Equal(t, 1, proc.Cmd.ProcessState.ExitCode(), "%s", output)
+		require.Contains(t, output, "natsd: provision "+bus.Stream+":")
+		require.Contains(t, output, "Authorization Violation")
+		require.NotContains(t, output, provisioned)
+	})
+}
 
 // -callout-keys makes the auth callout's three keys once, writes each seed readable by its owner
 // alone and the server's configuration beside them, and a restart on the same directory keeps the

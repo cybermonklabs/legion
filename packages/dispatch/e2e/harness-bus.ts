@@ -6,9 +6,9 @@
  *  Both readers of that variable are the stack's own: e2e/run-server.sh hands it to the Dispatch
  *  server as its `NATS_URLS`, which turns the server's outbox on, and e2e/fake-envoy.ts reads the
  *  frames the outbox publishes on `notifications.agent.>` off it and writes the role claims the
- *  outbox reads. One server per stack, as one Postgres per stack: the server creates the
- *  ENVOY_NOTIFICATIONS stream in it at boot, and a stack's fake listener reads every session's
- *  frames, so two stacks on one bus would read each other's.
+ *  outbox reads. One server per stack, as one Postgres per stack: natsd provisions the
+ *  ENVOY_NOTIFICATIONS stream before Dispatch starts, and a stack's fake listener reads every
+ *  session's frames, so two stacks on one bus would read each other's.
  *
  *  The server is natsd (packages/envoy/internal/testnats/cmd/natsd): nats-server in one process,
  *  JetStream on and 127.0.0.1 alone, which packages/envoy/scripts/e2e-local.sh and
@@ -20,9 +20,10 @@
  *
  *  It binds a port the kernel chooses (`-p -1`, nats-server's RANDOM_PORT: a `-p 0` would be
  *  the default 4222) and logs it, so the client port is read from its own log once it says it
- *  is ready, as e2e-local.sh's `wait_for_nats` and envoy-stack.ts's `natsdAddresses` read it: a
- *  port chosen here and handed to it would be any other process's to take first. Its JetStream
- *  store is under the stack's own directory of the run's, which the pool removes. */
+ *  has provisioned the stream. e2e-local.sh's `wait_for_nats` and envoy-stack.ts's `natsdAddresses`
+ *  also read the port from the log: a port chosen here and handed to it would be any other
+ *  process's to take first. Its JetStream store is under the stack's own directory of the run's,
+ *  which the pool removes. */
 import { execFile } from "node:child_process";
 import { accessSync, constants, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -48,12 +49,11 @@ const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 /** Where a run with no `busBinDirVariable` builds natsd, under the module's ignored `out/`. */
 const builtDir = join(envoyDir, "out", "dispatch-e2e-bus");
 
-/** How long natsd may take to say it is ready. A JetStream start reads its store directory, which
- *  is empty here, and the server answers in well under a second on a quiet machine. */
+/** How long natsd may take to start JetStream and provision the stream on its empty store. */
 const readyMs = 30_000;
 
-/** natsd's own readiness line, which it logs once its client listener is bound. */
-const readyLine = "Server is ready";
+/** natsd logs this only after the notification stream exists. */
+const readyLine = "natsd: provisioned ENVOY_NOTIFICATIONS";
 
 /** The line natsd names its client port on. */
 const clientLine = /Listening for client connections on 127\.0\.0\.1:(\d+)/;
@@ -122,6 +122,8 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
 export function stackBus(options: {
   readonly dir: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Overrides the startup bound for a test; a stack normally gives natsd 30 s. */
+  readonly readyMs?: number;
 }): StackBusProvider {
   const env = options.env ?? process.env;
   const given = (env[busBinDirVariable] ?? "").trim();
@@ -141,7 +143,7 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-p", "-1", "-store_dir", store],
+        [natsd, "-envoy-stream", "-p", "-1", "-store_dir", store],
         stackDir,
         process.env
       );
@@ -154,20 +156,20 @@ export function stackBus(options: {
         if (match !== null) clientPort = Number(match[1]);
         if (line.includes(readyLine)) ready = true;
       });
-      // The client port once natsd has said it is ready, read through a call because the watcher
-      // sets both while the wait below sleeps.
+      // The client port once natsd has provisioned the stream. The watcher sets both while the
+      // wait below sleeps.
       const reported = () => (ready ? clientPort : undefined);
       const stop = async () => {
         await supervisor.stop();
         await output.drained;
       };
       try {
-        const check = startCheck(output, supervisor, readyMs, (reason) =>
+        const check = startCheck(output, supervisor, options.readyMs ?? readyMs, (reason) =>
           startRefusal(output, `${what} ${reason}`)
         );
         let port = reported();
         while (port === undefined) {
-          await check("before it was ready", `say "${readyLine}"`);
+          await check(`before it could say "${readyLine}"`, `say "${readyLine}"`);
           port = reported();
         }
         return { stop, url: `nats://127.0.0.1:${port}` };
