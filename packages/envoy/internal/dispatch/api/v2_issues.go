@@ -431,18 +431,18 @@ type referenceRowV2 struct {
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
 // version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version and its count are read over the
-// (artifact_id, number) index of artifact_versions. A document with no version is absent, as it is
-// from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+// version but the newest: each document's newest version is read over the (artifact_id, number)
+// index of artifact_versions, and its count is the one it keeps (keptVersionCount). A document
+// with no version is absent, as it is from GET /api/v1/issues/{key}/references
+// (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
-	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + keptVersionCount + `
+	from artifacts a
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
-		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
+		from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
 	) latest on true
-	cross join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = artifacts.id) counted
-	where id = any($1::uuid[])`
+	where a.id = any($1::uuid[])`
 
 // loadReferenceRowsV2 reads the documents ids name as referenceRowsV2Statement does, keyed by id.
 func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[string]artifactV2, error) {
@@ -456,16 +456,12 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var number, count int
-		var writtenAt time.Time
-		var size *int
-		artifact, err := docs.ScanArtifact(rows, &number, &writtenAt, &size, &count)
+		var head artifactHead
+		artifact, err := docs.ScanArtifact(rows, &head.number, &head.writtenAt, &head.size, &head.count)
 		if err != nil {
 			return nil, err
 		}
-		row := newArtifactV2(artifact)
-		row.LatestVersion, row.LatestVersionAt, row.LatestVersionSize, row.VersionCount = &number, &writtenAt, size, count
-		documents[artifact.ID] = row
+		documents[artifact.ID] = newArtifactV2(artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -699,23 +695,34 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
+// reads it (readIssueParts) but with its progress, which counts the issue's children, only where
+// include= names progress, its artifacts unless exclude= names them, and each member include=
 // names, each read only where it is answered. exclude=artifacts with no include reads the row
 // alone, in one round trip of the row's statement and its external links', but for the one read
 // every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
 // an issue whose components attachment gives a reason for touching none
 // (Components.Mode == "none"), also reads that reason's stored display tree
-// (components_reason_tree, readDisplayTrees).
+// (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
+// members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
+// reads of the route.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
 	query := v2Query[issueReadV2Query](r)
+	var shape readShape
+	shape.list("exclude", query.Exclude)
+	shape.list("include", query.Include)
+	noteReadShape(r.Context(), shape)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
+	artifacts := issueArtifactsUnread
+	if readsArtifacts {
+		artifacts = issueArtifactsWithHeads
+	}
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})
@@ -729,7 +736,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := issueReadV2{Issue: parts.issue}
 	if readsArtifacts {
-		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}); err != nil {
+		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1248,8 +1255,13 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
-// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order.
+// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order. Its access
+// line names its page size (readShape).
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueStepsV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	tasks, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
 		return
@@ -1262,7 +1274,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	for _, task := range tasks {
 		records = append(records, task.Steps...)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(records, v2Query[issueStepsV2Query](r).pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
 }
 
 // listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET

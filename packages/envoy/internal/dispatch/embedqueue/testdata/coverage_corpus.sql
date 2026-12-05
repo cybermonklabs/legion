@@ -220,6 +220,8 @@ select md5('other:' || (1 + (g - 1) / 10))::uuid, 1 + (g - 1) % 10, pool.t, 'tex
 from coverage_corpus_plan c
 cross join generate_series(1, greatest(c.versions - 5 * c.issues, 0)) g
 join coverage_corpus_pool pool on pool.p = (g * 13) % 20000;
+update artifacts a
+set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id);
 
 -- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text.
 insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,

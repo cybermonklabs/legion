@@ -676,6 +676,17 @@ func main() {
 	} else if filled > 0 {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
+	// artifacts.version_count (migration 20261203071000) holds each artifact's version count, kept
+	// by database triggers from the deploy on so pods of the older build keep it during a roll,
+	// and this fills it for artifacts stored before the migration in committed batches before this
+	// process listens. A failed fill exits this pod, stops the rollout and leaves the old pods
+	// serving.
+	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: fill artifacts.version_count for the artifacts stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled artifacts.version_count for the artifacts stored before this release", "rows", filled)
+	}
 
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
 	// session event with its earliest created_at, 20261204124951's triggers keep it in step from

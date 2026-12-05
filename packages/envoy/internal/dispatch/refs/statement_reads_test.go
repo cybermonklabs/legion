@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -137,6 +138,14 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	setUserTriggers(t, tx, false, names...)
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
+	}
+	if slices.Contains(names, "artifacts") || slices.Contains(names, "artifact_versions") {
+		if _, err := tx.Exec(ctx, `
+			update artifacts a
+			   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+		`); err != nil {
+			t.Fatalf("set closing version_count for fixture artifacts: %v", err)
+		}
 	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {

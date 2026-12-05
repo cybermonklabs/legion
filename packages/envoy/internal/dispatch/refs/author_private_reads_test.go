@@ -180,9 +180,9 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	reserveForAuthor(t, tx, "artifact", privateTarget)
 	reserveForAuthor(t, tx, "artifact", privateSourceKey)
 
-	targets := func(who model.Actor, document string) []string {
+	targets := func(read func(context.Context, Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
 		t.Helper()
-		outgoing, err := Outgoing(ctx, tx, who, document)
+		outgoing, err := read(ctx, tx, who, document)
 		if err != nil {
 			t.Fatalf("read the mentions of %s as %s: %v", document, who.ID, err)
 		}
@@ -194,18 +194,26 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	}
 	both := []string{privateTarget, publicTarget}
 	slices.Sort(both)
-	for _, read := range []struct {
-		who      model.Actor
-		document string
-		want     []string
+	for _, reader := range []struct {
+		name string
+		fn   func(context.Context, Queryer, model.Actor, string) ([]model.OutgoingReference, error)
 	}{
-		{privateReader, source, []string{publicTarget}},
-		{privateReader, privateSource, []string{}},
-		{privateAuthor, source, both},
-		{privateAuthor, privateSource, []string{publicTarget}},
+		{"Outgoing", Outgoing},
+		{"OutgoingRows", OutgoingRows},
 	} {
-		if got := targets(read.who, read.document); !reflect.DeepEqual(got, read.want) {
-			t.Errorf("the mentions of %s read as %s = %v; want %v", read.document, read.who.ID, got, read.want)
+		for _, read := range []struct {
+			who      model.Actor
+			document string
+			want     []string
+		}{
+			{privateReader, source, []string{publicTarget}},
+			{privateReader, privateSource, []string{}},
+			{privateAuthor, source, both},
+			{privateAuthor, privateSource, []string{publicTarget}},
+		} {
+			if got := targets(reader.fn, read.who, read.document); !reflect.DeepEqual(got, read.want) {
+				t.Errorf("%s of %s read as %s = %v; want %v", reader.name, read.document, read.who.ID, got, read.want)
+			}
 		}
 	}
 }

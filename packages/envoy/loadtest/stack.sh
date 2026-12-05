@@ -615,10 +615,11 @@ start_envoy_proxy() {
 
 # start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
 # (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
-# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default 120) for
-# /healthz to report ok and NATS.
+# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default
+# LOADTEST_DISPATCH_HEALTHZ_SECONDS, else 120) for /healthz to report ok and NATS.
 start_dispatch() {
-  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
+  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-${LOADTEST_DISPATCH_HEALTHZ_SECONDS:-120}}
+  [[ $healthz_seconds =~ ^[1-9][0-9]*$ ]] || die "LOADTEST_DISPATCH_HEALTHZ_SECONDS='$healthz_seconds' is no whole number of seconds above 0"
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
   local direct=false rtt=${LOADTEST_ENVOY_RTT:-}

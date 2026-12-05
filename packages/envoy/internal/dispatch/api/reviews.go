@@ -235,19 +235,16 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 }
 
 // applyApprovals fills each document's Approval from its latest review and its open request, the
-// rule queueApprovals's apply runs once both statements have been read.
+// rule queueApprovals's apply runs once both statements have been read, judged at newest, the
+// number of the document's newest version (newestListedVersion, artifactHead.newest).
 func applyApprovals(
 	byID map[string]*model.Artifact,
 	latestReviews map[string]model.ArtifactReview,
 	requests map[string]openApprovalRequest,
+	newest func(*model.Artifact) int,
 ) {
 	for _, artifact := range byID {
-		latest := 0
-		for _, version := range artifact.Versions {
-			if version.Number > latest {
-				latest = version.Number
-			}
-		}
+		latest := newest(artifact)
 		approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
 		if review, ok := latestReviews[artifact.ID]; ok {
 			version := review.Version
@@ -285,13 +282,24 @@ func applyApprovals(
 	}
 }
 
+// newestListedVersion is the number of the newest of the versions artifact was read with, 0 for
+// none: the version an approval is judged at where a read holds the list (queueArtifactDetails).
+func newestListedVersion(artifact *model.Artifact) int {
+	newest := 0
+	for _, version := range artifact.Versions {
+		newest = max(newest, version.Number)
+	}
+	return newest
+}
+
 // queueApprovals queues in b the latest review and the open approval request of every document in
-// artifacts, and returns the apply that fills each document's Approval once the batch is closed.
-// The apply reads each document's Versions (applyApprovals), so a caller that queues those too
-// applies them first (queueArtifactDetails). No document queues nothing and its apply fills
-// nothing. A read at the cut ctx carries finds the open requests then, with each request whose
-// documents no record at the cut gives (openApprovalAsksAtCutStatement).
-func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+// artifacts, and returns the apply that fills each document's Approval once the batch is closed,
+// judged at the version newest names for it: the newest of its Versions where the read holds them
+// (newestListedVersion), so a caller that queues those too applies them first
+// (queueArtifactDetails), or the one its head names (queueArtifactHeads). No document queues
+// nothing and its apply fills nothing. A read at the cut ctx carries finds the open requests then,
+// with each request whose documents no record at the cut gives (openApprovalAsksAtCutStatement).
+func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, newest func(*model.Artifact) int) func() {
 	ids, byID := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -308,7 +316,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	b.Queue(openRequests, ids).Query(func(rows pgx.Rows) error {
 		return scanOpenApprovalRequests(rows, requests)
 	})
-	return func() { applyApprovals(byID, latestReviews, requests) }
+	return func() { applyApprovals(byID, latestReviews, requests, newest) }
 }
 
 // attachApprovals fills Approval for every document in place, sending queueApprovals's two
@@ -317,7 +325,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 // queues nothing and reads nothing.
 func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
-	apply := queueApprovals(ctx, batch, artifacts)
+	apply := queueApprovals(ctx, batch, artifacts, newestListedVersion)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -786,7 +794,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// for nothing.
 	var now time.Time
 	batch := &pgx.Batch{}
-	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
+	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact}, newestListedVersion)
 	batch.Queue(`select now()`).QueryRow(func(row pgx.Row) error { return row.Scan(&now) })
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
