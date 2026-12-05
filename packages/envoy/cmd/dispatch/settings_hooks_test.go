@@ -445,8 +445,8 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 				refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": invalid},
 					fmt.Sprintf("DISPATCH_TEST_HTTP_DRAIN=%q (expected a positive Go duration)", invalid))
 			}
-			// The ceiling: a deployment's drain is taken, and anything longer would end the
-			// document service's budget past the outbox's wait (outboxStopBudget).
+			// The ceiling: a deployment's drain is allowed, but a longer drain would let the
+			// document service's budget run past the serving exit deadline.
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "11s"}); boot.HTTPDrain != 11*time.Second {
 				t.Errorf("DISPATCH_TEST_HTTP_DRAIN=11s: HTTPDrain = %v, want 11s", boot.HTTPDrain)
 			}

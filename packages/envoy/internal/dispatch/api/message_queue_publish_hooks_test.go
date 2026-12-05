@@ -26,16 +26,6 @@ import (
 // server's own recorder (AgentPublishRecorder), which only the testhooks build declares, and the
 // queued-messages hook's own row.
 
-// requireCreatedMessage fails t unless response is a 201 for a created message, and answers the
-// message it holds: createIssueMessage's check, for a create run off the test goroutine.
-func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) model.Message {
-	t.Helper()
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return decodeBody[model.Message](t, response)
-}
-
 // publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
 // every server one unless its test names another publisher or none.
 func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
@@ -45,13 +35,6 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
 	return recorder.Published()
-}
-
-// failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
-type failingAgentPublisher struct{ err error }
-
-func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
-	return false, p.err
 }
 
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
@@ -130,6 +113,68 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 ||
 		receipts[0].State != "queued" {
 		t.Fatalf("the delivery receipts = %#v, want one carrying queued", receipts)
+	}
+}
+
+func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
+	t.Parallel()
+	listener := stoppedAndLive(t)
+	handler, database, deps, exiting := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+	})
+	exiting.natsExit.arm(time.Now().Add(-time.Second))
+
+	response := postAgentMessage(t, handler, "ghost", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
+	}, "alice")
+	message := requireCreatedMessage(t, response)
+	if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].EnvelopeID != nil {
+		t.Fatalf("the send at the cutoff answered %#v, want pending attempt 1 pinned to ghost with no envelope or error", got)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 0 {
+		t.Fatalf("receipts at the cutoff = %#v, want none", got)
+	}
+	if got := publishedBy(t, deps); len(got) != 0 {
+		t.Fatalf("the publish started after the cutoff: %#v", got)
+	}
+
+	// Cross the sweep's minimum attempt age without waiting for, or changing, its claim lease.
+	// The exiting sender must have made the attempt available by releasing its claim.
+	ctx := t.Context()
+	aged, err := database.Pool.Exec(ctx, `
+		update message_deliveries set created_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
+		where message_id = $1 and attempt = 1 and state = 'pending' and claimed_at is null
+	`, message.ID)
+	if err != nil {
+		t.Fatalf("age the pending attempt for the sweep: %v", err)
+	}
+	if aged.RowsAffected() != 1 {
+		t.Fatal("the exiting sender did not leave attempt 1 pending with its claim released")
+	}
+	successor := register(http.NewServeMux(), ctx, deps)
+	t.Cleanup(func() { waitBackgroundOf(t, successor) })
+	if err := successor.resumeOwedDeliveries(ctx); err != nil {
+		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
+	}
+
+	published := publishedBy(t, deps)
+	if len(published) != 1 {
+		t.Fatalf("the successor published %d envelopes, want one", len(published))
+	}
+	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
+		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
+	}
+	if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStateQueued || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].Duplicate || got[0].EnvelopeID == nil || *got[0].EnvelopeID != published[0].EventID {
+		t.Fatalf("the sweep stored %#v, want attempt 1 queued for ghost with envelope %s", got, published[0].EventID)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 1 ||
+		got[0].Attempt != 1 || got[0].State != model.DeliveryStateQueued {
+		t.Fatalf("receipts after the sweep = %#v, want one for attempt 1 queued", got)
 	}
 }
 

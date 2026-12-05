@@ -212,7 +212,8 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 // A check carrying neither ci_check nor a run, one whose ci_check is blank, which names no
 // check run, and one whose run and negative control carry spaces around them store and take a
 // result as every check did before ci_check: the spaces the rules trim from what they read stay
-// in what the results read shows (spec R7).
+// in what the results read shows (spec R7). None of them carries ci_repo, and the results read
+// serves none for any of them.
 func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -229,6 +230,10 @@ func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	}
 	if check := checkOf(t, read, "c3"); check.Run != "  go test ./...  " || check.NegativeControl != " Break it. " {
 		t.Fatalf("the check with spaced attributes reads %+v, want its run and negative control as written", check)
+	}
+	served := servedCheckMembers(t, handler, issue.Key)
+	for _, id := range []string{"c1", "c2", "c3"} {
+		requireCheckMember(t, served, id, "ci_repo", "")
 	}
 	for _, id := range []string{"c1", "c2", "c3"} {
 		if recorded := recordResult(t, handler, issue.Key, resultBody(id, "pass", headCommit, nil)); recorded.Code != http.StatusCreated {

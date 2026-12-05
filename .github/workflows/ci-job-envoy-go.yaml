@@ -26,6 +26,10 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      round-trips:
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -54,8 +58,8 @@ jobs:
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
     # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), within 38.
-    timeout-minutes: 38
+    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -74,7 +78,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 38 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -127,14 +131,7 @@ jobs:
         with:
           consts: |
             packages/envoy/internal/tests3/seaweedfs.go Image
-      # The unit step below runs the leg's packages in one go test, several test binaries at once
-      # against this one service, and some of them run their own tests several at a time, each
-      # test on a database and pools of its own, so this samples the service's client connections
-      # every 2 s from here on, and the step after the unit step prints the peak against
-      # max_connections: a change that makes the step open more at once shows there before it
-      # shows as a 53300 refusal. Postgres's own background processes are not counted, and each
-      # sample counts one connection of the sampler's own. The loop runs in the background past
-      # its own step, until the runner ends the job.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-the-unit-leg-samples-its-postgres-connections
       - name: Sample the service's connections while the unit tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -145,6 +142,11 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
       # new package in leg 5 with a warning. pipefail makes a refused list fail the step.
       # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
@@ -167,6 +169,12 @@ jobs:
         # The refs package's xid window test runs here, so this step judges gaps too.
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -217,9 +225,9 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
-    # and one for all six production-build packages. Allow 180 minutes for the tests and
-    # eight for setup, reports and the CPU record.
-    timeout-minutes: 188
+    # and one for all six production-build packages. Allow 180 minutes for the tests, eight
+    # for setup, reports and the CPU record, and the round-trip probe's 7 (5+2), so 195.
+    timeout-minutes: 195
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -238,7 +246,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 188 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -296,6 +304,11 @@ jobs:
         with:
           consts: |
             packages/envoy/internal/tests3/seaweedfs.go Image
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
       - name: Test the rows whose bound is on time, alone
@@ -347,6 +360,12 @@ jobs:
               else "::error::the untagged run of the production build reported no pass of \(join(", ")): a -run that matches no test passes, so each named test must report a pass of its own, and a pass of a subtest, whose Test holds a /, is none\n" | halt_error(1) end
           ' "$RUNNER_TEMP/go-test-events/production.jsonl"
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true
@@ -379,8 +398,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Four sequential Go test commands have a 10-minute timeout each, 40 minutes at most after
     # about 2 of setup, the pg_stat_statements Postgres's own timeout-minutes of 3 and the CPU
-    # record's 3, so 48.
-    timeout-minutes: 48
+    # record's 3, plus the round-trip probe's 7 (5+2), so 55.
+    timeout-minutes: 55
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -399,7 +418,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 48 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 55 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -452,6 +471,14 @@ jobs:
           docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: >-
+          .github/scripts/postgres-roundtrips.sh start
+          --invocation race-impossible-internal-dispatch-api-pg-stat=pg-stat-statements
+          "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
       # The tests the race detector makes impossible that measure no time, in their plain run: the
       # -run lists are derived in .github/scripts/ci_job_reads.py, so a test missing here fails the
       # ci-filters job naming this step.
@@ -463,6 +490,12 @@ jobs:
           DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags testhooks -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
           GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -tags testhooks -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true
@@ -498,8 +531,8 @@ jobs:
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
     # starts at once, so its -timeout bounds the step), the skip counter's test's own
     # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
-    # seconds and the CPU record's 3, so 38.
-    timeout-minutes: 38
+    # seconds, the CPU record's 3 and the round-trip probe's 7 (5+2), so 45.
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -518,7 +551,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 38 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -564,13 +597,18 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Each named test's passes on each store the registry holds (backend-count.sh's own 5-minute
       # -timeout, which the budget above counts); the unit legs skip them by name.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-backend-count-counts
       - name: Count the store-form rows on each backend
         run: packages/envoy/scripts/backend-count.sh ./cmd/cipher/ ./internal/cipher/api/ -- TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource TestSettingsNameTheGoogleExchangeAudienceOnEitherStore
-      # The skip counter's own test, beside the legs that count through it.
-      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-database-skip-counters-test-holds
+      # The counter's test checks its skip and failure reports against narrowed runs.
+      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-database-skip-counter-tests
       - name: Test the database skip counter
         timeout-minutes: 15
         run: packages/envoy/scripts/database-skips.test.sh
@@ -609,6 +647,12 @@ jobs:
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -tags testhooks -v -timeout 4m ./cmd/dispatch-route-adopt/
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true
@@ -643,8 +687,8 @@ jobs:
     # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
     # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
     # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5, the callout
-    # check's own 6 and the CPU record's 3, so 53.
-    timeout-minutes: 53
+    # check's own 6, the CPU record's 3 and the round-trip probe's 7 (5+2), so 60.
+    timeout-minutes: 60
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -663,7 +707,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 53 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -727,9 +771,13 @@ jobs:
             packages/envoy/internal/testnats/nats.go LegacyImage
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
-      # Only the tests the natslive tag adds, each package's -run from go-tagged-tests.sh, an
-      # assignment of its own so an empty or refused list fails the step under bash -e.
-      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-container-backed-nats-matrix-runs
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Time round trips to the idle service and start the round-trip probe
+        timeout-minutes: 5
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
+        run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # Run the tests that need a real NATS image, as selected by the natslive tag.
+      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-natslive-step-runs
       - name: Test the container-backed NATS matrix (natslive)
         run: |
           rig=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/testnats)
@@ -757,6 +805,12 @@ jobs:
         env:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      - name: Report the round trips
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true
