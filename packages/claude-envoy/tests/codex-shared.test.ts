@@ -810,6 +810,41 @@ describe("shared-record reclamation after runtime shutdown", () => {
     expect(run.deregistrations.filter(({ session }) => session === B)).toEqual([])
   })
 
+  test("an idle standby refreshes its final collection after awaited registration cleanup", async () => {
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const run = await startSharedAppServer(0, {
+      standby: true,
+      beforeDeregister: async () => {
+        entered.resolve()
+        await release.promise
+      },
+    })
+    try {
+      const instance = "6".repeat(32)
+      await run.record(A, "ended-before-standby")
+      await run.leaveRegistration(A, instance)
+      await run.end(A)
+      const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
+      run.startStandby()
+      await entered.promise
+      expect(run.serversInOrder()).toHaveLength(1)
+      expect(readdirSync(threads)).toContain(`${A}.json`)
+      expect(readdirSync(threads)).toContain(`${A}.json.${instance}.registration`)
+      expect(readdirSync(threads).filter((name) => name.endsWith(".ended"))).toHaveLength(1)
+      release.resolve()
+      await until(
+        run,
+        () => run.serversInOrder().length === 0,
+        "the idle standby to finish cleanup and remove its entry",
+      )
+      expect(run.deregistrations).toEqual([{ instance, session: A }])
+      expect(readdirSync(threads)).toEqual([])
+    } finally {
+      release.resolve()
+    }
+  })
+
   test("a runtime held in its DELETE keeps its record and markers without blocking other loads", async () => {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()

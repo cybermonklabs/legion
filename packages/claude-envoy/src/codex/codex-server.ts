@@ -753,8 +753,8 @@ async function runSharedCodexOwner(
             cleanupBackoff = undefined
           }
         }
-        const collect = () =>
-          reclaimEndedSharedCodexRecords(stateDirectory, codexPid, started, state, {
+        const collect = (candidates = state) =>
+          reclaimEndedSharedCodexRecords(stateDirectory, codexPid, started, candidates, {
             owns: async () => {
               if (signal.aborted || processStarted(codexPid) !== started) return false
               const elected = await currentOwner(serversDirectory)
@@ -773,9 +773,12 @@ async function runSharedCodexOwner(
         if (standbyFor !== undefined && state.live.size === 0 && threads.size === 0) {
           idleExit = true
           await cleanup
-          await collect().catch((error: unknown) => {
-            if (!signal.aborted) warn(`could not collect ended Codex records: ${messageFor(error)}`)
-          })
+          await readSharedCodexState(stateDirectory, codexPid, started)
+            .then(collect)
+            .catch((error: unknown) => {
+              if (!signal.aborted)
+                warn(`could not collect ended Codex records: ${messageFor(error)}`)
+            })
           return
         }
       }

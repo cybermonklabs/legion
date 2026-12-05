@@ -354,9 +354,11 @@ and does not register.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
   registration has been removed by a successful, client-instance-guarded DELETE. Failed or
-  disabled cleanup retains those files and the record. Record replacement, final registration
-  publication and collection share a short cross-process gate for that app-server incarnation;
-  a stopped process cannot leave the gate locked. SessionEnd never waits for it: it publishes
+  disabled cleanup retains those files and the record. Collection skips those retained records
+  unless they have markers from older generations to remove. Record replacement, final
+  registration publication and collection share a short cross-process gate for that app-server
+  incarnation; a stopped process cannot leave the gate locked. A failed ticket release is retried
+  before the same process publishes another ticket. SessionEnd never waits for it: it publishes
   an immutable marker for the generation it captured, without recreating a missing directory.
   Collection rechecks the generation and removes the record before its matching marker, so a
   concurrent resume survives and a crash cannot make an ended record appear live.

@@ -224,6 +224,8 @@ export async function readSharedCodexState(
 }
 
 /** Called only in the owner's reconcile chain. A stopping runtime still counts until done.
+ * A scan can skip retained records, but never authorize deletion. Historical markers still need
+ * collection even when their thread has a runtime or registrations.
  * Recheck every destructive precondition under the publication gate, with a fresh registration
  * listing. Remove a record before its own marker: a crash must never revive an ended record.
  * removeRecord is a boundary seam for a paused unlink or a crash immediately after it. */
@@ -231,7 +233,7 @@ export async function reclaimEndedSharedCodexRecords(
   stateDirectory: string,
   pid: number,
   started: string,
-  state: Pick<SharedCodexState, "endedRecords" | "orphanMarkers">,
+  state: Pick<SharedCodexState, "endedRecords" | "endedRegistrations" | "orphanMarkers">,
   options: {
     readonly owns: () => Promise<boolean>
     readonly hasRuntime: (thread: string) => boolean
@@ -242,7 +244,12 @@ export async function reclaimEndedSharedCodexRecords(
   const candidates = new Map<string, string | undefined>(
     state.orphanMarkers.map(({ thread }) => [thread, undefined]),
   )
-  for (const record of state.endedRecords) candidates.set(record.session_id, record.generation)
+  const registered = new Set(state.endedRegistrations.map(({ record }) => record.session_id))
+  for (const record of state.endedRecords) {
+    const thread = record.session_id
+    if (!candidates.has(thread) && (options.hasRuntime(thread) || registered.has(thread))) continue
+    candidates.set(thread, record.generation)
+  }
   for (const [thread, generation] of candidates) {
     const file = sharedCodexRecordFile(stateDirectory, pid, thread)
     await withSharedCodexMutation(

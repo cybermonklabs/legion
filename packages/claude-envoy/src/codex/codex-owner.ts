@@ -426,16 +426,31 @@ export async function stillOwner(
 }
 
 const mutations = new Map<string, Promise<void>>()
+const unreleasedMutations = new Map<string, CodexServerEntry>()
 const MUTATION_PROBE: ProcessProbe = {
   signal: (pid) => process.kill(pid, 0),
   // Mutation tickets are short-lived: a cached start could mistake a reused pid for a holder.
   started: processStarted,
 }
 
+/** Keep a failed release until a later acquisition can remove or disprove this exact ticket. */
+async function releaseSharedCodexMutation(directory: string): Promise<void> {
+  const self = unreleasedMutations.get(directory)
+  if (self === undefined) return
+  const file = join(directory, entryName(self))
+  const named = await readFile(file, "utf8").then(serverOf, (error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return undefined
+  })
+  if (named?.pid === self.pid && named.started === self.started) await rm(file, { force: true })
+  unreleasedMutations.delete(directory)
+}
+
 /** Serialize only shared-record publication, registration fencing and collection. The directory
  * names one app-server incarnation. Same-process callers queue too: election alone names a pid,
  * not a particular acquisition. Live tickets never expire, and dead holders require no unlink.
- * Cancellation settles publication before removing this acquisition's own ticket. */
+ * Cancellation settles publication before removing this acquisition's own ticket. A failed release
+ * must be retried before this process publishes another ticket in the same directory. */
 export async function withSharedCodexMutation<T>(
   directory: string,
   mutate: () => Promise<T>,
@@ -445,15 +460,15 @@ export async function withSharedCodexMutation<T>(
   const previous = mutations.get(directory) ?? Promise.resolve()
   const operation = previous.then(async () => {
     signal?.throwIfAborted()
-    let self: CodexServerEntry | undefined
+    await releaseSharedCodexMutation(directory)
     try {
-      self = await registerServer(
+      const self = await registerServer(
         directory,
         process.pid,
         processStarted(process.pid) ?? null,
         list,
         (entry) => {
-          self = entry
+          unreleasedMutations.set(directory, entry)
         },
       )
       const waiting = signal === undefined ? undefined : { signal }
@@ -466,7 +481,7 @@ export async function withSharedCodexMutation<T>(
         await delay(10, undefined, waiting)
       }
     } finally {
-      if (self !== undefined) await unregisterServer(directory, self)
+      await releaseSharedCodexMutation(directory)
     }
   })
   const settled = operation.then(

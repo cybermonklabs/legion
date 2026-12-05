@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import {
   chmodSync,
   existsSync,
@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -626,6 +627,127 @@ describe("the shared Codex mutation gate", () => {
     ).rejects.toThrow("mutation failed")
     expect(await readdir(directory)).toEqual([])
     expect(await withSharedCodexMutation(directory, async () => "next")).toBe("next")
+  })
+
+  for (const failureAt of ["read", "unlink"] as const) {
+    test(`a failed ticket ${failureAt} is retried before another publication and later work recovers`, async () => {
+      const directory = join(root, `release-${failureAt}`)
+      const ticket = join(directory, "1.json")
+      const failure = Object.assign(new Error(`ticket ${failureAt} failed`), { code: "EIO" })
+      let failing = false
+      let releaseFailures = 0
+      let publications = 0
+      let mutations = 0
+      const list = async (path: string): Promise<string[]> => {
+        publications++
+        const names = await readdir(path)
+        // Fail instead of hanging if a regression publishes behind this process's live ticket.
+        if (names.some((name) => /^\d+\.json$/.test(name)))
+          throw new Error("published before the prior ticket was released")
+        return names
+      }
+      const realReadFile = fsPromises.readFile
+      const reads = spyOn(fsPromises, "readFile").mockImplementation((async (
+        ...args: Parameters<typeof fsPromises.readFile>
+      ) => {
+        if (failing && failureAt === "read" && String(args[0]) === ticket) {
+          releaseFailures++
+          throw failure
+        }
+        return realReadFile(...args)
+      }) as typeof fsPromises.readFile)
+      const realRm = fsPromises.rm
+      const removals = spyOn(fsPromises, "rm").mockImplementation(async (path, options) => {
+        if (failing && failureAt === "unlink" && String(path) === ticket) {
+          releaseFailures++
+          throw failure
+        }
+        return realRm(path, options)
+      })
+      try {
+        await expect(
+          withSharedCodexMutation(
+            directory,
+            async () => {
+              mutations++
+              failing = true
+            },
+            undefined,
+            list,
+          ),
+        ).rejects.toThrow(failure.message)
+        const abandoned = readFileSync(ticket, "utf8")
+        await expect(
+          withSharedCodexMutation(
+            directory,
+            async () => {
+              mutations++
+            },
+            undefined,
+            list,
+          ),
+        ).rejects.toThrow(failure.message)
+        expect(releaseFailures).toBe(2)
+        expect(publications).toBe(1)
+        expect(mutations).toBe(1)
+        expect(await readdir(directory)).toEqual(["1.json"])
+        expect(readFileSync(ticket, "utf8")).toBe(abandoned)
+        failing = false
+        expect(
+          await withSharedCodexMutation(
+            directory,
+            async () => {
+              mutations++
+              return "recovered"
+            },
+            undefined,
+            list,
+          ),
+        ).toBe("recovered")
+        expect(publications).toBe(2)
+        expect(mutations).toBe(2)
+        expect(await readdir(directory)).toEqual([])
+      } finally {
+        reads.mockRestore()
+        removals.mockRestore()
+      }
+    })
+  }
+
+  test("retrying a failed release leaves a reused ticket entry alone", async () => {
+    const directory = join(root, "release-reused")
+    const ticket = join(directory, "1.json")
+    let failing = false
+    const realReadFile = fsPromises.readFile
+    const reads = spyOn(fsPromises, "readFile").mockImplementation((async (
+      ...args: Parameters<typeof fsPromises.readFile>
+    ) => {
+      if (failing && String(args[0]) === ticket)
+        throw Object.assign(new Error("ticket read failed"), { code: "EIO" })
+      return realReadFile(...args)
+    }) as typeof fsPromises.readFile)
+    try {
+      await expect(
+        withSharedCodexMutation(directory, async () => {
+          failing = true
+        }),
+      ).rejects.toThrow("ticket read failed")
+      // A reused pid with a different start belongs to another process, not this acquisition.
+      const replacement = JSON.stringify({ pid: process.pid, started: "another-process-start" })
+      writeFileSync(ticket, replacement)
+      failing = false
+      expect(
+        await withSharedCodexMutation(directory, async () => {
+          expect(readFileSync(ticket, "utf8")).toBe(replacement)
+          expect(readdirSync(directory).sort()).toEqual(["1.json", "2.json"])
+          return "recovered"
+        }),
+      ).toBe("recovered")
+      expect(await readdir(directory)).toEqual(["1.json"])
+      expect(readFileSync(ticket, "utf8")).toBe(replacement)
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   test("cancellation settles a paused ticket publication and removes only that acquisition", async () => {

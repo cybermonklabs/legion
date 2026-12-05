@@ -1002,13 +1002,13 @@ async function ended(home: Home, thread: Thread) {
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
   const before = hookCalls().length
   thread.control.close()
-  const file = `${record}.ended`
-  return until(`SessionEnd marker for ${thread.id}`, Date.now() + 15_000, () =>
-    existsSync(file) && readFileSync(file, "utf8") === generation
-      ? hookCalls()
-          .slice(before)
-          .find((hook) => hook.event === "session-end")?.at
-      : undefined,
+  return until(
+    `SessionEnd hook for ${thread.id}`,
+    Date.now() + 15_000,
+    () =>
+      hookCalls()
+        .slice(before)
+        .find((hook) => hook.event === "session-end")?.at,
   )
 }
 

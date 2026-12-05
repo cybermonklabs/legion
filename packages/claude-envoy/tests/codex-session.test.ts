@@ -1,5 +1,6 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
@@ -825,6 +826,66 @@ describe("collection of shared Codex records", () => {
         ...options,
       })
     return { state, pid, started, file, record, scan, collect }
+  }
+
+  for (const retainedBy of ["registrations", "runtimes"] as const) {
+    test(`no-op collection of ended records retained by ${retainedBy} uses only each poll's scan`, async () => {
+      const run = await fixture(`collect-noop-${retainedBy}`)
+      const files = [run.file]
+      for (let index = 0; index < 64; index++) {
+        const thread = `retained-${index}`
+        const file = sharedCodexRecordFile(run.state, run.pid, thread)
+        await writeSharedCodexRecord(file, { ...run.record, session_id: thread })
+        files.push(file)
+      }
+      const instance = "7".repeat(32)
+      for (const file of files) {
+        if (retainedBy === "registrations")
+          await recordSharedCodexRegistration(file, run.record.generation, instance)
+        await markSharedCodexThreadEnded(file, run.record.generation)
+      }
+      const recordsDirectory = join(run.state, "codex-sessions", String(run.pid))
+      const baseline = readdirSync(recordsDirectory).sort()
+      let listings = 0
+      let ownershipChecks = 0
+      const realReaddir = fsPromises.readdir
+      const reads = spyOn(fsPromises, "readdir").mockImplementation((async (
+        ...args: Parameters<typeof fsPromises.readdir>
+      ) => {
+        if (String(args[0]) === recordsDirectory) listings++
+        return realReaddir(...args)
+      }) as typeof fsPromises.readdir)
+      try {
+        for (let poll = 0; poll < 3; poll++) {
+          const candidates = await run.scan()
+          expect(candidates.endedRecords).toHaveLength(65)
+          expect(candidates.endedRegistrations).toHaveLength(
+            retainedBy === "registrations" ? 65 : 0,
+          )
+          await run.collect(candidates, {
+            hasRuntime: () => retainedBy === "runtimes",
+            owns: async () => {
+              ownershipChecks++
+              return true
+            },
+          })
+        }
+        expect(listings).toBe(3)
+        expect(ownershipChecks).toBe(0)
+        expect(readdirSync(recordsDirectory).sort()).toEqual(baseline)
+      } finally {
+        reads.mockRestore()
+      }
+      const retained = await run.scan()
+      if (retainedBy === "registrations") {
+        for (const file of files) await rm(`${file}.${instance}.registration`)
+        // Positive evidence from an older scan may delay collection, never authorize it.
+        await run.collect(retained)
+        expect(files.every((file) => existsSync(file))).toBe(true)
+      }
+      await run.collect(await run.scan())
+      expect(await readdir(recordsDirectory)).toEqual([])
+    })
   }
 
   test("repeated resumes and late ends reclaim historical markers while the current load stays live and registered", async () => {
