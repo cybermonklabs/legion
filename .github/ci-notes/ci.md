@@ -1800,11 +1800,13 @@ push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub
 
 ## ci-ok's classes are read off each job's if
 
-ci-ok judges each job by one of three classes, and no list beside the jobs names them: each
+ci-ok judges each job by one of four classes, and no list beside the jobs names them: each
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
 name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
 only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
-output runs on every change. A test that an output is not 'true' counts as a test of that output:
+output runs on every change. A job whose `if:` also holds `github.event_name == 'merge_group'` is
+selected on a merge group only (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+A test that an output is not 'true' counts as a test of that output:
 it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
 would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT, as
 dispatch-references does. The list of matched
@@ -1836,7 +1838,7 @@ it selects every other job, `lint` because every change is linted, and `priority
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails). ci-ok.sh
 reads this class rather than knowing those names, and every job of ci.yaml but those CI_OK_EXEMPT
-names is in exactly one of the three classes.
+names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
 

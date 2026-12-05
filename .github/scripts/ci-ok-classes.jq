@@ -1,4 +1,4 @@
-# ci-ok's three classes of the router's jobs, read off each job's own `if:`, so that the only lists
+# ci-ok's four classes of the router's jobs, read off each job's own `if:`, so that the only lists
 # of jobs written beside the jobs are ci-ok's needs: and CI_OK_EXEMPT, and two pull requests that
 # each add a job beside a different one edit no line in common.
 #
@@ -9,6 +9,11 @@
 #                      success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `github.event_name == 'pull_request'`:
 #                      selected only on a pull_request run;
+#   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
+#                      the test rule 12 of check-ci-filters.sh reads a merge-group-only job by
+#                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
+#                      holding only `github.event_name != 'merge_group'` does not pass: selected
+#                      only on a merge_group run;
 #   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
 #                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
 #                      holds it to success on every run;
@@ -46,8 +51,10 @@ exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
    | {job: .key, outputs: (.value | tested_outputs),
       classed: ((.value | tested_outputs | length) <= 1 and (.value | not_true_outputs | length) == 0),
-      pull_request: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'pull_request'"))}]
+      pull_request: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'pull_request'")),
+      merge_group: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'merge_group'"))}]
 | {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
    pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
+   merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
    always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],
    unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries)}
