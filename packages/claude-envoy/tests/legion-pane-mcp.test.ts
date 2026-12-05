@@ -270,7 +270,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     expect(daemonCalls.map(({ path }) => path)).toContain("/legion/v1/issues/LEGION-208/record")
     expect(daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/state")
 
-    // The session receives only what its own consumer holds, which the listener relays to it.
     broker.deliverRelay(SESSION, {
       subject: `notifications.agent.${SESSION}`,
       seq: 1,

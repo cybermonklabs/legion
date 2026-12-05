@@ -680,7 +680,7 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	waitFor(t, 30*time.Second, reg.watcher.Ready)
 	kv := rawInterests(t, conn)
 	legacy := reg.watcher.KV().Legacy()
-	if _, err := reg.Upsert(Interest{SessionID: "ses_dead", MachineID: "m1"}, []string{"notifications.uncaptured.dead"}); err != nil {
+	if _, err := reg.Upsert(Interest{SessionID: "ses_dead", MachineID: "m1"}, []string{"notifications.agent.ses_dead"}); err != nil {
 		t.Fatalf("store the dead session's record: %v", err)
 	}
 	useKV(t, reg, &kvchunktest.HeadFailing{KeyValue: legacy, Key: "ses_orphaning"})
