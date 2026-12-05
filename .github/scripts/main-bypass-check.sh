@@ -9,7 +9,7 @@
 # What there is to catch: the merge queue tests every change on the tree it lands as, and ci.yaml
 # runs on no push (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says
 # why), so a commit that reached main another way — an admin
-# merge, a direct push, a ruleset bypass — was tested by nothing at all. This decision is what
+# merge, a direct push, a ruleset bypass — was tested by nothing at its push. This decision is what
 # finds one, and the run the workflow then starts is what tests it.
 #
 # Why the push's head alone answers for the whole push: a ci.yaml merge-group run at the head
@@ -125,8 +125,6 @@ for input in RUNS CI_OK; do
     fail "$input is not a JSON array of what was read at the push's head: ${!input}"
 done
 
-# One row per line, tab-separated: `out` and the token for stdout, or `log` and a line of the
-# reasoning for stderr, in the order the caller must act on them.
 read -r -d '' program <<'JQ' || true
 def markers: ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
 

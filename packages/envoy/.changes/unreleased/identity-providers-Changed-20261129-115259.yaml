@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The broker verifies every caller's token through one registry of identity providers
+  (`internal/cipher/identity`), one package per kind — `kubernetes`, `github`, `google` — in place
+  of identity code spread through the exchange, the API, enrollment, the NATS auth service and
+  `cmd/cipherd`. Each provider holds its own token types, its own verifiers, its own entry types
+  and its own `BROKER_*` settings, and says in its own words what a caller of its kind needs; the
+  registry composes their listed identities into the exchange's policy. A deployment that leaves a
+  provider out builds without it (`-tags cipher_no_kubernetes`, `cipher_no_github`,
+  `cipher_no_google`), which CI vets. No configuration variable, no field of `GET /v1/settings`, no
+  stored grant source and no CLI output or exit code changes: the same settings produce the same
+  tokens, principals and refusals, and a record test pins the four stored identity columns against
+  what today's code writes.
+time: 2026-11-29T11:52:59Z
+custom:
+    Issue: identity-providers

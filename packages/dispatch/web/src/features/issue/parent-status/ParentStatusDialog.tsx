@@ -1,19 +1,16 @@
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
+import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   dangerText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  secondaryButton,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { IN_WORK_STATUSES, statusText } from "../../project/board-model";
 import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
 import type {
@@ -56,8 +53,6 @@ function entryText(entry: StatusChangeEntry): string {
   return `${entry.key}: ${statusText(entry.status)}, ${parent}`;
 }
 
-const buttonClasses = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-
 function ChoiceRow({
   choice,
   question,
@@ -73,7 +68,7 @@ function ChoiceRow({
     <li className="space-y-1">
       <button
         aria-describedby={sentenceId}
-        className={buttonClasses}
+        className={secondaryButton}
         disabled={
           check.state !== "ready" ||
           question.writing !== undefined ||
@@ -174,7 +169,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           )}
           <div className="flex items-center justify-end gap-2">
             <button
-              className={buttonClasses}
+              className={secondaryButton}
               disabled={closing}
               onClick={question.close}
               ref={keepRef}
@@ -183,7 +178,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               Keep as it is
             </button>
             <button
-              className={buttonClasses}
+              className={secondaryButton}
               disabled={closing}
               onClick={question.close}
               type="button"

@@ -469,13 +469,13 @@ func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) 
 // machine.
 func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=5s")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()
 	p.waitFor("SIGNALLED hang-up")
 	out := p.endedBy(syscall.SIGHUP)
-	for _, want := range []string{"did not answer within 5s", "`agent-secrets secret show NEW_TEST`"} {
+	for _, want := range []string{"did not answer within 500ms", "`agent-secrets secret show NEW_TEST`"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q; want %q", out, want)
 		}
@@ -487,7 +487,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 
 // TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
 // while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here five seconds): the add then ends as one
+// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here 500 ms): the add then ends as one
 // that ran out of time, which may have stored the value or may still, so the create lists the
 // secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
 // to reread the name, and ends by the signal, though the store never answers the add. The helper
@@ -495,7 +495,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 // however loaded the machine.
 func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=5s")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()

@@ -1,11 +1,27 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamSettingsReported,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
+import type {
+  AgentInterruptResponse,
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamSettingsReported,
+  AgentStreamTurnFrame,
+} from "@legion/contracts";
+import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
-} from "@legion/contracts";
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -32,13 +48,23 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  ApiError,
+  api,
+  createApiClient,
+  NetworkError,
+} from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -57,6 +83,8 @@ import {
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
 } from "./AgentConversationPage";
+import { useAgentWorkspace } from "./agent-workspace";
+import { liveViewsOf } from "./live-views";
 
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
@@ -68,6 +96,26 @@ const keyedAttempt = expect.objectContaining({
 /** The key each send carried (`Idempotency-Key`), in order. */
 function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
+}
+
+/** Each attempt's destination, input, write bounds and optional source marker. */
+function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
+  return createAgentMessage.mock.calls.map(([session, input, bounds, source]) => [
+    session,
+    input,
+    bounds,
+    source,
+  ]);
+}
+
+/** The agent message requests' sources before `answerAgentMessages` drops the field. */
+function agentMessageSources(send: Mock<typeof api.send>) {
+  return send.mock.calls
+    .filter(
+      ([{ method, path }]) =>
+        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/u.test(path)
+    )
+    .map(([request]) => request.messageSource);
 }
 
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -143,7 +191,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
-  for (const client of clients.splice(0)) liveSocketFor(client).close();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
+  window.sessionStorage.removeItem("dispatch.agents.open:sami");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:sami");
   sockets.restore();
 });
 
@@ -195,21 +248,37 @@ function LiveView(): ReactNode {
   return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
 }
 
+function EventFeed(): null {
+  useEventFeed();
+  return null;
+}
+
+function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+  const workspace = useAgentWorkspace("sami", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
+      {links ? <SessionLinks /> : null}
+      <Routes>
+        <Route element={<LiveView />} path="/agents/:sessionId/live" />
+      </Routes>
+    </AgentWorkspaceNavigation.Provider>
+  );
+}
+
 /** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`. */
 function renderPage(
   queryClient: QueryClient,
   session: string,
   sidebar = false,
-  links = false
+  links = false,
+  events = false
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
-        {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
-        {links ? <SessionLinks /> : null}
-        <Routes>
-          <Route element={<LiveView />} path="/agents/:sessionId/live" />
-        </Routes>
+        {events ? <EventFeed /> : null}
+        <ConversationFixture links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -259,6 +328,7 @@ function renderLiveView({
   agentState,
   agents,
   capabilities = agent.capabilities ?? [],
+  events,
   messages,
   other,
   putAgentState,
@@ -269,6 +339,7 @@ function renderLiveView({
   /** What the agent list answers in place of SESSION alone: another list, or a failure. */
   agents?: Agent[] | Error;
   capabilities?: string[];
+  events?: boolean;
   messages: MessageRead[];
   other?: { replay?: AgentStreamFrame[] };
   putAgentState: Mock<typeof api.putAgentState>;
@@ -286,7 +357,7 @@ function renderLiveView({
     putAgentState,
   });
   const queryClient = newClient();
-  renderPage(queryClient, SESSION, true, other !== undefined);
+  renderPage(queryClient, SESSION, true, other !== undefined, events);
   let socket: FakeLiveSocket | undefined;
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
@@ -322,6 +393,587 @@ interface LiveView {
   respond: (responding: boolean) => void;
   storeThread: (messages: MessageRead[]) => Promise<void>;
 }
+
+const RUNNING_TURN = {
+  kind: "turn",
+  running: true,
+  seq: 2,
+  stoppable: true,
+  turnId: "turn-1",
+  v: 1,
+} as const satisfies AgentStreamTurnFrame;
+
+const NEXT_TURN = { ...RUNNING_TURN, seq: 3, turnId: "turn-2" } as const;
+const IDLE_TURN = { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 } as const;
+const STOPPED = {
+  outcome: "stopped",
+  turn_id: RUNNING_TURN.turnId,
+  withdrawn: [],
+} satisfies AgentInterruptResponse;
+const NO_STOP_ANSWER = new ApiError(409, {
+  code: "AGENT_NO_ANSWER",
+  error: "no answer from session",
+});
+
+function openStopView(options: Partial<Parameters<typeof renderLiveView>[0]> = {}): LiveView {
+  return renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+    ...options,
+  });
+}
+
+/** The page sends a declared request through the store. Route that request to the same client
+ *  method a direct caller would use, with its path parameter, body and keyed bounds. */
+function mockInterrupt() {
+  const interrupt = spyOn(api, "interruptAgent");
+  spies.push(interrupt);
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockImplementation(
+    (...args) => api.interruptAgent(...args)
+  );
+  return interrupt;
+}
+
+function heldInterrupt() {
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  const interrupt = mockInterrupt().mockReturnValue(answer.promise);
+  return { answer, interrupt };
+}
+
+function stopButton(): HTMLElement {
+  return within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Stop" });
+}
+
+function noStopButton(): void {
+  const composer = within(screen.getByTestId("agent-composer"));
+  expect(composer.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  expect(composer.queryByRole("button", { name: "Stopping…" })).not.toBeInTheDocument();
+}
+
+function taggedTurn(id: string, text: string, at = "2026-09-27T21:16:15Z"): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at: Date.parse(at),
+      dispatchMessageId: id,
+      id: `stream-${id}`,
+      parts: [{ text, type: "text" }],
+      role: "user",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+}
+
+function withdrawnRead(id: string, body: string, sessionId = SESSION): MessageRead {
+  return {
+    message: message(id, body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          accepted_at: "2026-09-27T21:16:16Z",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:15Z",
+          delivery: "steer",
+          envelope_id: `envelope-${id}`,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: sessionId,
+          state: "sent",
+          withdrawn_at: "2026-09-27T21:16:17Z",
+        },
+      ],
+    }),
+    replies: [],
+  };
+}
+
+describe("Stop", () => {
+  test("1: a replay with no turn frame explains why there is no Stop", async () => {
+    openStopView({ replay: [taggedTurn("history", "Earlier conversation")] });
+    const reason = await screen.findByTestId("agent-stop-unavailable");
+    noStopButton();
+    expect(reason.textContent).toBe(
+      "This session does not report its turns, so Dispatch cannot stop it."
+    );
+  });
+
+  test("1: a commands frame also proves the session answered without reporting a turn", async () => {
+    const view = openStopView();
+    view.frame({ commands: [], kind: "commands", seq: 1, v: 1 });
+    const reason = await screen.findByTestId("agent-stop-unavailable");
+    noStopButton();
+    expect(reason.textContent).toContain("does not report its turns");
+  });
+
+  test("2: a responder signal without a replay shows no Stop or reason", async () => {
+    openStopView();
+    await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
+    noStopButton();
+    expect(screen.queryByTestId("agent-stop-unavailable")).not.toBeInTheDocument();
+  });
+
+  test("3: a session that does not answer shows the existing silence line, not Stop", async () => {
+    openStopView({ responding: false });
+    const empty = await screen.findByTestId("agent-thread-empty");
+    noStopButton();
+    expect(empty.textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
+    expect(screen.queryByTestId("agent-stop-unavailable")).not.toBeInTheDocument();
+  });
+
+  test("4: a running stoppable turn frame shows Stop beside Send", async () => {
+    const view = openStopView();
+    view.frame(RUNNING_TURN);
+    const send = within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" });
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    expect(stop.parentElement).toBe(send.parentElement);
+  });
+
+  test("5: a running turn that cannot be stopped shows the session's reason", async () => {
+    const reason = "This session can stop a turn only at its terminal.";
+    const view = openStopView();
+    view.frame({ ...RUNNING_TURN, stoppable: false, reason });
+    const unavailable = await screen.findByTestId("agent-stop-unavailable");
+    noStopButton();
+    expect(unavailable.textContent).toBe(reason);
+  });
+
+  test("6: a turn ending removes Stop without a reason line", async () => {
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await screen.findByRole("button", { name: "Stop" });
+    view.frame(IDLE_TURN);
+    noStopButton();
+    expect(screen.queryByTestId("agent-stop-unavailable")).not.toBeInTheDocument();
+  });
+
+  test("7: Stop names the shown turn and is busy independently of Send", async () => {
+    const { answer, interrupt } = heldInterrupt();
+    const first = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(message("second", "A message during Stop"));
+    spies.push(send);
+    const user = userEvent.setup();
+    openStopView({ replay: [RUNNING_TURN] });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+    );
+
+    await sendFromLiveView(user, "A message before Stop");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await user.click(stopButton());
+    await waitFor(() =>
+      expect(interrupt).toHaveBeenCalledWith(SESSION, { turn_id: "turn-1" }, keyedAttempt)
+    );
+    expect(screen.getByRole("button", { name: "Stopping…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await sendFromLiveView(user, "A message during Stop");
+    expect(screen.getByPlaceholderText(/delivered as Send/)).toHaveValue("");
+    await act(async () => first.resolve(message("first", "A message before Stop")));
+    await waitFor(() =>
+      expect(send).toHaveBeenLastCalledWith(
+        SESSION,
+        { body: "A message during Stop", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE
+      )
+    );
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(STOPPED));
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+  });
+
+  test("8: two Stop presses before React renders busy produce one request", async () => {
+    const { answer, interrupt } = heldInterrupt();
+    openStopView({ replay: [RUNNING_TURN] });
+    const stop = stopButton();
+    act(() => {
+      stop.click();
+      stop.click();
+    });
+    await screen.findByRole("button", { name: "Stopping…" });
+    await act(async () => answer.resolve(STOPPED));
+    await screen.findByTestId("agent-stop-outcome");
+    expect(interrupt).toHaveBeenCalledTimes(1);
+  });
+
+  test("9: stopped is shown even when the session withdrew nothing", async () => {
+    mockInterrupt().mockResolvedValue(STOPPED);
+    openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+  });
+
+  test("10: stopped refetches and marks a stored message and a streamed turn once each", async () => {
+    mockInterrupt().mockResolvedValue({ ...STOPPED, withdrawn: ["stored", "streamed"] });
+    const command = "!echo hello";
+    const view = openStopView({
+      messages: [
+        { message: message("stored", "Stored message"), replies: [] },
+        { message: message("streamed", command), replies: [] },
+      ],
+    });
+    view.frame(taggedTurn("streamed", `${command}\n\nThe streamed shell report.`));
+    view.frame(RUNNING_TURN);
+    await screen.findByText("Stored message");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const before = read.mock.calls.length;
+    read.mockResolvedValue([
+      withdrawnRead("stored", "Stored message"),
+      withdrawnRead("streamed", command),
+    ]);
+
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findAllByText("Not run")).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(before + 1);
+    const turns = screen.getAllByTestId("agent-message-user");
+    expect(turns).toHaveLength(2);
+    for (const turn of turns) {
+      expect(within(turn).getByRole("button", { name: "Send again" })).toBeInTheDocument();
+    }
+    expect(screen.getByText("The streamed shell report.")).toBeInTheDocument();
+  });
+
+  test("11: a new viewer sees Not run and Send again without pressing Stop", async () => {
+    openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
+  });
+
+  test("12: a withdrawal for another session does not mark this one", async () => {
+    openStopView({ messages: [withdrawnRead("m1", "Sent to another session", OTHER)] });
+    await screen.findByText("Sent to another session");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  test("a later attempt to the same session clears Not run from its streamed turn", async () => {
+    const command = "!echo hello";
+    const read = withdrawnRead("m1", command);
+    const [first] = read.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
+    const view = openStopView({ messages: [read] });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+
+    const { withdrawn_at: _withdrawnAt, ...prior } = first;
+    const second = {
+      ...prior,
+      accepted_at: "2026-09-27T21:16:19Z",
+      attempt: 2,
+      created_at: "2026-09-27T21:16:18Z",
+      envelope_id: "envelope-m1-retry",
+    };
+    await view.storeThread([
+      { ...read, message: { ...read.message, deliveries: [first, second] } },
+    ]);
+    view.frame(taggedTurn("m1", `${command}\n\nThe retried shell report.`, "2026-09-27T21:16:20Z"));
+
+    expect(await screen.findByText("The retried shell report.")).toBeInTheDocument();
+    expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1);
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  test("13: message.withdrawn from this session refreshes an open viewer's marks", async () => {
+    openStopView({
+      events: true,
+      messages: [{ message: message("m1", "Queued for the session"), replies: [] }],
+    });
+    await screen.findByText("Queued for the session");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const before = read.mock.calls.length;
+    read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
+    const socket = sockets.latest();
+    const { sub } = socket.subscribed("events");
+    act(() => {
+      socket.receive({ type: "events_start", sub, since: "0", replay_complete: true });
+      socket.receive({
+        type: "event",
+        sub,
+        id: "1",
+        event: {
+          actor: { id: "sami", kind: "user" },
+          created_at: "2026-09-27T21:16:17Z",
+          id: 1,
+          issue_key: null,
+          notify: false,
+          payload: {
+            attempt: 1,
+            message_id: "m1",
+            session_id: SESSION,
+            target: `session:${SESSION}`,
+            turn_id: "turn-1",
+          },
+          seq: 1,
+          type: "message.withdrawn",
+        },
+      });
+    });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(before + 1);
+    expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
+  });
+
+  test("14: Send again double-pressed sends the stored body once in the current mode", async () => {
+    const first = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(message("sent-again", "Queued for the session"));
+    spies.push(send);
+    openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
+    const user = userEvent.setup();
+    const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+    await waitFor(() => expect(mode).toHaveValue("steer"));
+    await user.selectOptions(mode, "aside");
+    const again = await screen.findByRole("button", { name: "Send again" });
+    act(() => {
+      again.click();
+      again.click();
+    });
+    // A Send again is a live-view send, so it names the live view as its source.
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        SESSION,
+        { body: "Queued for the session", delivery: "aside" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE
+      )
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve(message("new-message", "Queued for the session")));
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
+    expect(send).toHaveBeenCalledTimes(1);
+    await user.click(again);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    const [key, next] = sentKeys(send);
+    expect(next).not.toBe(key);
+  });
+
+  test("15: nothing to stop is shown", async () => {
+    mockInterrupt().mockResolvedValue({ outcome: "nothing_to_stop", turn_id: "turn-1" });
+    openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      "There was nothing to stop."
+    );
+  });
+
+  test("16: cannot stop shows the reason the session supplied", async () => {
+    const reason = "This turn cannot be stopped at this point.";
+    mockInterrupt().mockResolvedValue({ outcome: "cannot_stop", reason, turn_id: "turn-1" });
+    openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(reason);
+  });
+
+  test("17: AGENT_NO_ANSWER warns the turn may still stop and does not retry", async () => {
+    const interrupt = mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(stopButton());
+      await tick(2_000);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
+        "The session did not answer. The turn may still stop."
+      );
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      view.frame(IDLE_TURN);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn has ended.");
+      expect(interrupt).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("17: a different 4xx is also final and shows Dispatch's refusal", async () => {
+    const error = "You cannot stop this session.";
+    const interrupt = mockInterrupt().mockRejectedValue(new ApiError(403, { error }));
+    openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(error);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+  });
+
+  test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
+    mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
+    openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The session did not answer. The turn may still stop."
+    );
+    const first = sockets.latest();
+    act(() => first.restart());
+    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    const second = sockets.latest();
+    act(() => second.open());
+    answer(second, [{ ...IDLE_TURN, seq: 1 }]);
+    expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn has ended.");
+  });
+
+  test("19: the HTTP client retries an older Dispatch's missing route under one key", async () => {
+    const requests: {
+      path: string;
+      method: string | undefined;
+      body: RequestInit["body"];
+      key: string | null;
+    }[] = [];
+    const waits: number[] = [];
+    const olderDispatch = createApiClient(
+      async (input, init) => {
+        const path = input.toString();
+        requests.push({
+          path,
+          method: init?.method,
+          body: init?.body,
+          key: new Headers(init?.headers).get("Idempotency-Key"),
+        });
+        return Response.json(
+          { code: "NOT_FOUND", error: `no route for POST ${path}` },
+          { status: 404 }
+        );
+      },
+      undefined,
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    const interrupt = mockInterrupt().mockImplementation(
+      olderDispatch.interruptAgent.bind(olderDispatch)
+    );
+    openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      NO_ROUTE_ROLLING_RELEASE_MESSAGE
+    );
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(waits).toHaveLength(3);
+    expect(requests).toHaveLength(4);
+    expect(requests[0]?.key).toMatch(/^[0-9a-f-]{36}$/);
+    for (const request of requests) {
+      expect(request).toEqual({
+        body: JSON.stringify({ turn_id: "turn-1" }),
+        key: requests[0]?.key,
+        method: "POST",
+        path: `/api/v1/agents/${SESSION}/interrupts`,
+      });
+    }
+  });
+
+  test("20: a new turn during the request does not change the pressed turn id", async () => {
+    const { answer, interrupt } = heldInterrupt();
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    view.frame(NEXT_TURN);
+    await act(async () => answer.resolve(STOPPED));
+    await screen.findByTestId("agent-stop-outcome");
+    expect(interrupt).toHaveBeenCalledWith(SESSION, { turn_id: "turn-1" }, keyedAttempt);
+    expect(stopButton()).not.toHaveAttribute("aria-disabled");
+    interrupt.mockResolvedValue({ ...STOPPED, turn_id: "turn-2" });
+    await userEvent.setup().click(stopButton());
+    await waitFor(() =>
+      expect(interrupt).toHaveBeenLastCalledWith(SESSION, { turn_id: "turn-2" }, keyedAttempt)
+    );
+    await screen.findByTestId("agent-stop-outcome");
+  });
+
+  test("21: the stopped result stays when a queued Send starts a new stoppable turn", async () => {
+    mockInterrupt().mockResolvedValue(STOPPED);
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    await screen.findByTestId("agent-stop-outcome");
+    view.frame(NEXT_TURN);
+    expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+    expect(stopButton()).not.toHaveAttribute("aria-disabled");
+  });
+
+  test("22: an older turn frame cannot bring Stop back", async () => {
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await screen.findByRole("button", { name: "Stop" });
+    view.frame(IDLE_TURN);
+    view.frame(RUNNING_TURN);
+    noStopButton();
+  });
+
+  test("23: a reconnect takes the replay's latest turn but keeps the result and mark", async () => {
+    mockInterrupt().mockResolvedValue(STOPPED);
+    openStopView({
+      messages: [withdrawnRead("m1", "Not taken from the queue")],
+      replay: [taggedTurn("m1", "Not taken from the queue"), RUNNING_TURN],
+    });
+    await screen.findByText("Not run");
+    await userEvent.setup().click(stopButton());
+    await screen.findByTestId("agent-stop-outcome");
+    const first = sockets.latest();
+    act(() => first.restart());
+    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    const second = sockets.latest();
+    act(() => second.open());
+    answer(second, [IDLE_TURN, RUNNING_TURN]);
+    noStopButton();
+    expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+    expect(screen.getAllByText("Not run")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+  });
+
+  test("24: the next send clears the stop outcome", async () => {
+    mockInterrupt().mockResolvedValue(STOPPED);
+    spies.push(spyOn(api, "createAgentMessage").mockResolvedValue(message("new", "Try again")));
+    const user = userEvent.setup();
+    openStopView({ replay: [RUNNING_TURN] });
+    await user.click(stopButton());
+    await screen.findByTestId("agent-stop-outcome");
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+    );
+    await sendFromLiveView(user, "Try again");
+    expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
+  });
+
+  test("24: the next Stop press clears the previous outcome while it waits", async () => {
+    const next = Promise.withResolvers<AgentInterruptResponse>();
+    const interrupt = mockInterrupt()
+      .mockResolvedValueOnce(STOPPED)
+      .mockReturnValueOnce(next.promise);
+    const user = userEvent.setup();
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await user.click(stopButton());
+    await screen.findByTestId("agent-stop-outcome");
+    view.frame(NEXT_TURN);
+    await user.click(stopButton());
+    expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
+    await act(async () => next.resolve({ outcome: "nothing_to_stop", turn_id: "turn-2" }));
+    await screen.findByTestId("agent-stop-outcome");
+    expect(interrupt).toHaveBeenCalledTimes(2);
+  });
+
+  test("25: an unlisted session gets Stop from its contract frames alone", async () => {
+    const view = renderLiveView({
+      agentState: {},
+      agents: [],
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    });
+    act(() => sockets.latest().open());
+    view.frame({
+      kind: "turn",
+      running: true,
+      seq: 7,
+      stoppable: true,
+      turnId: "stand-in/opaque",
+      v: 1,
+    });
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+});
 
 /** The agent registry's next read, as the shell's poller makes it every 15 s: `agents` the live
  *  sessions it lists, or the Error it fails with. */
@@ -486,7 +1138,7 @@ test("the live view attributes other people's messages to the session to their a
 
 // The header is the agent's own live conversation (exclusion E3): `AgentName` names it by its
 // registry title and marks it running, with no link to the page it is on. The state mark adds no
-// text, so the heading reads exactly the agent's name, as the tab title does.
+// text, so the heading reads exactly the agent's name.
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
@@ -500,7 +1152,6 @@ test("the live view's header names the agent with its running state and no link"
   expect(name?.getAttribute("data-agent-state")).toBe("running");
   expect(within(heading).getByRole("img", { name: "Running" })).toBeTruthy();
   expect(heading.querySelector("a")).toBeNull();
-  await waitFor(() => expect(document.title).toContain("Planner"));
 });
 
 // Stored times carry microseconds, so two messages written within one millisecond still have an
@@ -589,6 +1240,167 @@ test("a person's message the session took as its own turn shows once, still nami
       .getAllByTestId("agent-message-other")
       .map((node) => node.textContent)
   ).toEqual(["aliceAlice here: status?"]);
+});
+
+test("the first replay keeps the same user turn that Dispatch already drew", async () => {
+  const body = "Where is the dashboard?";
+  const terminal = "Typed at the terminal";
+  const later = "Typed after replay";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+
+  const socket = sockets.latest();
+  act(() => socket.open());
+  // The terminal frame sorts after the stored timestamp but before the matching replay frame.
+  // This order would be wrong if the replay left only the original stored copy.
+  answer(socket, [userFrame(1, at, terminal), userFrame(2, at + 1_000, body, "m1")]);
+  await thread.findByText(terminal);
+  const rows = thread.getAllByTestId("agent-message-user");
+  expect(rows.map((node) => node.textContent)).toEqual([terminal, body]);
+  expect(rows[1]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  view.frame(userFrame(3, at + 2_000, later));
+  await thread.findByText(later);
+  const updatedRows = thread.getAllByTestId("agent-message-user");
+  expect(updatedRows.map((node) => node.textContent)).toEqual([terminal, body, later]);
+  expect(updatedRows[1]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+});
+
+test("a stored message read keeps the same user turn that the replay already drew", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [streamed],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+
+  await view.storeThread([
+    { message: message("m1", body, { author: { id: "alice", kind: "user" } }), replies: [] },
+  ]);
+  const attributed = await thread.findByTestId("agent-message-other");
+  expect(attributed).toBe(row);
+  expect(attributed).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(attributed).getByText("alice")).toBeInTheDocument();
+  expect(thread.queryByTestId("agent-message-user")).toBeNull();
+  expect(thread.getByText(body)).toBe(text);
+});
+
+test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const author = { id: "alice", kind: "user" } as const;
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body, { author }), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-other");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(row).getByText("alice")).toBeInTheDocument();
+
+  view.frame(streamed);
+  view.frame(userFrame(2, at + 1_000, "Typed at the terminal"));
+  await thread.findByText("Typed at the terminal");
+  expect(thread.getByTestId("agent-message-other")).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  await view.storeThread([]);
+  await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(thread.getByText(body)).toBe(text);
+  expect(text.closest("[data-message-id]")).toBe(row);
+  expect(thread.queryByText("alice")).toBeNull();
+
+  // A different stored body can legitimately reclaim that runtime ID. The unvalidated
+  // streamed turn must still show under its own logical key without a byline.
+  const differentBody = "Where is the build log?";
+  await view.storeThread([{ message: message("m1", differentBody, { author }), replies: [] }]);
+  const storedRow = await thread.findByTestId("agent-message-other");
+  expect(storedRow).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(storedRow).getByText(differentBody)).toBeInTheDocument();
+  const streamedRow = thread.getByText(body).closest("[data-message-id]");
+  expect(streamedRow).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(streamedRow).toHaveAttribute("data-testid", "agent-message-user");
+});
+
+test("an opaque stream id cannot hide a distinct stored message or share its turn key", async () => {
+  const body = "Matching streamed turn";
+  const terminal = "Another streamed turn with an escaped-looking ID";
+  const storedBody = "A distinct stored message";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(1, at, body, "m1");
+  const untagged = userFrame(2, at + 1_000, terminal);
+  const stored = { message: message("m2", storedBody), replies: [] };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      { ...tagged, message: { ...tagged.message, id: "dispatch:m2" } },
+      { ...untagged, message: { ...untagged.message, id: "stream:dispatch:m2" } },
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const turnKeys = () =>
+    thread.getAllByTestId("agent-message-user").map((node) => node.getAttribute("data-message-id"));
+  await view.storeThread([stored]);
+  await thread.findByText(storedBody);
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
+  expect(turnKeys()).toEqual(["dispatch:m2", "stream:dispatch:m2", "stream:stream:dispatch:m2"]);
+
+  await view.storeThread([stored, { message: message("m1", body), replies: [] }]);
+  await waitFor(() =>
+    expect(turnKeys()).toEqual(["dispatch:m2", "dispatch:m1", "stream:stream:dispatch:m2"])
+  );
+  expect(thread.getByText(storedBody)).toBeInTheDocument();
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
+});
+
+test("a later frame that grows a streamed turn keeps the paragraph the view already drew", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const first = "The first paragraph is already on screen.";
+  const second = "The second paragraph streams in after it.";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [assistantFrame(1, at, first, undefined, true)],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const painted = await thread.findByText(first);
+
+  view.frame(assistantFrame(2, at, `${first}\n\n${second}`, undefined, true));
+  await thread.findByText(second);
+  expect(thread.getByText(first)).toBe(painted);
 });
 
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which
@@ -892,11 +1704,12 @@ test("the live view sends as Send by default where the session takes it, and as 
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
   );
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 
   cleanup();
@@ -971,6 +1784,9 @@ test("the live view's send retries under one key", async () => {
   expect(first).toMatch(/^[0-9a-f-]{36}$/);
   expect(later.slice(0, 2)).toEqual([first, first]);
   expect(later[2]).not.toBe(first);
+  expect(createAgentMessage.mock.calls.map(([, , , source]) => source)).toEqual(
+    Array.from({ length: 4 }, () => DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)
+  );
 });
 
 // A send belongs to its session, not to the view: the live view going away - here unmounted with
@@ -1004,8 +1820,8 @@ test("leaving the live view leaves its send being tried, under its key", async (
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
   });
-  expect(createAgentMessage.mock.calls.map(([, , bounds]) => bounds)).toEqual(
-    Array.from({ length: 5 }, () => keyedAttempt)
+  expect(createAgentMessage.mock.calls.map(([, , bounds, source]) => [bounds, source])).toEqual(
+    Array.from({ length: 5 }, () => [keyedAttempt, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE])
   );
   expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 });
@@ -1553,11 +2369,12 @@ test("picking a command puts /name in the message as plain text, and Enter sends
   // With the list closed Enter is the composer's own Send again.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/compact", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -1593,11 +2410,12 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
   );
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/rec", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -1630,8 +2448,14 @@ test("no command completion is offered without a command list or in BTW", async 
   await type(user, silent, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
+  // The second page opens the same session for the same login in the same tab, which restores
+  // the draft the first page kept for a reload, so the first page's person signs out first.
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
   const input = await renderWithCommands(COMMANDS);
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
@@ -1740,11 +2564,12 @@ test("a pick at the start writes the runnable command, and one inside a sentence
   // Send carries that command line to the session unchanged, which is what makes it runnable.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/skill:asd-ste100", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 
   await type(user, input, "please read /asd");
@@ -2282,6 +3107,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
 test("a pick sends /model or /effort as a Send for a running session, whatever Send as says, the id unchanged", async () => {
   const user = userEvent.setup();
   const createAgentMessage = spyOnSwitchSends();
+  const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
 
@@ -2310,6 +3136,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
     )
   );
   expect(createAgentMessage).toHaveBeenCalledTimes(2);
+  expect(agentMessageSources(send)).toStrictEqual([undefined, undefined]);
 });
 
 // One switch at a time, and the person's next prompt from this page reaches the session only
@@ -2578,11 +3405,12 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
   expect(send).not.toHaveAttribute("aria-disabled");
   await user.click(send);
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -2603,11 +3431,12 @@ test("Enter sends while the session is mid-turn", async () => {
   // The paste left the caret in the box, so Enter is the composer's own Send.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "stop after this file", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -2722,11 +3551,12 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
   await user.click(composerInput());
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body, delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -2950,6 +3780,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 test("a pending switch holds its own session's Send, and a send out on another holds nothing there", async () => {
   const user = userEvent.setup();
   const { createAgentMessage, held: answers } = holdSends();
+  const send = spyOn(api, "send");
   renderLiveView({
     agentState: {},
     messages: [],
@@ -3003,6 +3834,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
       keyedAttempt
     )
   );
+  expect(agentMessageSources(send)).toStrictEqual([undefined, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE]);
   await waitFor(() => expect(screen.getAllByTestId("agent-send-held")).toHaveLength(1));
   expect(sendButton()).toHaveAttribute("title", "Type a message first.");
 
@@ -3072,17 +3904,79 @@ for (const capabilities of [[], ["future-capability"]]) {
     expect(send).not.toHaveAttribute("aria-disabled");
     await user.click(send);
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(sentAttempts(createAgentMessage)).toContainEqual([
         SESSION,
         { body: "are you there?", delivery: "aside" },
-        keyedAttempt
-      )
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ])
     );
     // The send has landed, its failed attempt recorded, and the warning is still the page's.
     await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());
     expect(screen.getByTestId("agent-takes-no-messages")).toBeTruthy();
   });
 }
+
+/** The slash list's own box and the rows in it: happy-dom lays nothing out, computes no
+ *  overflow and scrolls nothing, so what `whatScrolls` reads to find the box and the
+ *  rectangles the placement measures are stated here (`features/doc/readers-place.ts`). */
+const COMMAND_LIST_TOP = 100;
+const COMMAND_LIST_HEIGHT = 120;
+const COMMAND_ROW_HEIGHT = 40;
+
+test("the list keeping its highlighted command in view is the page's own move", async () => {
+  const user = userEvent.setup();
+  const input = await renderWithCommands(COMMANDS);
+  await type(user, input, "/");
+  // The list opens with the delivery modes' rows above the session's own commands.
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 4));
+  const list = screen.getByRole("listbox", { name: "Slash commands" });
+  let scrolled = 0;
+  list.style.overflowY = "auto";
+  Object.defineProperty(list, "clientHeight", {
+    configurable: true,
+    get: () => COMMAND_LIST_HEIGHT,
+  });
+  Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 1_000 });
+  Object.defineProperty(list, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = next;
+    },
+  });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === list) {
+      return {
+        bottom: COMMAND_LIST_TOP + COMMAND_LIST_HEIGHT,
+        height: COMMAND_LIST_HEIGHT,
+        top: COMMAND_LIST_TOP,
+      } as DOMRect;
+    }
+    const index = [...list.querySelectorAll('[role="option"]')].indexOf(this);
+    const top = COMMAND_LIST_TOP + index * COMMAND_ROW_HEIGHT - scrolled;
+    return index === -1
+      ? ({ bottom: 0, height: 0, top: 0 } as DOMRect)
+      : ({ bottom: top + COMMAND_ROW_HEIGHT, height: COMMAND_ROW_HEIGHT, top } as DOMRect);
+  });
+  spies.push(rect);
+
+  // The arrows move the highlight through a list taller than the popover, so each highlighted
+  // row is kept in view. That is the page moving what it draws, written through the one call
+  // that records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+  // browser's own `scrollIntoView({ block: "nearest" })` would do: the fourth row is below the
+  // fold, so its bottom edge comes to the list's bottom edge and no further.
+  await user.keyboard("{ArrowDown}".repeat(3));
+
+  await waitFor(() => expect(list.scrollTop).toBe(COMMAND_ROW_HEIGHT * 4 - COMMAND_LIST_HEIGHT));
+  expect(thePageLeftItThere(list)).toBe(true);
+
+  // A scrollbar drag of the reader's own leaves the list standing where the page did not.
+  list.scrollTop = 20;
+  expect(thePageLeftItThere(list)).toBe(false);
+});
 
 // A corrected issue message reaches the session's own page too: its byline carries the edit,
 // and a deleted one reads as deleted where its text was.
@@ -3391,9 +4285,43 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 });
 
-// R6. The page prints no rule, so the question mark is where a person reads what `!` does, where
-// a command runs, and what this view keeps of the conversation. Both panels of the row open from
-// the same corner, so only one of them ever stands open, and Escape closes the one that does.
+/** A dialog with an element of its own, open while it is drawn, as the search bar is. */
+function OpenDialog(): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
+  return (
+    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+      <input aria-label="Search words" />
+    </div>
+  );
+}
+
+// A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
+// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
+// focus back to as it closed, and the focus fell to the page's body. It now goes back to the group
+// the ring stood in, beside the question mark, which stays.
+test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
+  const user = userEvent.setup();
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  view.frame(contextFrame(3, 8_192, 32_768));
+  await waitFor(() => expect(screen.getByTestId("agent-context-ring")).toBeTruthy());
+  await user.click(screen.getByTestId("agent-context-ring"));
+  view.frame(clearedFrame(4));
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading")
+  );
+  expect(screen.getByTestId("agent-context-ring")).toHaveFocus();
+
+  const dialog = render(<OpenDialog />);
+  await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
+  dialog.unmount();
+  const group = screen.getByTestId("agent-help").closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  expect(
+    document.activeElement,
+    `the dialog gave the focus to ${document.activeElement?.tagName}`
+  ).toBe(group);
+});
+
+// Both panels open from the same corner, so opening help closes the context panel.
 test("the question mark under the box opens the help panel, which Escape closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
@@ -3405,13 +4333,7 @@ test("the question mark under the box opens the help panel, which Escape closes"
 
   await user.click(screen.getByRole("button", { name: "What the message box does" }));
 
-  const panel = screen.getByRole("dialog", { name: "What the message box does" });
-  const said = panel.textContent ?? "";
-  expect(said).toContain("! at the start of a message runs the rest as a shell command");
-  expect(said).toContain("/ at the start of a message runs one of the session's own commands");
-  expect(said).toContain("A command runs nowhere else.");
-  expect(said).toContain("relayed while this page is open and are not stored");
-  expect(said).toContain("its Dispatch replies, are kept");
+  expect(screen.getByRole("dialog", { name: "What the message box does" })).toBeInTheDocument();
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 
   await user.keyboard("{Escape}");

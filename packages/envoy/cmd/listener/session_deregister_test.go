@@ -23,9 +23,23 @@ import (
 )
 
 // deregister sends DELETE /v1/sessions/<sessionID><query> through the rig's routes and returns
-// the answer; query carries the condition the caller names, "" for a request that names none.
-// Every outcome of this route is a 200, so any other status is the row's failure.
+// the answer once the consumer delete the route started has ended (awaitConsumerDeletes); query
+// carries the condition the caller names, "" for a request that names none. The route answers
+// before that delete ends, and the delete reads what a row writes later - the session registry's
+// bucket handle, the delivery's repair hooks, the connection the rig closes at its end - so the
+// row's writes are ordered after it here.
 func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := rig.deregisterWithoutWaiting(t, sessionID, query)
+	awaitConsumerDeletes(t, rig.deps.consumers, "the deregistration of "+sessionID+" returns")
+	return recorder
+}
+
+// deregisterWithoutWaiting is deregister answering the moment the route does, the consumer delete
+// it started still running, for a row that holds that delete on the session's lock, or that waits
+// for that delete itself: such a row orders its own writes after the delete. Every outcome of this
+// route is a 200, so any other status is the row's failure.
+func (rig *sessionConsumerRig) deregisterWithoutWaiting(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID+query, nil))
@@ -165,7 +179,7 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	awaitCreateFailure(t, failed)
 	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
 
-	rig.deregister(t, sessionID, "")
+	rig.deregisterWithoutWaiting(t, sessionID, "")
 	ctx := testwait.Context(t)
 	if !rig.deps.consumers.deletes.wait(ctx) {
 		t.Fatal("the consumer delete did not finish")
@@ -288,7 +302,8 @@ func TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt(t *testing.T
 	}()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 
-	answer := rig.deregister(t, sessionID, "?if_not_registered_after="+stopAt)
+	// Its delete waits for the lock this row holds, so the stop answers with that delete running.
+	answer := rig.deregisterWithoutWaiting(t, sessionID, "?if_not_registered_after="+stopAt)
 
 	if got := strings.TrimSpace(answer.Body.String()); got != `{"deleted":true}` {
 		unlock()
@@ -354,7 +369,7 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	// the cache to follow the bucket - both reads here go to the bucket itself.
 	rig.harness.sessions.StopWatch()
 	directGets := &atomic.Int64{}
-	swapSessionBucket(t, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 		return laggingFollowerBucket{KeyValue: kv, gets: directGets}
 	})
 	ctx := context.Background()

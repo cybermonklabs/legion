@@ -54,6 +54,14 @@ export const ARROW_UP_TO_BAR = icon(<path d="M6 10.2V3.6M3.6 6 6 3.6 8.4 6M2.4 1
 /** ⌂, a house: Repository. */
 export const HOUSE = icon(<path d="M2 10.4V5.6L6 1.8l4 3.8v4.8z" />);
 
+/** A page of a calendar, its top band ruled off under two rings: Due date. */
+export const CALENDAR_PAGE = icon(
+  <>
+    <rect height="8" width="9" x="1.5" y="2.5" />
+    <path d="M1.5 5.3h9M4 1.3v2.4M8 1.3v2.4" />
+  </>
+);
+
 /** ⚑, a filled flag on its pole: Claim. */
 export const FLAG = icon(
   <>

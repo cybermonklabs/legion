@@ -64,14 +64,12 @@ import sys
 import threading
 from pathlib import Path
 
-# The record's module beside this file; importing it leaves no __pycache__ in the checkout.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bun_test_record import (  # noqa: E402
     EXIT, MARKER, NAME, PATTERN, REPORTS_DIR, beside, literal_fault, read_run, report_of, write_exit)
 
 PATTERN_FLAGS = ("-t", "--test-name-pattern")
-# One `bun test` command with no shell operator: the only script `bun run` may run here.
 ONE_BUN_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 SUMMARY_LINE = re.compile(r"\s*[0-9]{1,19} \S.*|snapshots: .*")
 SUMMARY_START = re.compile(r"\s*[0-9]{1,19} pass\s*")
@@ -93,7 +91,6 @@ def refuse(message: str) -> int:
 
 
 def patterns_of(command: list) -> list:
-    """Every pattern from `-t <p>`, `-t<p>`, `-t=<p>`, or the long flag with a space or `=`."""
     found = []
     for at, word in enumerate(command):
         if word in PATTERN_FLAGS and at + 1 < len(command):
@@ -106,9 +103,6 @@ def patterns_of(command: list) -> list:
 
 
 def bun_words(command: list):
-    """(the words of the `bun test` the command runs, None), or (None, why it cannot keep one
-    report of its tests). For `bun run <script>`, those are the script's words, then the command's
-    own after the script's name, as bun appends them."""
     if command[1] != "run":
         return command, None
     manifest = Path("package.json")
@@ -130,7 +124,6 @@ def bun_words(command: list):
 
 
 def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):
-    """Read the block ending at the trigger's start offset, without reading earlier lines."""
     errors = None
     while end:
         line_end = end - 1  # Skip the line feed immediately before end.
@@ -156,7 +149,6 @@ def main(argv: list) -> int:
     words, fault = bun_words(command)
     if fault:
         return refuse(fault)
-    # What bun runs, the script's words included, so a -t or a reporter a script gives is read too.
     shown = shlex.join(words) + (f" (`{shlex.join(command)}`)" if command[1] == "run" else "")
     if any(word.startswith("--reporter") for word in words):
         return refuse(f"the command names a reporter of its own, and this one adds bun's JUnit reporter: {shown}")

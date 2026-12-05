@@ -4,9 +4,6 @@ import (
 	"time"
 )
 
-// recoveryWindow is the length of a recovery window, and the thresholds of a recovered one: at
-// least recoveryMinSuccess of its requests 2xx, at least recoveryMinCommitted of its offered
-// events committed, and its request p99 at most recoveryMaxP99Ratio times the reference.
 const (
 	recoveryWindow       = 10 * time.Second
 	recoveryMinSuccess   = 0.99
@@ -17,14 +14,11 @@ const (
 	recoveryRefWindows = 3
 )
 
-// The sources of a recovery's reference p99.
 const (
 	recoveryRefFlag = "-recovery-ref-p99"
 	recoveryRefLast = "last 3 windows"
 )
 
-// recoverySummary is how the step recovered within the segment that starts at the schedule's
-// last drop in factor.
 type recoverySummary struct {
 	Schedule string `json:"schedule"`
 	// DropS is the drop's offset into the window, in seconds. FactorBefore and FactorAfter are
@@ -43,8 +37,6 @@ type recoverySummary struct {
 	Windows         []recoveryStep `json:"windows"`
 }
 
-// recoveryStep is one whole 10 s window within the segment that starts at the drop. Requests
-// count by their start, writes by their scheduled arrival.
 type recoveryStep struct {
 	StartS     float64 `json:"start_s"` // after the drop
 	Requests   int     `json:"requests"`
@@ -57,11 +49,6 @@ type recoveryStep struct {
 	Recovered bool `json:"recovered"`
 }
 
-// computeRecovery measures from the start of the last segment whose factor is lower than the
-// preceding segment's factor. It returns nil if no factor drops. It uses only whole 10 s
-// windows within that segment. reqs are the requests sent in the step's window, writes are the
-// step's writes, and commits are the run's commit rows (joinDelivery's committed rule).
-// refP99 is -recovery-ref-p99, nil to use the last three recovery windows.
 func computeRecovery(s schedule, winStart, winEnd time.Time, reqs []reqRec, writes []writeRec, commits []commitRow, refP99 *float64) *recoverySummary {
 	dropIndex := s.lastDrop()
 	if dropIndex == 0 {

@@ -1,0 +1,26 @@
+name: Check the job kept go test events
+description: >-
+  The step of an envoy-go job that fails the job when it kept no test2json events: when
+  `$RUNNER_TEMP/go-test-events/` holds no `*.jsonl` file, the files that the job's go test runs
+  write their events to (docs/testing.md, "Which tests a CI job ran"). The upload after it,
+  "Upload the go test events" (.github/actions/go-test-events-upload), fails a job only where it
+  finds no file at all (`if-no-files-found: error`). In these jobs the step right before this
+  one, "Report the CPU time of each test binary" (.github/actions/go-cpu-report), runs under
+  `if: always()` and saves the CPU record's `cpu/runner/stat-end.txt` in that directory, whether
+  or not the record's start step ran, so the upload finds a file in every job that reaches that
+  step. This step is the one that fails a job that kept no `*.jsonl`, so a run whose events were
+  lost never reads as green.
+  The calling step goes right before the upload, under the upload's own `if:`, so it runs
+  wherever the upload runs, on a failed or cancelled job too.
+
+runs:
+  using: composite
+  steps:
+    - name: Check the job kept go test events
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then
+          echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"
+          exit 1
+        fi

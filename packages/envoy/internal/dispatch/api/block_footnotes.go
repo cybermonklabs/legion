@@ -41,6 +41,10 @@ type blockTreeSource struct {
 // those it does not, are taken out of the tree before it is set (withoutStandInDefinitions); a
 // block with none registers its markdown as it stands.
 //
+// mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
+// for a document's block, and the body mode for a block of a comment's or a message's body or a
+// cut of one, which the batched reference read and the reference graph read draw too.
+//
 // A markdown can leave open a block that its document closes: an edge's excerpt, read as its cut
 // stands, cut before the end of a fenced code block, or cut from one in a list item, whose stored
 // text carries the item's indentation on each line but its first, so that, read alone, its closing
@@ -49,21 +53,24 @@ type blockTreeSource struct {
 // the fence closes. The stand-ins read after such a markdown then stand inside the block it leaves
 // open, so its tree does not end in them and they cannot be taken out. Such a block keeps the tree
 // of its markdown alone, whatever its source, as a block with no labels does and as a block whose
-// document cannot be read does: the reading of that markdown in trees' mode, taken from the
+// document cannot be read does: the reading of that markdown in mode, taken from the
 // process's display cache or built where the cache holds none (builtDisplayTree), once resolve has
 // the tree with the stand-ins and so knows the block needs it. The shape is the block's own and no
 // fault of the read, so nothing is logged for it.
-func registerBlockTree(trees *displayTreeReader, field *model.DisplayTree, markdown string, source blockTreeSource) {
-	if len(source.labels) == 0 || markdown == "" {
-		trees.text(field, markdown)
+func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, source blockTreeSource) {
+	if trees == nil || markdown == "" {
 		return
 	}
-	trees.textInto(func(tree json.RawMessage) {
+	if len(source.labels) == 0 {
+		trees.textIn(mode, field, markdown)
+		return
+	}
+	trees.into(mode, func(tree json.RawMessage) {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
 			*field = model.DisplayTree(shown)
 			return
 		}
-		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, trees.mode))
+		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 
@@ -95,8 +102,6 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 		if opening, err := decoder.Token(); err != nil || opening != json.Delim('[') {
 			return nil, false
 		}
-		// ends is where each child of the document ends, and definitions how many of the last
-		// children read are footnote definitions.
 		var ends []int64
 		definitions := 0
 		for decoder.More() {
@@ -160,15 +165,6 @@ type footnoteDocuments struct {
 	read, unread, ambiguousUnread, unplacedUnread int
 }
 
-// warnUnread logs one line for a request whose calls of calledFootnotes left a document unread,
-// naming route, the read the request is of, the count of documents it did not read, the count of
-// the ambiguous texts of those documents, two of whose starts write different prefixes, each left
-// at the first start its read placed it at, and the count of their unplaced texts, whose prefix
-// their placement leaves to their document's parse, because the placement passed what the request
-// had left of placementWorkMax or, for a pin at a version older than the graph store's parent
-// tuples, because nothing records the block's containers at that version, each read as a text
-// whose containers the block index does not record; a request that read every document it named
-// logs nothing. It is called once, after the request's last call of calledFootnotes.
 func (d *footnoteDocuments) warnUnread(route string) {
 	if d.unread == 0 {
 		return
@@ -239,10 +235,6 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // cannot be read or parsed has no entry and keeps the tree of its stored text alone; the failure
 // is logged.
 func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, texts map[K]drawnText, version int, budget *footnoteDocuments) (called map[K]blockTreeSource, placed map[K]string) {
-	// order is the ids of the documents to read, in the order in which keys first names a text
-	// of each that holds a call or whose prefix its parse is to give, calling each one's texts
-	// that hold a call, by key, and ranged the keys of each one's texts whose prefix its parse is
-	// to give, the ambiguous and the unplaced.
 	var order []string
 	calling := map[string]map[K]drawnText{}
 	ranged := map[string][]K{}

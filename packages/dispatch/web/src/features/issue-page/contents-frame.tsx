@@ -2,15 +2,13 @@ import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
+import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
@@ -89,7 +87,14 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpen(true)}
+        onClick={(event) => {
+          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
+          // a pointer presses, and a press here that closed the view chooser's menu took the
+          // focus off the menu to the body: so the control takes it first, and Escape and Close
+          // come back to it.
+          event.currentTarget.focus();
+          setOpen(true);
+        }}
         type="button"
         {...pageChrome}
       >

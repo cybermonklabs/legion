@@ -1,7 +1,3 @@
--- Everything Dispatch recorded about one comment's delivery, for the comment the comment variable
--- names (a uuid). Read-only: five selects, each result's first column, section, labels it.
--- README.md says how to run it (psql --csv -v comment=<uuid>).
-
 -- transaction_events: every event the comment's write appended, with the destinations each reached
 -- (published_destinations) and those NATS refused for good (refused_destinations: a JSON object of
 -- subject to error, empty when there is none). Events of one transaction share their owner and
@@ -29,7 +25,6 @@ join events e
  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id or e.project_key = c.project_key)
 order by e.seq;
 
--- comment_mentions: whom the comment mentioned, and the session each mention resolved to.
 select 'comment_mentions' as section,
        m.target,
        m.delivery,
@@ -38,7 +33,6 @@ from comment_mentions m
 where m.comment_id = :'comment'::uuid
 order by m.target collate "C";
 
--- comment_deliveries: every delivery attempt of those mentions.
 select 'comment_deliveries' as section,
        d.target,
        d.attempt::text as attempt,
@@ -54,10 +48,6 @@ from comment_deliveries d
 where d.comment_id = :'comment'::uuid
 order by d.target collate "C", d.attempt;
 
--- issue_state: the issue's route and claim as they stood when the comment.created event was
--- published (its created_at while unpublished; the comment's own when it has no event), each from
--- the latest issue event at or before then whose payload carries it, else from the issues row; and
--- the row as it stands now.
 with target as (
     select c.id,
            coalesce(c.issue_key, ar.issue_key) as issue_key,

@@ -1,4 +1,4 @@
-import { referenceSpans } from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { dispatchOrigins } from "../../api/origins";
 import { type CodeRange, codeRanges } from "./code-ranges";

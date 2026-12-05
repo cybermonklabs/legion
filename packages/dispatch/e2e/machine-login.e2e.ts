@@ -1,7 +1,14 @@
+import type { Browser } from "@playwright/test";
 import type { RecordResponse } from "../web/src/api/types";
-import { setBrokerDeviceGrant, setMachineLogins } from "./fake-broker-helpers";
-import { expect, type Locator, test } from "./test";
-import { withAlice } from "./users";
+import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
+import {
+  fakeBrokerDecisions,
+  setBrokerDeviceGrant,
+  setMachineLogins,
+  setSignIns,
+} from "./fake-broker-helpers";
+import { expect, type Locator, type Page, test } from "./test";
+import { asUser, withAlice } from "./users";
 
 /** The code as the operator types it off the machine's screen: the page upper-cases it and puts
  *  the hyphen back, and the broker normalizes it again before it looks it up. */
@@ -20,6 +27,7 @@ const pendingLogin: RecordResponse = {
   identifiers: ["worker-7.example.com"],
   kind: "launcher_credential",
   lifetime_seconds: 900,
+  machine_account: null,
   reason: "",
   record_id: "record-machine-login",
   requested_at: "2026-09-27T00:00:00Z",
@@ -29,7 +37,122 @@ const pendingLogin: RecordResponse = {
   session: { enrollment: null, request: null },
   service: null,
   state: "pending",
+  thumbprint: null,
 };
+
+const boxSignIn: FakeSignIn = {
+  approve: false,
+  created_at: "2026-10-28T09:00:00Z",
+  last_used_at: "2026-11-01T18:30:00Z",
+  machine: "workstations@example-project.iam.gserviceaccount.com",
+  person: pendingLogin.approver,
+  signin_id: "11111111-1111-4111-8111-111111111111",
+  thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+};
+
+/** Seeds the pending request and the sign-in the broker updates when its person confirms. */
+async function seedBoxApprove(): Promise<void> {
+  const boxApprove: FakeMachineLogin = {
+    code: "ABCD-1234",
+    record: {
+      ...pendingLogin,
+      identifiers: [],
+      kind: "person_signin_approve",
+      lifetime_seconds: null,
+      machine_account: boxSignIn.machine,
+      record_id: "record-box-approve",
+      rules_version: "",
+      thumbprint: boxSignIn.thumbprint,
+    },
+    signInId: boxSignIn.signin_id,
+  };
+  await setSignIns([boxSignIn]);
+  await setMachineLogins([boxApprove]);
+}
+
+/** Types the one-time code and waits for the box facts to arrive. */
+async function lookUpBoxApprove(page: Page): Promise<void> {
+  await page.goto("/credentials/machine");
+  await page.getByLabel("Code shown on the machine").fill("abcd1234");
+  await page.getByRole("button", { name: "Look up" }).click();
+  await expect(page.getByText(boxSignIn.machine, { exact: true })).toBeVisible();
+}
+
+/** Reads the scope mark on this specific sign-in, not the table's header or another row. */
+async function expectBoxApproveMark(page: Page, marked: boolean): Promise<void> {
+  await page.goto("/settings");
+  const row = page.getByRole("region", { name: "Sign-ins" }).getByRole("row").filter({
+    hasText: boxSignIn.machine,
+  });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("cell", { name: "approve", exact: true })).toHaveCount(marked ? 1 : 0);
+}
+
+/** Waits on the v1 request itself so a switch to a state write cannot pass the test. */
+function boxApprovalResponse(page: Page) {
+  return page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        "/api/v1/credential-requests/record-box-approve/approve" &&
+      response.request().method() === "POST"
+  );
+}
+
+/** Confirms the box sign-in through Dispatch and reads the broker's resulting scope in Settings. */
+async function confirmBoxApprove(page: Page): Promise<void> {
+  await seedBoxApprove();
+  await lookUpBoxApprove(page);
+  await expect(page.getByText("key NzbLsXh8uDCc…", { exact: true })).toHaveAttribute(
+    "title",
+    boxSignIn.thumbprint
+  );
+  const choice = page.getByRole("checkbox", { name: "Approve as you" });
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+
+  const deciding = boxApprovalResponse(page);
+  await page.getByRole("button", { name: "Approve" }).click();
+  expect((await deciding).status()).toBe(200);
+  await expect(
+    page.getByText(
+      "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings."
+    )
+  ).toBeVisible();
+  await expect(page.getByText(/^Credential /)).toHaveCount(0);
+
+  expect(await fakeBrokerDecisions()).toContainEqual({
+    action: "approve",
+    browserHeader: "true",
+    recordId: "record-box-approve",
+    scopes: ["approve"],
+  });
+  await expectBoxApproveMark(page, true);
+}
+
+/** Proves that neither another person's attempted approval nor the owner's denial grants scope. */
+async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
+  await seedBoxApprove();
+  const bob = await asUser(browser, "bob");
+  try {
+    const page = await bob.newPage();
+    await lookUpBoxApprove(page);
+    await page.getByRole("checkbox", { name: "Approve as you" }).check();
+    const deciding = boxApprovalResponse(page);
+    await page.getByRole("button", { name: "Approve" }).click();
+    const refusal = await deciding;
+    expect(refusal.status()).toBe(403);
+    expect(await refusal.json()).toMatchObject({ code: "NOT_APPROVER" });
+    await expect(page.getByText("bob may not decide this request")).toBeVisible();
+  } finally {
+    await bob.close();
+  }
+
+  await expectBoxApproveMark(alice, false);
+  await lookUpBoxApprove(alice);
+  await alice.getByRole("button", { name: "Deny" }).click();
+  await expect(alice.getByText("Denied. This request granted no approve scope.")).toBeVisible();
+  await expectBoxApproveMark(alice, false);
+}
 
 // A7's last clause: "Dispatch's machine-login page still finds and decides it in Dispatch's
 // browser suite." This rollout step moves a secret request's approval to the secrets broker's own
@@ -40,7 +163,9 @@ const pendingLogin: RecordResponse = {
 // admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
 // reload at the end drops everything the page knew: the decision it shows afterwards can only
 // have come from the broker's own record.
-// @pr: Sign-in and tokens: a pending machine login found by its typed code, and Approve decided on the broker.
+// The box-approve checks share this row to keep the pull-request lane inside its real-stack budget.
+// @pr: Sign-in and tokens: machine approval, box approval and refusal, and the resulting scope in Settings.
+// SLOW(>=2s): Two people use the machine-code page, with a reload and Settings reads to check broker state.
 test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker @pr", async ({
   browser,
 }) => {
@@ -75,6 +200,11 @@ test("the machine-login page finds a pending login by its typed code and Approve
       page.getByText("Approved. worker-7.example.com can start agent sessions as you.")
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+
+    await test.step("another person's approval is refused, and the owner's denial grants no scope", () =>
+      denyBoxApprove(browser, page));
+    await test.step("the owner confirms with scopes [approve], and Settings marks the sign-in", () =>
+      confirmBoxApprove(page));
   });
 });
 

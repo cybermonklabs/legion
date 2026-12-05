@@ -1,10 +1,14 @@
+import type {
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
+} from "@legion/contracts";
 import {
-  type AskThreadPage,
-  type AskThreadRow,
   AUTH_NO_IDENTITY,
   answerNotKept,
-  type CommentThreadPage,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
@@ -13,17 +17,23 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
   sleep,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_ASKS_HEADER,
+  type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
+import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -303,6 +313,8 @@ export function goesUnderKey(method: WriteMethod): boolean {
 /** What a request is answered with, for the type checker alone: no request carries it. */
 declare const answeredWith: unique symbol;
 
+export type AgentMessageSource = typeof DISPATCH_LIVE_VIEW_MESSAGE_SOURCE;
+
 /** One write as it goes to Dispatch: its method, its path and its body - JSON, a multipart form
  *  (an upload), or none - and, for the type checker, what Dispatch answers it with (`T`): a
  *  request's builder names it (`issuePatchRequest` answers an `Issue`), so a write made from its
@@ -312,6 +324,7 @@ export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
 
@@ -372,6 +385,13 @@ export function isKeyCommitted(error: unknown): error is ApiError {
 // affordance instead of bouncing the user to the sign-in page.
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+/** Whether `error` is Dispatch's refusal of the request (a `4xx`), which the same request sent
+ *  again would be answered alike, rather than a failure to answer it (a 5xx, a dropped
+ *  connection). */
+export function isRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
 /** Whether `error` is the sign-in check's `503 EVENT_HEAD_UNAVAILABLE`: Dispatch has no event id
@@ -695,15 +715,29 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
+const agentMessagesPath = "/api/v1/agents/{session_id}/messages";
+
 /** `POST /api/v1/agents/{session_id}/messages`: a person's message to one session
  *  (`createAgentMessage`). */
 export function agentMessageRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/messages", "post">
+  input: Body<typeof agentMessagesPath, "post">,
+  messageSource?: AgentMessageSource
+) {
+  return {
+    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    messageSource,
+  };
+}
+
+/** `POST /api/v1/agents/{session_id}/interrupts`: a stop of the named turn (`interruptAgent`). */
+export function interruptRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
 ) {
   return writeRequest(
     "post",
-    "/api/v1/agents/{session_id}/messages",
+    "/api/v1/agents/{session_id}/interrupts",
     { session_id: sessionID },
     input
   );
@@ -798,6 +832,12 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
   });
 }
 
+type BrowserArtifactUploadInput = CreateArtifactInput &
+  (
+    | { readonly file: Blob; readonly uploadSource?: typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE }
+    | { readonly file?: undefined; readonly uploadSource?: never }
+  );
+
 /** What an upload carries: the JSON body the document gives the three artifact routes for text
  *  written in the browser and for a title typed with nothing under it, and a multipart form - the
  *  body those same routes take as `multipart/form-data` - for a file picked, pasted or dropped.
@@ -805,7 +845,7 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
  *  the name alone. An upload that names the base it replaces carries it either way, as the field
  *  `precondition`, which the form sends as the object's JSON text. */
 function artifactUploadBody(
-  input: CreateArtifactInput
+  input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
@@ -826,6 +866,9 @@ function artifactUploadBody(
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
+  }
+  if (input.uploadSource !== undefined) {
+    form.set(DISPATCH_UPLOAD_SOURCE_FIELD, input.uploadSource);
   }
   form.set("file", input.file);
   return form;
@@ -1017,11 +1060,18 @@ export class DispatchApiClient {
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change.
+    // sends it, and no other client's bytes change. It also names the page's build, which
+    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
+    // none.
+    const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
-      headers: [...new Headers(init.headers), ["Dispatch-Trees", "1"]],
+      headers: [
+        ...new Headers(init.headers),
+        ["Dispatch-Trees", "1"],
+        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+      ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
       arrived?.();
@@ -1103,6 +1153,9 @@ export class DispatchApiClient {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(request.messageSource === undefined
+          ? {}
+          : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1353,6 +1406,21 @@ export class DispatchApiClient {
     return everyBuildReadsSearch(request)
       ? this.read("/api/v1/search", {}, request, init)
       : this.read("/api/v1/search/results", {}, request, init);
+  }
+
+  /** `POST /api/v1/search-records/{id}/opened-hits`: a hit a person opened from a search's
+   *  answer, named as that answer named it (`kind`, `id`) at its `rank` - its 1-based place in the
+   *  answer's `results` plus the answer's `offset` - under the record id the answer carried
+   *  (`search_id`). Dispatch stores it only for the caller's own search at that rank, and answers
+   *  `404 SEARCH_RECORD_NOT_FOUND` for a search whose record it has not stored yet, which a hit
+   *  opened at once can reach before the record does; `features/search/opened-hits.ts` is the one
+   *  sender, and says what it does with each answer. */
+  reportOpenedHit(
+    searchId: string,
+    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
   /**
@@ -1695,10 +1763,19 @@ export class DispatchApiClient {
   /** A person's message to one session. */
   async createAgentMessage(
     sessionID: string,
-    input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+    input: Body<typeof agentMessagesPath, "post">,
+    bounds: WriteBounds,
+    messageSource?: AgentMessageSource
+  ) {
+    return this.send(agentMessageRequest(sessionID, input, messageSource), bounds);
+  }
+
+  interruptAgent(
+    sessionID: string,
+    input: Body<"/api/v1/agents/{session_id}/interrupts", "post">,
     bounds: WriteBounds
   ) {
-    return this.send(agentMessageRequest(sessionID, input), bounds);
+    return this.send(interruptRequest(sessionID, input), bounds);
   }
 
   listAgentMessages(sessionID: string) {
@@ -1795,7 +1872,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
   }
 
-  uploadArtifact(owner: ArtifactOwner, input: CreateArtifactInput, bounds: WriteBounds) {
+  uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
     const body = artifactUploadBody(input);
     if ("issue" in owner) {
       return this.post("/api/v1/issues/{key}/artifacts", { key: owner.issue }, body, bounds);

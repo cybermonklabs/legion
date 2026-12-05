@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,14 +45,14 @@ var ErrNoBuild = errors.New("no build: the web dist holds no index.html")
 
 var (
 	scriptSource = regexp.MustCompile(`(?i)<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>`)
-	entryPath    = regexp.MustCompile(`^/assets/index-[^/]+\.js$`)
+	entryChunk   = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
 )
 
 // BuildID returns the build id of the web dist at distDir — routes.DashboardBuild's name for it,
 // the one each process records in the registry of live server processes — and the entry chunk
-// its page names (`/assets/index-*.js`, the path a tab compares to tell builds apart, read as
-// DeploymentResilience.tsx reads it), or an empty entry when the page names none. It returns
-// ErrNoBuild when there is no index.html.
+// its page names (`/assets/index-*.js`, contracts.DashboardEntryChunkPattern: the path a tab
+// compares to tell builds apart and names its build by, as web/src/api/build.ts reads it), or an
+// empty entry when the page names none. It returns ErrNoBuild when there is no index.html.
 func BuildID(distDir string) (build, entry string, err error) {
 	page, err := os.ReadFile(filepath.Join(distDir, "index.html"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -66,7 +67,7 @@ func BuildID(distDir string) (build, entry string, err error) {
 	for _, match := range scriptSource.FindAllSubmatch(page, -1) {
 		source, _, _ := strings.Cut(string(match[1]), "?")
 		source, _, _ = strings.Cut(source, "#")
-		if entryPath.MatchString(source) {
+		if entryChunk.MatchString(source) {
 			entry = source
 			break
 		}

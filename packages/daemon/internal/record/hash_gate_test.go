@@ -6,20 +6,10 @@ import (
 	"time"
 )
 
-// hashVerdict is Dispatch's verdict at version, current or not, given by the fact at mark.
 func hashVerdict(version int, current bool, mark EventMark) *GateVerdict {
 	return &GateVerdict{Version: version, Current: current, Mark: mark}
 }
 
-// The gate's open rule (dispatch://INFRA-6065, R2). A row in version mode, and a step that stands
-// open on an ancestor's approval (OnBasis) in either mode, open on today's rule: an approval of the
-// latest version. Every other row in hash mode opens on Dispatch's verdict, which must stand for
-// the latest version: a verdict for a version below it is owed its digest (DigestOwed), and the
-// row reads closed whatever the verdict before it said, even where the approval it holds is of the
-// latest version. A step pending on an ancestor's request is no OnBasis row, so in hash mode it
-// reads the verdict on the root's own document. The told standing (ToldStanding) is the stored
-// value in hash mode, which an owed digest does not move, so a row closed for the window still
-// reads told open; in version mode, and where a hash-mode row stores none, it is GateOpen.
 func TestHashGateOpenRule(t *testing.T) {
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	m40 := EventMark{Seq: 40, At: registered.Add(-time.Hour)}
@@ -144,13 +134,6 @@ func TestHashGateBasisTransitionsReadThePersonsOwnApproval(t *testing.T) {
 	})
 }
 
-// A basis outranks no person's approval of the root's own document (R3), and the two transitions
-// that set one, OpenOnBasis and PendOnBasis, leave a step such an approval holds as it is
-// (heldByPerson): in version mode an approval of the latest version, in hash mode Dispatch's verdict
-// that the approval stands, also for an older version it reports current and through a fill window
-// at the verdict's version, and never a changes request. A step a basis stands open on is the
-// basis's, and the standing a basis told the tree, left on a row whose basis ended (CloseBasis) or
-// turned pending while a digest is owed, is no person's approval: the told standing is never read.
 func TestHashGatePersonsOwnApprovalHoldsTheStep(t *testing.T) {
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
@@ -167,7 +150,6 @@ func TestHashGatePersonsOwnApprovalHoldsTheStep(t *testing.T) {
 	changes.ToldChangesVersion, changes.ToldChangesReason, changes.ToldChangesMark = new(4), "name the rollback path", m40
 	onBasis := OpenOnBasis(row(4, nil, nil, nil), basisOf("LEGION-100", 3, registered))
 	onBasis.Verdict, onBasis.ToldOpen = hashVerdict(4, true, m40), new(true)
-	// A step open on a basis at its own version 3, told open, whose own version 4 owes its digest.
 	stood := OpenOnBasis(row(3, nil, nil, nil), basisOf("LEGION-100", 3, registered))
 	stood.LatestVersion, stood.Verdict, stood.ToldOpen = 4, hashVerdict(3, false, m40), new(true)
 	pending := PendOnBasis(row(4, nil, hashVerdict(3, false, m40), new(true)), basisOf("LEGION-100", 4, registered), "ask-1")

@@ -80,15 +80,12 @@ func (d *startsDispatch) reads() int {
 	return d.read
 }
 
-// answers makes the fake answer every read with approval.
 func (d *startsDispatch) answers(approval dispatch.Approval) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.answer = func(context.Context, string) (dispatch.Approval, error) { return approval, nil }
 }
 
-// startsRig is the tree on a database of its own, with the outbox that runs its starts over the
-// fake Dispatch, a fake runtime and a clock of its own, logging JSON lines to logs.
 type startsRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -103,9 +100,6 @@ type startsRig struct {
 	clock   time.Time
 }
 
-// newStartsRig records the root and the child in planning, the root's spec gate open at version 4
-// (put, unless gate is nil, which records none), and an outbox gated on steps, whose Dispatch
-// shows the approval standing.
 func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGate) *startsRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -138,22 +132,17 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	return r
 }
 
-// startsGate is the root's spec gate as the record holds it open: version 4, approved at 4.
 func startsGate() *record.DesignGate {
 	return &record.DesignGate{Issue: startsRoot, Step: record.DesignStepSpec, ArtifactID: startsDoc, LatestVersion: 4, ApprovedVersion: new(4),
 		ApprovedMark: record.EventMark{Seq: 7, At: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}}
 }
 
-// closedGate is the root's spec gate as a new version leaves it on the record: version 5, the
-// approval still at 4.
 func closedGate() *record.DesignGate {
 	gate := startsGate()
 	gate.LatestVersion = 5
 	return gate
 }
 
-// moves records key in at, and role's phases row of key on entry 1, raised by the move out of
-// from ("" for none), as the start of each case finds it.
 func (r *startsRig) moves(key string, at phase.Phase, role claim.Role, from phase.Phase) {
 	r.t.Helper()
 	issue := *readIssue(r.t, r.pool, key)
@@ -167,20 +156,15 @@ func (r *startsRig) moves(key string, at phase.Phase, role claim.Role, from phas
 	}
 }
 
-// phaseStart is the start of role in at, on a member of the tree, that entry 1 of role's row is
-// of.
 func phaseStart(role claim.Role, at phase.Phase) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: startsRoot, Role: role, Generation: 1, Phase: at, Entry: 1, Task: "Work it."}
 }
 
-// firstPhase records key's planner on the entry the move out of admitted raised, and answers the
-// start of it.
 func (r *startsRig) firstPhase(key string) record.SuperviseRequest {
 	r.moves(key, phase.Planning, claim.RolePlanner, phase.Admitted)
 	return phaseStart(claim.RolePlanner, phase.Planning)
 }
 
-// merger records the root in merging and answers its merger's start.
 func (r *startsRig) merger() record.SuperviseRequest {
 	issue := *readIssue(r.t, r.pool, startsRoot)
 	issue.Phase, issue.Status = phase.Merging, "retro"
@@ -188,23 +172,18 @@ func (r *startsRig) merger() record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: startsRoot, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Task: "Merge it."}
 }
 
-// execute runs start, a start of key, once.
 func (r *startsRig) execute(key string, start record.SuperviseRequest) error {
 	r.t.Helper()
 	return r.runner.execute(r.ctx, mustOutboxRow(r.t, key, start, r.clock))
 }
 
-// spawns is how many sessions the runtime spawned.
 func (r *startsRig) spawns() int { return len(r.rt.CallsOf("Spawn")) }
 
-// seeds is every gate_seed row the root holds.
 func (r *startsRig) seeds() []record.GateSeed {
 	r.t.Helper()
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-// released creates role's claim on the root as an idle release left it, and records it where the
-// runner reads claims (releasedMergerOf).
 func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	r.t.Helper()
 	if role == claim.RoleMerger {
@@ -246,9 +225,6 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 	return machine
 }
 
-// heldWake runs a held message to role's released claim on the root (deliverHeld) once: a
-// merge-queue removal of the root's open pull request, for the merger, as its executor delivers it
-// (mergeQueueRemoval), and for any other role the message deliverHeld is handed.
 func (r *startsRig) heldWake(role claim.Role) error {
 	r.t.Helper()
 	const number, head = 42, "head"
@@ -352,9 +328,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// A read that fails holds the start on the row's backoff, logged with the reason, and spawns
-	// nothing: the real client's answer to a server that refuses the connection, one that does not
-	// answer in time, a 5xx, a 404 and a body that is no document.
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -426,14 +399,11 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// A step that stands open on an ancestor's approval, and a carried copy, are not read: the
-	// start acts with Dispatch showing the root's own approval not standing.
 	for _, tc := range []struct {
 		name string
 		gate func() *record.DesignGate
 	}{
 		{name: "a step open on a basis", gate: func() *record.DesignGate {
-			// No person approved the root's version 4, which the basis opens the step at.
 			unapproved := startsGate()
 			unapproved.ApprovedVersion, unapproved.ApprovedMark = nil, record.EventMark{}
 			opened := record.OpenOnBasis(*unapproved, record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 5,
@@ -484,8 +454,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		}
 	})
 
-	// A merger already at work is not read again (R3): its start queued for news alone reads the
-	// record, which holds it while the gate is closed there, and never Dispatch.
 	for _, tc := range []struct {
 		name string
 		gate *record.DesignGate
@@ -511,7 +479,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// No other start reads Dispatch, whatever it shows.
 	for _, tc := range []struct {
 		name  string
 		key   string

@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // pasteGapDeciseconds is how long, in tenths of a second, the terminal must stay quiet after the
@@ -51,7 +53,8 @@ var (
 // terminal only after joining its signal watcher. Bracketed pastes are read through
 // their closing mark; what follows the line is drained through a 200 ms quiet window,
 // and a paste that begins there through its closing mark. deadline, unless it is the
-// zero time, ends the read with errValueTimedOut (readHidden).
+// zero time, ends the read with errValueTimedOut (readHidden); it is read on promptClock,
+// whose timer at the deadline wakes the read (watchDeadline).
 // prompt runs once the reader holds the terminal with echo off, to show the label:
 // a prompt started in the background shows nothing until fg gives it the terminal.
 // It holds promptBusy from its start to its very end, an end by a signal included, so
@@ -74,6 +77,7 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 	tty.watch = watch
 	var saved *unix.Termios // nil until the reader holds the terminal: nothing to restore before
 	defer func() {
+		tty.unwatchDeadline()
 		pending := watch.stop()
 		if pending.sig != 0 && !promptStopSignal(pending.sig) {
 			tty.death = pending.sig
@@ -152,11 +156,15 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 	// entered is whether any byte of the entry has come; expired, whether the value deadline has
 	// passed with the entry under way.
 	entered, expired := false, false
+	if !deadline.IsZero() {
+		tty.watchDeadline()
+	}
 	for {
 		// Outside a paste the read blocks until input; an open paste bounds each read at
 		// maxPasteDrain, so it is the quiet since the last input that gives a still-arriving
-		// paste up, not the time since it began. A create's value deadline bounds every read, in
-		// a paste or not, until it passes. With nothing of the entry come, the prompt then ends,
+		// paste up, not the time since it began. A create's value deadline ends any read, in a
+		// paste or not, until it passes: its timer wakes the read then, which answers as a poll's
+		// timeout does (watchDeadline). With nothing of the entry come, the prompt then ends,
 		// errValueTimedOut. With the entry under way, a byte read, a paste or a paste mark open, or
 		// a stop's refusal waiting for Enter, it ends only as a stop's refused entry does: it says
 		// at once that the entry is refused (onDiscard), and reads on to the line's end, an open
@@ -166,25 +174,24 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 		if r.inPaste {
 			tty.wait = int(maxPasteDrain.Milliseconds())
 		}
-		if !deadline.IsZero() && !expired {
-			left := time.Until(deadline)
-			if left <= 0 {
-				if !entered && !r.inPaste && len(r.pending) == 0 && r.err == nil {
-					return nil, errValueTimedOut
-				}
-				// The notice says what ends the entry from here (valueDeadlineNotice): inside an
-				// open paste a signal key is pasted text, and the interrupt key ends the process
-				// only where it has a signal to send.
-				notice := valueDeadlineNotice{inPaste: r.inPaste, interrupt: r.interruptKey()}
-				expired, r.err, tty.notice = true, errValueTimedOut, notice
-				if err := tty.whenHeld(tty.noticeDiscard); err != nil {
-					return nil, err
-				}
-				continue
+		if !deadline.IsZero() && !expired && !promptClock.Now().Before(deadline) {
+			if !entered && !r.inPaste && len(r.pending) == 0 && r.err == nil {
+				return nil, errValueTimedOut
 			}
-			if ms := int(left.Milliseconds()) + 1; tty.wait < 0 || ms < tty.wait {
-				tty.wait = ms
+			// The notice says what ends the entry from here (valueDeadlineNotice): inside an
+			// open paste a signal key is pasted text, and the interrupt key ends the process
+			// only where it has a signal to send.
+			notice := valueDeadlineNotice{inPaste: r.inPaste, interrupt: r.interruptKey()}
+			expired, r.err, tty.notice = true, errValueTimedOut, notice
+			// The rest of the entry is read with the deadline no longer watched: this check can
+			// come before the timer's byte is taken (input read just past the deadline), and
+			// neither that byte, which this notice's whenHeld or a later read takes, nor a wake
+			// recorded before it, may end a read of the rest, which would leave it for the shell.
+			tty.unwatchDeadline()
+			if err := tty.whenHeld(tty.noticeDiscard); err != nil {
+				return nil, err
 			}
+			continue
 		}
 		began := time.Now()
 		n, err := tty.read(buf)
@@ -201,7 +208,7 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			tty.stopped = false
 		}
 		if n == 0 {
-			if !deadline.IsZero() && !expired && !time.Now().Before(deadline) {
+			if !deadline.IsZero() && !expired && !promptClock.Now().Before(deadline) {
 				continue // the deadline has passed: the check above decides how the read ends
 			}
 			if r.inPaste && time.Since(began) >= maxPasteDrain {
@@ -234,6 +241,9 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			break
 		}
 	}
+	// The line has ended: the drain reads what follows it whatever the deadline, so its timer's
+	// byte, written as the line ended or still to come, ends none of its quiet windows.
+	tty.unwatchDeadline()
 	if !r.pasted || len(r.pending) > 0 || r.err != nil {
 		if err := drainAfterTheLine(&tty, &r, buf); err != nil {
 			return nil, err
@@ -263,6 +273,33 @@ type promptTerminal struct {
 	mayBeBackground bool
 	notice          error // why the entry was refused, for onDiscard once the reader holds the terminal; nil for no notice
 	applied         bool  // whether t.current and bracketed paste are already in effect
+	// deadlineTimer is the timer that writes the deadline's byte while the value deadline is
+	// watched, from the main loop's start until the deadline passes there or the line ends
+	// (watchDeadline, unwatchDeadline); nil otherwise. Only while the deadline is watched does its
+	// wake end a read (read).
+	deadlineTimer clock.Timer
+	woke          bool // whether the deadline's byte has been taken (signal) since read last looked
+}
+
+// watchDeadline arms the value deadline's timer on promptClock and watches the deadline. A fake
+// clock cannot end a real poll, so the deadline bounds no poll's wait: at the deadline the timer's
+// function writes the deadline's byte to the watcher's pipe (promptWatch.deadlinePassed), which
+// every read polls beside the terminal, and while the deadline is watched the wake that byte
+// records ends the read as a poll's timeout would (read), so the main loop reads the clock then.
+func (t *promptTerminal) watchDeadline() {
+	t.deadlineTimer = promptClock.AfterFunc(t.deadline.Sub(promptClock.Now()), t.watch.deadlinePassed)
+}
+
+// unwatchDeadline stops the value deadline's timer and its watch, and clears a wake recorded
+// before it, so no wake ends a read from here: a byte the timer wrote, or writes while it is
+// stopped, is an event the next read takes and passes over. The main loop calls it as the
+// deadline passes there and once the line has ended, and the reader again as it returns.
+func (t *promptTerminal) unwatchDeadline() {
+	t.woke = false
+	if t.deadlineTimer != nil {
+		t.deadlineTimer.Stop()
+		t.deadlineTimer = nil
+	}
 }
 
 // apply puts the reader's mode and bracketed paste in effect. One resume can reach here more than
@@ -330,9 +367,15 @@ func (t *promptTerminal) signal(event promptSignal) error {
 	if event.err != nil {
 		return event.err
 	}
-	if promptStopSignal(event.sig) {
+	switch {
+	case event.sig == 0:
+		// The value deadline's byte (promptWatch.deadlinePassed), no signal: a wake, which read
+		// answers while the deadline is watched. It ends nothing here, and is no stop or resume.
+		t.woke = true
+		return nil
+	case promptStopSignal(event.sig):
 		t.stopped, t.notice, t.applied = true, errPromptStopped, false
-	} else if event.sig != syscall.SIGCONT {
+	case event.sig != syscall.SIGCONT:
 		t.death = event.sig
 		return fmt.Errorf("value prompt ended by %s", event.sig)
 	}
@@ -462,7 +505,8 @@ func controllingTerminal(fd int) (bool, error) {
 // read-only ioctl of its own, which never triggers that stop.
 //
 // A value deadline ends the wait too: the prompt waits in the background then, so what the
-// terminal sends is the shell's, and nothing of the entry is the prompt's to drain.
+// terminal sends is the shell's, and nothing of the entry is the prompt's to drain. The wait reads
+// the deadline on promptClock at each turn, and the deadline's byte, an event, ends a turn at once.
 func (t *promptTerminal) waitForeground() error {
 	for {
 		held, err := t.holdsTerminal()
@@ -480,7 +524,7 @@ func (t *promptTerminal) waitForeground() error {
 		} else if orphaned {
 			return errNoForeground
 		}
-		if !t.deadline.IsZero() && !time.Now().Before(t.deadline) {
+		if !t.deadline.IsZero() && !promptClock.Now().Before(t.deadline) {
 			return errValueTimedOut
 		}
 		// fg need not send SIGCONT to a job that bg already left running, so the
@@ -561,6 +605,17 @@ func (t *promptTerminal) read(buf []byte) (int, error) {
 		if event || t.mayBeBackground {
 			if err := t.whenHeld(t.noticeDiscard); err != nil {
 				return 0, err
+			}
+		}
+		// The value deadline's wake, whoever took its byte (this read's whenHeld, or the main
+		// loop's, as the expired path's notice), ends the read as the poll's timeout would while
+		// the deadline is watched, and the main loop reads the clock then. Once it is not (the
+		// rest of an entry after the deadline, the drain after the line), the wake ends nothing
+		// and the read goes on.
+		if t.woke {
+			t.woke = false
+			if t.deadlineTimer != nil {
+				return 0, nil
 			}
 		}
 		n, err := readTerminal(t.fd, t.watch.fd, buf, t.wait)
@@ -825,7 +880,8 @@ type promptSignal struct {
 // signal it writes one byte, the signal's number, to the wake pipe, so an event and the wake-up that
 // announces it are one thing, taken only by next. A stop's byte is written before the stop, under
 // stopping, which the watcher holds until the process resumes: the reader can keep a stop off its
-// baseline read and label (whileHeld), and a reader that takes the byte waits the stop out.
+// baseline read and label (whileHeld), and a reader that takes the byte waits the stop out. The
+// value deadline's timer writes one byte more, 0, which no signal uses (deadlinePassed).
 type promptWatch struct {
 	fd           int // the wake pipe's read end, polled with the terminal
 	wake, notify *os.File
@@ -834,6 +890,22 @@ type promptWatch struct {
 	flush        func() error // discards the terminal's unread input before a stop (flushInput)
 	stopping     sync.Mutex
 	stopErr      error // why a stop failed, written under stopping
+	// closed is whether stop has begun to close the pipe, so deadlinePassed writes nothing; wakes
+	// guards it, held by deadlinePassed across its write and by stop as it sets closed.
+	wakes  sync.Mutex
+	closed bool
+}
+
+// deadlinePassed writes the value deadline's byte, 0, to the wake pipe, so a read polling it wakes
+// at the deadline (promptTerminal.watchDeadline), and next answers it as sig 0. It runs as the
+// deadline's timer fires, on a goroutine of its own that the reader's stop of the timer does not
+// wait for, so it writes nothing once stop has begun to close the pipe.
+func (w *promptWatch) deadlinePassed() {
+	w.wakes.Lock()
+	defer w.wakes.Unlock()
+	if !w.closed {
+		_, _ = w.notify.Write([]byte{0})
+	}
 }
 
 // watchPromptSignals starts the watcher. SIGCONT is a wake only; SIGTTIN and SIGTTOU retain their
@@ -921,7 +993,8 @@ func (w *promptWatch) ready(timeout int) (bool, error) {
 }
 
 // next takes the watcher's next event, if one comes within timeout milliseconds. A stop's event is
-// answered only once the stop is over, with its failure if it failed.
+// answered only once the stop is over, with its failure if it failed. The value deadline's byte is
+// answered as sig 0 (deadlinePassed), which promptTerminal.signal takes as the deadline's wake.
 func (w *promptWatch) next(timeout int) (promptSignal, bool, error) {
 	if ready, err := w.ready(timeout); err != nil || !ready {
 		return promptSignal{}, false, err
@@ -942,15 +1015,21 @@ func (w *promptWatch) next(timeout int) (promptSignal, bool, error) {
 // stop joins the watcher, so no late resume can race the reader's final restore, and answers
 // what the reader has not taken: a death arriving at the read's end, which still takes effect
 // after restoration, including one Notify queued but the watcher did not receive; else a stop.
+// The value deadline's byte is no signal: it neither ends one left pending nor is answered as one.
 func (w *promptWatch) stop() promptSignal {
 	close(w.done)
 	<-w.joined
 	signal.Stop(w.signals)
+	// The deadline's timer, stopped by the reader, may still be running its function: from here
+	// that function writes nothing, so every byte it wrote is on the pipe for the reads below.
+	w.wakes.Lock()
+	w.closed = true
+	w.wakes.Unlock()
 	defer w.wake.Close()
 	defer w.notify.Close()
 	var pending promptSignal
 	note := func(sig syscall.Signal) {
-		if sig != syscall.SIGCONT && (pending.sig == 0 || !promptStopSignal(sig)) {
+		if sig != 0 && sig != syscall.SIGCONT && (pending.sig == 0 || !promptStopSignal(sig)) {
 			pending.sig = sig
 		}
 	}

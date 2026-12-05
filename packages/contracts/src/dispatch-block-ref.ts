@@ -2,7 +2,7 @@ import type { TextAsk } from "./dispatch-api";
 import { readAskBlocks } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 

@@ -1,14 +1,14 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   kbdHint,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   ALT_KEY_LABEL,
   type KeyBindingDescription,
@@ -42,6 +42,7 @@ function keyTokens(keys: string): { key: string; token: string }[] {
 
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
 export const SCOPE_LABELS: Record<KeymapScope, string> = {
+  "agent-live": "Agent workspace",
   agents: "Agents",
   architecture: "Architecture",
   board: "Board",
@@ -71,6 +72,7 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "document",
   "inbox",
   "agents",
+  "agent-live",
   "delivery",
   "dialog",
 ];

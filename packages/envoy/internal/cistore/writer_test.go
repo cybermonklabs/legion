@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -18,29 +19,43 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openListener opens the listener's own store, which creates the CI bucket and starts the cache
-// watcher a writer has not got, and waits for its cache.
-func openListener(t *testing.T, conn *natsgo.Conn) *cistore.Store {
+// watcher a writer has not got, with options after the listener's own (WithClock among them), and
+// waits for its cache.
+func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
-	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("open the listener's cistore: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ctx); err != nil {
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the listener's cache is not ready: %v", err)
 	}
 	return store
+}
+
+// writerJS is the legacy JetStream context a row hands a writer it opens on conn
+// (cistore.OpenWriter): its requests wait as long as testnats.MaxWait says, where a bus client's
+// own context (bus.Client.JS) waits the product's ten seconds, so a KV call of the writer's that
+// takes no context is answered late on a loaded machine rather than failed.
+func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	return js
 }
 
 // A writer's record reaches a settlement, not only a key: it writes a check run and a check suite
 // of one head into the bucket with no watcher of its own, and the listener's store sees them
 // through its cache watcher and its real summary loop publishes the head's settlement. The record
 // lands under cistore.Key, the key the listener's own store writes, so the two processes share one
-// record per head rather than each keeping its own.
+// record per head rather than each keeping its own. The writer, the listener's store and its loop
+// run at cmd/listener's debounce and tick on one fake clock the test moves (loopClock).
 func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -49,8 +64,9 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	store := openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	c := newLoopClock()
+	store := openListener(t, client.Conn, c.options()...)
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(c.fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -68,7 +84,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	defer sub.Unsubscribe()
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
-	cistore.StartSummaryLoop(loopCtx, store, client, 100*time.Millisecond, 20*time.Millisecond,
+	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick,
 		metrics.New().NewGauge("held", ""), logging.New("loop"))
 
 	if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{{
@@ -99,10 +115,8 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		t.Fatalf("the writer's check suite: %v", err)
 	}
 
-	msg, err := sub.NextMsg(10 * time.Second)
-	if err != nil {
-		t.Fatalf("the writer's head did not settle: %v", err)
-	}
+	c.settle(t, store, client.Conn, cistore.Key(owner, repo, number, sha))
+	msg := nextMsg(t, sub, "the settlement of the writer's head")
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		t.Fatalf("the settlement is not JSON: %v", err)
@@ -117,11 +131,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 
 	// Read straight from the bucket, which is where the listener's store writes the head's record
 	// too: one key per head, whichever process wrote it.
-	entry, err := client.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("open the CI bucket: %v", err)
-	}
-	raw, err := entry.Get(cistore.Key(owner, repo, number, sha))
+	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
 	if err != nil {
 		t.Fatalf("get the head's record under cistore.Key: %v", err)
 	}
@@ -148,15 +158,19 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	}
 	defer client.Close()
 
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if !errors.Is(err, natsgo.ErrBucketNotFound) {
 		t.Fatalf("OpenWriter without the bucket = %v, want %v", err, natsgo.ErrBucketNotFound)
 	}
 	if writer != nil {
 		t.Fatalf("OpenWriter returned a writer for a bucket that is not there: %+v", writer)
 	}
-	if _, err := client.JS().KeyValue(bus.CIStateBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
-		t.Fatalf("the CI bucket after the refused OpenWriter: %v, want %v", err, natsgo.ErrBucketNotFound)
+	streams, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := streams.KeyValue(testnats.Context(t), bus.CIStateBucket); !errors.Is(err, jetstream.ErrBucketNotFound) {
+		t.Fatalf("the CI bucket after the refused OpenWriter: %v, want %v", err, jetstream.ErrBucketNotFound)
 	}
 }
 
@@ -166,12 +180,18 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 // that holds nothing -- and for a record no webhook marked: one Dispatch's read made, and one
 // written without the mark, as every record written before it is. It is true for a record a
 // webhook wrote that holds a check run, kept by a read of the head written into it, for one whose
-// only entry is GitHub Actions' completed suite waiting for approval with no pull request listed
-// (action_required, a fork's), which holds the head (suiteHolds) so the listener asks reads of it,
-// and for one that overflowed, which no read mends. The same suite listing its pull request, and
-// another App's action_required suite, hold nothing. The control for the record written without
-// the mark is the rule that a record carries its head unless a read made it, under which that
-// record carries its head.
+// only entry is GitHub Actions' suite waiting for approval with no pull request listed (completed,
+// action_required, a fork's, written waiting), which holds the head (suiteHolds) so the listener
+// asks reads of it, and for one that overflowed, which no read mends. The same suite listing its
+// pull request, and another App's action_required suite, hold nothing. A read of the bucket's
+// marks past the revision before each write (ReadMarks) finds the webhook mark, no earlier than
+// the write, on every record the listener's webhook route wrote (Store.Record, Store.RecordSuite),
+// whether or not it carries its head, and none on a record only the writer's own writes made, the
+// overflowed one among them, nor on one written without the mark; CarriesHead says the record
+// overflowed for the overflowed record alone. The control for the record written without the mark
+// is the rule that a record carries its head unless a read made it, under which that record
+// carries its head; the control for the marks is a read that takes every record's last event for
+// a mark, marked or not, under which the record of a commit status alone reads marked.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -181,7 +201,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 	defer client.Close()
 	store := openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -195,29 +215,30 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		number string
 		write  func(sha string) error
 		want   bool
+		marked bool
 	}{
-		{"no record", "40", func(string) error { return nil }, false},
+		{"no record", "40", func(string) error { return nil }, false, false},
 		{"a check run", "41", func(sha string) error {
 			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
-		}, true},
+		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
 			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
 				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
 			return err
-		}, false},
+		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
 			return store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
-		}, false},
+		}, false, true},
 		{"GitHub Actions' suite of a fork waiting for approval", "44", func(sha string) error {
 			return store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
-		}, true},
+		}, true, true},
 		{"another App's action_required suite", "45", func(sha string) error {
 			return store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
-		}, false},
+		}, false, true},
 		{"GitHub Actions' action_required suite that lists its pull request", "46", func(sha string) error {
 			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
-		}, false},
+		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
 			// Job names at the envelope text cap, in a character that costs six bytes in the record:
 			// 200 of them pass the record's bound, and the record is written empty, marked overflowed.
@@ -231,12 +252,12 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 				return fmt.Errorf("runs past the bound answered %v, want bus.ErrTooLarge", err)
 			}
 			return nil
-		}, true},
+		}, true, false},
 		{"a check run Dispatch's read wrote", "48", func(sha string) error {
 			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "48", SHA: sha, CheckName: "build",
 				CheckRunID: 8, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:32:00Z"}})
 			return err
-		}, false},
+		}, false, false},
 		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
 			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
@@ -245,25 +266,33 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:40:00Z"}})
 			return err
-		}, true},
+		}, true, true},
 		{"a check run in a record written without the webhook mark", "50", func(sha string) error {
-			kv, err := client.JS().KeyValue(bus.CIStateBucket)
-			if err != nil {
-				return err
-			}
-			_, err = kv.Put(cistore.Key(owner, repo, "50", sha), []byte(`{"owner":"`+owner+`","repo":"`+repo+`","number":"50","sha":"`+sha+`",`+
+			_, err := ciBucket(t, client.Conn).Put(testnats.Context(t), cistore.Key(owner, repo, "50", sha), []byte(`{"owner":"`+owner+`","repo":"`+repo+`","number":"50","sha":"`+sha+`",`+
 				`"checks":{"build":{"name":"build","check_run_id":10,"url":"","status":"completed","conclusion":"success","observed_at":"2026-11-29T05:32:00Z"}},`+
 				`"suites":{},"last_event_at":1764394320000,"generation":1,"emitted_count":1,"settled_emitted":true,"schema":1}`))
 			return err
-		}, false},
+		}, false, false},
 	} {
 		sha := fmt.Sprintf("%040s", c.number)
+		before, err := writer.ReadMarks(ctx, time.Now(), time.Time{}, cistore.MarksCursor{})
+		if err != nil {
+			t.Fatalf("%s: read the marks before the write: %v", c.name, err)
+		}
+		written := time.Now().Truncate(time.Millisecond)
 		if err := c.write(sha); err != nil {
 			t.Fatalf("%s: write the record: %v", c.name, err)
 		}
-		carried, err := writer.CarriesHead(owner, repo, c.number, sha)
-		if err != nil || carried != c.want {
-			t.Fatalf("%s: CarriesHead = %t (%v), want %t", c.name, carried, err, c.want)
+		carriage, err := writer.CarriesHead(owner, repo, c.number, sha)
+		if err != nil || carriage.Carried != c.want || carriage.Overflowed != (c.number == "47") {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, overflowed %t", c.name, carriage, err, c.want, c.number == "47")
+		}
+		marks, err := writer.ReadMarks(ctx, time.Now(), time.Time{}, before.Cursor)
+		if marked := !marks.Newest.IsZero(); err != nil || marked != c.marked {
+			t.Fatalf("%s: the marks past revision %d are %+v (%v), want marked %t", c.name, before.Cursor.Revision, marks, err, c.marked)
+		}
+		if c.marked && marks.Newest.Before(written) {
+			t.Fatalf("%s: the record's mark is at %s, before the write at %s", c.name, marks.Newest, written)
 		}
 	}
 }
@@ -283,7 +312,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
 	// read, since the writer answers from what it wrote.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -351,7 +380,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; the record itself is read out of
 	// that bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -408,7 +437,8 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	failures := make([]error, len(callers))
 	// Every caller waits on one channel rather than on a sleep, so they reach the record
 	// together whatever the machine is doing, and the test waits for all six rather than for a
-	// moment by the clock.
+	// moment by the clock, through the shared wait (testwait.Returns), which names the callers if
+	// one never returns.
 	start := make(chan struct{})
 	var running sync.WaitGroup
 	running.Add(len(callers))
@@ -420,7 +450,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		}()
 	}
 	close(start)
-	running.Wait()
+	testwait.Returns(t, "the six concurrent callers of one head to return", running.Wait)
 
 	changed := 0
 	for i, answer := range answers {
@@ -445,11 +475,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		t.Fatalf("each pair sending one new observation must hold exactly one change: %v", answers)
 	}
 
-	entry, err := client.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("open the CI bucket: %v", err)
-	}
-	raw, err := entry.Get(cistore.Key(owner, repo, number, sha))
+	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
 	if err != nil {
 		t.Fatalf("get the head's record: %v", err)
 	}

@@ -17,8 +17,6 @@ def reaches_notifications:
   | ($p | split(".")) as $t
   | $p == ">" or (($t | length) >= 2 and ($t[0] == "notifications" or $t[0] == "*"));
 
-# covers_notifications says whether one deny entry matches every notification subject: `>`, `*.>`
-# or notifications.>.
 def covers_notifications: gsub("^\\s+|\\s+$"; "") | . == ">" or . == "*.>" or . == "notifications.>";
 
 # can_publish_notifications says whether a user with these permissions (an auth.conf user's

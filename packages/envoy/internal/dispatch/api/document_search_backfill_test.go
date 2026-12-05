@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -253,12 +254,14 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 	t.Parallel()
 	ctx := context.Background()
 	// The version write below is this document's only writer. An upload schedules the document
-	// service's settlement of what it uploaded (artifacts.go, Docs.ScheduleSettlement), 20 ms
-	// later by default here, and a settlement that comes due after that write finds the stored
-	// latest version is not the one its room holds and writes the room's text as a further
-	// version (docs' writeVersionTx), which 20261101182454's trigger puts in document_search in
-	// place of the row this test reads. An hour holds that settlement past the test instead.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// service's settlement of what it uploaded (artifacts.go, Docs.ScheduleSettlement), and a
+	// settlement that comes due after that write finds the stored latest version is not the one its
+	// room holds and writes the room's text as a further version (docs' writeVersionTx), which
+	// 20261101182454's trigger puts in document_search in place of the row this test reads. The
+	// settlement must not come due in the test, so the document service runs on a fake clock that
+	// nothing moves: its settlement never runs inside the test, so however slow the machine, no
+	// settlement writes over that row before the test reads it.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "RACE", "Range survey", "The herd crosses the plateau in spring.")
 	undoDocumentSearch(t, database)
 	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
@@ -308,11 +311,11 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 // awaitFillQueued waits for the fill's batch statement to queue behind a lock, which is what
 // says the batch has read artifact_versions and reached its own insert. The statement's text
 // names it, so no other session queued on the same lock is taken for it. Its one bound is the
-// test binary's deadline (testwait.UntilPolling): a batch a loaded machine starts late still ends
-// the wait.
+// test binary's deadline (testwait.Until): a batch a loaded machine starts late still ends the
+// wait, and one that never queues fails it by name, with the count of sessions waiting last read.
 func awaitFillQueued(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.UntilPolling(t, 10*time.Millisecond, "the fill's batch to queue behind the open version write (the sessions its statement has waiting on a lock)", func() (int, bool) {
+	testwait.Until(t, "the fill's batch to queue behind the open version write (the sessions its statement has waiting on a lock)", func() (int, bool) {
 		waiting, err := storetest.CountLockWaits(context.Background(), database, "%document_search_backfill for update%")
 		if err != nil {
 			t.Fatalf("read the sessions waiting on a lock: %v", err)

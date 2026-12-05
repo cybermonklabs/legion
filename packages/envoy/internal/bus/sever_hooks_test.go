@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Sever calls the hook a test sets (AfterSeverResetForTest) once it has reset every socket of the
@@ -78,9 +77,9 @@ func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
 
 // ConfirmMarkedBy confirms the marks through the caller's flush, as ConfirmMarked does through
 // FlushTimeout: a flush that fails confirms nothing and leaves the mark, and one that answers
-// confirms a mark whose write nats.go had taken. The flush here runs under the shared wait's
-// context, in place of the bound a caller on a clock of its own passes; the control is that flush
-// answering.
+// confirms a mark whose write nats.go had taken. The flush here runs under the test's own context
+// for a nats.go call (testnats.Context), in place of the bound a caller on a clock of its own
+// passes; the control is that flush answering.
 func TestConfirmMarkedByConfirmsThroughTheCallersFlush(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -101,7 +100,7 @@ func TestConfirmMarkedByConfirmsThroughTheCallersFlush(t *testing.T) {
 	var flushed error
 	if !client.ConfirmMarkedBy(func(conn *nats.Conn) error {
 		flushes++
-		flushed = conn.FlushWithContext(testwait.Context(t))
+		flushed = conn.FlushWithContext(testnats.Context(t))
 		return flushed
 	}) {
 		t.Errorf("control: ConfirmMarkedBy did not confirm a taken write through the caller's flush (the flush answered %v)", flushed)
