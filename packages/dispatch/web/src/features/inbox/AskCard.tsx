@@ -111,6 +111,11 @@ export interface AskCardProps {
   /** The test id on the question's own words (`AskBodyProps.questionTestId`): the Inbox's
    *  reading column marks an approval request's question. */
   questionTestId?: string;
+  /** Done's record of the reader's answers and replies on the ask (`DoneRecord.tsx`; the panels
+   *  design, 6.5), drawn between the question and the thread in every state of the card. With it
+   *  the card draws neither its own Change answer nor its earlier answers' fold, which the
+   *  record holds. Every other host draws none. */
+  record?: ReactNode;
 }
 
 /**
@@ -165,6 +170,7 @@ export function AskCard({
   approvalAwaits,
   documentPanel,
   questionTestId,
+  record,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -343,6 +349,7 @@ export function AskCard({
       palette={palette}
       questionTestId={questionTestId}
       recipients={recipients}
+      record={record}
       renderText={markdownText}
       threadWithBox={completed === null ? threadWithBox : undefined}
       urgencyWord={false}

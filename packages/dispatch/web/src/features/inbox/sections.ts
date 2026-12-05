@@ -24,10 +24,10 @@ const SECTION_TITLES: Record<InboxSection, string> = {
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
- *  (`askWaitingOnPerson`), and every thread row, which the route answers for the reader
- *  alone. */
+ *  (`askWaitingOnPerson`), every thread row, which the route answers for the reader alone, and
+ *  every answered ask, which is the reader's own record. */
 export function isMine(row: InboxListRow, viewer: string): boolean {
-  return row.kind === "thread" || askWaitingOnPerson(row.ask) === viewer;
+  return row.kind !== "ask" || askWaitingOnPerson(row.ask) === viewer;
 }
 
 /** Rows whose issue nobody holds: an ask on an issue with no assignee, whoever the question itself
@@ -57,7 +57,8 @@ export const EVERYONE_FILTER_VALUE = "everyone";
  * nothing is unheld, so `unassigned` is a selection that keeps nothing.
  *
  * A thread row is the reader's own and nobody else's, so it survives a selection naming them
- * and no other: `unassigned` names nobody, so it drops the threads too.
+ * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is the
+ * reader's own record, and is held so too.
  */
 export function inAssigneeFilter(
   row: InboxListRow,
@@ -65,7 +66,7 @@ export function inAssigneeFilter(
   viewer: string
 ): boolean {
   if (selection.length === 0) return true;
-  if (row.kind === "thread") return selection.includes(viewer);
+  if (row.kind !== "ask") return selection.includes(viewer);
   const person = askWaitingOnPerson(row.ask);
   if (person === null) return selection.includes(UNASSIGNED_FILTER_VALUE);
   return selection.includes(person);
@@ -100,10 +101,11 @@ export function sectionTitles(
  * listed it for; an ask the inbox lists without a turn belongs to no band.
  *
  * A thread row is a write nobody but the reader can deal with, so it waits on them: `human`.
- * Nothing snoozes a thread, so none of them is ever in Later.
+ * Nothing snoozes a thread, so none of them is ever in Later. An answered ask is the reader's own
+ * record, and is theirs too.
  */
 export function sectionOf(row: InboxListRow, now: number): InboxSection | undefined {
-  if (row.kind === "thread") return "human";
+  if (row.kind !== "ask") return "human";
   if (isSnoozed(row.ask, now)) return "later";
   return askTurn(row.ask.waiting_on);
 }

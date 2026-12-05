@@ -23,7 +23,7 @@ import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { IssueUnit } from "./AskFrameHead";
-import { InboxOwnerLink, inboxAskOwner, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, inboxAskOwner, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId, threadOwner } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
@@ -92,7 +92,12 @@ function StripIssue({
  *  (`AskOwnerLink`'s `fitStrip`): the project and name shorten to their first three characters
  *  and an ellipsis before the line gives way, and the link carries its whole text as its title. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
-  const owner = row.kind === "ask" ? inboxAskOwner(row.ask) : threadOwner(row.thread);
+  const owner =
+    row.kind === "ask"
+      ? inboxAskOwner(row.ask)
+      : row.kind === "answered"
+        ? row.answered.entries[0].owner
+        : threadOwner(row.thread);
   const issue = owner?.issue;
   if (issue !== undefined) {
     return (
@@ -111,7 +116,7 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   }
   return (
     <div
-      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
@@ -123,6 +128,8 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
             </span>
           )}
         </>
+      ) : row.kind === "answered" ? (
+        <AskOwnerLink askId={row.answered.id} fitStrip owner={row.answered.entries[0].owner} />
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}

@@ -49,10 +49,11 @@ export interface InboxRoute {
    *  array is the cleared filter, every question; a value is a person's lowercase email or the
    *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
+  /** `?show=done`, the Inbox's **Done**: what the reader has dismissed out of their Inbox and
+   *  every ask they answered or replied to, newest handled first (the panels design, 6). Absent
+   *  is the Inbox itself, every undismissed row, read or not. An older `?show=dismissed` reads as
+   *  Done, and is written back as `?show=done`. */
+  show?: "done";
   sort?: InboxSort;
   group?: InboxGroupBy;
   /** The chosen values of each filter field, one comma list per field in the address. A field
@@ -60,10 +61,14 @@ export interface InboxRoute {
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
-/** An agent narrowing or the Dismissed view leaves no section switch. */
+/** An agent narrowing or Done leaves no section switch. */
 function allowsSection(route: InboxRoute): boolean {
-  return route.agent === undefined && route.show !== "dismissed";
+  return route.agent === undefined && route.show !== "done";
 }
+
+/** The word `?show=` carried before Done held the Dismissed view: an old link or bookmark of
+ *  that view, which opens Done (the panels design, 6.2). */
+const SHOW_DISMISSED = "dismissed";
 
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
 const TEXT = textParam();
@@ -146,7 +151,7 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = SHOW.read(params, "show");
+  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
   if (show !== "inbox") {
     route.show = show;
   }
@@ -229,7 +234,11 @@ export function useInboxRoute(): readonly [
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
-  const stale = pathname === "/" && !allowsSection(route) && params.has("section");
+  // An address `useInboxRoute` writes otherwise than it reads: a section beside an agent
+  // narrowing or Done, or Done under its older word.
+  const stale =
+    pathname === "/" &&
+    ((!allowsSection(route) && params.has("section")) || params.get("show") === SHOW_DISMISSED);
   useEffect(() => {
     if (stale) go(buildInboxPath(route), { state });
   }, [go, route, stale, state]);

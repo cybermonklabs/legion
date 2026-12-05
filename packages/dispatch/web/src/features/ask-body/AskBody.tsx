@@ -191,6 +191,11 @@ export interface AskBodyProps {
    *  approval request's question `pane-approval-question`, the landmark its rows and `main`'s
    *  read the request by. No other host marks one. */
   questionTestId?: string;
+  /** Done's record of the reader's answers and replies on the ask (`inbox/DoneRecord.tsx`; the
+   *  panels design, 6.5), which the body draws between the question and the thread in every
+   *  state, where a held document stands. With it the body draws neither its own Change answer
+   *  nor its earlier answers' fold: the record holds both, so no control stands twice. */
+  record?: ReactNode;
   /** The card's thread, which the body draws under the question and its options, with the
    *  answer box standing in it next to the newest reply and the controls that send it under the
    *  whole thread: the card hands the thread, and the body hands it back the box to place and
@@ -277,6 +282,7 @@ export function AskBody({
   palette = "main",
   questionTestId,
   recipients,
+  record,
   renderText,
   threadWithBox,
   urgencyWord,
@@ -802,8 +808,9 @@ export function AskBody({
           documentLink={documentLink}
           edits={edits}
           frame={frame}
+          history={record === undefined}
           markRef={markRecord}
-          onChangeAnswer={canChangeAnswer ? startChanging : undefined}
+          onChangeAnswer={canChangeAnswer && record === undefined ? startChanging : undefined}
           palette={palette}
           renderText={renderText}
           sourceLine={framed ? sourceLine : undefined}
@@ -837,6 +844,7 @@ export function AskBody({
             question (the design's Part 2, 9.6 row 3): a decision block's ask keeps its document
             on the screen once it is answered, which is where its Reply thread reads it
             (`inbox/ThreadPane.tsx`). */}
+        {record === undefined ? null : <div className="mt-4">{record}</div>}
         {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </>
     );
@@ -1269,6 +1277,7 @@ export function AskBody({
       {framed && !isApproval && optionList !== null ? (
         <div className="mt-3">{optionList}</div>
       ) : null}
+      {record === undefined ? null : <div className="mt-4">{record}</div>}
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       {framedTurn}
       {/* The thread stands at the card's own level, with its own space above it, so what it

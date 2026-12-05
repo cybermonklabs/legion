@@ -42,7 +42,8 @@ import {
 import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
-import type { InboxListRow } from "./list-row";
+import { DoneAskPane, DoneContext } from "./DonePane";
+import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -889,7 +890,28 @@ function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: strin
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
 export function ReadingPane({ onAnswered, row, viewer }: ReadingPaneProps): ReactNode {
+  // In Done an ask the reader answered or replied to opens as its card with their record of it
+  // (the panels design, 6.5): an ask whose thread is not dismissed, and a dismissed ask's thread
+  // that carries a record.
+  const done = useContext(DoneContext);
+  if (row.kind === "answered") {
+    const { entries, id, listed } = row.answered;
+    return (
+      <DoneAskPane askId={id} inInbox={listed !== undefined} record={entries} thread={undefined} />
+    );
+  }
   if (row.kind === "thread") {
+    const record = row.thread.kind === "ask" ? done?.records.get(row.thread.thread_id) : undefined;
+    if (record !== undefined) {
+      return (
+        <DoneAskPane
+          askId={row.thread.thread_id}
+          inInbox={done?.handled.get(rowId(row))?.inInbox === true}
+          record={record}
+          thread={row.thread}
+        />
+      );
+    }
     return <ThreadPane thread={row.thread} />;
   }
   const ask = row.ask;
