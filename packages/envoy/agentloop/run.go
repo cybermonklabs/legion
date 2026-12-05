@@ -25,8 +25,8 @@ import (
 )
 
 // placeholderKey is the key the openai-chat client is built with, as the SDKs of the other
-// protocols build theirs (sdks.go); the run's transport puts the token it reads for the attempt
-// in its place on every request.
+// protocols build theirs (agentloop/anthropicsdk, agentloop/responsessdk); the run's transport
+// puts the token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 // Run makes one run of the loop. Every outcome of the request is a Result: the model's reply,

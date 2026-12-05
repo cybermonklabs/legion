@@ -522,12 +522,7 @@ const (
 	// reads of its own, one of about 11 ms and five of about 4.7 ms within 35 ms, in windows with
 	// the agent idle as well as at its soft limit. One burst, of 6 to 10 reads, can set a second's
 	// p99, and a busy window with one against an idle window without one then fails the test on
-	// reads the agent did not slow; it cannot set the p99 of three seconds. Job
-	// infra-1588-i-c29x15-70e1-l747v ran the test 15 times at 70e1c1d7 with windows of a second: the
-	// burst came in 9 of the 15 idle windows, at about +740 ms, and in some windows at the soft
-	// limit, and the busy p99 was 0.97 to 1.26 times the idle one. Job infra-1588-i-c29w3-70e1-bcsrl
-	// ran it 15 times at 70e1c1d7 with windows of three seconds: each p99 was the 33rd to 36th
-	// slowest of 3,274 to 3,564 reads, and the busy p99 0.83 to 1.25 times the idle one.
+	// reads the agent did not slow; it cannot set the p99 of three seconds.
 	cpuWindowLeast = 3 * time.Second
 	// cpuLivez is the longest /livez may take to answer while the agent works.
 	cpuLivez = time.Second

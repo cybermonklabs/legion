@@ -265,15 +265,17 @@ func (p *chatProxy) close() {
 // request's bytes over 2 are not below its prompt's tokens.
 const bytesPerToken = 2
 
-// reservation is the most tokens a chat call can spend, which the limiter reserves before it is
-// made: a token for each bytesPerToken bytes of its request, and the most tokens it lets its answer
-// write, 1000 where it names fewer or none.
+// reservation is what the limiter reserves for a chat call before it is made: a token for each
+// bytesPerToken bytes of its request, and the most tokens it lets its answer write, 1000 where it
+// names fewer or none. That is the most the call spends where its prompt holds at least
+// bytesPerToken bytes a token and its answer writes no more than the bound it names; a model
+// whose reasoning tokens pass that bound spends more.
 func reservation(requestBytes, answerTokens int) int {
 	return requestBytes/bytesPerToken + max(answerTokens, 1000)
 }
 
-// estimateTokens is the reservation of a chat call of body, whose answer writes at most the
-// tokens its max_tokens or max_completion_tokens names.
+// estimateTokens is the reservation of a chat call of body (reservation): the bytes of body and
+// the answer bound its max_tokens or max_completion_tokens names, the larger where it names both.
 func estimateTokens(body []byte) int {
 	var request struct {
 		MaxTokens           int `json:"max_tokens"`
