@@ -3975,35 +3975,54 @@ function listColumnScroll(): number {
   return document.querySelector<HTMLElement>('[data-testid="inbox-list"]')?.scrollTop ?? 0;
 }
 
-/** Lays the Inbox's rows down a page, as happy-dom does not: each row and its mark `LAID_ROW_PX`
- *  tall, stacked in the order the list draws them below `above()`, the height of what stands
- *  above the rows now, less the window's scroll and the list column's own (`listColumnScroll`).
- *  The list's own box (the anchor's root) starts where the rows do. `window.scrollY` starts at
- *  `scrollY`, and `window.scrollBy` moves it (`scrollWindowFrom`), so a row the list's own scroll
- *  keeping (`ViewportAnchor`) holds in place moves whichever of the two scrolls it. Every other
- *  element keeps happy-dom's own box. Answers the function that gives happy-dom its own boxes and
+/** How tall the list column's own view is in `layRowsDown` and `layItemsDown`: the box the
+ *  list's anchor keeps a place in from the split width, whose centre row it holds
+ *  (`ViewportAnchor`'s `rowAtCenter`, which probes that box rather than the window). */
+const LAID_VIEW_PX = 600;
+
+/** Lays the Inbox's rows down its list column, as happy-dom does not: the column's own box
+ *  `LAID_VIEW_PX` tall from the window's top, and each row and its mark `LAID_ROW_PX` tall,
+ *  stacked in the order the list draws them below `above()`, the height of what stands above the
+ *  rows now, less the window's scroll and the column's own (`listColumnScroll`). The list's own
+ *  box (the anchor's root) starts where the rows do, and a point of the column names the row
+ *  drawn there (`document.elementFromPoint`), so with no row in the reader's hand the anchor
+ *  holds the row nearest the column's centre. `window.scrollY` starts at `scrollY`, and
+ *  `window.scrollBy` moves it (`scrollWindowFrom`); `readerScrolledTo` moves that start onto the
+ *  column, which is what scrolls the list beside the reading column. Every other element keeps
+ *  happy-dom's own box. Answers the function that gives happy-dom its own boxes, points and
  *  scroll back. */
 function layRowsDown(scrollY: number, above: () => number = () => 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const scrolled = scrollWindowFrom(scrollY);
+  /** The top of the row at `index`, on the page the column scrolls. */
+  const topOf = (index: number) =>
+    above() + index * LAID_ROW_PX - window.scrollY - listColumnScroll();
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const over = window.scrollY + listColumnScroll();
+    if (this.matches('[data-testid="inbox-list"]')) {
+      return new DOMRect(0, 0, 200, LAID_VIEW_PX);
+    }
     if (this.matches('[data-testid="inbox-list"] > *')) {
       const count = document.querySelectorAll("[data-inbox-row]").length;
-      return new DOMRect(0, above() - over, 200, count * LAID_ROW_PX);
+      return new DOMRect(0, topOf(0), 200, count * LAID_ROW_PX);
     }
     const row = this.matches('[data-inbox-row], input[type="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
     const rows = [...document.querySelectorAll("[data-inbox-row]")];
-    const top = above() + rows.indexOf(row) * LAID_ROW_PX - over;
-    return new DOMRect(0, top, 200, LAID_ROW_PX);
+    return new DOMRect(0, topOf(rows.indexOf(row)), 200, LAID_ROW_PX);
+  });
+  const point = spyOn(document, "elementFromPoint").mockImplementation((_x, y) => {
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-inbox-row]")];
+    return (
+      rows.find((row) => y >= topOf(rows.indexOf(row)) && y < topOf(rows.indexOf(row) + 1)) ?? null
+    );
   });
   return () => {
     rect.mockRestore();
+    point.mockRestore();
     scrolled();
   };
 }
@@ -4017,15 +4036,20 @@ function markOf(id: string): HTMLElement {
   return mark;
 }
 
-/** Puts the window back `scrollY` down the rows, once the reading column has picked the row it
- *  shows. From the split width the Inbox draws that column at every width (`Inbox`'s `columns`),
- *  and the column keeps the row it shows in sight as it picks it (`pane-selection.ts`, through
- *  `features/doc/readers-place.ts`'s `placeInView`), which reads this rig's boxes and moves the
- *  window to the first row. Each case below starts from the reader scrolled `scrollY` down the
- *  rows, as they scroll on from that pick. */
+/** Puts the reader `scrollY` down the rows, once the reading column has picked the row it shows.
+ *  From the split width the Inbox draws that column at every width (`Inbox`'s `columns`) and
+ *  scrolls its list in its own column rather than in the window (`ViewportAnchor`'s `scroller`),
+ *  so the reader's place is the column's `scrollTop` and the page itself never scrolls. The
+ *  column keeps the row it shows in sight as it picks it (`pane-selection.ts`, through
+ *  `features/doc/readers-place.ts`'s `placeInView`), which reads this rig's boxes; each case
+ *  below starts from the reader scrolled on from that pick. */
 async function readerScrolledTo(scrollY: number): Promise<void> {
   await waitFor(() => expect(document.querySelector("[data-inbox-selected]")).not.toBeNull());
-  act(() => window.scrollBy(0, scrollY - window.scrollY));
+  const column = screen.getByTestId("inbox-list");
+  act(() => {
+    column.scrollTop = scrollY;
+    window.scrollBy(0, -window.scrollY);
+  });
 }
 
 /** Lists `count` comment threads in the Inbox, and `asks`, each card's issue, comments and thread
@@ -4080,8 +4104,10 @@ test("a bulk Dismiss of a marked thread above the focused row leaves the window'
     await waitFor(() => expect(landing).toHaveFocus());
     expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
     expect(landing.getBoundingClientRect().top).toBe(place);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
-    expect(list.scrollTop).toBe(0);
+    // The reader's place is the list column's own scroll beside the reading column, and the page
+    // itself never scrolls there (`Inbox`'s `mode === "columns"`).
+    expect(list.scrollTop).toBe(5 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(moves.scrolled.length).toBe(0);
   } finally {
     await act(async () => {
@@ -4509,7 +4535,8 @@ test("a bulk Dismiss of marked threads that all stood above the view hands the f
     await waitFor(() => expect(landing).toHaveFocus());
     expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
     expect(landing.getBoundingClientRect().top).toBe(0);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(moves.scrolled.length).toBe(0);
   } finally {
     await act(async () => {
@@ -4569,7 +4596,8 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     await afterFrameAndTasks();
     const landing = markOf(order[8] as string);
     await waitFor(() => expect(landing).toHaveFocus());
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX - MARK_ALL_LINE);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX - MARK_ALL_LINE);
+    expect(window.scrollY).toBe(0);
     expect(landing.getBoundingClientRect().top).toBe(place);
     expect(moves.scrolled.length).toBe(0);
   } finally {
@@ -4716,10 +4744,18 @@ test("a reply that lands and lets its row go from above the focused row lets the
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]));
-    const row = shortRow("reply:ask-done");
-    await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+    /** The Reply row as the list draws it now: its press redraws it as the drawer's open card. */
+    const rowNow = (): HTMLElement => shortRow("reply:ask-done");
+    // In the drawer one row is open at a time and a closed row is its short row (the design's
+    // Part 2, 9.1), so the thread's row is pressed open before its box is read, as the browser
+    // rows press it (`e2e/inbox-drawer.ts`'s `openDrawerRow`).
+    await user.click(rowNow());
+    // Opening the row places its card in view (`features/doc/readers-place.ts`), so the reader's
+    // own scroll is put back before the rows below it are read.
+    act(() => window.scrollBy(0, LAID_ROW_PX - window.scrollY));
+    await user.click(await within(rowNow()).findByRole("textbox", { name: "Reply" }));
     await user.paste("Thanks, shipping it.");
-    await user.click(within(row).getByRole("button", { name: "Reply" }));
+    await user.click(within(rowNow()).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     // A read of the Inbox's threads that no longer lists this one: the row stays while the reply
     // is out.
@@ -4795,7 +4831,8 @@ test("a bulk Snooze that lands with the pointer on a row below the marked rows l
     });
     await waitFor(() => expect(rowIds()).not.toContain(last));
     expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
   } finally {
     unmount();
     laidOut();
@@ -4875,7 +4912,8 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     await waitFor(() => expect(rowIds()).not.toContain(last));
     expect(rowIds()).not.toContain(marked);
     expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
   } finally {
     unmount();
     laidOut();
@@ -4888,14 +4926,15 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
 /** How tall `layItemsDown` draws a band's heading. */
 const LAID_HEADING_PX = 40;
 
-/** Lays the items of the Inbox's list down a page, as happy-dom does not: each row `LAID_ROW_PX`
- *  tall and every other item - a band's heading - `LAID_HEADING_PX`, stacked in the order the
- *  list draws them from the page's top, less the window's scroll and the list column's own
- *  (`listColumnScroll`), and every element in an item given that item's box. The list's own box
- *  (the anchor's root) holds them all, and a point of the window names the item drawn there
- *  (`document.elementFromPoint`). `window.scrollY` starts at `scrollY`, and `window.scrollBy`
- *  moves it (`scrollWindowFrom`), so a row the list's anchor holds in place moves whichever of
- *  the two scrolls it. Answers the function that gives happy-dom its own boxes, points and
+/** Lays the items of the Inbox's list down its list column, as happy-dom does not: the column's
+ *  own box `LAID_VIEW_PX` tall from the window's top, each row `LAID_ROW_PX` tall and every
+ *  other item - a band's heading - `LAID_HEADING_PX`, stacked in the order the list draws them
+ *  from the page's top, less the window's scroll and the column's own (`listColumnScroll`), and
+ *  every element in an item given that item's box. The list's own box (the anchor's root) holds
+ *  them all, and a point of the column names the item drawn there (`document.elementFromPoint`).
+ *  `window.scrollY` starts at `scrollY`, and `window.scrollBy` moves it (`scrollWindowFrom`);
+ *  `readerScrolledTo` moves that start onto the column, which is what scrolls the list beside
+ *  the reading column. Answers the function that gives happy-dom its own boxes, points and
  *  scroll back. */
 function layItemsDown(scrollY: number): () => void {
   const real = Element.prototype.getBoundingClientRect;
@@ -4916,6 +4955,9 @@ function layItemsDown(scrollY: number): () => void {
   ) {
     const items = laid();
     const over = window.scrollY + listColumnScroll();
+    if (this.matches('[data-testid="inbox-list"]')) {
+      return new DOMRect(0, 0, 200, LAID_VIEW_PX);
+    }
     if (this.matches('[data-testid="inbox-list"] > *')) {
       return new DOMRect(0, -over, 200, items.at(-1)?.bottom ?? 0);
     }
@@ -4965,7 +5007,8 @@ test("a band the reader folds above the list's centre row frees its rows' space:
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
     expect(rowIds().filter((id) => id.startsWith("ask-p1-"))).toEqual([]);
-    expect(window.scrollY).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
   } finally {
     unmount();
@@ -5013,7 +5056,8 @@ test("a band the reader unfolds above the list's centre row moves the rows after
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
     expect(rowIds().filter((id) => id.startsWith("ask-p1-"))).toHaveLength(2);
-    expect(window.scrollY).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
     expect(next.getBoundingClientRect().top).toBe(nextStood + 2 * LAID_ROW_PX);
     expect(toggle).toHaveFocus();
@@ -5048,13 +5092,14 @@ test("a row a live update draws above the list's centre row after a band's unfol
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
     const stood = toggle.getBoundingClientRect().top;
-    const scrolled = window.scrollY;
+    const scrolled = screen.getByTestId("inbox-list").scrollTop;
 
     act(() => {
       queryClient.setQueryData<InboxRow[]>(["inbox"], [...PRIORITY_BANDS, live]);
     });
     await waitFor(() => expect(rowIds()).toContain("ask-p0-11"));
-    expect(window.scrollY).toBe(scrolled + LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(scrolled + LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
   } finally {
     unmount();
@@ -5088,7 +5133,8 @@ test("a band folded again after its unfold frees its rows' space as its first fo
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
     expect(rowIds().filter((id) => id.startsWith("ask-p1-"))).toEqual([]);
-    expect(window.scrollY).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
     expect(next.getBoundingClientRect().top).toBe(nextStood - 2 * LAID_ROW_PX);
   } finally {
@@ -5133,13 +5179,15 @@ test("a band of more than a page the reader folds and unfolds above the list's c
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
     expect(screen.queryAllByRole("button", more).length).toBe(0);
-    expect(window.scrollY).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
 
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
     expect(screen.queryAllByRole("button", more).length).toBe(1);
-    expect(window.scrollY).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(LAID_HEADING_PX + 2 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(0);
     expect(toggle.getBoundingClientRect().top).toBe(stood);
   } finally {
     unmount();
@@ -7010,8 +7058,11 @@ test("in the reading column, a question withdrawn under the reader's focus hands
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     expect(rowIds()).toEqual(["ask-b"]);
-    const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    // This part names a settled ask's state once, in the card's head, and its record under it
+    // draws no badge (CR-1 and CR-3; `AskFrameHead`'s `StateWord`, `askResolutionBadge`'s word).
+    expect(screen.getByTestId("inbox-pane").querySelector("[data-ask-state]")?.textContent).toBe(
+      "Retracted"
+    );
     expect(draft).not.toBeInTheDocument();
     await afterFrameAndTasks();
 
@@ -8927,20 +8978,27 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
-    const row = await waitFor(() => {
+    /** The Reply row as the list draws it now: its press redraws it as the drawer's open card,
+     *  so the element the last commit left is no place to read. */
+    const rowNow = (): HTMLElement => {
       const found = document.querySelector<HTMLElement>('[data-inbox-row="reply:ask-theirs"]');
       if (found === null) throw new Error("the Reply row has not rendered");
       return found;
-    });
-    await within(row).findByLabelText("Hand this question to");
+    };
+    await waitFor(rowNow);
+    // In the drawer one row is open at a time and a closed row is its short row (the design's
+    // Part 2, 9.1), so the thread's row is pressed open before its card is read, as the browser
+    // rows press it (`e2e/inbox-drawer.ts`'s `openDrawerRow`).
+    await user.click(rowNow());
+    await within(rowNow()).findByLabelText("Hand this question to");
     expect(rowIds()).toEqual(["reply:ask-theirs"]);
 
     // Handed back to the assignee of its own issue, from the thread card.
-    await handOnTo(user, row, "carol");
+    await handOnTo(user, rowNow(), "carol");
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-theirs", "carol", keyedAttempt)
     );
-    await waitFor(() => expect(within(row).getByText("Handing on…")).toBeTruthy());
+    await waitFor(() => expect(within(rowNow()).getByText("Handing on…")).toBeTruthy());
     expect(rowIds()).toEqual(["reply:ask-theirs"]);
 
     await act(async () => {
@@ -8954,7 +9012,7 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
     });
     // The refusal is on the card that wrote it, and the question alice never listed is still
     // not in her list.
-    const alert = await within(row).findByRole("alert");
+    const alert = await within(rowNow()).findByRole("alert");
     expect(alert).toHaveTextContent("only open asks may be handed to another person");
     expect(rowIds()).toEqual(["reply:ask-theirs"]);
   } finally {
@@ -10699,13 +10757,18 @@ describe("selection bar line pointer focus and Inbox keymap", () => {
         expect(document.activeElement === line).toBe(true);
       };
 
+      // Beside the reading column `j` and `k` move the selection rather than the focus: the
+      // column follows them and the focus stays where the reader left it (`Inbox`'s
+      // `stepInMode`, `keysOnShownRow`). The column picks the first row as it opens.
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+
       focusLineByPointer();
       await user.keyboard("j");
-      expect(shortRow("ask-a")).toHaveFocus();
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
 
       focusLineByPointer();
       await user.keyboard("k");
-      expect(shortRow("ask-c")).toHaveFocus();
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
 
       focusLineByPointer();
       await user.keyboard("h");
@@ -10986,6 +11049,7 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(focusPlace()).toBe(`the mark of ${held.last}`);
       expect(held.focused.length).toBe(from);
       expect(held.scrolled()).toEqual([]);
+      expect(screen.getByTestId("inbox-list").scrollTop).toBe(0);
       expect(window.scrollY).toBe(0);
     });
 
@@ -10999,7 +11063,8 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(parkedOn?.target === stop).toBe(true);
       expect(parkedOn?.options).toEqual({ preventScroll: true });
       expect(held.scrolled()).toEqual([]);
-      expect(window.scrollY).toBe(4 * LAID_ROW_PX);
+      expect(stop.scrollTop).toBe(4 * LAID_ROW_PX);
+      expect(window.scrollY).toBe(0);
     });
 
     // Landed: once the press's rows have gone and the foot's pass has run, the landing is made
@@ -11016,6 +11081,7 @@ for (const [host, column] of LIST_WIDTHS) {
           .map((move) => `${focusedInboxRowOf(move.target)} ${JSON.stringify(move.options)}`)
       ).toEqual([`${held.next} {"preventScroll":true}`]);
       expect(held.scrolled()).toEqual([]);
+      expect(screen.getByTestId("inbox-list").scrollTop).toBe(0);
       expect(window.scrollY).toBe(0);
     });
 

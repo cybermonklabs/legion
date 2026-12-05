@@ -321,15 +321,17 @@ const REVIEW_GROUP_ID = "issue-sidebar-review";
 const REVIEW_LOADING = "Loading…";
 
 /** The places of the sidebar that answer a loss of their own focus, which the sidebar's own
- *  hand-off leaves alone (`noteSidebarFocus`): the Parent and Messages go to rows, whose editor
- *  hands the focus back to the row's control as the reader closes it and leaves it on the page's
- *  body where a closed issue draws no control (`IssueHeaderForms`'s `useSavedEditorHandOff`,
- *  `leftEditor` below); the Repository and Due date rows, whose Retry hands its focus to the
- *  row's own control once the write lands (`useRetryHandOff`); and the Review group, where the
- *  chip takes the focus of the approval it answers (`doc/ApprovalChip.tsx`). */
+ *  hand-off leaves alone (`noteSidebarFocus`): the Parent, Messages go to and Blocked by rows,
+ *  whose editor hands the focus back to the row's control as the reader closes it and leaves it
+ *  on the page's body where a closed issue draws no control (`IssueHeaderForms`'s
+ *  `useSavedEditorHandOff`, `leftEditor` below); the Repository and Due date rows, whose Retry
+ *  hands its focus to the row's own control once the write lands (`useRetryHandOff`); and the
+ *  Review group, where the chip takes the focus of the approval it answers
+ *  (`doc/ApprovalChip.tsx`). */
 const ANSWERS_ITS_OWN_LOSS = [
   '[data-sidebar-row="Parent"]',
   '[data-sidebar-row="Messages go to"]',
+  '[data-sidebar-row="Blocked by"]',
   '[data-sidebar-row="Repository"]',
   '[data-sidebar-row="Due date"]',
   '[data-testid="issue-review"]',

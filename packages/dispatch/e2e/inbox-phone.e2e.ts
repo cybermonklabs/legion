@@ -698,13 +698,15 @@ test("on a phone the search bar's key over an open Snooze list closes the list f
   }
 });
 
-// Request changes opens a dialog over the item, and that Escape reached the panel around it
-// first, which hid with the dialog in it and left the dialog open. While the dialog stands open
-// Escape is the dialog's: it closes the dialog alone, the item stays open under it, and the
-// focus goes back to Request changes. The control is the request's own in the card now
-// (`ApprovalState`; the design's Part 2, 9.4 and 9.6 row 4), not a control of a More panel.
-// SLOW(>=2s): a document's approval requested, then its item's Request changes opened.
-test("on a phone Escape in Request changes closes the dialog alone, and the item stays open with the focus on Request changes @phone @phone-only", async ({
+// An open approval request asked of the reader is answered in the card, with one note box: the
+// chip carries no actions while a document of the request waits (`ApprovalState`'s
+// `showActions`; step 9's review, fix 6), so Request changes is the card's own answer control
+// and the reason it needs is that one box (`ask-body/AskBody.tsx`'s `approvalActions`), not a
+// dialog over the item. The press asks for the reason with the focus in it, the form's own
+// Cancel takes the reason back and leaves the item open, and the reason sent answers the
+// request: the chip no longer says the request awaits this reader.
+// SLOW(>=2s): a document's approval requested, then its item's Request changes pressed.
+test("on a phone Request changes in the card asks for its reason, which Cancel takes back and the send answers the request with @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -717,26 +719,39 @@ test("on a phone Escape in Request changes closes the dialog alone, and the item
     const card = readingView(page).locator("[data-ask-card]").first();
     const request = card.getByRole("button", { exact: true, name: "Request changes" });
     await request.click();
-    const dialog = page.getByRole("dialog", { name: "Request changes" });
-    await expect(dialog.getByLabel("Reason")).toBeFocused();
+    const reason = card.getByLabel("Reason (required)");
+    await expect(reason, "Request changes asked for no reason").toBeFocused();
 
-    await page.keyboard.press("Escape");
-    await expect(dialog, "Escape in Request changes left the dialog open").toHaveCount(0);
-    await expect(card, "Escape in Request changes closed the item under it").toBeVisible();
-    await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(reason, "Cancel left the reason asked for").toHaveCount(0);
+    await expect(card, "Cancel closed the item under it").toBeVisible();
+
+    await request.click();
+    await reason.fill("Needs another pass");
+    await card.getByRole("button", { exact: true, name: "Send request for changes" }).click();
+    await expect(reason, "the sent request left its reason asked for").toHaveCount(0);
+    await expect(
+      card.getByRole("button", { name: /^Awaiting approval/ }),
+      "the request still awaits this reader after the changes were asked for"
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
 
-// The approval chip and Request changes open their dialogs over the item. Safari focuses no
-// button a pointer presses, so the focus stayed where it was as a dialog opened, and the
-// dialog's Escape gave it back there rather than to the control that opened it. Each control
-// takes the focus as it opens its dialog. The row presses each as Safari does, its mousedown
-// taking no focus. Both stand in the request's own card (`ApprovalState`; the design's Part 2,
-// 9.4 and 9.6 row 4).
-// SLOW(>=2s): a document's approval requested, then two dialogs opened from the card and closed.
-test("on a phone the approval chip and Request changes, pressed as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
+// The approval chip opens its dialog over the item, and Request changes opens the card's own
+// note box: an open request asked of the reader is answered in the card, so the chip carries no
+// actions and Request changes is the card's answer control (`ApprovalState`'s `showActions`;
+// step 9's review, fix 6). Safari focuses no button a pointer presses, so the focus stayed where
+// it was as either opened: the chip's dialog gave it back to nowhere rather than to the chip,
+// and Request changes left it off the reason it asks for. Each control takes the focus to what
+// it opens - the chip's dialog, which its Escape hands back to the chip, and the card's reason
+// box, which Cancel takes back. The row presses each as Safari does, its mousedown taking no
+// focus. Both stand in the request's own card (`ApprovalState`; the design's Part 2, 9.4 and
+// 9.6 row 4).
+// SLOW(>=2s): a document's approval requested, then the chip's dialog and the card's note box
+// opened from it and closed.
+test("on a phone the approval chip and Request changes, pressed as Safari presses them, take the focus to what each opens @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -749,24 +764,26 @@ test("on a phone the approval chip and Request changes, pressed as Safari presse
     const card = readingView(page).locator("[data-ask-card]").first();
     // The chip first: its Escape leaves the focus on the chip, where Request changes' own press
     // must still move it.
-    const openers = [
-      [card.getByRole("button", { name: /^Awaiting approval/ }), "Reviews"],
-      [card.getByRole("button", { exact: true, name: "Request changes" }), "Request changes"],
-    ] as const;
-    for (const [opener, name] of openers) {
-      await opener.evaluate((button) =>
-        button.addEventListener("mousedown", (event) => event.preventDefault())
-      );
-      await opener.click();
-      const dialog = page.getByRole("dialog", { name });
-      await expect(dialog).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(0);
-      await expect(
-        opener,
-        `${name}'s Escape left the focus off the control that opened it`
-      ).toBeFocused();
-    }
+    const chip = card.getByRole("button", { name: /^Awaiting approval/ });
+    await chip.evaluate((button) =>
+      button.addEventListener("mousedown", (event) => event.preventDefault())
+    );
+    await chip.click();
+    const reviews = page.getByRole("dialog", { name: "Reviews" });
+    await expect(reviews).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(reviews).toHaveCount(0);
+    await expect(chip, "Reviews' Escape left the focus off the chip that opened it").toBeFocused();
+
+    const request = card.getByRole("button", { exact: true, name: "Request changes" });
+    await request.evaluate((button) =>
+      button.addEventListener("mousedown", (event) => event.preventDefault())
+    );
+    await request.click();
+    const reason = card.getByLabel("Reason (required)");
+    await expect(reason, "Request changes asked for no reason").toBeFocused();
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(reason, "Cancel left the reason asked for").toHaveCount(0);
   } finally {
     await alice.close();
   }

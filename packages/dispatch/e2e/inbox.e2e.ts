@@ -1505,6 +1505,11 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
   const hersAsk = await createAsk(hers.key, { question: "Alice's decision" }, session);
   const carols = await createIssue({ project: "CORE", title: "Carol's issue" }, session);
+  // Nobody holds it: a new issue falls to the project's default assignee, so the one the agent
+  // made is cleared here, and its question still reaches carol as the project's default
+  // (`coalesce(a.asked_of, i.assignee, p.default_assignee)`). That is what "Assign to me" is
+  // drawn on (the design's Part 2, 9.2 row 1).
+  await patchIssue(carols.key, { assignee: null }, session);
   const carolsAsk = await createAsk(carols.key, { question: "Anyone's decision" }, session);
   // Named for the page's own `document`, which this test's blur below needs unshadowed.
   const notes = await createProjectDocument("CORE", {
