@@ -25,7 +25,8 @@ and the log of each job whose workflow runs packages/envoy/scripts/database-skip
 job-<job id>.log, read with go_cpu_record.py's read_log (`gh api --allow-escape-sequences
 .../actions/jobs/<job id>/logs`; gh refuses a log that holds escape sequences without the flag,
 and the skip counter's does). A skipped job is asked for nothing. What it got for each job goes
-in collected.json: `downloaded`, or `none: <why>` for a job with no such artifact or log. A gh
+in collected.json: `downloaded`, or `none: <why>` for a job with no such artifact or log, or with
+an artifact GitHub holds and refuses to serve (an HTTP 5xx answer, named with GitHub's words). A gh
 answer that says a rate limit was hit makes it wait until the x-ratelimit-reset that `gh api
 --include rate_limit` gives (60 s when that time has passed, as a secondary limit asks), then
 ask again, ten times at most. It writes nothing else, and is the one subcommand that calls gh.
@@ -210,6 +211,7 @@ DB_VARS = ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TES
 RUN_FIELDS = ("id", "name", "event", "head_sha", "head_branch", "run_attempt", "status", "conclusion",
               "created_at", "run_started_at", "updated_at")
 NOT_COLLECTED = "not collected"
+REFUSED_DOWNLOAD = "none: GitHub refused the download of "
 SKIP_HARNESS = "database-skips.test.sh"
 SKIP_HARNESS_PATH = "packages/envoy/scripts/database-skips.test.sh"
 PI_LEGION_SUITE = "pi-legion"
@@ -1108,6 +1110,10 @@ class Run:
             if status == "downloaded":
                 self.problems.append(f"{job.name}: collected.json says its artifact was downloaded and "
                                      f"go-test-events-{job.id}/ is not there")
+            elif isinstance(status, str) and status.startswith(REFUSED_DOWNLOAD):
+                # A refused artifact is no reading: the job's packages are measured only from a
+                # run of the job whose artifact GitHub served.
+                self.problems.append(f"{job.name}: {status[len('none: '):]}; this run holds no reading of the job")
         bun = self.into / f"bun-test-reports-{job.id}"
         job.bun = bun if bun.is_dir() else None
         log = self.into / f"job-{job.id}.log"
@@ -2732,7 +2738,12 @@ def download(run: int, name: str, into: Path) -> str:
         return "downloaded"
     if go_cpu_record.NO_ARTIFACT in err:
         return f"none: no artifact {name}"
-    raise Failure(f"gh run download {run} -R {REPO} -n {name} exited {code}: {go_cpu_record.last_line(err)}")
+    last = go_cpu_record.last_line(err)
+    if re.search(r"\bHTTP 5\d\d\b", last):
+        # GitHub holds the artifact and will not serve it: the job is listed as read with no
+        # events, and its packages are read from another attempt.
+        return f"{REFUSED_DOWNLOAD}{name}: {last}"
+    raise Failure(f"gh run download {run} -R {REPO} -n {name} exited {code}: {last}")
 
 
 def read_log_waiting(job_id: int) -> tuple[str | None, str | None]:

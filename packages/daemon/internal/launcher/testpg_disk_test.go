@@ -300,6 +300,24 @@ func (r *pgDiskRig) server() string {
 	return r.instanceID
 }
 
+// endReading records now the "after" of the run the rig last read serving, and forgets that run, so
+// a later check or script records only the "before" of the run it leaves. A case calls it right
+// before it blocks the server's catalog itself: a reading then would wait on that block until its
+// bound and record no "after" at all.
+func (r *pgDiskRig) endReading() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.instanceID == "" {
+		return
+	}
+	server, read := testdb.ReadCounters(r.readingDSN())
+	if read.Unread == "" && server != r.instanceID {
+		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed}
+	}
+	testdbcost.ServerReading(r.t, r.instanceID, "after", read)
+	r.instanceID = ""
+}
+
 // psql runs sql under psql's connection arguments connection and answers what it printed: r.dsn,
 // as every role's tests reach the server, or superuserSocket, which the DSN's login running out of
 // connections leaves open.
@@ -490,6 +508,9 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	t.Setenv(pgDiskListTimeoutVariable, "1s")
+	// The lock below blocks every catalog read, the rig's checkpoint reading's too, so the run the
+	// reset ends is read now (endReading).
+	r.endReading()
 	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
 	holder := exec.Command("psql", append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")...)
 	out, err := holder.StdoutPipe()

@@ -521,6 +521,10 @@ if [[ -n ${GH_RATE_LIMIT_ONCE:-} && ! -e $GH_RATE_LIMIT_ONCE && "$*" != *rate_li
 fi
 if [[ ${1:-} == run && ${2:-} == download ]]; then
   [[ $# -eq 9 && $3 =~ ^[0-9]+$ && $4 == -R && $5 == cybermonklabs/legion && $6 == -n && $8 == -D ]] || refuse "$@"
+  if [[ -n ${GH_DOWNLOAD_500:-} && $7 == "$GH_DOWNLOAD_500" ]]; then
+    echo "error downloading $7: HTTP 500: Failed to generate URL to download artifact (https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/1/zip)" >&2
+    exit 1
+  fi
   if [[ ! -d $GH_FIXTURE/$7 ]]; then
     echo "no artifact matches any of the names or patterns provided" >&2
     exit 1
@@ -1216,6 +1220,14 @@ check "collect records a job with no bun report as having none" \
 check_of "$work/pi.md" "$work/users-pi.txt" "$work/collected-nobun"
 fails_naming "with the bun report withheld, check names the job" \
   'pi-legion / pi-legion: the pi-legion job ran and the run holds no bun test report of it'
+rm -rf "$work/collected-refused"
+GH_FIXTURE="$served" GH_DOWNLOAD_500="go-test-events-$pi" reader collect --run "$run" --attempt 1 --into "$work/collected-refused" --repo "$repo"
+check "collect goes on past an artifact GitHub refuses with an HTTP 500" "$(is "$code" 0)"
+check "... and records that job's events as none, in GitHub's words" \
+  "$(contains "$(jq -r --arg id "$pi" '.jobs[$id].events' "$work/collected-refused/collected.json")" "^none: GitHub refused the download of go-test-events-$pi: .*HTTP 500")"
+check_of "$work/pi.md" "$work/users-pi.txt" "$work/collected-refused"
+fails_naming "with its artifact refused, check names the job and holds the run no reading of it" \
+  'pi-legion / pi-legion: GitHub refused the download of go-test-events-[0-9]+: .*HTTP 500.*; this run holds no reading of the job'
 into="$work/collected-nocontrol"
 cp -R "$work/collected-pi" "$into"
 control_start=$(jq -r 'select(.Action == "start") | .Time' "$into/go-test-events-$pi"/pi-legion-control-workflow-TestRigWorld-1796435350861717569-30184.jsonl)
