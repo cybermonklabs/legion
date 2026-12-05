@@ -4633,6 +4633,7 @@ The driver opens no second subscription.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
 The fixture uses `pi.sendMessage` for kinds without a dedicated runtime case.
+The context and custom-event commands await each queued custom-message send before the next send or command completion.
 The host writes those messages to its journal and the driver uses their native entry IDs.
 The IRC case checks the sender and words separately from the runtime envelope.
 The collaboration case checks the guest's exact name and literal punctuation, including a backslash and a literal entity.

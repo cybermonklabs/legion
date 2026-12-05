@@ -140,7 +140,7 @@ export default function liveConversation(pi: PiApi): void {
         ["legion-workspace-recreated", true, "WORKSPACE-NOTICE"],
         ["dispatch-ask-reminder", false, "ASK-REMINDER"],
       ] as const) {
-        pi.sendMessage(
+        await pi.sendMessage(
           { content: `${marker}-${suffix}`, customType, details: { localNotice: true }, display },
           { deliverAs: "nextTurn", triggerTurn: false }
         );
@@ -193,9 +193,9 @@ export default function liveConversation(pi: PiApi): void {
                 : { rawFixture },
           display: customType === "irc:incoming" || customType === "collab-prompt",
         };
-        pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+        await pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
       }
-      pi.sendMessage(
+      await pi.sendMessage(
         {
           content: piInstructionMarker,
           customType: "instruction-section-notice",
