@@ -277,3 +277,153 @@ func TestAPassWhoseClockMovesWritesTheRowsOfAPassAtOneMoment(t *testing.T) {
 	t.Logf("a pass of one-row pages read its clock %d times from %s to %s, each page a moment of its own, changed %v and wrote the rows of a pass at %s",
 		readings, start.UTC(), run.at.Add(-time.Minute).UTC(), changed, start.UTC())
 }
+
+// TestEveryObservationThatArrivesDuringAPassOfManyPagesIsReadByThatPass: a pass that catches up a
+// backlog reads many pages and takes minutes, and the Legion state intake goes on writing
+// observations while it runs. Each page reads a moment of its own right before it reads its page
+// of the observations (readPages) and holds only an observation stamped after that moment
+// (readObservationPage), so an observation that commits while the pass runs, after one page read
+// its moment, is read by a later page of the same pass, which computes the row of its issue. The
+// pass ends holding nothing, and the observations cursor, whose stamp moves only with a pass that
+// ends holding none, takes the moment its last page read the observations at. The events cursor
+// keeps the pass's own moment (advanceCursors), so the cursors' age the board's header reads
+// (CursorAge) is at most the length of the pass.
+//
+// The history is the rig's five trees, read whole by a first pass. The second pass begins a
+// minute later and reads one row of each feed a page (schedule.page), so it reads many pages. Its
+// clock moves 20 s on at each reading, and at every third reading, until nine have arrived, a
+// phase observation of the next open issue commits, stamped 5 s before the moment that reading
+// answers. No observation is newer than the moment of the page that reads it, so the pass reads
+// every one of them in its own run, and the rows it leaves are the rows a computation of the
+// whole project answers at its end.
+//
+// Two preconditions stop the test by name where a change of the fixture or of the page size
+// leaves it nothing to check. The pass reads its clock once, and each page twice, first for
+// checked and then for its moment (schedule), so a pass of more than one page reads it at least
+// five times. The first page's moment is the pass's third reading, so an observation that commits
+// at a later reading committed after the first page read its moment, and at least one must, or no
+// later page has an arrival to read.
+//
+// Negative controls, each run alone. (a) Every page reads the clock for itself and computes its
+// rows at that moment, but its hold, and the moment the cursor of the observations read ahead
+// keeps (aheadAt), are the moment the pass's first page read, which each later page reuses: the
+// eight observations that arrive after the first page are held, the pass says it held an input
+// back, the observations cursor stands below the first of them, its stamp stays at the first
+// pass's moment, the facts read older than the pass, and the rows of the issues they name are not
+// the whole computation: this test fails. (b) One moment for the whole pass: each page still reads
+// the clock for checked, while its hold, its rows and aheadAt are ran, the pass's moment: all nine
+// observations are held, the first among them, so the observations cursor stands below that first
+// one, the pass changes no row, and the test fails as it does under (a).
+func TestEveryObservationThatArrivesDuringAPassOfManyPagesIsReadByThatPass(t *testing.T) {
+	t.Parallel()
+	run := newConsumer(t, 5)
+	run.pass(t)
+	settled := run.cursors(t)[observationsCursor].updatedAt
+	run.at = run.at.Add(time.Minute)
+	began := run.at
+	run.sched.page = 1
+
+	// An arrival is an observation the clock committed: its id, its issue and its stamp, and the
+	// reading of the clock it committed at, by count and by the moment that reading answered.
+	type arrival struct {
+		id       int64
+		issue    string
+		observed time.Time
+		reading  int
+		at       time.Time
+	}
+	describe := func(arrivals []arrival) string {
+		described := make([]string, 0, len(arrivals))
+		for _, one := range arrivals {
+			described = append(described, fmt.Sprintf("%s (id %d) stamped %s, committed at reading %d (%s)",
+				one.issue, one.id, one.observed.UTC(), one.reading, one.at.UTC()))
+		}
+		return "[" + strings.Join(described, ", ") + "]"
+	}
+	arrivals := []arrival{}
+	readings := 0
+	var firstPage time.Time
+	run.sched.now = func() time.Time {
+		readings++
+		m := run.at
+		if readings == 3 {
+			firstPage = m
+		}
+		if readings%3 == 0 && len(arrivals) < 9 {
+			issue := run.fixture.Open[len(arrivals)%len(run.fixture.Open)]
+			phase := legion.PhaseTesting
+			if len(arrivals)%2 == 1 {
+				phase = legion.PhaseReviewing
+			}
+			observed := m.Add(-5 * time.Second)
+			run.observe(t, issue, legion.FieldPhase, phase, observed)
+			arrivals = append(arrivals, arrival{id: observationID(t, run, issue), issue: issue, observed: observed, reading: readings, at: m})
+		}
+		run.at = m.Add(20 * time.Second)
+		return m
+	}
+
+	changed, heldBack := passHolding(t, run)
+	end := run.at
+	// The pass reads its clock once, for its own moment, and each page twice, first for checked
+	// and then for the page's moment (schedule): a pass of more than one page reads it at least
+	// 1 + 2*2 times.
+	if least := 1 + 2*2; readings < least {
+		t.Fatalf("the pass of one-row pages that began at %s read its clock %d times, want at least %d: once for the pass and twice for each of two pages (schedule), so fewer than two of its pages read a moment and no observation can have arrived between two of them",
+			began.UTC(), readings, least)
+	}
+	// The first page's moment is the pass's third reading of the clock: one for the pass, then the
+	// page's checked, then its moment. An arrival at a later reading committed after the first page
+	// read its moment, and only a later page of the pass can read it.
+	afterFirst := 0
+	for _, one := range arrivals {
+		if one.at.After(firstPage) {
+			afterFirst++
+		}
+	}
+	if afterFirst == 0 {
+		t.Fatalf("of the %d observations the clock committed while the pass that began at %s ran, %s, %d committed after %s, the moment its first page read at the pass's third reading of the clock; want at least one, or no page after the first had an arrival to read",
+			len(arrivals), began.UTC(), describe(arrivals), afterFirst, firstPage.UTC())
+	}
+	last := arrivals[len(arrivals)-1]
+	lastCommit := last.at
+	ids := fmt.Sprintf("ids %d to %d", arrivals[0].id, last.id)
+
+	if heldBack {
+		t.Errorf("the pass that began at %s and ended at %s says it held an input back, though each observation the clock committed, %s, is stamped 5 s before the moment of the reading it committed at",
+			began.UTC(), end.UTC(), describe(arrivals))
+	}
+	heads, cursors := run.feedHeads(t), run.cursors(t)
+	for _, name := range []string{observationsCursor, observationsAheadCursor} {
+		if at := cursors[name].position; at != heads[name] {
+			t.Errorf("after the pass that began at %s met the observations at %s, the %s cursor stands at %d, want its feed's head %d",
+				began.UTC(), ids, name, at, heads[name])
+		}
+	}
+	stood, _, err := readCursors(t.Context(), run.database.Pool)
+	if err != nil {
+		t.Fatalf("read the moment the pass's last page read the observations at: %v", err)
+	}
+	lastPage := stood.observations.aheadAt
+	stamped := cursors[observationsCursor].updatedAt
+	if !stamped.After(lastCommit) {
+		t.Errorf("after the pass that began at %s the observations cursor is stamped %s, want a moment after %s, the reading the last arrival, %s (id %d), committed at; the last pass that held nothing ran at %s",
+			began.UTC(), stamped.UTC(), lastCommit.UTC(), last.issue, last.id, settled.UTC())
+	}
+	if !stamped.Equal(lastPage) {
+		t.Errorf("after the pass that began at %s the observations cursor is stamped %s, want %s, the moment its last page read the observations at (the at of the cursor of the observations read ahead)",
+			began.UTC(), stamped.UTC(), lastPage.UTC())
+	}
+	if stamped := cursors[eventsCursor].updatedAt; !stamped.Equal(began) {
+		t.Errorf("after the pass that began at %s the events cursor is stamped %s, want the pass's moment %s", began.UTC(), stamped.UTC(), began.UTC())
+	}
+	age := cursorAge(t, run)
+	if age > end.Sub(began) {
+		t.Errorf("at %s, the end of the pass that began at %s, the facts are %s old, want at most %s, the length of the pass; the last pass that held nothing before it ran at %s",
+			end.UTC(), began.UTC(), age, end.Sub(began), settled.UTC())
+	}
+	storedRowsAreTheWholeComputation(t, run, computedWhole(t, run),
+		fmt.Sprintf("the pass of one-row pages that began at %s while the observations at %s arrived", began.UTC(), ids))
+	t.Logf("a pass of one-row pages that began at %s and ended at %s read its clock %d times while %d observations arrived (%s), %d of them after its first page read its moment %s: it changed %v, held an input back %t, stamped the events cursor %s and the observations cursor %s, after the last arrival at %s, and its last page read the observations at %s; the facts read %s old",
+		began.UTC(), end.UTC(), readings, len(arrivals), ids, afterFirst, firstPage.UTC(), changed, heldBack, cursors[eventsCursor].updatedAt.UTC(), stamped.UTC(), lastCommit.UTC(), lastPage.UTC(), age)
+}
