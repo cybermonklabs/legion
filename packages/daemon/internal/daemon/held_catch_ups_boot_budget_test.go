@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,14 +16,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// bootSweepToItsBudget is the fake runtime whose boot orphan reconciliation (grace zero) sweeps
-// until the context it runs on ends, then returns no error, as the Sandbox runtime's does on a boot
-// that finds every repository cache's pod on another image: its pass over the caches
-// (sweepCaches) replaces the pods one after another, waiting for each to go, and drops the
+// bootSweepToItsBudget is the fake runtime whose first orphan reconciliation with grace zero, the
+// boot's, sweeps until the context it runs on ends, then returns no error, as the Sandbox runtime's
+// does on a boot that finds every repository cache's pod on another image: its pass over the
+// caches (sweepCaches) replaces the pods one after another, waiting for each to go, and drops the
 // replacement its context cuts short with no line and no error (ReconcileOrphans). It sends why its
-// context ended on ended. Every later sweep (a grace above zero) is the fake's own.
+// context ended on ended. Every later reconciliation is the fake's own and waits for nothing: the
+// periodic sweep's (a grace above zero), and the retries with grace zero that relaunchUnfinished
+// makes, on a context with no deadline, after a boot whose reconciliation failed.
 type bootSweepToItsBudget struct {
 	*fake.Runtime
+	once  sync.Once
 	ended chan error
 }
 
@@ -30,22 +34,18 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 	if err := r.Runtime.ReconcileOrphans(ctx, known, grace); err != nil || grace != 0 {
 		return err
 	}
-	<-ctx.Done()
-	select {
-	case r.ended <- ctx.Err():
-	default:
-	}
+	r.once.Do(func() {
+		<-ctx.Done()
+		r.ended <- ctx.Err()
+	})
 	return nil
 }
 
 // A boot whose orphan reconciliation spends the whole of the budget supervision's start runs on
-// still restores the catch-ups the previous daemon left held, and serves. The restore's read takes
-// milliseconds; on that budget it began after the budget had run out, and the boot exited with
-// `read held catch-ups: context deadline exceeded`, as a production daemon did on the boot whose
-// sweep replaced its repository caches' pods after an image change (dispatch://INFRA-7984). Here
-// one held catch-up waits in the outbox, the pacing is off, so the restore makes the row due at
-// once (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered
-// and stays to be read.
+// still restores the catch-ups the previous daemon left held, and serves. Here one held catch-up
+// waits in the outbox, the pacing is off, so the restore makes the row due at once
+// (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered and
+// stays to be read.
 //
 // The reconciliation waits out the real boot budget (bootTimeout), as
 // TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so

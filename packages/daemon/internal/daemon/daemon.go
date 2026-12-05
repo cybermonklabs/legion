@@ -999,18 +999,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
 	// The settle's two steps run on ctx, each on a budget of its own, not on starting: the steps of
-	// supervision's start before them can spend the whole of starting's budget, as an orphan
-	// reconciliation that replaced every repository cache's pod after an image change did, and the
-	// restore of the held catch-ups, a read of milliseconds, then began on a spent budget and failed
-	// the boot (dispatch://INFRA-7984). The restore gets bootTimeout of its own; the replay a budget
-	// per fact (replayTerminal), since one budget would end it on the number of facts no daemon
-	// applied. Both are boot steps run one after another on start's goroutine after the claims'
-	// restore, so they share one hold mark (a sequential flow).
+	// supervision's start before them can spend the whole of starting's budget. The restore of the
+	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
+	// most replayAcquire for a connection of the pool, and each transaction it opens runs at most
+	// bootTimeout from the moment it holds one (store.BoundAfterAcquire). The replay takes that bound
+	// per read and per fact, since one budget would end it on the number of facts no daemon applied.
+	// Both are boot steps run one after another on start's goroutine after the claims' restore, so
+	// they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := context.WithTimeout(settling, bootTimeout)
+			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
@@ -2923,8 +2923,8 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
 // held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
 // applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
-// across the restart is admitted by a claim already supervised. The
-// boot settles before any hello is admitted because a restart brings every live shim back at once:
+// across the restart is admitted by a claim already supervised. The boot settles before any
+// hello is admitted because a restart brings every live shim back at once:
 // each admitted hello's second resolve, its machine's claim write and the facts that machine
 // then applies would compete with the replay for the database and the fact lock, and a boot
 // replaying a few hundred claims behind a few hundred hellos ran out of its budget and exited at
