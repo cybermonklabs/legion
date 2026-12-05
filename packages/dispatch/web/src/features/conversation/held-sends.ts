@@ -1,4 +1,5 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
   hashKey,
@@ -321,6 +322,7 @@ const keptRequest = shape.record({
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
   kind: keptKind,
+  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   owner: keptOwner,
   pickedDelivery: shape.optional(keptDelivery),
   plainDelivery: keptDelivery,
