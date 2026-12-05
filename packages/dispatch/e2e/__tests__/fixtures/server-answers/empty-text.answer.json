@@ -1,0 +1,26 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/nav/issue-tabs-are-url-driven-and-keyboard-navigable-and-titles-follow-direct-issue-routes-pr.har",
+        "command": "bun run e2e:stub:record -- nav.stub"
+      }
+    ],
+    "taken": "An empty text, which the server answers with no display tree."
+  },
+  "answers": [
+    {
+      "recording": "packages/dispatch/e2e/__recordings__/stub/nav/issue-tabs-are-url-driven-and-keyboard-navigable-and-titles-follow-direct-issue-routes-pr.har",
+      "request": {
+        "method": "GET",
+        "url": "/api/v1/artifacts/ac0987f9-2605-47c0-9f98-c84bc4b98226/text"
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "text": "{\"markdown\":\"\",\"token\":\"sha256:925349f76e707d50c17e6ce368d14aa56c35b196bf975fc0dc26bd29ac969bcb\",\"unsettled\":false,\"version\":1}\n"
+      }
+    }
+  ]
+}

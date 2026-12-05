@@ -435,7 +435,13 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
 // one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
 // which is logged and which the page asks again for.
+//
+// The fault test hook's event-head point (faultAt) stands in for a failed read here, which whoami
+// answers as it answers every one.
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
+	if err := s.faultAt(faultEventHead); err != nil {
+		return 0, err
+	}
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err

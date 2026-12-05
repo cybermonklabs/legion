@@ -5,9 +5,13 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 ## The stubbed layer
 
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real
-browser against the answers `bun run e2e:stub:record` recorded under `e2e/__recordings__/`, with
-no Go server, Postgres or fake in the run. Each such file declares its `test` with
-`stubbed(seed)` (`e2e/stub/stub-test.ts`).
+browser with no Go server, Postgres or fake in the run. A file that declares its `test` with
+`stubbed<Scene>()` (`e2e/stub/stub-test.ts`) answers its rows from the typed builders of
+`e2e/stub/answers/`: each row's list in `answers/rows/` names the inventory entries it is
+served, `bun run e2e:stub:inventory` prints every entry with its route, status and builder, and
+`bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server. A
+file that still declares its `test` with `stubbed(seed)` replays the answers
+`bun run e2e:stub:record` recorded under `e2e/__recordings__/`.
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and

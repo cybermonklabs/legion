@@ -243,6 +243,49 @@ test("with no read version the Spec tab shows no line and marks no changed block
   }
 });
 
+test("a stored read version equal to the shown version sends no PUT, while a lower one sends one", async () => {
+  const atLatest = stubReads(4);
+  const equalView = renderProofDocument({
+    document: spec,
+    queryClient: createQueryClient(),
+  });
+  const equalScreen = within(equalView.view.container);
+
+  try {
+    await equalView.sync();
+    await waitFor(() => expect(equalView.editors).toHaveLength(1));
+    const editor = equalView.editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    await waitFor(() =>
+      expect(editor.blockMarks.at(-1)).toEqual([
+        { blockId: "p-plan", className: staleBlockMark, title: STALE_BLOCK_TITLE },
+      ])
+    );
+    expect(atLatest.getDocumentRead).toHaveBeenCalledWith("artifact-1");
+    expect(equalScreen.queryByText(/Changed since you last read/)).not.toBeInTheDocument();
+    await settle();
+    expect(atLatest.putRead).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    atLatest.restore();
+  }
+
+  const behind = stubReads(3);
+  const lowerView = renderProofDocument({
+    document: spec,
+    queryClient: createQueryClient(),
+  });
+
+  try {
+    await lowerView.sync();
+    await waitFor(() => expect(behind.putRead).toHaveBeenCalledTimes(1));
+    expect(behind.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
+  } finally {
+    cleanup();
+    behind.restore();
+  }
+});
+
 // A read of the person's read mark asked before the Spec tab's mark lands answers the version they
 // read before this visit. Landing after the mark's answer, it would put that version back, and the
 // next visit would mark every block changed since it again, though the person has read the latest.
