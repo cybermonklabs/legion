@@ -57,16 +57,17 @@ func (l testLogin) role() string { return l.url.User.Username() }
 // with the login when the login is dropped.
 //
 // When t ends it drops, through server's login, every database the login still owns: its template
-// and every copy or build of it that no other cleanup dropped. Then it drops the login. server's
-// login may end every other backend on such a database, which `drop database … with (force)`
-// does: it is the superuser in CI and in ownServer, and in the issue pod legion_test, which holds
-// pg_signal_backend (packages/daemon/docker/legion-testpg). The login itself may end only its own
-// role's backends: an autovacuum worker, which has no role, or another role's connection on a
-// database it owned failed that drop with "permission denied to terminate process" (SQLSTATE
-// 42501) and left the login, which still owned the database (CI job 145692591513). The cleanup is
-// registered as soon as the login exists, before the grant and before the login makes anything,
-// so it drops the login whatever fails after its create, and runs after the drop of each database
-// the login makes (databaseOn's cleanup and testdb.DatabaseOn's).
+// and every copy or build of it that no other cleanup dropped. Then it drops the login.
+// `drop database … with (force)` ends every other backend on the database, and server's login may
+// end more of them than the login may: the superuser of CI and of ownServer may end every backend,
+// and the issue pod's legion_test, which holds pg_signal_backend
+// (packages/daemon/docker/legion-testpg), every backend but a superuser's. The login itself may end
+// only its own role's backends, so its own drop fails with "permission denied to terminate process"
+// (SQLSTATE 42501) while an autovacuum worker, which has no role, or another role's connection is
+// on the database, and the login, which then still owns the database, cannot be dropped. The
+// cleanup is registered as soon as the login exists, before the grant and before the login makes
+// anything, so it drops the login whatever fails after its create, and runs after the drop of each
+// database the login makes (databaseOn's cleanup and testdb.DatabaseOn's).
 //
 // Its own statements, all as server's login, run in an empty database of the test's own
 // (prefix_admin_<hex>, testdb.DatabaseOn) that it makes before the login, never in the database
@@ -128,11 +129,11 @@ func newLogin(t *testing.T, server url.URL, prefix string) testLogin {
 
 // databaseOn is testdb.DatabaseOn as the login: it makes a database of t's own as the login, which
 // owns it, empty or a copy of template, and returns its URL as the login with each of set added.
-// Its cleanup, registered after testdb.DatabaseOn's, runs before it, as cleanups run last in,
-// first out, and drops the database through the server's login (dropDatabase), which may end every
-// other backend on it where the login may end only its own role's (newLogin). testdb.DatabaseOn's
-// own drop, which runs as the login, then finds no database to drop and ends no backend. The
-// database's name is the path of the URL testdb.DatabaseOn returns (databaseName).
+// Its cleanup, registered after testdb.DatabaseOn's, runs before it, as cleanups run last in, first
+// out, and drops the database through the server's login (dropDatabase), which may end other roles'
+// backends on it, where the login may end only its own role's (newLogin says which).
+// testdb.DatabaseOn's own drop, which runs as the login, then finds no database to drop and ends no
+// backend. The database's name is the path of the URL testdb.DatabaseOn returns (databaseName).
 func (l testLogin) databaseOn(t *testing.T, template, prefix string, set ...string) string {
 	t.Helper()
 	databaseURL := testdb.DatabaseOn(t, l.url.String(), template, prefix, set...)
@@ -151,9 +152,10 @@ func (l testLogin) databaseOn(t *testing.T, template, prefix string, set ...stri
 }
 
 // dropDatabase drops the database name through conn, a connection as the server's login
-// (testLogin.adminURL), ending every other backend on it, and fails t with the statement and
-// Postgres's error where the drop fails. It is the drop of both cleanups of a login's databases,
-// newLogin's and databaseOn's.
+// (testLogin.adminURL), with force: the drop ends every other backend on the database, or fails
+// where one of them is a backend the server's login may not end (newLogin says which it may end).
+// Where the drop fails it fails t with the statement and Postgres's error. It is the drop of both
+// cleanups of a login's databases, newLogin's and databaseOn's.
 func dropDatabase(t *testing.T, conn *pgx.Conn, name string) {
 	t.Helper()
 	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"

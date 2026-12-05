@@ -62,7 +62,7 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 // for all three. Control: a drop of either database as the login, which may end only its own
 // role's backends, fails on the held backend with "permission denied to terminate process"
 // (SQLSTATE 42501) and fails the test; where no cleanup drops the database through the server's
-// login, the login then still owns it and cannot be dropped, as in CI job 145692591513.
+// login, the login then still owns it and cannot be dropped.
 func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -91,8 +91,6 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 			t.Fatalf("connect as the login %s to the test's own database: %v", role, err)
 		}
 		defer owner.Close(ctx)
-		// Nothing but newLogin's cleanup drops this database, as nothing else dropped the login's
-		// template in CI job 145692591513.
 		for _, statement := range []string{"create database " + made + " strategy file_copy", testdb.WithoutJIT(made)} {
 			if _, err := owner.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s as the login %s: %v", statement, role, err)
