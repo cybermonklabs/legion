@@ -3423,11 +3423,13 @@ journalctl --user -u agent-secrets-helper.service -g 'agent-secrets-helper liste
 On every machine the query lists, even if no helper runs, list renewers with
 `pgrep -u "$USER" -af 'agent-secrets renew'`. A pid with `--sign-in` is this release's sign-in
 renewer. For each pid without it, of any release, run `agent-secrets identity --source` as the same
-user with the process's `AGENT_SECRETS_KEY_DIR`, `AGENT_SECRETS_PERSON`, and
-`AGENT_SECRETS_SIGNIN_DIR`. Read only those settings from the process's environment:
+user with the process's `AGENT_SECRETS_KEY_DIR`, `AGENT_SECRETS_PERSON`, `AGENT_SECRETS_SIGNIN_DIR`,
+`XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `HOME`: where the first and the third are unset, the key
+directory and the sign-in store are found from the last three. Read only those settings from the
+process's environment:
 
 ```sh
-tr '\0' '\n' < /proc/<pid>/environ | grep -E '^AGENT_SECRETS_(KEY_DIR|PERSON|SIGNIN_DIR)='
+tr '\0' '\n' < /proc/<pid>/environ | grep -E '^(AGENT_SECRETS_(KEY_DIR|PERSON|SIGNIN_DIR)|XDG_RUNTIME_DIR|XDG_STATE_HOME|HOME)='
 ```
 
 Leave each setting unset if the process does not set it. A first line starting with `key-dir:`
@@ -3476,9 +3478,14 @@ refused. The second query's `enrollment_id` finds its person and machine.
 
 To roll back:
 
-1. Move the broker's pin back to the release before. That broker renews every sign-in session
-   again whatever its credential. The release changes no schema, so nothing in the database is
-   undone, and the release before starts on the same database. A session the rule already ended
+1. Move the broker's pin back to `legion-envoy-v35.33.0`, the release before the rule. That broker
+   renews every sign-in session again whatever its credential. From `legion-envoy-v35.33.1` that is
+   all: it adds no migration, so nothing in the database is undone, and v35.33.0 starts on the same
+   database. A broker at a later release has applied migrations that v35.33.0 does not hold (`0052`
+   to `0054` by `legion-envoy-v35.75.1`, more since), and v35.33.0's runner leaves each version it
+   has no file for as it is, so it would run on a schema those migrations changed. Move such a
+   broker back only after reading what each of them changes for v35.33.0; otherwise take the rule
+   back with a fix in a new release, since no setting turns it off. A session the rule already ended
    stays ended: a helper enrols its sessions again itself, a command-line sign-in registers a new
    enrollment at its next command, and a box enrolled with `agent-secrets enroll --helper` is
    enrolled again by running that command.
