@@ -1,6 +1,9 @@
 /**
  * The server serves each block's count from the comments and asks it stored on that block.
  * It opens the document rooms both issue pages use to draw those marks beside the text.
+ *
+ * @stack real the server stores each block's comments and asks and serves their counts to the
+ * live document editor on both issue pages
  */
 
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
