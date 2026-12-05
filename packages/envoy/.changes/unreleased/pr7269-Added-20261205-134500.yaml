@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch request lines (`msg="dispatch: request"`) name a page's browser, tab and read purpose
+  as `web_browser`, `web_tab` and `web_read`.
+  The page sends these values in `Dispatch-Web-Browser`, `Dispatch-Web-Tab` and `Dispatch-Web-Read`.
+  Live and document socket upgrades use the `web_browser` and `web_tab` query parameters.
+  A document socket's line also reads its page's build (`web_build`) from its query.
+  Every line includes `started_at`, the request's start on the server's clock, in UTC.
+  Stamped processes include their registered `server_processes` commit as `server_commit`.
+  The new fields follow `web_build`, keeping `status`, `elapsed_ms` and `bytes` adjacent.
+  Diagnostic values grant no permission and cannot set `server_commit`.
+
+  Background reads share one budget across the browser's same-origin tabs.
+  The bucket allows four immediate starts and refills one token every 570 ms.
+  Each physical background attempt waits for admission before transport.
+  Initial loads, interactive reads and writes bypass the budget.
+  The scheduler retains refresh debt during admission and requests.
+  A person's read can promote a queued background read.
+  Hidden tabs pause automatic reads without losing pending updates.
+time: 2026-12-05T13:45:00Z
+custom:
+    Issue: pr7269

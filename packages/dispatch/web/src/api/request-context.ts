@@ -37,7 +37,9 @@ export type ReadOrigin = "targeted" | "recovery";
  * while it is a background read: from then on its attempts name `interactive`
  * (`attemptReadKind`), and a wait for the background budget ends at once. `released` aborts once
  * the query leaves the cache - removed, or every query removed at a sign-out - so a wait to send
- * ends without sending.
+ * ends without sending. One request that answers the fetches of several queries, the batched read
+ * of known sessions (`features/refs/known-sessions.ts`), carries an owner of its own over theirs,
+ * whose `queryHash` lists their hashes.
  */
 export interface ReadOwner {
   readonly queryHash: string;
