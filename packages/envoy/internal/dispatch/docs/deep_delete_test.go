@@ -12,7 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/stacktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -96,7 +96,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		}
 		// The delete is checked by what it left: one that deleted nothing would make no update,
 		// and the room would be sent nothing to test.
-		deletion := docstest.Transact(deleter, func(txn *crdt.Transaction) {
+		deletion := docspeer.Transact(deleter, func(txn *crdt.Transaction) {
 			deleterFragment.Delete(txn, 0, 1)
 		})
 		if held := deleterFragment.Len(); held != 1 {

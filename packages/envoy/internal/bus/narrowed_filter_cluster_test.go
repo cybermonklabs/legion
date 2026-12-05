@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,7 +23,12 @@ import (
 //
 // The update's control is the filter main built while narrowed, the session's agent subject alone:
 // with it the consumer delivers neither notifications.team.t nor notifications.team.u after the
-// restore, and the delivery step fails.
+// restore, and the delivery step fails. That it delivers nothing more after them, no second
+// delivery among it, is shown by a marker on the session's agent subject handed over next
+// (requireMarkerNext).
+//
+// It runs in parallel with the package's other tests: it starts a cluster of its own and touches
+// nothing the process shares.
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -33,8 +38,16 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	const teamT, teamU, teamOther = "notifications.team.t", "notifications.team.u", "notifications.team.other"
 
 	// Step 1: the stream, at three copies with a leader.
-	owner := startOnCluster(t, cluster, WithReplicas(3))
-	js := cluster.JetStream(t)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	// The row's reads and updates of the stream need answers, so its JetStream context waits to the
+	// test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded runner
+	// can pass; the one publish that may go unanswered names a wait of its own (step 2).
+	conn := testnats.Connect(t, cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	info := testnats.AwaitSettledStream(t, js, Stream)
 	if info.Config.Replicas != 3 || info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatalf("the stream holds %d copies with cluster %+v, want three copies and a leader", info.Config.Replicas, info.Cluster)
@@ -47,7 +60,9 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	// an answer, so the publish can time out (nats.ErrTimeout) rather than be answered no-responders
 	// (nats.ErrNoStreamResponse). A server that stored the message and never answered would time out
 	// too, so the publish's result decides nothing: the step reads the stream's last sequence before
-	// and after it, and the publish keeps its bounded wait (Cluster.JetStream's).
+	// and after it. The publish is a write the server may apply, sent once, so it keeps the bus's
+	// ten seconds (RequestTimeout, nats.AckWait on the call) rather than the context's wait to the
+	// give-up, which a publish that draws no answer would wait out whole.
 	original := info.Config
 	narrowed := original
 	narrowed.Subjects = slices.Clone(original.Subjects)
@@ -69,7 +84,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		!slices.Contains(read, "notifications.team.__envoy_move_frozen.>") {
 		t.Fatalf("the server reads the stream's subjects as %v, want notifications.team.> narrowed", read)
 	}
-	_, err := js.Publish(teamT, []byte("narrowed"))
+	_, err = js.Publish(teamT, []byte("narrowed"), nats.AckWait(RequestTimeout))
 	if last := testnats.AwaitSettledStream(t, js, Stream).State.LastSeq; last != settled.State.LastSeq {
 		t.Fatalf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence moved from %d to %d: the stream stored it",
 			teamT, err, settled.State.LastSeq, last)
@@ -77,11 +92,16 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	t.Logf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence stayed %d", teamT, err, settled.State.LastSeq)
 
 	// Step 3: the consumer's create and update, each naming the narrowed subject, each kept as sent.
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil)
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	// The consumers are the row's own, on the cluster, not a helper's, so the row gives them the
+	// helpers' ack wait past the test binary's deadline (pastTheDeadline) itself: it takes three
+	// messages in one pull and acks them one at a time while it holds the others, and on the
+	// server's 60 s a message held past it would be handed over again ahead of the marker.
+	consumers.ackWait = pastTheDeadline(t)
 	// The create and the update go through the stream's Raft group, and the Info that follows one
 	// can reach a member that has not applied it yet: a read of the filter waits for the group to
 	// hold what the call sent (a run beside 11 others read the filter without notifications.team.u
@@ -117,6 +137,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		t.Fatalf("create the consumer of %s with %v while narrowed: %v", session, created, err)
 	}
 	requireFilters("after the create", created)
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	updated := []string{agent, teamT, teamU}
 	if err := consumers.UpdateFilter(ctx, session, updated); err != nil {
 		t.Fatalf("update the consumer of %s to %v while narrowed: %v", session, updated, err)
@@ -165,5 +186,5 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		t.Fatalf("the consumer delivered [%s] at %v, want [%s] at %v",
 			strings.Join(got, ", "), gotSequences, strings.Join(want, ", "), wantSequences)
 	}
-	requireNoMessage(t, pull, 500*time.Millisecond)
+	requireMarkerNext(t, owner, pull, agent)
 }

@@ -133,7 +133,7 @@ func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) boo
 	if s.deps.Enroll.Projects == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	defer cancel()
 	login := record.CanonicalLogin(person)
 	restricted, err := projectaccess.Restricted(ctx, s.deps.Enroll.Projects, login)

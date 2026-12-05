@@ -34,6 +34,18 @@ BROKER_UID="" BROKER_UID_ERROR=""
 if [ -n "$BROKER_WORKLOAD" ]; then
   broker_namespace="${BROKER_WORKLOAD%%/*}" broker_name="${BROKER_WORKLOAD#*/}"
   broker_list="the list of ServiceAccounts named $broker_name in $broker_namespace"
+  # The answer's verdict. One jq holds the list to is_list (IS_LIST_JQ) and prints the verdict; when
+  # it did not run whole, or the verdict holds a NUL, which $(...) drops with a warning, is_list and
+  # the verdict's jq run alone, each printing its own error.
+  # shellcheck disable=SC2016 # a jq program, whose $ns, $n and $match are jq's
+  broker_jq='
+      [.items[] | select(.kind == "ServiceAccount" and .metadata.namespace == $ns and .metadata.name == $n)] as $match
+      | if (.items | length) == 0 then "none"
+        elif (.items | length) != 1 or ($match | length) != 1 then "other \(.items | length)"
+        elif ($match[0].metadata.uid | type) == "string"
+          and ($match[0].metadata.uid | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")) then "uid \($match[0].metadata.uid)"
+        else "nouuid" end'
+  broker_st=0
   if [ "$OPERATOR_FOUND" != true ]; then
     BROKER_UID_ERROR="the operator's cluster could not be found (live: clusters)"
   elif ! kube_for "$CLUSTER" "$OPERATOR_LOCATION" "$PROJECT"; then
@@ -41,16 +53,19 @@ if [ -n "$BROKER_WORKLOAD" ]; then
   elif ! kubectl --kubeconfig "$KUBE" get serviceaccounts -n "$broker_namespace" --field-selector "metadata.name=$broker_name" -o json \
     >"$WORK/broker-sa.json" 2>"$WORK/broker-sa.err"; then
     BROKER_UID_ERROR="the API server refused $broker_list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/broker-sa.err")"
-  elif ! is_list "$WORK/broker-sa.json" "$WORK/broker-sa.err" ||
-    ! broker_answer="$(jq -r --arg ns "$broker_namespace" --arg n "$broker_name" '
-      [.items[] | select(.kind == "ServiceAccount" and .metadata.namespace == $ns and .metadata.name == $n)] as $match
-      | if (.items | length) == 0 then "none"
-        elif (.items | length) != 1 or ($match | length) != 1 then "other \(.items | length)"
-        elif ($match[0].metadata.uid | type) == "string"
-          and ($match[0].metadata.uid | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")) then "uid \($match[0].metadata.uid)"
-        else "nouuid" end' "$WORK/broker-sa.json" 2>"$WORK/broker-sa.err")"; then
+  elif { jq -r -s --arg ns "$broker_namespace" --arg n "$broker_name" 'if '"$IS_LIST_JQ"' then
+      (.[0] | ('"$broker_jq"$'\n'')) as $ans
+      | if ($ans | type == "string" and (index("\u0000") | not)) then $ans, ("" | halt_error('"$MERGED_OK"')) else empty end
+    else empty end' "$WORK/broker-sa.json" >"$WORK/broker-sa.ans"; } 2>"$WORK/broker-sa.err" || broker_st=$?
+    [ "$broker_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/broker-sa.json" "$WORK/broker-sa.err" ||
+      ! broker_answer="$(jq -r --arg ns "$broker_namespace" --arg n "$broker_name" "$broker_jq" "$WORK/broker-sa.json" 2>"$WORK/broker-sa.err")"; }; then
     BROKER_UID_ERROR="the API server's answer to $broker_list could not be read: $(first_line "$WORK/broker-sa.err")"
   else
+    if [ "$broker_st" -eq "$MERGED_OK" ]; then
+      # The verdict as $(...) gives it, its trailing line breaks dropped.
+      IFS= read -r -d '' broker_answer <"$WORK/broker-sa.ans" || true
+      broker_answer="${broker_answer%"${broker_answer##*[!$'\n']}"}"
+    fi
     case "$broker_answer" in
       "uid "*) BROKER_UID="${broker_answer#uid }" ;;
       none) BROKER_UID_ERROR="cluster $CLUSTER holds no ServiceAccount $BROKER_WORKLOAD" ;;

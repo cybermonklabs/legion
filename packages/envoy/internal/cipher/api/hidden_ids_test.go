@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -56,9 +57,14 @@ func privDispatch(t *testing.T) *projectaccesstest.Server {
 // Dispatch down (downDispatch) and bring it back, with each of adjust applied after.
 func hiddenServer(t *testing.T, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
+	return hiddenServerOn(t, nil, adjust...)
+}
+
+func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
+	t.Helper()
 	access := &projectaccesstest.Swappable{}
 	access.Serve(privDispatch(t))
-	return newTestServerWith(t, func(d *api.Deps) {
+	return newTestServerOf(t, "", clk, func(d *api.Deps) {
 		d.Machine.Projects = access
 		for _, change := range adjust {
 			change(d)
