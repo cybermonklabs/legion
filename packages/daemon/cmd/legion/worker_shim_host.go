@@ -328,7 +328,9 @@ func environmentWith(additions map[string]string) []string {
 // issue (internal/workspace). Under a pane user the clones and the workspaces belong to this user and
 // the daemon writes none of them, so the whole act runs here, while what stays the daemon's —
 // the repository's store lock, the place it bounds checkouts by and the GitHub App token — is
-// asked for on this helper's own output and answered on its input (theDaemonsOwn).
+// asked for on this helper's own output and answered on its input (theDaemonsOwn). The lock of
+// the shared clone across processes is this user's, on a git directory of its own, so the act
+// takes it here, after the daemon's store lock (storeAndCloneLock).
 //
 // A request this helper cannot read at all is refused on standard error; an act that ran and
 // failed answers its own words on its done line, which is the daemon's error for it.
@@ -356,7 +358,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	case paneuser.ActRemove:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			err = workspace.Remove(ctx, run, located, daemons)
+			err = workspace.Remove(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone))
 		}
 	case paneuser.ActState:
 		var located workspace.Workspace
@@ -623,9 +625,15 @@ func (b *theSessionsBytes) Read(p []byte) (int, error) {
 
 // provisionRequestOf is the provision the daemon asked for, with everything that stays the
 // daemon's taken from it while the provision runs: its store lock, its checkout place, the token
-// its one-shot credential is written with, the lines it logs and the steps it begins.
+// its one-shot credential is written with, the lines it logs and the steps it begins. The store
+// lock takes the lock of the shared clone the provision locates (workspace.Location) after it
+// (storeAndCloneLock).
 func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (workspace.Request, error) {
 	repo, err := ghrepo.Parse("the workspace request's repository", wanted.Repo)
+	if err != nil {
+		return workspace.Request{}, err
+	}
+	located, err := workspace.Location(wanted.StateDir, repo, wanted.Issue)
 	if err != nil {
 		return workspace.Request{}, err
 	}
@@ -634,19 +642,19 @@ func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn
 		CredentialHelper: wanted.CredentialHelper,
 		Source:           workspace.FromGitHub(daemons.token, wanted.CredentialDir),
 		Log:              daemons.log,
-		StoreLock:        daemons,
+		StoreLock:        storeAndCloneLockOf(daemons, located.Clone),
 		CheckoutSlot:     daemons.slot,
 		Steps:            workspace.NewStepsReportedTo(daemons.step),
 	}, nil
 }
 
 // reviewRequestOf is the reviewer's own clone the daemon asked for, with everything that stays
-// the daemon's taken from it while the clone is made: the shared clone's store lock, the
-// checkout place its checkout takes, the token the fetch of a head only origin holds is made
-// with, and the lines it logs. The shared clone it is made from is the one field of the located
-// workspace a review clone reads (Workspace.Clone); a request that names no way to origin
-// (OriginURL) asks for no token, and a head the shared clone lacks is then refused rather than
-// fetched.
+// the daemon's taken from it while the clone is made: the shared clone's store lock, after which
+// the lock of that clone is taken (storeAndCloneLock), the checkout place its checkout takes, the
+// token the fetch of a head only origin holds is made with, and the lines it logs. The shared
+// clone it is made from is the one field of the located workspace a review clone reads
+// (Workspace.Clone); a request that names no way to origin (OriginURL) asks for no token, and a
+// head the shared clone lacks is then refused rather than fetched.
 func reviewRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (workspace.ReviewRequest, error) {
 	repo, err := ghrepo.Parse("the review clone request's repository", wanted.Repo)
 	if err != nil {
@@ -656,7 +664,7 @@ func reviewRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (
 		Clone: wanted.Workspace.Clone, Dir: wanted.Review, Repo: repo,
 		Issue: wanted.Issue, DefaultBranch: wanted.DefaultBranch, Head: wanted.Head,
 		Log:          daemons.log,
-		StoreLock:    daemons,
+		StoreLock:    storeAndCloneLockOf(daemons, wanted.Workspace.Clone),
 		CheckoutSlot: daemons.slot,
 	}
 	if wanted.OriginURL != "" {
@@ -703,6 +711,55 @@ func shareDirWithTheDaemon(dir string) error {
 		return fmt.Errorf("give %s the mode the daemon reads it by: %w", dir, err)
 	}
 	return nil
+}
+
+// storeAndCloneLock is the lock an act on one repository's shared clone holds for every step on
+// that clone: the daemon's store lock of the repository (theDaemonsOwn), and then the clone's
+// own lock across processes (workspace.CloneLock), which a pane's shim holds while it adds a
+// task's working copy to the same clone. With no pane user the daemon takes both itself, in that
+// order (internal/daemon's cloneLocks). This helper runs under a pane user, where the clone's git
+// directory, whose flock that lock is, is this user's, and a pane may hold that flock as long as
+// it likes: so the daemon takes no lock on it, and this helper takes it as the clone's owner, in
+// the same order. Its wait is spent within the act's own bound: it tries the lock at once, logs
+// one line where another holder has it, and then waits for it only until this helper's context
+// ends (CloneLocker.LockContext), at the act's bound or once the daemon closes this helper's
+// input. A wait that ends so breaks the act, whose answer then names the clone's git directory
+// and its flock.
+type storeAndCloneLock struct {
+	daemons *theDaemonsOwn
+	clone   string
+	lock    *workspace.CloneLocker
+	// held is whether Lock took the clone's lock, which Unlock lets go only then: a Lock whose
+	// exchange with the daemon broke takes nothing more, and a wait that ended took nothing.
+	held bool
+}
+
+// storeAndCloneLockOf is the store lock of an act on the shared clone at clone.
+func storeAndCloneLockOf(daemons *theDaemonsOwn, clone string) *storeAndCloneLock {
+	return &storeAndCloneLock{daemons: daemons, clone: clone, lock: workspace.CloneLock(clone)}
+}
+
+func (l *storeAndCloneLock) Lock() {
+	l.daemons.Lock()
+	if l.daemons.broke() != nil {
+		return
+	}
+	if !l.lock.TryLock() {
+		l.daemons.log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; this act waits for its lock no longer than the act's bound", l.clone))
+		if err := l.lock.LockContext(l.daemons.ctx); err != nil {
+			l.daemons.breakAct(err)
+			return
+		}
+	}
+	l.held = true
+}
+
+func (l *storeAndCloneLock) Unlock() {
+	if l.held {
+		l.lock.Unlock()
+		l.held = false
+	}
+	l.daemons.Unlock()
 }
 
 // theDaemonsOwn is what the daemon keeps while an act runs as this user: the repository's store
@@ -784,9 +841,19 @@ func (d *theDaemonsOwn) passed(path, why string) {
 	d.sayOrBreak(paneuser.ActLine{Kind: paneuser.LinePassed, Text: path, Error: why})
 }
 
-// ask writes one question and waits for the daemon's answer to it.
+// ask writes one question and waits for the daemon's answer to it. An act whose exchange broke
+// asks nothing more, and the error that broke it is the answer: the act's context has ended, and
+// the daemon lets go of what the act holds once the act ends (internal/daemon's PaneAct). A
+// question written after the daemon closed this helper's input at the act's bound is one the
+// daemon can no longer answer, and its failed reply would end the daemon's read of this helper
+// before the act's done line, which says why the act broke: a wait for the lock of the shared
+// clone that a pane held (storeAndCloneLock), after which the act still lets go of the store lock
+// and a provision still asks for its token.
 func (d *theDaemonsOwn) ask(ctx context.Context, kind string) (paneuser.ActReply, error) {
 	var reply paneuser.ActReply
+	if broke := d.broke(); broke != nil {
+		return reply, broke
+	}
 	if err := d.session.say(paneuser.ActLine{Kind: kind}); err != nil {
 		return reply, err
 	}

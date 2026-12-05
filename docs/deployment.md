@@ -1797,9 +1797,14 @@ The end's helper is the pane user's too, so a pane can stop it or have it fail a
 However the end goes, the daemon sends the sudo it started SIGCONT, kills it where it has not exited two seconds later, and reaps it, so no process of the daemon's is left stopped; what of the pane user's the end did not reach can outlive the act.
 The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go when the act returns, whether or not its helper was ended.
 An act's wait for the store lock of its repository is spent within that act's own bound, so an act queued behind a stopped helper waits no longer than its bound either, and one that gives up takes the lock from nobody.
+A provision, a review clone and a removal also take the lock of the repository's shared clone, an exclusive `flock` of the clone's `.git` directory, which a pane's shim holds while it adds the working copy of a task to the clone.
+With no pane user the daemon takes that lock itself, after the store lock.
+Under a pane user the clone and its `.git` directory are the pane user's, so a pane can hold that lock for as long as it likes, and the daemon takes no lock on a file of the pane user's.
+The helper takes that lock as the owner of the clone, after the store lock, and it waits for the lock only within the act's bound.
+So an act on a clone that a pane keeps locked fails at its bound with a reason that names that lock, and no thread of the daemon's stays to wait for the lock.
 The acts, the op each sends and its bound:
 
-- The outbox's provision of a workspace, its provision of the reviewer's own clone, the removal of each, and a launch's read of whether its workspace needs a provision (`workspace`): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock and a checkout place.
+- The outbox's provision of a workspace, its provision of the reviewer's own clone, the removal of each, and a launch's read of whether its workspace needs a provision (`workspace`): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock, the lock of the shared clone and a checkout place.
 
 - The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
 

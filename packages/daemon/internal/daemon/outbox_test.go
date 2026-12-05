@@ -1574,7 +1574,7 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 			removed = got
 			// The removal is handed its repository's store lock, the one its provisions are, not
 			// held: workspace.Remove takes it, and lets it go before it deletes the workspace's files.
-			shared, release := runner.provisions.stores.take(got.Clone)
+			shared, release := runner.provisions.stores.take(got.Clone, runner.acts.CloneLockAcross)
 			if store != sync.Locker(shared) {
 				release()
 				t.Errorf("the removal was handed store lock %p, want its repository's %p", store, shared)
@@ -3146,8 +3146,9 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 // handed the workspace package's request as the acts of a daemon with no pane user hand it on:
 // its Source, or its Origin, made from the token the outbox handed over, with the one-shot
 // credential under the state directory itself, and its Log relaying to the logger the outbox
-// handed over (paneuser.Relay). An act the test leaves nil does nothing and succeeds, and no
-// stand-in warms a codegraph index.
+// handed over (paneuser.Relay). The store lock takes the clone's lock across processes as a
+// daemon with no pane user takes it (ownActs.CloneLockAcross). An act the test leaves nil does
+// nothing and succeeds, and no stand-in warms a codegraph index.
 type outboxActs struct {
 	provision       func(context.Context, workspace.Request) (workspace.Workspace, error)
 	provisionReview func(context.Context, workspace.ReviewRequest) error
@@ -3201,6 +3202,10 @@ func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspa
 }
 
 func (outboxActs) WarmCodegraphIndex(context.Context, string, string) error { return nil }
+
+func (outboxActs) CloneLockAcross(clone string) sync.Locker {
+	return ownActs{}.CloneLockAcross(clone)
+}
 
 // servesLegion is the `served` predicate of a project that has prepared one repository,
 // legion/legion, as the sandbox rigs here name it (repositories.servesRepository), and legionDirs

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -24,6 +25,10 @@ import (
 // A provision and a review clone log lines as they go, which the act relays to log, the plain
 // logger its caller hands it, within the bound every act's lines are held to (paneuser.Relay):
 // the act keeps that bound itself, in the daemon's own process as in a helper of the pane user's.
+//
+// CloneLockAcross is the lock across processes of the shared clone at clone that the daemon takes
+// itself, after its own store lock of that clone (cloneLocks), or nil where the daemon takes none.
+// Which one it is belongs to the acts, as every other choice between the two modes does.
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func() (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error
@@ -31,6 +36,7 @@ type workspaceActs interface {
 	RemoveReview(ctx context.Context, dir string) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
 	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
+	CloneLockAcross(clone string) sync.Locker
 }
 
 // reviewOrigin is the way to GitHub a review clone's act is handed for the fetch of a head the
@@ -147,6 +153,13 @@ func (a ownActs) ProvisionReview(ctx context.Context, stateDir string, request w
 // the shared clone.
 func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
 	return workspace.Remove(ctx, a.runner(), working, store)
+}
+
+// CloneLockAcross is the clone's own lock across processes (workspace.CloneLock), which the
+// daemon takes after its store lock of the clone, as it always has: every clone is the daemon's
+// own, and a pane's shim holds that lock while it adds a task's working copy to the clone.
+func (ownActs) CloneLockAcross(clone string) sync.Locker {
+	return workspace.CloneLock(clone)
 }
 
 // RemoveReview takes the reviewer's own clone at dir off this host
@@ -285,6 +298,18 @@ func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, s
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store})
 	return err
+}
+
+// CloneLockAcross is nil: the daemon takes no lock across processes of a shared clone under a
+// pane user. The clone's git directory, whose flock that lock is (workspace.CloneLock), is the
+// pane user's, and a pane can hold that flock as long as it likes: a wait for it in this process
+// parks one of the daemon's threads in flock(2), which has no deadline, past the end of the act
+// that waited, one more thread at each act, until the daemon has no thread left. So the helper
+// takes that lock as the clone's owner, after the daemon's store lock, and waits for it no longer
+// than the act may run (cmd/legion's workspace act): the act then fails at its bound, naming the
+// lock, and no thread of the daemon's waits on a file of the pane user's.
+func (paneUserActs) CloneLockAcross(string) sync.Locker {
+	return nil
 }
 
 // RemoveReview takes the reviewer's own clone at dir off this host
@@ -507,7 +532,7 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 		return paneuser.ActLine{}, err
 	case !act.answered:
 		return paneuser.ActLine{}, fmt.Errorf("the %s helper ended before it answered", op)
-	case act.answer.Error != "" && ctx.Err() != nil:
+	case act.answer.Error != "" && boundPassed(ctx):
 		// A helper told to stop at the bound answers what its stop did, in its own words, which
 		// name no bound: the act failed because the bound passed.
 		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error))
@@ -515,6 +540,19 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 		return act.answer, paneuser.CutError(act.answer.Error)
 	}
 	return act.answer, nil
+}
+
+// boundPassed is whether ctx, an act's bound, has ended. Where its deadline has passed and its end
+// has not yet reached this process, it waits for that end, which comes at once: the helper is
+// told that deadline (paneuser.Request.Deadline) and its own context ends there too, so a helper
+// that stopped at it, such as a wait for the lock of a shared clone a pane holds, can answer a
+// moment before this process sees its own end, and its act failed because the bound passed all
+// the same.
+func boundPassed(ctx context.Context) bool {
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		<-ctx.Done()
+	}
+	return ctx.Err() != nil
 }
 
 // paneActRun is one act in flight: what the helper has taken of the daemon's, the answer it has

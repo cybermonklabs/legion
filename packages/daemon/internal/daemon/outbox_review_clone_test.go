@@ -50,7 +50,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 			if !stillHeld(turnTaken) {
 				t.Error("the review clone was made outside its issue's turn")
 			}
-			shared, releaseStore := r.provisions.stores.take(located.Clone)
+			shared, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 			if request.StoreLock != sync.Locker(shared) {
 				releaseStore()
 				t.Errorf("the review clone was handed store lock %p, want its repository's %p", request.StoreLock, shared)

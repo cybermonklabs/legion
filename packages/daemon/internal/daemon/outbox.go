@@ -5171,7 +5171,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer releaseIssue()
 	issue.Lock()
 	defer issue.Unlock()
-	store, releaseStore := r.provisions.stores.take(located.Clone)
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	err = r.acts.ProvisionReview(ctx, r.stateDir, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
@@ -5255,7 +5255,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		}
 		return lease.Token, nil
 	}
-	store, releaseStore := r.provisions.stores.take(located.Clone)
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
@@ -6592,7 +6592,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer releaseIssue()
 	issueTurn.Lock()
 	defer issueTurn.Unlock()
-	store, releaseStore := r.provisions.stores.take(working.Clone)
+	store, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	if err := r.acts.Remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)

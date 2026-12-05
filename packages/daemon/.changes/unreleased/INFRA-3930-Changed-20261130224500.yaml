@@ -105,7 +105,11 @@ body: |-
     The act fails with a reason naming its bound, and the store lock and the checkout place it
     held are given back when it returns. So a pane that stops its helper with SIGSTOP, or that
     may trace the helper and has it write a line with no end, holds no act of the daemon's past
-    that act's bound. Only a process of the pane user's that may trace the helper can write on
+    that act's bound. The lock of a repository's shared clone, a `flock` of the clone's `.git`,
+    is the pane user's to hold under a pane user, so the daemon takes no lock on it there: the
+    helper takes it as the clone's owner and waits for it only within the act's bound, and an act
+    on a clone a pane keeps locked fails at that bound, naming the lock, with no thread of the
+    daemon's left waiting. Only a process of the pane user's that may trace the helper can write on
     its output, a pipe the daemon's user made; what the helper writes there carries what a
     process it starts for its act prints, such as a git hook or a configured program of a clone
     a pane writes, or a plugin the gate's Oh My Pi loads. What the daemon logs of what a pane or

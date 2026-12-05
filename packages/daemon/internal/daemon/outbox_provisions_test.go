@@ -556,13 +556,13 @@ func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 	jj("workspace", "add", "--name", filepath.Base(located.Dir), located.Dir, "-R", located.Clone)
 }
 
-// The store lock of a repository's shared clone is also the clone's lock across processes
-// (workspace.CloneLock), which a pane's shim holds while it adds a task's working copy to the
-// clone: the daemon's provisions and removals of the repository wait for it. The holder here is a
-// CloneLock of this process, which a flock excludes as another process's would; the store lock is
-// seen waiting on it in the kernel's own list of locks, and is taken once it lets go. A kernel with
-// no such list (gVisor's) cannot run the row: it skips there outside CI and fails under CI, before
-// it takes any lock (testkernel.RequireFlockList).
+// With no pane user the store lock of a repository's shared clone is also the clone's lock across
+// processes (workspace.CloneLock, ownActs.CloneLockAcross), which a pane's shim holds while it adds
+// a task's working copy to the clone: the daemon's provisions and removals of the repository wait
+// for it. The holder here is a CloneLock of this process, which a flock excludes as another
+// process's would; the store lock is seen waiting on it in the kernel's own list of locks, and is
+// taken once it lets go. A kernel with no such list (gVisor's) cannot run the row: it skips there
+// outside CI and fails under CI, before it takes any lock (testkernel.RequireFlockList).
 func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	testkernel.RequireFlockList(t)
@@ -579,7 +579,7 @@ func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) 
 		}
 	}()
 	var locks provisionLocks
-	store, release := locks.stores.take(clone)
+	store, release := locks.stores.take(clone, ownActs{}.CloneLockAcross)
 	defer release()
 	taken := make(chan struct{})
 	go func() {

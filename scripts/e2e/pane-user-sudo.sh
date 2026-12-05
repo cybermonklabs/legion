@@ -44,13 +44,15 @@
 # worker claims of the tree and the root is a third pane: three panes, two stops.
 #
 # Last, as the daemon user with LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
-# set — the second account, the sudo and the one binary the rule admits — the five Go rows
+# set — the second account, the sudo and the one binary the rule admits — the six Go rows
 # that need a real second Unix user and a real sudo, each of which must print its `--- PASS` line:
 # TestRealTmuxAPaneUnderThePaneUser, TestRealBootProbeThroughTheSudoRule,
 # TestTheRealSwitchRoundTripsEachOpWithTheHost, TestTheRealSwitchEndsAHelperThatWillNotStop,
-# which ends, through the same sudo rule, a helper of the pane user's that stopped, and
+# which ends, through the same sudo rule, a helper of the pane user's that stopped,
 # TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails, where that end fails too and the daemon still
-# continues, kills and reaps the sudo it started for the helper.
+# continues, kills and reaps the sudo it started for the helper, and
+# TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline, where the helper waits for the
+# lock of a shared clone that another process holds only until the act's deadline.
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
 # root. It makes Unix accounts, writes /etc/sudoers.d and starts a PostgreSQL cluster, so it is
@@ -230,7 +232,7 @@ the_go_row() {
 }
 
 # the_run is everything the daemon user does: the rig's daemon under a pane user, its panes, what
-# each of them could read, their stops, and the five Go rows.
+# each of them could read, their stops, and the six Go rows.
 the_run() {
   local report claim token first second started elapsed grace_ms
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
@@ -332,8 +334,9 @@ EOF
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
   the_go_row cmd/legion TestTheRealSwitchEndsAHelperThatWillNotStop || true
   the_go_row cmd/legion TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails || true
+  the_go_row cmd/legion TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the five Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the six Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 
