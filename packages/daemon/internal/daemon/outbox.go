@@ -5070,6 +5070,7 @@ func (r *outbox) podsProvision() bool { return r.supervisor.deps.Runtime.Provisi
 
 // provisionWorkspace provisions issue's workspace in the repository its record names, at the
 // default branch the record names, as the implement App for that repository's owner.
+// The supervise row can retry a refused mint, so this path does not report it as a stop.
 func (r *outbox) provisionWorkspace(ctx context.Context, issue record.Issue) error {
 	if r.podsProvision() {
 		return nil
@@ -5096,11 +5097,16 @@ func (r *outbox) provisionWorkspace(ctx context.Context, issue record.Issue) err
 // there it finishes the checkout, or removes the marker a whole one still carries
 // (workspace.Provision). The workspace is read under the issue's turn (provisionIn), so a launch
 // never reads one the issue's provision is still making.
+// A permanent App refusal that stops the launch is reported to the controller.
 func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string) error {
 	if r.podsProvision() {
 		return nil
 	}
-	return r.provisionIn(ctx, key, repo, defaultBranch, true)
+	err := r.provisionIn(ctx, key, repo, defaultBranch, true)
+	if err != nil {
+		appauth.TellStopped(ctx, err)
+	}
+	return err
 }
 
 // ensureReviewClone makes key's reviewer's own clone (workspace.ProvisionReviewClone), or brings
@@ -5232,7 +5238,6 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	mint := func() (string, error) {
 		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
-			appauth.TellStopped(ctx, err)
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
 		}
 		return lease.Token, nil

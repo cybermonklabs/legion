@@ -963,6 +963,7 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 // provision, its gh credential refresh and its repository cache Secret), so the repository a
 // configured rename moved to another owner is turned here, once, into the name whose installation
 // holds it now (serving): nothing under runtime/sandbox knows of a rename.
+// It returns a mint refusal without reporting it: refresh and cache callers try again.
 //
 // Only the token follows the rename. Every address those three sites build — the pod's clone and
 // the repository cache's volume and Service — stays the repository the record names, which a
@@ -988,7 +989,6 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	}
 	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return "", err
 	}
 	return lease.Token, nil
