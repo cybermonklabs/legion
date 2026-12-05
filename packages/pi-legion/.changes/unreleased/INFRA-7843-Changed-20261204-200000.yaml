@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Legion worker, architect and retro skills no longer instruct agents to add `lane:<output>`
+  labels to pull requests to run held-back slow suites on `cybermonklabs/legion`. They now
+  instruct the implementer to check for an existing pass at the head and request the held-back
+  job once at the exact head SHA with `gh workflow run ci.yaml` (`job`, `pull-request`,
+  `head-sha`, `issue` and `check`), and note that branches whose `ci.yaml` predates the `job`
+  input must merge `main` forward first.
+time: 2026-12-04T20:00:00Z
+custom:
+  Issue: INFRA-7843

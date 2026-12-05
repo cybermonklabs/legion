@@ -475,20 +475,26 @@ time of each job's browser step instead:
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
 ```
 
-To measure a new spec before it merges, run the full lane on its pull request and read that
-run's report with the same commands. Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and
-each later push runs the full lane again, so take the label off once the run passes
-(`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`). Then set
-`run` to the passed ci.yaml run of the pull request's head, and run the commands above from the
-`attempt=` line on:
+To measure a new spec before it merges, request `dispatch-browser` at the pull request's head
+and read that request's own run with the same commands
+(`.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request`). First check
+whether a pass already stands at that head; if not, request the job on the pull request's head
+branch, wait for that `workflow_dispatch` run to pass, and run the commands above from the
+`attempt=` line on (no `lane:` label turns on a slow suite, and a request runs once at the named
+head):
 
 ```bash
 pr=<number>
-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
-# after the next push, once the CI run of the new head has passed:
+branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
+gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser%20%2F%20merge"
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
+  -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" \
+  -f issue="<KEY>" -f check="<check id>"
+# once that workflow_dispatch run passes at $head:
+run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch \
+  --commit "$head" --status success --limit 10 --json databaseId,displayTitle \
+  --jq '.[] | select(.displayTitle | contains("job=dispatch-browser ")) | .databaseId' | head -n 1)"
 ```
 
 One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread

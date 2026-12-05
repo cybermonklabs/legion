@@ -13,10 +13,10 @@ first sections below.
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`, and dispatch-references with the references lane
-on a pull request that changes what the reference rows test and whose run does not run that full
-lane; the nightly workflow calls it with
+dispatch-browser with the full lane in the merge queue, on a trusted approval of a large pull
+request, on the daily run, and on a `workflow_dispatch` request naming `dispatch-browser`, and
+dispatch-references with the references lane on a pull request that changes what the reference rows
+test; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
@@ -28,11 +28,10 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. If a pull-request run selects `full`, the
-router does not also select `pull-request`: its rows and embedder already run in `full` on that
-same head. A pull request without that full selection still runs its ordinary `pull-request`
-lane. The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for
-the rest,
+review and that same embedder job, over every row. No pull-request push selects `full`, so every
+pull request whose paths match runs its ordinary `pull-request` lane. The merge queue, a trusted
+approval of a large pull request, a `workflow_dispatch` request naming `dispatch-browser`, the
+daily run and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).

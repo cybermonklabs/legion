@@ -33,16 +33,17 @@ whole suite is the CI job that runs it.
    never `ci-ok`, which passes when jobs it did not select were skipped
    (`.github/scripts/ci-ok.sh`).
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow (`test / test`).
-3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
-   its label (on cybermonklabs/legion `lane:<output>`) reruns it on every push, and
-   without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
-   the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
-   ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
-   that it did not run.
-   On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
-   pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
-   `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue already
-   needs the full browser lane. Name only one browser lane's checks per issue.
+3. Name a held-back job only when a test that job alone runs is the proof: on cybermonklabs/legion
+   no `lane:` label turns one on, and the implementer must request the job at the current head SHA
+   with `pull-request`, `head-sha`, `issue` and `check` (whether the check carries `ci_check` or its
+   Verification text alone names the suite, it is requested with that check's own id). Without a
+   request at the current head the check reads `absent` or `skipped`, and a later push starts no run
+   from an earlier request. The merge queue runs a slow suite when the queue's own selection,
+   against the queue's base, picks it, and on cybermonklabs/legion ci-ok's `not run at this head:`
+   line names a held-back job that a pull request's paths select and that it did not run.
+   On cybermonklabs/legion, `dispatch-browser-pr / <job>` runs on every pull-request push whose
+   paths select it, and no pull-request push replaces it with `dispatch-browser`. Name
+   `dispatch-browser / <job>` only when the proof needs rows that `dispatch-browser-pr` does not run.
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 
