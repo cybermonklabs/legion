@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1002,7 +1003,14 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			t.Fatalf("queue %s in the old shape: %v", row.name, err)
 		}
 	}
-	if _, err := pool.Exec(ctx, migrationSQL(t, 20261102003600)); err != nil {
+	// No store reports the migration applied here, so it is timed as the migration it is
+	// (testdbcost.Migration).
+	const kindMigration = 20261102003600
+	name, migration := migrationSQL(t, kindMigration)
+	if err := testdbcost.Migration(t, pool.Config().ConnConfig.Database, kindMigration, name, func() error {
+		_, err := pool.Exec(ctx, migration)
+		return err
+	}); err != nil {
 		t.Fatalf("apply the kind migration: %v", err)
 	}
 
@@ -1039,10 +1047,10 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 	}
 }
 
-// migrationSQL is the statement of the embedded migration version, which a test applies to rows
-// it queued in the shape an older release left: this package's pool is migrated to the head
-// before a test can write one.
-func migrationSQL(t *testing.T, version int) string {
+// migrationSQL is the name and the statement of the embedded migration version, which a test
+// applies to rows it queued in the shape an older release left: this package's pool is migrated to
+// the head before a test can write one.
+func migrationSQL(t *testing.T, version int) (name, sql string) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
@@ -1050,11 +1058,11 @@ func migrationSQL(t *testing.T, version int) string {
 	}
 	for _, migration := range all {
 		if migration.Version == version {
-			return migration.SQL
+			return migration.Name, migration.SQL
 		}
 	}
 	t.Fatalf("no embedded migration of version %d", version)
-	return ""
+	return "", ""
 }
 
 // refusedOnceDispatch refuses the first fenced status write with ISSUE_CHANGED, as Dispatch

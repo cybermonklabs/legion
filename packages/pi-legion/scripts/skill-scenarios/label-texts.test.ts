@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -19,14 +27,45 @@ const directory = temporaryDirectories("label-texts");
 
 type Environment = Record<string, string | undefined>;
 
-/** A label holding label-texts.sh and nothing else, and its own home for git. */
+/** A label holding label-texts.sh and nothing else, and its own home for git. Its environment
+ * sets no LABEL_TEXTS_EVENTS, which only rig.sh's label_texts gives the entry, on a CI runner. */
 function bareLabel(): { label: string; script: string; env: Environment } {
   const label = directory("label");
   mkdirSync(path.join(label, scripts), { recursive: true });
   const script = path.join(label, scripts, "label-texts.sh");
   copyFileSync(entry, script);
-  const env = { ...process.env, ...versionControlEnvironment(directory("home")) };
+  const env = {
+    ...process.env,
+    ...versionControlEnvironment(directory("home")),
+    LABEL_TEXTS_EVENTS: undefined,
+  };
   return { label, script, env };
+}
+
+/** A bare label holding the three test files, each a bare package clause, and each file of
+ * `copies` ([from, to under the label]), committed in a git checkout of its own; `git` runs git
+ * there and gives its output. */
+function committedLabel(copies: [string, string][] = []) {
+  const { label, script, env } = bareLabel();
+  for (const [pkg, file] of tests) {
+    const dir = path.join(label, "packages", "daemon", "internal", pkg);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
+  }
+  for (const [from, to] of copies) {
+    mkdirSync(path.dirname(path.join(label, to)), { recursive: true });
+    copyFileSync(from, path.join(label, to));
+  }
+  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
+  const git = (...args: string[]) => {
+    const ran = run(label, env, "git", ...identity, ...args);
+    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
+    return ran.stdout.trim();
+  };
+  git("-c", "init.defaultBranch=main", "init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "label");
+  return { label, script, env, git };
 }
 
 function run(cwd: string, env: Environment, ...argv: string[]) {
@@ -99,21 +138,7 @@ test("a label whose engine's package moved is refused by name, and one with this
 // no Go toolchain and controls exactly that output.
 test("world refuses a binary that ran no test, naming the missing PASS line", () => {
   requireHostTools("bash", "git");
-  const { label, script, env } = bareLabel();
-  for (const [pkg, file] of tests) {
-    const dir = path.join(label, "packages", "daemon", "internal", pkg);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
-  }
-  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
-  const git = (...args: string[]) => {
-    const ran = run(label, env, "git", ...identity, ...args);
-    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
-    return ran.stdout.trim();
-  };
-  git("-c", "init.defaultBranch=main", "init", "-q");
-  git("add", "-A");
-  git("commit", "-qm", "label");
+  const { label, script, env, git } = committedLabel();
   const texts = directory("texts");
   const bin = path.join(texts, git("rev-parse", "HEAD"));
   mkdirSync(bin, { recursive: true });
@@ -158,21 +183,7 @@ done
 // inside the checkout or none at all.
 test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it was, and refuses a RIG_TEXTS_BIN inside it or unset", () => {
   requireHostTools("bash", "git");
-  const { label, script, env } = bareLabel();
-  for (const [pkg, file] of tests) {
-    const dir = path.join(label, "packages", "daemon", "internal", pkg);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
-  }
-  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
-  const git = (...args: string[]) => {
-    const ran = run(label, env, "git", ...identity, ...args);
-    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
-    return ran.stdout.trim();
-  };
-  git("-c", "init.defaultBranch=main", "init", "-q");
-  git("add", "-A");
-  git("commit", "-qm", "label");
+  const { label, script, env, git } = committedLabel();
   const tools = directory("go");
   writeFileSync(path.join(tools, "go"), GO, { mode: 0o755 });
   const withGo = { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
@@ -196,4 +207,38 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   expect(unset.status).toBe(2);
   expect(unset.stderr).toContain("RIG_TEXTS_BIN is unset");
   expect(existsSync(insideDir)).toBe(false);
+});
+
+// M5u. Catches: a run that records on RUNNER_TEMP alone, without the rig's LABEL_TEXTS_EVENTS: in
+// the pi-legion job every row of this file and of rig.test.ts that runs the entry would then add
+// go test events, wrapper rows or spans of stand-in binaries to the job's artifact. The label holds
+// this checkout's go-cpu-exec.py where the entry finds it, so an entry that ran its binaries through
+// the wrapper anyway would leave the wrapper's row under RUNNER_TEMP.
+test("build with RUNNER_TEMP set and no LABEL_TEXTS_EVENTS passes and leaves no event file, wrapper row or span there", () => {
+  requireHostTools("bash", "git", "python3");
+  const wrapper = path.resolve(import.meta.dir, "../../../../.github/scripts/go-cpu-exec.py");
+  const { label, script, env } = committedLabel([[wrapper, ".github/scripts/go-cpu-exec.py"]]);
+  const tools = directory("go");
+  writeFileSync(path.join(tools, "go"), GO, { mode: 0o755 });
+  const runnerTemp = directory("runner");
+
+  const built = run(
+    label,
+    {
+      ...env,
+      PATH: `${tools}:${env.PATH ?? ""}`,
+      RIG_TEXTS_BIN: directory("texts"),
+      RUNNER_TEMP: runnerTemp,
+    },
+    "bash",
+    script,
+    "build"
+  );
+
+  expect({ status: built.status, stderr: built.status === 0 ? "" : built.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  for (const [, , name] of tests) expect(built.stdout).toContain(`--- PASS: ${name} (`);
+  expect(readdirSync(runnerTemp, { recursive: true })).toEqual([]);
 });

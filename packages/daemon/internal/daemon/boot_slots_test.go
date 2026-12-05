@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -256,14 +257,18 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 // timestamped version is recorded, and the version row, all in one transaction per migration. A
 // test that needs a database some earlier set of migrations left takes it from here, so the record
 // it seeds stands on exactly that schema and Store.Migrate later finds exactly the versions the set
-// left out (store.migrate and store.apply read each version, not max(version)).
+// left out (store.migrate and store.apply read each version, not max(version)). No store reports
+// a migration applied here, so each one's SQL is timed as the migration it is (testdbcost.Migration).
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {
 	t.Helper()
 	ctx := context.Background()
 	widened := false
 	for _, migration := range set {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			}); err != nil {
 				return err
 			}
 			if migration.Version > math.MaxInt32 && !widened {

@@ -247,8 +247,8 @@ func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
 			return
 		}
 		var pid int
-		statement := "drop database if exists " + name + " with (force)"
-		if err := observer.QueryRow(ctx, "select pid from pg_stat_activity where query = $1", statement).Scan(&pid); err != nil {
+		if err := observer.QueryRow(ctx, "select pid from pg_stat_activity where query = $1",
+			"drop database if exists "+name+" with (force)").Scan(&pid); err != nil {
 			t.Fatalf("find the shared admin connection that dropped %s: %v", name, err)
 		}
 		if previous != 0 && pid != previous {

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 func TestMain(m *testing.M) { os.Exit(Main(m)) }
@@ -31,7 +33,11 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 
 	name := randomName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
-	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
+	span := testdbcost.Start(t, "create", "storetest_test.clone", testdbcost.String("database", "test"),
+		testdbcost.String("from", "template"), testdbcost.DB(name))
+	_, err = conn.Exec(ctx, cloneStatement(name, template))
+	span.End(err)
+	if err != nil {
 		t.Fatalf("clone the template: %v", err)
 	}
 	dropDatabase(name)

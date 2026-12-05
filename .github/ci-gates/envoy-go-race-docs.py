@@ -8,6 +8,7 @@ ENVOY_GO_RACE_DOCS_FILE = job_file("envoy-go-race-docs")
 # package once, so what this Run claims is the package.
 # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
 GATE = gate("envoy_go_race_docs", "envoy-go-race-docs", workflow=CI, runs=[ceiling_run(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)], exact=[
+    pg_counters_step(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE),
     pinned_step(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY, RACE_DOCS_SCRIPT, [
         (ENVOY, ["./internal/dispatch/docs/"], "go test -race -count=1 -timeout 60m ./internal/dispatch/docs/", {"race": True}),
     ], workflow=ENVOY_GO_RACE_DOCS_FILE),
@@ -18,7 +19,8 @@ GATE = gate("envoy_go_race_docs", "envoy-go-race-docs", workflow=CI, runs=[ceili
     (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from it"),
 ) + CI_SELF + job_self("envoy-go-race-docs") + ceiling_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + service_settings_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
   + setup_go(RACE_DOCS_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_DOCS_FILE)
-  + go_test_events(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE))
+  + go_test_events(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + go_test_events_check(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
+  + go_cpu_exec(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY_GO_RACE_DOCS_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/pmdoc/schema/**', "filter envoy_go_race_docs held packages/envoy/internal/dispatch/pmdoc/schema/** by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
     Read('packages/envoy/internal/dispatch/pmdoc/testdata/**', "filter envoy_go_race_docs held packages/envoy/internal/dispatch/pmdoc/testdata/** by hand before the filters were computed: it selected 259 file(s) no other read of this gate declares"),

@@ -4,11 +4,13 @@
 # the API's plain tests read, the module's source that its guards walk included. The rules'
 # test opens the job's Postgres; the search opens none.
 GATE = gate("envoy_go_claim_model", CLAIM_MODEL_JOB, exact=[
+    pg_counters_step(CLAIM_MODEL_JOB),
     pinned_step(CLAIM_MODEL_JOB, CLAIM_MODEL_STEP, ENVOY, CLAIM_MODEL_SCRIPT, [
         (ENVOY, [CLAIM_MODEL_PACKAGE], f"go test -run of the sender claim model's two tests in {CLAIM_MODEL_PACKAGE}", {}),
     ]),
 ], reads=service_settings_reads(CLAIM_MODEL_JOB) + setup_go(CLAIM_MODEL_JOB, f"{ENVOY}/go.mod")
-  + install_gotestsum(CLAIM_MODEL_JOB) + go_test_events(CLAIM_MODEL_JOB))
+  + install_gotestsum(CLAIM_MODEL_JOB) + go_test_events(CLAIM_MODEL_JOB)
+  + go_test_events_check(CLAIM_MODEL_JOB) + go_cpu_exec(CLAIM_MODEL_JOB, CLAIM_MODEL_STEP))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go_claim_model held packages/envoy/** by hand before the filters were computed: it selected 1564 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

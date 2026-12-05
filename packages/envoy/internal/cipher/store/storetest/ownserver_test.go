@@ -45,8 +45,10 @@ const ownServerPort = 5432
 // test's alone (mode 0700), and the URL goes to no other binary. What postgres writes is kept, and
 // printed when t has failed. ownServer returns once a connection to the postgres database succeeds
 // (testwait.Until, whose failure names the last error), and fails t at once where postgres exits
-// first. When t ends, a cleanup sends postgres SIGINT, its fast shutdown, waits for it to exit
-// (testwait.Receive) and fails t unless it exited cleanly; the two directories go after it.
+// first; it then reads the server's checkpoint counters (testdb.ServerReading, "before"), so the
+// checkpoints t makes there are put on this server. When t ends, a cleanup reads them again
+// ("after"), sends postgres SIGINT, its fast shutdown, waits for it to exit (testwait.Receive) and
+// fails t unless it exited cleanly; the two directories go after it.
 //
 // A test binary that ends without running t's cleanups, killed or ended by go test's alarm
 // (-timeout), sends postgres no SIGINT and removes neither directory. On Linux postgres stops with
@@ -103,7 +105,13 @@ func ownServer(t *testing.T) url.URL {
 		exit = server.Wait()
 		close(exited)
 	}()
+	// read is the URL the server's first reading was taken at, once it took a connection; the
+	// cleanup reads the server again there before it stops it.
+	var read string
 	t.Cleanup(func() {
+		if read != "" {
+			testdb.ServerReading(t, read, "after")
+		}
 		if err := server.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("send the test's own Postgres server SIGINT: %v", err)
 		}
@@ -141,6 +149,8 @@ func ownServer(t *testing.T) url.URL {
 	if err != nil {
 		t.Fatal("the URL of the test's own Postgres server does not parse")
 	}
+	testdb.ServerReading(t, raw, "before")
+	read = raw
 	return *bounded
 }
 
