@@ -13,7 +13,7 @@ function exclusions(...groups: (readonly [fields: string, reason: string])[]) {
 }
 
 const ACTOR_MEMBERS =
-  "act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
+  "act.agent act.run act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
 const under = (prefix: string, members: string) =>
   members
     .split(" ")
@@ -178,6 +178,45 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/going/requests"],
+      ["POST", "/api/v1/going/runs"],
+      ["POST", "/api/v2/going-requests"],
+    ]),
+    fields: exclusions([
+      "context.block context.issue context.path context.project",
+      "the page the command bar was opened on: references to records, not prose",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v1/going/runs"]]),
+    fields: exclusions(
+      ["continues", "the run a follow-up continues: a reference to a record"],
+      [
+        "level line mode",
+        "enum choices of a command-bar run (fast, standard or deep; ask, do or file; ask or auto_review)",
+      ]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v1/me/going/settings"]]),
+    fields: exclusions(["mode", "the command bar's approval mode, ask or auto_review"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/going/requests/{id}/cancel"]]),
+    fields: exclusions([
+      "reason",
+      "one of the two cancel reasons the route takes, a person's stop or a newer question; it refuses any other",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v1/going/runs/{id}/plan/approve"]]),
+    fields: exclusions([
+      "version",
+      "the plan's version the approving page read: a write precondition",
+    ]),
   },
 ];
 
