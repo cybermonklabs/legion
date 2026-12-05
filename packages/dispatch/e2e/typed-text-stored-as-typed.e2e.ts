@@ -1,5 +1,7 @@
-/** Real stack: typing in the live document editor, whose typed text the server stores through the
- *  live write, which no stub serves. */
+/** Typing in the live document editor stores the text as typed (INFRA-4345 R6's editor half).
+ *
+ *  @stack real the live document's Yjs socket and the server's live write store the typed text,
+ *  which no recording or builder serves */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, selectEditorText } from "./editor";
 import { expect, test } from "./test";
