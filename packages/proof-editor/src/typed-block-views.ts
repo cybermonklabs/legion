@@ -1,9 +1,10 @@
 /**
  * The node views and plugins a host installs over the document's typed blocks that need nothing of
- * the host's own: the node view a block with slots for React takes (`SlottedBlockView`), the mark
- * on the decision block the caret is inside (`askBlockEditingPlugin`), and the refusal of a reading
- * in an ask the server reads open (`readingsInOpenAsksPlugin`). Dispatch installs them with its own
- * decision-block, requirement and typed-block views (`features/doc/ask-block.ts`).
+ * the host's own: the node view a block with slots for React takes (`SlottedBlockView`) and each
+ * of its slots (`portalSlot`), the mark on the decision block the caret is inside
+ * (`askBlockEditingPlugin`), and the refusal of a reading in an ask the server reads open
+ * (`readingsInOpenAsksPlugin`). Dispatch installs them with its own decision-block, requirement and
+ * typed-block views (`features/doc/ask-block.ts`).
  */
 
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -55,6 +56,18 @@ export abstract class SlottedBlockView implements NodeView {
     const { target } = event;
     return target instanceof Node && this.slots.some((slot) => slot.contains(target));
   }
+}
+
+/** One portal slot a node view gives React: a `not-prose` box ProseMirror does not edit, stamped
+ *  with one `data-*` attribute. */
+export function portalSlot(document: Document, dataKey: string, value: string): HTMLElement {
+  const slot = document.createElement("div");
+  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as the
+  // decision shell's own slots do.
+  slot.className = "not-prose";
+  slot.contentEditable = "false";
+  slot.dataset[dataKey] = value;
+  return slot;
 }
 
 /** The document position of the `ask` node the selection head sits inside, or undefined when

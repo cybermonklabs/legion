@@ -16,15 +16,23 @@ import viteConfig from "../../web/vite.config";
  *
  * The dashboard's Vite config is read as Vite gets it, the object the module exports, and each
  * consumer's tsconfig as tsc reads it, with `extends` followed, so a comment that names a package
- * changes nothing here and a map inherited from a base config is still found.
+ * changes nothing here and a map inherited from a base config is still found. The dashboard's
+ * tsconfigs are its solution (`tsconfig.json`) and the programs the solution names in
+ * `references`, read from it, so a program added there is read here without an edit of this
+ * list. `tsc -b` builds the programs and compiles no file of the solution (`"files": []`), but
+ * Bun takes `paths` from the nearest file named `tsconfig.json`, and `web/` holds none, so Bun
+ * reads the solution for every file under `web/`.
  */
 
 /** A key that names one of the packages each consumer resolves through its manifest. */
 const PACKAGE_KEY = /@legion\/(?:contracts|proof-editor)|proof-sdk-upstream/;
 
 const viteConfigFile = fileURLToPath(new URL("../../web/vite.config.ts", import.meta.url));
-const tsconfigs = [
-  "../../tsconfig.json",
+/** The dashboard's solution: Bun's tsconfig for the files under `web/`, and whose `references`
+ *  name the programs `tsc -b` builds. */
+const dispatchSolution = fileURLToPath(new URL("../../tsconfig.json", import.meta.url));
+/** The consumers outside the dashboard: the proof editor and pmdoc gen. */
+const otherTsconfigs = [
   "../../../proof-editor/tsconfig.json",
   "../../../envoy/internal/dispatch/pmdoc/gen/tsconfig.json",
 ].map((path) => fileURLToPath(new URL(path, import.meta.url)));
@@ -47,14 +55,15 @@ function aliasEntries(alias: AliasOptions | undefined): [string, string][] {
   ]);
 }
 
-/** The `compilerOptions.paths` tsc compiles the project of `file` with, `extends` followed. */
-function compilerPaths(file: string): string[] {
+/** The project tsc reads from `file`, `extends` followed. */
+function readProject(file: string): ts.ParsedCommandLine {
   const parsed = ts.getParsedCommandLineOfConfigFile(
     file,
     {},
     {
       ...ts.sys,
-      // Only `options.paths` is read, so the files a project includes are never listed.
+      // Only `options.paths` and `projectReferences` are read, so the files a project includes
+      // are never listed.
       readDirectory: () => [],
       onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
         throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
@@ -62,7 +71,7 @@ function compilerPaths(file: string): string[] {
     }
   );
   if (parsed === undefined) throw new Error(`tsc reads no project from ${file}`);
-  return Object.keys(parsed.options.paths ?? {});
+  return parsed;
 }
 
 test("vite.config.ts resolve.alias and consumer tsconfigs hold no package aliases or proof-sdk-upstream path maps", () => {
@@ -71,13 +80,23 @@ test("vite.config.ts resolve.alias and consumer tsconfigs hold no package aliase
   named.push(
     ...alias.filter((key) => PACKAGE_KEY.test(key)).map((key) => `${viteConfigFile}: ${key}`)
   );
+  // The solution, and each program it references, as `tsc -b` resolves the reference to its
+  // tsconfig.
+  const { projectReferences = [] } = readProject(dispatchSolution);
+  const tsconfigs = [
+    dispatchSolution,
+    ...projectReferences.map((reference) => ts.resolveProjectReferencePath(reference)),
+    ...otherTsconfigs,
+  ];
   for (const file of tsconfigs) {
-    const paths = compilerPaths(file);
+    // The `compilerOptions.paths` tsc compiles the project of `file` with.
+    const paths = Object.keys(readProject(file).options.paths ?? {});
     named.push(...paths.filter((key) => PACKAGE_KEY.test(key)).map((key) => `${file}: ${key}`));
   }
-  // Each consumer's tsconfig, so a list that lost a consumer fails here rather than passing over
-  // it; a tsconfig tsc reads no project from throws in `compilerPaths`.
-  expect(tsconfigs).toHaveLength(3);
+  // Each consumer's tsconfig, the dashboard's solution and four programs and the two other
+  // packages', so a list that lost a consumer fails here rather than passing over it; a tsconfig
+  // tsc reads no project from throws in `readProject`.
+  expect(tsconfigs).toHaveLength(7);
   expect(named).toEqual([]);
 });
 

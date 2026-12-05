@@ -855,8 +855,8 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
 // A pointer press on the view chooser's control while its menu is open closes the menu with the
 // focus back on the control, as the old chooser did. The menu holds the focus on its checked
 // choice, and the press closes it, so a close that does not give the focus back leaves it on the
-// body. It runs in Firefox and WebKit by the view chooser's clause above each of those projects
-// (e2e/playwright.config.ts).
+// body. It runs in Firefox and WebKit by the view chooser's clause of each of those projects
+// (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
 test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
   browser,

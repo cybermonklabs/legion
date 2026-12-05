@@ -226,7 +226,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +185,70 @@ export type {
+@@ -105,22 +185,71 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -286,6 +286,7 @@
 +  type AskStateOf,
 +  askBlockEditingPlugin,
 +  editingAskBlockPos,
++  portalSlot,
 +  readingsInOpenAsks,
 +  readingsInOpenAsksPlugin,
 +  SlottedBlockView,
@@ -301,7 +302,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +265,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +266,16 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -321,7 +322,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +290,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +291,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -416,7 +417,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +381,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +382,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -504,7 +505,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +473,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +474,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -518,7 +519,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +504,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +505,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -535,7 +536,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +518,265 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +519,265 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -814,7 +815,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +784,13 @@ export async function createProofEditor(
+@@ -285,16 +785,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -834,7 +835,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +800,37 @@ export async function createProofEditor(
+@@ -304,24 +801,37 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -880,7 +881,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +845,26 @@ export async function createProofEditor(
+@@ -336,17 +846,26 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -912,7 +913,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +872,183 @@ export async function createProofEditor(
+@@ -354,91 +873,183 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1142,7 +1143,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1058,143 @@ export async function createProofEditor(
+@@ -448,16 +1059,143 @@ export async function createProofEditor(
        }
        return null;
      },
