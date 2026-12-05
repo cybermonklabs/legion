@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -64,6 +65,42 @@ func TestIssueResolvedRecomputeRefusesAFixedSnapshot(t *testing.T) {
 		if want := isolation != pgx.ReadCommitted; refused != want {
 			t.Errorf("issue_resolved_recompute under %s: refused %t (%v), want refused %t", isolation, refused, err, want)
 		}
+	}
+}
+
+// TestAnIssueDeleteTakesItsIssueResolvedRow holds issue_resolved's key to issues (on delete
+// cascade, 20261205103100): an issue's delete takes the issue's row with it and leaves the row of
+// the issue above it, so no row outlives its issue.
+func TestAnIssueDeleteTakesItsIssueResolvedRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, issueResolvedFillVersion)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('IRDL', 'Resolved Delete', 'alice@d.example')`); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, priority, created_by, rank)
+		values ('IRDL-1', 'IRDL', 1, 'Root', null, 1, '{"kind":"user","id":"alice"}', '00000001'),
+		       ('IRDL-2', 'IRDL', 2, 'Child', 'IRDL-1', null, '{"kind":"user","id":"alice"}', '00000002')
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	rows := func() []string {
+		t.Helper()
+		var keys []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(issue_key order by issue_key), '{}') from issue_resolved where issue_key like 'IRDL-%'`).Scan(&keys); err != nil {
+			t.Fatalf("read the rows of IRDL: %v", err)
+		}
+		return keys
+	}
+	if got := rows(); !slices.Equal(got, []string{"IRDL-1", "IRDL-2"}) {
+		t.Fatalf("issue_resolved holds rows %v after the inserts, want IRDL-1 and IRDL-2", got)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from issues where key = 'IRDL-2'`); err != nil {
+		t.Fatalf("delete IRDL-2: %v", err)
+	}
+	if got := rows(); !slices.Equal(got, []string{"IRDL-1"}) {
+		t.Fatalf("issue_resolved holds rows %v after IRDL-2's delete, want IRDL-1 alone", got)
 	}
 }
 
@@ -169,8 +206,12 @@ func TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 
 // TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration proves that FillIssueResolved
 // holds off until every transaction whose xid is at or below issue_resolved_fill.migration_xid has
-// ended, keeping issue_resolved_fill.done false throughout that wait, and that once it has, the
-// row of an issue that transaction wrote resolves what its chain holds.
+// ended, keeping issue_resolved_fill.done false throughout that wait, and that it then writes the
+// rows the triggers never wrote. The store is migrated to the version before 20261205103100, as a
+// deployment stands before this release, and a root and its child are written there, so no
+// trigger fires for them: neither has a row while the fill waits, and each resolves its values
+// from the chain after it, which the fill alone can have written. A child the older transaction
+// writes under the root once the triggers exist resolves the root's values too.
 func TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose waiting line it reads.
 	ctx := context.Background()
@@ -179,10 +220,11 @@ func TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration(t *testing.T
 		t.Fatalf("seed project: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, priority, created_by, rank)
-		values ('IRXW-1', 'IRXW', 1, 'Root', 0, '{"kind":"user","id":"alice"}', '00000001')
+		insert into issues (key, project_key, number, title, parent_key, priority, repo, created_by, rank)
+		values ('IRXW-1', 'IRXW', 1, 'Root', null, 0, 'acme/irxw', '{"kind":"user","id":"alice"}', '00000001'),
+		       ('IRXW-3', 'IRXW', 3, 'Written before the triggers', 'IRXW-1', null, null, '{"kind":"user","id":"alice"}', '00000003')
 	`); err != nil {
-		t.Fatalf("seed issue: %v", err)
+		t.Fatalf("seed the issues written before the triggers: %v", err)
 	}
 
 	// A transaction opened before the issue_resolved migrations run, with an xid strictly older
@@ -217,6 +259,13 @@ func TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration(t *testing.T
 	if done, err := database.IssueResolvedFillDone(ctx); err != nil || done {
 		t.Fatalf("issue_resolved_fill.done = %t (%v) while a pre-migration transaction was still open, want false", done, err)
 	}
+	var early int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_resolved where issue_key in ('IRXW-1', 'IRXW-3')`).Scan(&early); err != nil {
+		t.Fatalf("count the rows of the issues written before the triggers: %v", err)
+	}
+	if early != 0 {
+		t.Fatalf("issue_resolved holds %d rows of the issues written before the triggers while the fill waits, want none", early)
+	}
 	select {
 	case err := <-fillDone:
 		t.Fatalf("FillIssueResolved returned early (%v) while a pre-migration transaction was still open", err)
@@ -235,13 +284,21 @@ func TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration(t *testing.T
 	if err := testwait.Receive(t, "FillIssueResolved to finish after the pre-migration transaction committed", fillDone); err != nil {
 		t.Fatalf("FillIssueResolved failed: %v", err)
 	}
-	var priority *int16
-	var source *string
-	if err := database.Pool.QueryRow(ctx, `select priority, priority_source from issue_resolved where issue_key = 'IRXW-2'`).Scan(&priority, &source); err != nil {
-		t.Fatalf("read the child's row after the fill: %v", err)
-	}
-	if priority == nil || *priority != 0 || source == nil || *source != "IRXW-1" {
-		t.Errorf("after the fill the child's row resolves priority %v from %v, want 0 from IRXW-1", priority, source)
+	for _, want := range []struct {
+		key, repo, source string
+	}{
+		{"IRXW-1", "acme/irxw", ""},
+		{"IRXW-3", "acme/irxw", "IRXW-1"},
+		{"IRXW-2", "acme/irxw", "IRXW-1"},
+	} {
+		var repo, source string
+		var priority *int16
+		if err := database.Pool.QueryRow(ctx, `select coalesce(repo, ''), priority, coalesce(priority_source, '') from issue_resolved where issue_key = $1`, want.key).Scan(&repo, &priority, &source); err != nil {
+			t.Fatalf("read %s's row after the fill: %v", want.key, err)
+		}
+		if repo != want.repo || priority == nil || *priority != 0 || source != want.source {
+			t.Errorf("after the fill %s's row resolves repository %q and priority %v from %q, want %q and 0 from %q", want.key, repo, priority, source, want.repo, want.source)
+		}
 	}
 	if done, err := database.IssueResolvedFillDone(ctx); err != nil || !done {
 		t.Errorf("issue_resolved_fill.done = %t (%v) after the fill completed, want true", done, err)

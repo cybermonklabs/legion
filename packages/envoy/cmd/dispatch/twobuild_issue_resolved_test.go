@@ -15,9 +15,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,13 +48,12 @@ import (
 // transaction while the previous build writes each kind of source change in turn. The second
 // process's boot fill then runs its batches, and once its record reads done with its cursor at or
 // past the greatest key the store held when the fill could begin, the census reads zero
-// differences. The test logs how many of those writes were answered while the fill ran and
-// requires no count of them, since the fill can run all its batches between two writes.
+// differences (fillWhilePreviousWrites).
 //
 // Its control is this tree's migrations with 20261205103101 creating no trigger on
 // issue_components: the previous build's attachment of the root leaves the chain's three issues
-// without their owner, and the census refuses it, `census: issue_resolved REFUSED (6
-// difference(s))` (build Job infra-5609-cutbc-t3-bbjvr).
+// without their owner, and the census refuses it with one difference in each direction for each
+// of the three, `census: issue_resolved REFUSED (6 difference(s))`.
 func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
@@ -75,22 +72,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	// fills' records, which read done, and it keeps that answer for its life.
 	getJSON(t, resolved, listing, nil)
 
-	older, olderID := olderTransaction(t, builds)
-	if _, err := builds.database.Pool.Exec(ctx,
-		`update issue_resolved_fill set done = false, completed_at = null, migration_xid = $1::xid8`, olderID); err != nil {
-		t.Fatalf("set the issue_resolved fill's record back to not done, behind transaction %s: %v", olderID, err)
-	}
-	options := builds.options(nil)
-	options.Binary = builds.binary
-	walking := startDispatchProcessWith(t, builds.databaseURL(t), options)
-	walking.waitHealthy(t)
-	// The record reads not done behind the open transaction. No listing reached the second process
-	// before the read below, so that read is its first read of the record; the record still reads
-	// not done after it, so it answered not done and the process walks.
-	getJSON(t, walking, listing, nil)
-	if issueResolvedFillDone(t, builds) {
-		t.Fatalf("the issue_resolved fill's record reads done after the walking process's first listing, while transaction %s holds the fill back, so that process may read the table rather than walk", olderID)
-	}
+	walking, older, olderID := startWalkingBeside(t, builds, "issue_resolved_fill", listing, issueResolvedFillDone)
 	t.Logf("two processes of the %s serve beside the %s: one reads issue_resolved, and one walks while transaction %s holds its fill back",
 		builds.currentName(), builds.previousName(), olderID)
 
@@ -161,44 +143,12 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	// previous build's writes can land between them: the previous build makes them under c, which
 	// takes a's values, and under d, which takes none.
 	seeded := 2*store.IssueResolvedBatch + store.IssueResolvedBatch/2
-	const makers = 8
-	made := make(chan error, makers)
-	for maker := range makers {
-		go func() {
-			for i := maker; i < seeded; i += makers {
-				parent := c
-				if i%2 == 1 {
-					parent = d
-				}
-				if _, err := newIssue(project, fmt.Sprintf("Made for the fill %d", i), parent).send(previous); err != nil {
-					made <- err
-					return
-				}
-			}
-			made <- nil
-		}()
-	}
-	for range makers {
-		if err := testwait.Receive(t, "the previous build's creates of the issues the fill reads", made); err != nil {
-			t.Fatalf("through the %s: %v", builds.previousName(), err)
-		}
-	}
+	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, d})
 	requireIssueResolvedEqualTheWalk(t, builds, fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, d))
 
 	// The fill, over issues the table holds nothing of, while the previous build writes.
-	if _, err := builds.database.Pool.Exec(ctx, `delete from issue_resolved`); err != nil {
-		t.Fatalf("empty issue_resolved: %v", err)
-	}
-	if _, err := builds.database.Pool.Exec(ctx, `update issue_resolved_fill set cursor = '', done = false, completed_at = null`); err != nil {
-		t.Fatalf("set the issue_resolved fill's record back to its start: %v", err)
-	}
-	equal, emptied := takeCensus(t, builds, "the emptied issue_resolved", graphcensus.CensusIssueResolved)
-	if equal {
-		t.Fatalf("the emptied issue_resolved already equals the walks, so the fill has nothing to write:\n%s", emptied)
-	}
-	t.Logf("before the fill:\n%s", emptied)
-
-	cycle := []sourceWrite{
+	emptyForTheFill(t, builds, "issue_resolved", "issue_resolved_fill", graphcensus.CensusIssueResolved)
+	fillWhilePreviousWrites(t, builds, previous, []sourceWrite{
 		patchIssue(a, map[string]any{"priority": 1}),
 		moveUnder(d, c),
 		patchIssue(b, map[string]any{"components": map[string]any{"mode": "none", "reason": "Set while the fill runs"}}),
@@ -206,79 +156,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		moveUnder(d, ""),
 		patchIssue(b, map[string]any{"components": map[string]any{"mode": "inherit"}}),
 		patchIssue(a, map[string]any{"priority": 2}),
-	}
-	var (
-		written   atomic.Int64
-		writtenAt []time.Time
-	)
-	stopWriting := make(chan struct{})
-	writerEnded := make(chan error, 1)
-	go func() {
-		for i := 0; ; i++ {
-			select {
-			case <-stopWriting:
-				writerEnded <- nil
-				return
-			default:
-			}
-			if _, err := cycle[i%len(cycle)].send(previous); err != nil {
-				writerEnded <- err
-				return
-			}
-			writtenAt = append(writtenAt, time.Now())
-			written.Add(1)
-		}
-	}()
-	writing := func(what string, holds func() bool) {
-		t.Helper()
-		testwait.Until(t, what, func() (int64, bool) {
-			select {
-			case err := <-writerEnded:
-				t.Fatalf("the %s's writes stopped before %s: %v", builds.previousName(), what, err)
-			default:
-			}
-			return written.Load(), holds()
-		})
-	}
-	writing("two writes of the previous build before the fill begins", func() bool { return written.Load() >= 2 })
-	var lastBefore string
-	if err := builds.database.Pool.QueryRow(ctx, `select max(key) from issues`).Scan(&lastBefore); err != nil {
-		t.Fatalf("read the greatest issue key before the fill: %v", err)
-	}
-	from := time.Now()
-	if err := older.Commit(ctx); err != nil {
-		t.Fatalf("end transaction %s, which holds the fill back: %v", olderID, err)
-	}
-	writing("the fill of issue_resolved to record itself done", func() bool { return issueResolvedFillDone(t, builds) })
-	atDone := written.Load()
-	writing("two writes of the previous build after the fill finished", func() bool { return written.Load() >= atDone+2 })
-	close(stopWriting)
-	if err := testwait.Receive(t, "the previous build's writes to stop", writerEnded); err != nil {
-		t.Fatalf("the %s's writes: %v", builds.previousName(), err)
-	}
-	var cursor string
-	var to time.Time
-	var passed bool
-	if err := builds.database.Pool.QueryRow(ctx,
-		`select cursor, completed_at, cursor >= $1 from issue_resolved_fill`, lastBefore).Scan(&cursor, &to, &passed); err != nil {
-		t.Fatalf("read the issue_resolved fill's record once it reads done: %v", err)
-	}
-	if !passed {
-		t.Errorf("the fill recorded itself done with its cursor at %q, before %q, the greatest key of the issues the store held when it began, so it did not recompute every issue", cursor, lastBefore)
-	}
-	var before, during, after int
-	for _, at := range writtenAt {
-		switch {
-		case at.Before(from):
-			before++
-		case at.After(to):
-			after++
-		default:
-			during++
-		}
-	}
-	t.Logf("the %s's writes were answered %d before the fill could begin, %d while it ran and %d after it finished",
-		builds.previousName(), before, during, after)
+	}, older, olderID, "issue_resolved_fill", issueResolvedFillDone)
 	requireIssueResolvedEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 	for _, path := range []string{listing, paged} {
 		if read := readStoredAndWalked(t, resolved, walking, path, "the fill"); read.stored != read.walked {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // componentTreeFiles is the fixture model: legion contains daemon (which contains workspace)
@@ -510,6 +513,100 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 			t.Fatalf("%s: writeIssueComponents left %s, and a delete and an insert %s", edit.name, got, want)
 		}
 		t.Logf("%s: both writers left %s", edit.name, got)
+	}
+}
+
+// TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree holds writeIssueComponents and the triggers
+// of issue_resolved on issue_components (20261205103101) to recomputing no subtree for an edit that
+// keeps the issue's attachment row, explicit to explicit, explicit to none and none to explicit:
+// such an edit moves no owner. An edit to or from inherit adds or takes away the row and moves the
+// owner of the issue below, and each of those recomputes the subtree once, which shows that the
+// count reads the recompute's calls. Each edit is one transaction on a connection that counts the
+// calls of plpgsql functions (track_functions = 'pl'); before its commit the transaction sets its
+// constraints immediate, which runs its deferred triggers then. The calls of
+// issue_resolved_recompute it made are what pg_stat_xact_user_functions reads after that, less
+// what it read before the edit: the view reads the counts the session has not yet reported, and a
+// session reports them only while it is idle outside a transaction, at most once a second, so
+// they can hold an earlier transaction's calls but change inside this one only by its own.
+// Postgres lets a session set track_functions only where its login is a superuser or holds that
+// right, so the test skips without it, except on GitHub Actions, where it fails
+// (testdb.SkipOutsideCI).
+func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
+	t.Parallel()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentTreeFiles()}},
+	}
+	handler, database := newArchitectureSourceServer(t, fake)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	syncComponentTree(t, handler, "legion/arch")
+	edited := createComponentIssue(t, handler, "Edited", nil, nil).Key
+	below := createComponentIssue(t, handler, "Below the edited issue", &edited, nil).Key
+
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+		}
+		t.Fatalf("count the calls of plpgsql functions: %v", err)
+	}
+	for _, edit := range []struct {
+		name  string
+		input componentsInput
+		// calls is how many times the edit runs issue_resolved_recompute, and owner the owner of
+		// the issue below the edited one after it.
+		calls int64
+		owner string
+	}{
+		{"inherit to explicit", componentsInput{Mode: "explicit", IDs: []string{"daemon"}}, 1, edited},
+		{"explicit to explicit with other ids", componentsInput{Mode: "explicit", IDs: []string{"listener", "server"}}, 0, edited},
+		{"explicit to none", componentsInput{Mode: "none", Reason: "Not architectural"}, 0, edited},
+		{"none to explicit", componentsInput{Mode: "explicit", IDs: []string{"envoy"}}, 0, edited},
+		{"explicit to inherit", componentsInput{Mode: "inherit"}, 1, ""},
+	} {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.name, err)
+		}
+		recomputes := func(when string) int64 {
+			t.Helper()
+			var calls int64
+			if err := tx.QueryRow(ctx, `
+				select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
+				where schemaname = 'public' and funcname = 'issue_resolved_recompute'`).Scan(&calls); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("%s: read the recompute's calls %s: %v", edit.name, when, err)
+			}
+			return calls
+		}
+		before := recomputes("before the edit")
+		if err := writeIssueComponents(ctx, tx, edited, "CORE", edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
+		}
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: run the deferred triggers: %v", edit.name, err)
+		}
+		calls := recomputes("after the edit") - before
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: commit: %v", edit.name, err)
+		}
+		var owner string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(component_owner, '') from issue_resolved where issue_key = $1`, below).Scan(&owner); err != nil {
+			t.Fatalf("%s: read %s's owner: %v", edit.name, below, err)
+		}
+		if calls != edit.calls || owner != edit.owner {
+			t.Fatalf("%s: issue_resolved_recompute ran %d times and %s's owner is %q, want %d and %q", edit.name, calls, below, owner, edit.calls, edit.owner)
+		}
+		t.Logf("%s: issue_resolved_recompute ran %d times; %s's owner is %q", edit.name, calls, below, owner)
 	}
 }
 

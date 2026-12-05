@@ -91,10 +91,12 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 // none write the row as one statement: it clears the old members and upserts the row on its key,
 // setting created_at and updated_at to the statement's now() as a fresh insert's defaults do, so
 // the row and its members are what a delete and an insert would leave
-// (TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft). An update of the row fires none of
-// issue_resolved's triggers (20261205103101), so an edit that keeps a row, explicit or none to
-// either, recomputes no subtree, where a delete and an insert recomputed it twice for no change of
-// owner.
+// (TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft). The row is updated in place rather than
+// deleted and inserted because an edit that keeps a row, explicit or none to either, moves no
+// owner: an update of the row's mode or reason fires none of issue_resolved's triggers
+// (20261205103101), so such an edit recomputes no subtree, where a delete and an insert would each
+// recompute it under the lock every write of the projections takes
+// (TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree).
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
 	if input.Mode == "explicit" {
 		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)

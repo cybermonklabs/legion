@@ -13,9 +13,10 @@ import (
 var ErrIssueResolvedProgressGone = errors.New("the issue_resolved fill has no progress row to read")
 
 // IssueResolvedBatch is how many issues one transaction of FillIssueResolved recomputes, as
-// PriorityMembersBatch is FillPriorityMembers': at 500 issues a batch, production's ~17,646 issues
-// finish in ~36 short transactions, each holding the lock for milliseconds, so a concurrent writer
-// waits at most one batch.
+// PriorityMembersBatch is FillPriorityMembers'. Each batch holds priority_members_lock, which the
+// commit of every write that fires a trigger of either projection takes too, until it commits, so
+// the size bounds how long such a write waits behind the fill: one batch. A larger batch makes
+// fewer transactions and longer waits, a smaller one the reverse.
 const IssueResolvedBatch = 500
 
 // issueResolvedBatchSize and issueResolvedProgressEvery are FillIssueResolved's batch size and

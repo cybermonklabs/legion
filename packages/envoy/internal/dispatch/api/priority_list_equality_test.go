@@ -204,8 +204,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
 		for _, text := range []struct{ name, sql string }{
-			{"stored", listIssuesV2PageStoredQuery},
-			{"resolved", listIssuesV2PageResolvedQuery},
+			{"stored", listingTextsV2.stored.paged},
+			{"resolved", listingTextsV2.resolved.paged},
 		} {
 			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
 				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page), walked)

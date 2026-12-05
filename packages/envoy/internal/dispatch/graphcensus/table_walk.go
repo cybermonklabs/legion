@@ -75,11 +75,12 @@ func (r *tableWalkReport[R]) writeDifferences(w io.Writer, side string, total in
 // censusTableWalk takes the census of table against its walk on database, in one repeatable-read
 // read-only transaction. terms is the `with` list that defines `tbl` and `walk`, each side's rows,
 // and `only_tbl` and `only_walk`, the rows each side holds that the other does not hold with the
-// same values; summary(name, from) writes the term name, a count and a digest of the term from, in
-// one order. sample is the select list a difference's row is read with, in R's order, and order
-// the order the report prints them in. The census counts the differences from those two terms and
-// takes its samples from them, so the counts and the samples read one predicate.
-func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, table, terms string, summary func(name, from string) string, sample, order string) (*tableWalkReport[R], error) {
+// same values. fields are a row's fields as text, each null written as \N, which each side's
+// digest reads (tableWalkSummary). sample is the select list a difference's row is read with, in
+// R's order, and order the order the report prints them in and the digests read the rows in. The
+// census counts the differences from those two terms and takes its samples from them, so the
+// counts and the samples read one predicate.
+func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -90,8 +91,8 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 	defer tx.Rollback(ctx)
 	report := tableWalkReport[R]{table: table}
 	if err := tx.QueryRow(ctx, terms+`,
-		`+summary("tbl_summary", "tbl")+`,
-		`+summary("walk_summary", "walk")+`
+		`+tableWalkSummary("tbl_summary", "tbl", fields, order)+`,
+		`+tableWalkSummary("walk_summary", "walk", fields, order)+`
 		select (select cnt from tbl_summary),
 		       (select digest from tbl_summary),
 		       (select cnt from walk_summary),
@@ -135,4 +136,23 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 		report.ReportedOnlyInWalk = diffs
 	}
 	return &report, nil
+}
+
+// tableWalkSummary is the term name, which counts the rows of the term from, one of the two sides,
+// and digests them in one order: the md5 of each row's fields joined by the unit separator, joined
+// in order. concat_ws leaves a null out, so fields write each null as \N, and a row of no null
+// digests as the fields joined by the separator.
+func tableWalkSummary(name, from, fields, order string) string {
+	return name + ` as (
+			select count(*) as cnt,
+			       coalesce(
+			         md5(string_agg(
+			           md5(concat_ws(E'\x1f', ` + fields + `)),
+			           ','
+			           order by ` + order + `
+			         )),
+			         md5('')
+			       ) as digest
+			from ` + from + `
+		)`
 }

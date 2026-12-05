@@ -98,29 +98,37 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, fill 
 		if finished || gone || ctx.Err() != nil {
 			return
 		}
-		// The try was skipped or it failed. Jittered, so two processes that booted together do
-		// not try in step for the length of the pass.
-		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-			return
-		}
-		// Another process may have finished it while this one waited, and that is this loop's
-		// other way out: one row read, no lease taken, and no "nothing to do" line of a pass that
-		// never had anything to do.
-		done, err := fill.done(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if fill.progressRowGone(err) {
-				return
-			}
-			slog.Error(fill.doneFailedLine, "error", err)
-			continue
-		}
-		if done {
+		// The try was skipped or it failed.
+		if fill.waitThenDone(ctx, c) {
 			return
 		}
 	}
+}
+
+// waitThenDone is the tail both fill loops (runLeasedFill, runUnleasedFill) end a try that did not
+// finish with: it waits fill.retry on c and then reads whether the fill is done, and answers
+// whether the loop stops, which it does once ctx ends, the record reads done or the progress row is
+// gone. The wait is jittered, so two processes that booted together do not try in step for the
+// length of the pass. Another process may have finished the fill while this one waited, and that
+// is each loop's other way out: one row read, no lease taken, and no "nothing to do" line of a pass
+// that never had anything to do. A read of the record that fails is logged, and the loop tries the
+// fill again.
+func (fill leasedFill) waitThenDone(ctx context.Context, c clock.Clock) bool {
+	if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
+		return true
+	}
+	done, err := fill.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true
+		}
+		if fill.progressRowGone(err) {
+			return true
+		}
+		slog.Error(fill.doneFailedLine, "error", err)
+		return false
+	}
+	return done
 }
 
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
@@ -179,21 +187,7 @@ func runUnleasedFill(ctx context.Context, c clock.Clock, fill leasedFill) {
 			return
 		}
 		slog.Error(fill.failedLine, "error", err, "issues", issues)
-		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-			return
-		}
-		done, err := fill.done(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if fill.progressRowGone(err) {
-				return
-			}
-			slog.Error(fill.doneFailedLine, "error", err)
-			continue
-		}
-		if done {
+		if fill.waitThenDone(ctx, c) {
 			return
 		}
 	}

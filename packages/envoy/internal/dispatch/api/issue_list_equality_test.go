@@ -245,15 +245,17 @@ var main8d354c25PinnedPagedListing string
 // answers to (compareWithMergeBase).
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
-	switch sent {
-	case listIssuesQuery, listIssuesStoredQuery, listIssuesResolvedQuery:
-		return main8d354c25Listing
-	case listIssuesPageQuery, listIssuesPageStoredQuery, listIssuesPageResolvedQuery:
-		return main8d354c25PagedListing
-	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery, listPinnedIssuesResolvedQuery:
-		return main8d354c25PinnedListing
-	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery, listPinnedIssuesPageResolvedQuery:
-		return main8d354c25PinnedPagedListing
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+		switch sent {
+		case shapes.unpaged:
+			return main8d354c25Listing
+		case shapes.paged:
+			return main8d354c25PagedListing
+		case shapes.pinned:
+			return main8d354c25PinnedListing
+		case shapes.pinnedPaged:
+			return main8d354c25PinnedPagedListing
+		}
 	}
 	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
 	return ""

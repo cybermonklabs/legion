@@ -82,27 +82,11 @@ only_walk as (
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
 // and issues on database, in one repeatable-read read-only transaction. Zero differences means
-// the projection equals its sources, counted and digested.
+// the projection equals its sources, counted and digested. No field of a row is null, and each
+// side's digest reads the rows in (priority_id, issue_key) order under collate "C".
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
 	return censusTableWalk[PriorityMemberDifference](ctx, database, "priority_members",
-		priorityMembersWalkCTE+priorityMembersDifferenceTerms, priorityMembersSummary,
+		priorityMembersWalkCTE+priorityMembersDifferenceTerms,
+		`priority_id, issue_key, own::text, inherited::text`,
 		`priority_id, issue_key, own, inherited`, `priority_id collate "C", issue_key collate "C"`)
-}
-
-// priorityMembersSummary is the term name, which counts the rows of the term from, one of the two
-// sides, and digests them in one order: the md5 of each row's fields, joined in (priority_id,
-// issue_key) order under collate "C".
-func priorityMembersSummary(name, from string) string {
-	return name + ` as (
-			select count(*) as cnt,
-			       coalesce(
-			         md5(string_agg(
-			           md5(priority_id || E'\x1f' || issue_key || E'\x1f' || own::text || E'\x1f' || inherited::text),
-			           ','
-			           order by priority_id collate "C", issue_key collate "C"
-			         )),
-			         md5('')
-			       ) as digest
-			from ` + from + `
-		)`
 }

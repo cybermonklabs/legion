@@ -87,29 +87,13 @@ only_walk as (
 
 // CensusIssueResolved compares issue_resolved against the walks up each issue's parent chain on
 // database, in one repeatable-read read-only transaction. Zero differences means the projection
-// equals its sources, counted and digested.
+// equals its sources, counted and digested. Each side's digest writes a null field as \N and reads
+// the rows in issue_key order under collate "C".
 func CensusIssueResolved(ctx context.Context, database *store.Store) (*IssueResolvedReport, error) {
 	return censusTableWalk[IssueResolvedRow](ctx, database, "issue_resolved",
-		issueResolvedWalkCTE+issueResolvedDifferenceTerms, issueResolvedSummary,
+		issueResolvedWalkCTE+issueResolvedDifferenceTerms,
+		`issue_key, coalesce(repo, '\N'), repo_too_deep::text, coalesce(priority::text, '\N'),
+		       coalesce(priority_source, '\N'), coalesce(component_owner, '\N')`,
 		`issue_key, coalesce(repo, ''), repo_too_deep, coalesce(priority::text, ''),
 		       coalesce(priority_source, ''), coalesce(component_owner, '')`, `issue_key collate "C"`)
-}
-
-// issueResolvedSummary is the term name, which counts the rows of the term from, one of the two
-// sides, and digests them in one order: the md5 of each row's fields, a null written as \N, joined
-// in issue_key order under collate "C".
-func issueResolvedSummary(name, from string) string {
-	return name + ` as (
-			select count(*) as cnt,
-			       coalesce(
-			         md5(string_agg(
-			           md5(concat_ws(E'\x1f', issue_key, coalesce(repo, '\N'), repo_too_deep::text,
-			             coalesce(priority::text, '\N'), coalesce(priority_source, '\N'), coalesce(component_owner, '\N'))),
-			           ','
-			           order by issue_key collate "C"
-			         )),
-			         md5('')
-			       ) as digest
-			from ` + from + `
-		)`
 }

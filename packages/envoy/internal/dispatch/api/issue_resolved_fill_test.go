@@ -46,7 +46,7 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	target := "/api/v1/issues?advances=" + corpus.priorities[0]
 	first, sent := listingRequest(t, handler, trace, target)
-	if sent.sql != listIssuesStoredQuery {
+	if sent.sql != listingTextsV1.stored.unpaged {
 		t.Fatalf("%s sent a statement that is not the stored text before the fill of issue_resolved", target)
 	}
 	want := first.Body.Bytes()
@@ -68,7 +68,7 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 		}
 		response, sent := listingRequest(t, handler, trace, target)
 		reads++
-		if sent.sql != listIssuesStoredQuery && sent.sql != listIssuesResolvedQuery {
+		if sent.sql != listingTextsV1.stored.unpaged && sent.sql != listingTextsV1.resolved.unpaged {
 			t.Fatalf("%s sent a statement that is neither the stored text nor the resolved one during the fill", target)
 		}
 		if !bytes.Equal(response.Body.Bytes(), want) {
@@ -82,7 +82,7 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 		t.Fatalf("the server does not read the fill of issue_resolved done after it finished")
 	}
 	response, sent := listingRequest(t, handler, trace, target)
-	if sent.sql != listIssuesResolvedQuery {
+	if sent.sql != listingTextsV1.resolved.unpaged {
 		t.Fatalf("%s sent a statement that is not the resolved text after the fill of issue_resolved", target)
 	}
 	if !bytes.Equal(response.Body.Bytes(), want) {

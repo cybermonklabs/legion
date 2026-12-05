@@ -29,8 +29,16 @@
 --     the subject's project (`in_project`) and which holds an `issue_components` row; null where none.
 -- Each walk stops 32 links up (`refs.IssueDepthCap`, `parentDepthCapSQL`), as every walk of the
 -- chain does, so a cycle a raced reparent committed still terminates with the walk's own answer.
--- No foreign key is declared to `issues`: a `references` clause would make the pre-deploy census
--- size that table and lock it on every write of this one.
+-- `issue_key` references `issues(key)` with `on delete cascade`, so an issue's delete takes its row
+-- with it, and no row outlives its issue for the census to count as a difference from the walks.
+-- The table is empty when this creates it, so the key validates no row. An update of a row keeps
+-- its key and checks nothing; a row the recompute inserts checks its issue under FOR KEY SHARE,
+-- which waits only for a transaction that deletes that issue or changes its key, its project or
+-- its number (the columns of a unique key of `issues`). No route does any of those
+-- (api/project_scope.go), so the check waits on no route's write: a recompute that waited on one
+-- would hold `priority_members_lock` while that write's own recompute waited for it at its commit.
+-- `priority_members` declares no key and keeps a deleted issue's rows, which its readers skip by
+-- joining each row to its issue.
 --
 -- `issue_resolved_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillIssueResolved); no Go code writes a row and no script reconciles it. A row depends on
@@ -75,7 +83,7 @@
 set local lock_timeout = '500ms';
 
 create table issue_resolved (
-  issue_key text primary key,
+  issue_key text primary key references issues (key) on delete cascade,
   repo text,
   repo_too_deep boolean not null,
   priority smallint,
