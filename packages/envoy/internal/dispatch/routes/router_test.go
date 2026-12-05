@@ -1945,8 +1945,9 @@ func TestAuthStartUsesConfiguredCanonicalOriginForCallback(t *testing.T) {
 }
 
 // A domain-mode server sends the browser to Google asking for offline access with consent, so the
-// exchange carries a refresh token every time, and with the domain as a hint; a group-mode server's
-// redirect carries none of the three.
+// exchange carries a refresh token every time, and names no hd, so Google's account chooser offers
+// every account, an invited one outside the Workspace too; a group-mode server's redirect carries
+// none of the three.
 func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	t.Parallel()
 	// rig.start reads the redirect's Location.
@@ -1956,10 +1957,13 @@ func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 		return location.Query()
 	}
 	domain := query(newDomainSignInRig(t))
-	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "hd": rigDomain, "client_id": rigClientID} {
+	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "client_id": rigClientID} {
 		if got := domain.Get(name); got != want {
 			t.Errorf("domain mode: GET /auth/start redirected with %s=%q, want %q", name, got, want)
 		}
+	}
+	if domain.Has("hd") {
+		t.Errorf("domain mode: GET /auth/start redirected with hd=%q, want none", domain.Get("hd"))
 	}
 	group := query(newSignInRig(t, ""))
 	for _, name := range []string{"access_type", "prompt", "hd"} {
