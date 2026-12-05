@@ -42,8 +42,6 @@ func readAll(ctx context.Context, q Querier, reads ...func(ctx context.Context) 
 	return nil
 }
 
-// MergedRows is the population pull requests merged in a window and the deploy runs that can have
-// shipped them.
 type MergedRows struct {
 	// PullRequests is every population pull request merged in [from, to), as
 	// ListPullRequestsInWindow lists them.
@@ -244,8 +242,6 @@ type HistoryRows struct {
 	Deploys map[string]RunsWithJobs
 }
 
-// ReadHistoryRows reads HistoryRows of deployRepos: the pull requests merged before to, and each
-// repository's deploy runs with their jobs named names, every read side by side.
 func ReadHistoryRows(ctx context.Context, pool *store.Pool, deployRepos []string, names []string, to time.Time) (HistoryRows, error) {
 	rows := HistoryRows{Deploys: make(map[string]RunsWithJobs, len(deployRepos))}
 	deploys := make([]RunsWithJobs, len(deployRepos))
@@ -273,9 +269,6 @@ func ReadHistoryRows(ctx context.Context, pool *store.Pool, deployRepos []string
 	return rows, nil
 }
 
-// ReadPullRequestsMergedBefore reads HistoryRows' pull requests alone: every population pull
-// request merged before to, in ListPullRequestsInWindow's order, for a reader that attributes them
-// beside its read of the deploy runs (ReadDeployHistory).
 func ReadPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
 	return listPullRequestsMergedBefore(ctx, pool, to)
 }
@@ -404,14 +397,7 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 // is judged.
 type Deploys struct {
 	Started RunsWithJobs
-	// Applies is the deploys among Started (ProductionApplies), in compareApplies' order.
 	Applies []Apply
-	// Earlier is the deploy repository's pull requests merged before the window that Applies can
-	// ship, and the deploy runs on main GitHub created before the window, which can ship them
-	// first: MergedRows from since (ReadDeploys says what it is) up to the window's start, its
-	// pull requests narrowed to settings.DeployRepo before the row cap and its apply runs those
-	// created in that span alone. Empty where no pull request merged before the window can ship
-	// with one of Applies.
 	Earlier MergedRows
 }
 
@@ -544,12 +530,10 @@ type RefusedWindow struct {
 	Rows     RefusedRows
 }
 
-// Window is the refused window as the refusal names it, [From, To).
 func (w RefusedWindow) Window() string {
 	return fmt.Sprintf("[%s, %s)", w.From.Format(time.RFC3339Nano), w.To.Format(time.RFC3339Nano))
 }
 
-// String names the bound, the rows that exceeded it, their repository if set, and the window.
 func (w RefusedWindow) String() string {
 	what := "pull requests"
 	when := "merged in"
@@ -585,7 +569,6 @@ func dayWindows(days []time.Time) (from, to []time.Time, err error) {
 	return from, to, nil
 }
 
-// dayOf is the index of the window of from and to (dayWindows) that holds at, false for none.
 func dayOf(from, to []time.Time, at time.Time) (int, bool) {
 	i, _ := slices.BinarySearchFunc(from, at, func(start, at time.Time) int { return start.Compare(at) })
 	if i < len(from) && from[i].Equal(at) {
@@ -597,9 +580,6 @@ func dayOf(from, to []time.Time, at time.Time) (int, bool) {
 	return 0, false
 }
 
-// readEachDay runs read for each of days days, daysSideBySide at once, each on a hold mark of its
-// own (store.ForConcurrentRead), as store.ReadSideBySide runs its reads, and answers the first
-// error.
 func readEachDay(ctx context.Context, days int, read func(ctx context.Context, day int) error) error {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(daysSideBySide)
@@ -821,8 +801,6 @@ var daysRunsListed = `
 				limit $6)
 			) as listed`
 
-// collectDaysRuns counts each day's two parts and refuses days past either bound, naming the
-// started runs if both parts exceed it. A run stays only if at least one answered day listed it.
 func collectDaysRuns(rows pgx.Rows, repo string, from, to []time.Time) ([]DeliveryRun, []*RefusedWindow, error) {
 	defer rows.Close()
 	type membership struct{ apply, started []int32 }
@@ -876,14 +854,8 @@ func collectDaysRuns(rows pgx.Rows, repo string, from, to []time.Time) ([]Delive
 	return kept, refused, nil
 }
 
-// DaysDeploys is what ReadDaysDeploys reads of several days of one deploy repository: each day's
-// Deploys and refusal, index-aligned with the days, and optionally the apply runs of the answered
-// days (Applies).
 type DaysDeploys struct {
 	Deploys []Deploys
-	// Refused names the rows and the window that exceeded its bound, or is nil for an answered
-	// day. The window is the day itself for started or apply runs, or Deploys.Earlier's window
-	// for earlier pull requests. In either case that day's Deploys is empty.
 	Refused []*RefusedWindow
 	// Applies holds the apply and started runs of days within their own run bounds, with their
 	// production jobs (the jobs a deploy is judged by). Only an answered day can take its part
@@ -959,8 +931,6 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 			}
 		}
 	}
-	// The days whose deploys can ship pull requests merged before them, and when each first deploy
-	// completed (ReadDeploys' rule).
 	var shipping []int
 	var completed []time.Time
 	for i := range days {
@@ -990,9 +960,6 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 	if err != nil {
 		return DaysDeploys{}, fmt.Errorf("read the last deploy of %s to succeed before %d days' first deploys: %w", repo, len(shipping), err)
 	}
-	// The window of each day's earlier rows: from since, the latest ship (the beginning of time
-	// where none succeeded) or the creation of a deploy of the day created earlier still, up to
-	// the day's start; none where since is not before it.
 	var earlier []int
 	var earlierFrom, earlierTo []time.Time
 	for k, i := range shipping {
@@ -1054,7 +1021,6 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 	return read, nil
 }
 
-// CIDay is a day's CI rows or its refusal. CIRows is empty when Refused is set.
 type CIDay struct {
 	CIRows
 	Refused *RefusedWindow

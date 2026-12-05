@@ -12,7 +12,7 @@ import (
 // under the principal carry, as enrollments.session_id and enrollments.carry_principal spell them.
 // Two writers take it, and nothing else does:
 //
-//   - an enrollment's adoption (enroll.adopt), before it reads which enrollments of its session
+//   - an enrollment's adoption (enroll.Service.adopt), before it reads which enrollments of its session
 //     it takes from, so an adoption reads its predecessors only once no revoke of a grant of the
 //     session is in flight;
 //   - every person's revoke of a grant (requests.Machine.RevokeByApprover, in
@@ -23,7 +23,7 @@ import (
 //     flight to commit, and then locks the enrollment that adoption made.
 //
 // So an enrollment of the session is either adopted after the revoke committed, and takes the
-// withheld names off the boxes it adopts from (enroll.adopt's withheld clause), or committed before
+// withheld names off the boxes it adopts from (enroll.Service.adopt's withheld clause), or committed before
 // the revoke locked the session's enrollments, and is among them. Neither can miss the other. This
 // is the one statement of the rule; the callers' comments cite it.
 //

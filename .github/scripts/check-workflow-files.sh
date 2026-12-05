@@ -49,15 +49,13 @@
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
-#      `pgvector`) whose `command:` is not the line `.github/scripts/postgres-service-settings.sh
-#      --command` prints, the words compared as written, or whose job has no step whose `run:`
-#      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
-#      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
-#      first argument on the same line: the id in a comment or another command reads nothing. The
-#      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
-#      Postgres by its key or its image is not its business.
+#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
+#      whose job has no step running that script with the service's container id
+#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
+#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
+#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
+#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
+#      the revision is in the step's `env:`.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -72,15 +70,20 @@
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
-#      word for word (GitHub evaluates the name only where the job runs); named by an expression
-#      that can yield the check's name in any other form, which this rule cannot read; and, in its
+#      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' ||
+#      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
+#      (GitHub evaluates the name only where the job runs); named by an expression that can yield
+#      the check's name in any other form (in an arm between the first and the last, or in the
+#      first of four arms or more), which this rule cannot read; and, in its
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
-#      its condition fails (the `ci-ok (dispatch)` name of the main CI workflow) is evaluated wherever its job runs, and
+#      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
+#      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF,
-#      `.github/workflows/ci.yaml#private-names`) is held to its own `if:` but sets no condition for the other jobs of its
+#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
+#      condition, `.github/workflows/ci.yaml#private-names`) is held to its `if:` as any other is
+#      but sets no condition for the other jobs of its
 #      file, since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
@@ -138,12 +141,13 @@
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this script's own file: a
-# test fixture links only this script in, and the link leads back to the module CI runs. Rule 7's
-# command line is read the same way, from the postgres-service-settings.sh beside this file, and
-# rule 10 is bun_test_steps.py, imported from there the same way. Resolved before the cd, which
-# would leave a relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a
-# __pycache__ in the tree.
+# check reads the changes job's filters and the workflows with runs, imported from beside this
+# script's own file: a test fixture links only this script in, and the link leads back to the
+# module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
+# imported from there the same way, and rule 7 reads its command line from the
+# postgres-service-settings.sh beside this file. Resolved before the cd, which would leave a
+# relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__
+# in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
@@ -152,12 +156,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts" WORKFLOW_CHECK_SCRIPTS="$scripts
 import copy
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
+from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
 
@@ -353,10 +357,14 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
                           f"with no signal on the head." + limits(path))
 
 
-# Rule 9. A name that yields a check only where a condition holds: `<condition> && '<check>' ||
-# '<other>'`, the whole of it in one `${{ }}` or in none, a quote in a literal written twice.
-NAMED_CHECK = re.compile(r"^\s*(?:\$\{\{)?\s*(?P<condition>.*?)\s*&&\s*'(?P<check>(?:[^']|'')*)'\s*\|\|\s*"
-                         r"'(?P<other>(?:[^']|'')*)'\s*(?:\}\})?\s*$", re.S)
+# Rule 9. A name that yields a check only where a condition holds, read arm by arm:
+# `<condition> && '<check>' || '<other>'`, or `<condition> && '<check>' || <second condition> &&
+# '<other>' || '<last>'`, the whole of it in one `${{ }}` or in none, a quote in a literal written
+# twice. An arm ends at the first `&& '<name>' ||` after its start, so each name is read beside the
+# condition that yields it, and a later arm's name is never taken for the first's.
+NAME_OPEN = re.compile(r"\s*(?:\$\{\{)?\s*")
+NAME_ARM = re.compile(r"(?P<condition>.*?)\s*&&\s*'(?P<name>(?:[^']|'')*)'\s*\|\|\s*", re.S)
+NAME_LAST = re.compile(r"'(?P<name>(?:[^']|'')*)'\s*(?:\}\})?\s*")
 QUOTED_LITERAL = re.compile(r"'((?:[^']|'')*)'")
 # The workflow whose call a caller must hold the queue beside (rule 9's last clause), and the check
 # it posts.
@@ -389,6 +397,19 @@ def carried_names(name: str) -> set[str]:
     if "${{" not in name:
         return {name}
     return {unquote(q) for q in QUOTED_LITERAL.findall(name)}
+
+
+def name_arms(name: str) -> list[tuple[str, str]] | None:
+    """A name's arms in rule 9's form, in order: each `<condition> && '<name>'` as its condition's
+    words and its name, and the last, `'<name>'`, with no condition; None for any other form."""
+    arms, at = [], NAME_OPEN.match(name).end()
+    while (last := NAME_LAST.fullmatch(name, at)) is None:
+        arm = NAME_ARM.match(name, at)
+        if arm is None:
+            return None
+        arms.append((condition_text(arm.group("condition")), unquote(arm.group("name"))))
+        at = arm.end()
+    return arms + [("", unquote(last.group("name")))] if arms else None
 
 
 def check_check_posters(path: Path, jobs: dict) -> None:
@@ -434,26 +455,30 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         yields = carried_names(name) & set(REQUIRED_CHECKS)
         if not yields:
             continue
-        match = NAMED_CHECK.match(name)
-        if match is None:
+        arms = name_arms(name)
+        required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
+        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
-                          f"'<another name>' }}}}`, with the job's `if:` as its condition."
+                          f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
+                          f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
+                          f"|| '<another name>' }}}}` with `if: (<condition>) || <second condition>`."
                           + limits(path))
             continue
-        check = unquote(match.group("check"))
-        if check not in REQUIRED_CHECKS:
-            continue  # it yields the check only where its condition fails (the header's rule 9)
+        if 0 not in required:
+            continue  # it yields the check only where its conditions fail (the header's rule 9)
+        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
         if check == CI_VERDICT:
             verdict_named = True
-        wanted = condition_text(match.group("condition"))
-        if wanted != own:
+        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        if runs != own:
+            named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
-                          f"requires, where `{wanted}` holds, and runs where "
+                          f"requires, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
-                          f"GitHub evaluates the name only where the job runs, so the two must be "
-                          f"one text, or the check is posted where it should not be, or "
+                          f"GitHub evaluates the name only where the job runs, so its `if:` must be "
+                          f"`{runs}`, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
         # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
         # request out of the queue, so it sets no condition for the other jobs of its file: the
@@ -666,90 +691,6 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-SETTINGS = "postgres-service-settings.sh"
-POSTGRES_WORDS = ("postgres", "pgvector")
-
-
-def service_command() -> str | None:
-    """The command line every Postgres service starts with, as SETTINGS --command prints it from
-    beside this file, its words joined by one space. None, with a problem saying why, when it
-    cannot be read: rule 7 then holds each job to its read-back step alone."""
-    script = Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]) / SETTINGS
-    try:
-        done = subprocess.run(["bash", str(script), "--command"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        why = one_line(error)
-    else:
-        line = " ".join(done.stdout.split())
-        if done.returncode == 0 and line:
-            return line
-        why = f"it exited {done.returncode} and printed '{one_line(done.stdout + done.stderr)}'"
-    problem(
-        Path(".github/scripts") / SETTINGS,
-        f"`.github/scripts/{SETTINGS} --command` gives no command line ({why}), so no Postgres "
-        f"service's command: line can be held to it.",
-    )
-    return None
-
-
-def reads_back(run: str, container: str) -> bool:
-    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument. The container's id elsewhere in the step (a
-    comment, an echo, another command) is no read-back, and neither is the `--command` form."""
-    argument = re.compile(
-        re.escape(SETTINGS) + r"[\"']?\s+[\"']?\$\{\{\s*" + re.escape(container) + r"\s*\}\}[\"']?(?=\s|$)"
-    )
-    return any(runs_any(line, {SETTINGS}) and argument.search(line) for line in run.splitlines())
-
-
-def check_postgres_services(path: Path, root: object, command: str | None) -> None:
-    """Rule 7 of the header: each Postgres service starts on `command`, and its job reads the
-    settings back with SETTINGS and the service's container id."""
-    jobs = mapping_get(root, "jobs")
-    if not isinstance(jobs, yaml.MappingNode):
-        return
-    for job_name, job in jobs.value:
-        services = mapping_get(job, "services")
-        if not isinstance(services, yaml.MappingNode):
-            continue
-        postgres = [
-            (name, service) for name, service in services.value
-            if any(word in (scalar(name) or "").lower() or word in (scalar(mapping_get(service, "image")) or "").lower()
-                   for word in POSTGRES_WORDS)
-        ]
-        if not postgres:
-            continue
-        steps = mapping_get(job, "steps")
-        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value] if isinstance(steps, yaml.SequenceNode) else []
-        for name, service in postgres:
-            service_id = scalar(name)
-            line = name.start_mark.line + 1
-            where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
-            given = mapping_get(service, "command")
-            words = None if given is None else " ".join((scalar(given) or "").split())
-            if command is not None and words != command:
-                problem(
-                    path,
-                    f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")
-                    + f", not the one `.github/scripts/{SETTINGS} --command` prints, so its server starts "
-                    f"without the settings the tests here are written for (crash safety off, the "
-                    f"connections and the prepared transactions they open; that script's header says "
-                    f"what each buys). Write `command: {command}`.",
-                    line=line,
-                )
-            container = f"job.services.{service_id}.id"
-            if not any(reads_back(run, container) for run in runs):
-                problem(
-                    path,
-                    f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
-                    f"container id, so nothing reads its settings back from the running server, and a "
-                    f"command: line the runner did not pass would leave the tests on the image's "
-                    f"defaults with nothing that names the cause. Add the step every such job has, "
-                    f"before its tests: `run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`.",
-                    line=line,
-                )
-
-
 # Rule 11 of the header. The directory every action of this repository is under, the names the
 # runner reads an action's metadata from, and the start of an expression.
 ACTIONS = Path(".github/actions")
@@ -827,7 +768,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
-COMMAND = service_command()
+COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
 ROUTER = WORKFLOWS / "ci.yaml"
@@ -875,7 +816,7 @@ for path in targets:
 
     check_folded_keys(path, node)
     check_timeout_variables(path, node, REACHERS)
-    check_postgres_services(path, node, COMMAND)
+    check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
 

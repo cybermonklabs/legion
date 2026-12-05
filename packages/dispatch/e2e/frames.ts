@@ -21,19 +21,36 @@ export function nextFrames(page: Page): Promise<void> {
  *  (`FRAME_WAIT_MS`, components/focus-place.ts), and a box still moving after twenty times
  *  `stillFrames` frames is read where it stands. */
 export function settledScrollTop(target: Locator | Page, stillFrames = 10): Promise<number> {
-  // A page scrolls its document, whose offset its root element holds: every page of the app is
-  // drawn in standards mode (`web/index.html` opens with its doctype).
+  return settledScrollProperty(target, "scrollTop", stillFrames);
+}
+
+/** Reads the document's scroll height after ten unchanged frames or at the 200-frame bound. */
+export function settledPageHeight(page: Page): Promise<number> {
+  return settledScrollProperty(page, "scrollHeight", 10);
+}
+
+function settledScrollProperty(
+  target: Locator | Page,
+  property: "scrollTop" | "scrollHeight",
+  stillFrames: number
+): Promise<number> {
+  // In standards mode the root element holds the document's scroll metrics
+  // (`web/index.html` opens with its doctype).
   const box = "mainFrame" in target ? target.locator(":root") : target;
-  return box.evaluate(async (node, needed) => {
-    let last = node.scrollTop;
-    for (let still = 0, frames = 0; still < needed && frames < needed * 20; frames++) {
-      const drawn = Promise.withResolvers<void>();
-      requestAnimationFrame(() => drawn.resolve());
-      setTimeout(drawn.resolve, 100);
-      await drawn.promise;
-      still = node.scrollTop === last ? still + 1 : 0;
-      last = node.scrollTop;
-    }
-    return last;
-  }, stillFrames);
+  return box.evaluate(
+    async (node, { property, stillFrames }) => {
+      let last = node[property];
+      for (let still = 0, frames = 0; still < stillFrames && frames < stillFrames * 20; frames++) {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        setTimeout(drawn.resolve, 100);
+        await drawn.promise;
+        const current = node[property];
+        still = current === last ? still + 1 : 0;
+        last = current;
+      }
+      return last;
+    },
+    { property, stillFrames }
+  );
 }

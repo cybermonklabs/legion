@@ -331,8 +331,6 @@ func closingLine(window string) string {
 	return line.String()
 }
 
-// cutReference is one reference a text writes, as a cut reads it: the bytes [start, end) a reader
-// sees it in - the whole inline link around it, where one is - and what it names.
 type cutReference struct {
 	start, end int
 	ref        Ref
@@ -381,8 +379,6 @@ func cutReferences(body string, origins Origins) []cutReference {
 	return found
 }
 
-// linkRange is one inline link or picture a text writes: its `[`, or the `!` before it, the `]`
-// its words end at, and one past its `)`.
 type linkRange struct {
 	open, words, close int
 }
@@ -404,7 +400,6 @@ func linkRanges(body string) []linkRange {
 	return ranges
 }
 
-// linkRangesKey holds, in one parse's context, the links its link parser has read.
 var linkRangesKey = parser.NewContextKey()
 
 // linkReader is goldmark's CommonMark parser with its link parser wrapped (rangedLinkParser). It
@@ -415,7 +410,6 @@ var linkReader = parser.NewParser(
 	parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
 )
 
-// rangedInlineParsers is goldmark's inline parsers with its link parser wrapped.
 func rangedInlineParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultInlineParsers()
 	link := parser.NewLinkParser()

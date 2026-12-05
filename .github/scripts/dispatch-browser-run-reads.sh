@@ -299,16 +299,17 @@ case "$mode" in
     # to this lane or count rows no blob of this lane holds. A segment that merely starts with
     # the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's seven jobs, with a matrix leg in brackets after it, and
+    # name must be one of this workflow's eight jobs, with a matrix leg in brackets after it, and
     # the leg is read from that rest, so it is the same in both forms.
     #
     # `shard (3)` becomes `shard-3` and `alone (webkit-alone)` becomes `alone-webkit-alone`.
-    # `binaries`, `merge`, `multiprocess`, `embedder` and `visual` are this workflow's other
-    # five jobs: they pass the name filter and get a null leg, so reading one passes them over
-    # and reading three names them as holding no row. `binaries` is in that filter because a
-    # build that failed leaves the shard and alone jobs skipped and no blob report anywhere, so a
-    # run read without it is reported as legs that uploaded nothing rather than as the build that
-    # handed them nothing. `visual` is in it because a run whose only red job is that one must
+    # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder` and `visual` are this
+    # workflow's other six jobs: they pass the name filter and get a null leg, so reading one
+    # passes them over and reading three names them as holding no row. `binaries` and
+    # `dashboard` are in that filter because a build that failed in either leaves the jobs that
+    # run rows skipped and no blob report anywhere, so a run read without them is reported as
+    # legs that uploaded nothing rather than as the build that handed them nothing. `visual` is
+    # in it because a run whose only red job is that one must
     # not read "every leg of this workflow concluded success": the verdict step fails ci-ok
     # either way, so the gate held, but the summary a person reads was wrong. `embedder` is there
     # for the same reason. ci.yaml's own jobs do not get a null leg - the caller's segment drops
@@ -326,7 +327,7 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(binaries|shard|alone|multiprocess|embedder|visual|merge)( \\(|$)")))
+            | select(test("^(binaries|dashboard|shard|alone|multiprocess|embedder|visual|merge)( \\(|$)")))
           as $job
         | {id, name, conclusion,
             leg: (($job | capture("^shard \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")

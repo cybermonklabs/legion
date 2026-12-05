@@ -1,0 +1,1310 @@
+// What the host of an editor built in batches has of the build beside the blocks it places
+// (`src/progressive-build.ts`): its own node views, which every batch builds with; the thread,
+// which each batch hands back to its page; the hold it may put between two batches in that
+// hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
+// The rows about the blocks themselves are `progressive-build.test.ts`'s.
+import { describe, expect, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Window as HappyWindow } from "happy-dom";
+import { prosemirrorToYXmlFragment, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
+import * as Y from "yjs";
+
+import {
+  type CreateProofEditorOptions,
+  createProofEditor,
+  type ProofEditorHandle,
+} from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless.js";
+import { endOfTask } from "../src/progressive-build";
+import { withDomWindow } from "./dom-window";
+import { createHeldClock } from "./held-clock";
+import {
+  type Batch,
+  BLOCKS,
+  blocksBuilt,
+  everyBlockText,
+  paragraphs,
+} from "./progressive-build-fixture";
+
+// A host's node views have to be on the view before the build, not after it: `view.setProps`
+// with a new `nodeViews` map re-runs ProseMirror's view update over the whole document, which
+// destroys every node view the batches made and creates the host's in its place. For Dispatch's
+// typed blocks over the 406,319-character document that was one task of 1,218 ms on a phone at
+// 4x CPU throttling, longer than any batch of the build it followed.
+describe("the host's own node views", () => {
+  test("are installed before the first batch, and built a batch at a time with it", async () => {
+    const { parseMarkdown } = await createHeadlessProof({});
+    const ydoc = new Y.Doc();
+    prosemirrorToYXmlFragment(
+      parseMarkdown(paragraphs(BLOCKS)),
+      ydoc.getXmlFragment("prosemirror")
+    );
+    await withDomWindow(async (window) => {
+      const root = window.document.body.appendChild(
+        window.document.createElement("div")
+      ) as unknown as HTMLElement;
+      /** How many blocks the fragment had put in the editor when the host was called. */
+      let whenCalled = -1;
+      let created = 0;
+      // How many of the host's node views existed at each look, one look per task, which is
+      // what says they were created across the batches rather than in one task after them. A
+      // real `setTimeout(0)` chain, as `watchTheBuild` in `progressive-build.test.ts` is and for
+      // the same reason: what it watches for is the build's own yield between batches, which a
+      // fake clock would drive rather than observe.
+      const seen: number[] = [];
+      let watching = true;
+      const look = () => {
+        if (!watching) return;
+        seen.push(created);
+        setTimeout(look, 0);
+      };
+      setTimeout(look, 0);
+      const handle = await createProofEditor(root, {
+        beforeBuild: (view) => {
+          whenCalled = blocksBuilt(root);
+          view.setProps({
+            nodeViews: {
+              ...view.props.nodeViews,
+              paragraph: () => {
+                created += 1;
+                const dom = window.document.createElement("p") as unknown as HTMLElement;
+                return { contentDOM: dom, dom };
+              },
+            },
+          });
+        },
+        heatMapMode: "hidden",
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+      });
+      watching = false;
+      const { view } = handle;
+      try {
+        // Called over the empty document Milkdown created, before a block of the fragment was
+        // in it: a node view installed here is the one each batch builds with.
+        expect(whenCalled).toBe(0);
+        expect(view.state.doc.childCount).toBe(BLOCKS);
+        expect(created).toBeGreaterThanOrEqual(BLOCKS);
+        expect(
+          seen.filter((count) => count > 0 && count < BLOCKS).length,
+          "every one of the host's node views was created in one task: a host that installs " +
+            "them after the build pays for the whole document a second time"
+        ).toBeGreaterThan(0);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+});
+
+/** Runs `act` with `value` standing in for `target`'s own `key`, and puts back whatever was
+ *  there. `undefined` runs it with no `key` on `target` at all. */
+async function withStandIn<T>(
+  target: object,
+  key: string,
+  value: unknown,
+  act: () => Promise<T>
+): Promise<T> {
+  const had = Object.getOwnPropertyDescriptor(target, key);
+  if (value === undefined) {
+    Reflect.deleteProperty(target, key);
+  } else {
+    Object.defineProperty(target, key, { configurable: true, value, writable: true });
+  }
+  try {
+    return await act();
+  } finally {
+    Reflect.deleteProperty(target, key);
+    if (had !== undefined) Object.defineProperty(target, key, had);
+  }
+}
+
+/** A real 0 ms timer, not a fake clock: what these rows read is the order the browsing
+ *  context's own queue serves two tasks in, which a fake clock would drive rather than
+ *  observe. Neither waits for anything. */
+function thePageSetsATimer(order: string[]): void {
+  setTimeout(() => order.push("the page's own timer"), 0);
+}
+
+/** Waits out twenty of the page's tasks, one `endOfTask` each, or fewer where `until` holds
+ *  before them. */
+async function twentyTasks(until: () => boolean = () => false): Promise<void> {
+  for (let task = 0; task < 20 && !until(); task += 1) await endOfTask();
+}
+
+// How the thread goes back between batches is the whole of whether anything else on the page
+// runs while a build lasts. The build hands it back with a 0 ms timer (`endOfTask`). The
+// browser serves a `scheduler.yield()` continuation ahead of every posted task: with it, for as
+// long as a build lasted - about 35 s over one screenful of the 406,319-character document and
+// minutes over a whole drawn one - no socket message, no fetch callback and no timer ran. With
+// `scheduler.postTask()` at its default priority the socket message was served in 7 ms and a
+// timer waited 19,945 ms, because Chromium runs a web-scheduling task of that priority ahead of
+// a timer.
+describe("the thread a batch hands back", () => {
+  test("is handed back behind a task the page is already waiting on", async () => {
+    const order: string[] = [];
+
+    await withStandIn(globalThis, "scheduler", undefined, async () => {
+      thePageSetsATimer(order);
+      await endOfTask();
+      order.push("the build's next batch");
+    });
+
+    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
+  });
+
+  test("is a timer even where the browsing context has a scheduler of its own", async () => {
+    const order: string[] = [];
+    const taken: string[] = [];
+    const scheduler = {
+      postTask: (work: () => void) => {
+        taken.push("postTask");
+        work();
+        return Promise.resolve();
+      },
+      yield: () => {
+        taken.push("yield");
+        return Promise.resolve();
+      },
+    };
+
+    await withStandIn(globalThis, "scheduler", scheduler, async () => {
+      thePageSetsATimer(order);
+      await endOfTask();
+      order.push("the build's next batch");
+    });
+
+    expect(taken).toEqual([]);
+    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
+  });
+});
+
+/** `paragraphs(BLOCKS)` as one Yjs update, so that two builds can each take a Y.Doc of their
+ *  own holding the very same blocks: a parse gives every block an id of its own at random. */
+async function theDocumentAsAnUpdate(): Promise<Uint8Array> {
+  const { parseMarkdown } = await createHeadlessProof({});
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(parseMarkdown(paragraphs(BLOCKS)), ydoc.getXmlFragment("prosemirror"));
+  return Y.encodeStateAsUpdate(ydoc);
+}
+
+/** The ids of the blocks the editor's root holds, in document order. */
+function idsBuilt(root: HTMLElement): string[] {
+  return Array.from(
+    root.querySelectorAll("[data-block-id]"),
+    (block) => block.getAttribute("data-block-id") ?? ""
+  );
+}
+
+/** A build `startTheBuild` has started and not waited for. */
+interface Started {
+  /** The ids each call of `onBatch` was handed, one entry per call. */
+  readonly asked: (readonly string[])[];
+  /** Each batch once its blocks were in the editor. */
+  readonly batches: Batch[];
+  /** The handle the build ends in. */
+  readonly building: Promise<ProofEditorHandle>;
+  readonly root: HTMLElement;
+  /** Both halves of every `onBatch` call, and after the second half the page's own 0 ms timer,
+   *  set in that batch's task (`thePageSetsATimer`): where that timer falls among the batches
+   *  is where the build handed the thread back. */
+  readonly seen: string[];
+}
+
+/** Starts the editor's build in `window` over a Y.Doc holding `update`, with `hold` among its
+ *  options, and answers without waiting for the build to end. `awarenessOf`, where given, makes
+ *  the awareness the editor draws its peer cursors from, over that Y.Doc. */
+function startTheBuild(
+  window: HappyWindow,
+  update: Uint8Array,
+  hold: Pick<CreateProofEditorOptions, "beforeBuild" | "betweenBatches">,
+  awarenessOf?: (ydoc: Y.Doc) => Awareness
+): Started {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, update);
+  const root = window.document.body.appendChild(
+    window.document.createElement("div")
+  ) as unknown as HTMLElement;
+  const asked: (readonly string[])[] = [];
+  const batches: Batch[] = [];
+  const seen: string[] = [];
+  const building = createProofEditor(root, {
+    ...hold,
+    awareness: awarenessOf?.(ydoc),
+    heatMapMode: "hidden",
+    onBatch: (ids) => {
+      const before = blocksBuilt(root);
+      asked.push(ids);
+      seen.push(`building ${ids.join(" ")} over ${before} blocks`);
+      return () => {
+        const after = blocksBuilt(root);
+        batches.push({ after, before, ids });
+        seen.push(`built: ${after} blocks`);
+        thePageSetsATimer(seen);
+      };
+    },
+    onMarkClick: () => {},
+    onMarkHover: () => {},
+    user: { color: "#0369a1", name: "alice" },
+    ydoc,
+  });
+  return { asked, batches, building, root, seen };
+}
+
+// A host may hold the build between two batches (`betweenBatches`), to put a write between two
+// batches it names rather than wherever the machine's speed leaves it. A host that passes no
+// hold leaves the build handing the thread back between batches with `endOfTask`.
+describe("a hold between two batches", () => {
+  test("is the build's own hand-back where the host passes none", async () => {
+    const update = await theDocumentAsAnUpdate();
+    /** What one build of the document showed, with `hold` among its options. `performance.now()`
+     *  stands still through it, so every batch costs nothing by the build's own measure, each is
+     *  sized off the batch before it alone, and two builds of one document take the same
+     *  batches, which a clock that moves with the machine's load does not promise. */
+    const seenWith = (hold: Pick<CreateProofEditorOptions, "betweenBatches">) =>
+      withDomWindow((window) =>
+        withStandIn(
+          performance,
+          "now",
+          () => 0,
+          async () => {
+            const { batches, building, seen } = startTheBuild(window, update, hold);
+            const handle = await building;
+            await handle.destroy();
+            return { batches: batches.length, seen };
+          }
+        )
+      );
+
+    const withNone = await seenWith({});
+    const withEndOfTask = await seenWith({ betweenBatches: endOfTask });
+
+    expect(withNone.batches).toBeGreaterThan(1);
+    expect(withNone.seen).toEqual(withEndOfTask.seen);
+  });
+
+  test("holds the build at the batch it holds at, and the build ends once it lets go", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      /** Never the last batch: the first takes eight of the document's blocks and the second
+       *  at most four times as many, which leaves blocks for a third. */
+      const heldAt = 2;
+      const told: number[] = [];
+      const holding = Promise.withResolvers<"held">();
+      const letGo = Promise.withResolvers<void>();
+      const { asked, batches, building, root } = startTheBuild(window, update, {
+        betweenBatches: (batchesDone) => {
+          told.push(batchesDone);
+          if (batchesDone !== heldAt) return endOfTask();
+          holding.resolve("held");
+          return letGo.promise;
+        },
+      });
+
+      const first = await Promise.race([holding.promise, building.then(() => "ended" as const)]);
+      expect(first, "the build ended without ever stopping at the hold").toBe("held");
+      // Held: the editor holds the blocks of the batches done, and not one block more.
+      const done = batches.flatMap((batch) => batch.ids);
+      expect(told).toEqual(Array.from({ length: heldAt }, (_, index) => index + 1));
+      expect(asked.length).toBe(heldAt);
+      expect(batches.length).toBe(heldAt);
+      expect(done.length).toBeLessThan(BLOCKS);
+      expect(idsBuilt(root)).toEqual(done);
+      // Twenty tasks, in any one of which a build nothing held would have placed its next batch.
+      await twentyTasks();
+      expect(asked.length, "the build placed a batch while it was held").toBe(heldAt);
+      expect(idsBuilt(root)).toEqual(done);
+
+      letGo.resolve();
+      const handle = await building;
+      try {
+        expect(blocksBuilt(root)).toBe(BLOCKS);
+        expect(idsBuilt(root)).toEqual(asked.flat());
+        expect(batches.length).toBeGreaterThan(heldAt);
+        // Told after every batch but the last, the count of batches placed each time.
+        expect(told).toEqual(Array.from({ length: batches.length - 1 }, (_, index) => index + 1));
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+  test("tears the editor down when betweenBatches rejects", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      let view: EditorView | undefined;
+      const failure = new Error("hold rejected after the first batch");
+      const { building, root } = startTheBuild(window, update, {
+        beforeBuild: (built) => {
+          view = built;
+        },
+        betweenBatches: () => Promise.reject(failure),
+      });
+
+      await expect(building).rejects.toBe(failure);
+      expect(view).toBeDefined();
+      expect(view?.isDestroyed).toBe(true);
+      expect(root.style.display).toBe("");
+      expect(root.dataset.writePath).toBeUndefined();
+      // Let the editor's async teardown settle while happy-dom's window is still open.
+      await endOfTask();
+    });
+  });
+});
+
+// A change of the editor's plugin set - the binding's adoption, then its peer cursors - makes
+// every plugin's view again. Milkdown's own container plugin takes the editable out of its box
+// as its view goes and wraps it in a new box as the next one comes: the editable leaves the
+// page, the browser blurs it, and a key the reader presses as the peer cursors go in is lost.
+// `src/view-container.ts` keeps the editable in one box of its own in that plugin's place.
+describe("a reader in the editor as its plugins change", () => {
+  test("keeps the focus, in the one box the editable stands in until the editor goes", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      let awareness: Awareness | undefined;
+      const built = Promise.withResolvers<EditorView>();
+      const firstBatch = Promise.withResolvers<"landed">();
+      const { building, root } = startTheBuild(
+        window,
+        update,
+        {
+          beforeBuild: (view) => built.resolve(view),
+          betweenBatches: (batchesDone) => {
+            if (batchesDone === 1) firstBatch.resolve("landed");
+            return endOfTask();
+          },
+        },
+        (ydoc) => {
+          awareness = new Awareness(ydoc);
+          return awareness;
+        }
+      );
+      const view = await built.promise;
+      const first = await Promise.race([firstBatch.promise, building.then(() => "ended" as const)]);
+      expect(first, "the build ended without a second batch").toBe("landed");
+
+      // The reader clicks into the first batch's blocks, in that batch's task: the binding's
+      // adoption and the peer cursors are still to come.
+      view.focus();
+      expect(root.ownerDocument.activeElement === view.dom, "the reader's focus went in").toBe(
+        true
+      );
+      const box = view.dom.parentElement;
+      expect(box?.classList.contains("milkdown"), "the editable stands in no box").toBe(true);
+      /** Where the focus went at each `focusout` of the editable from here. */
+      const focusouts: (EventTarget | null)[] = [];
+      view.dom.addEventListener("focusout", (event) => focusouts.push(event.relatedTarget));
+
+      const handle = await building;
+      try {
+        expect(
+          view.state.plugins.some((plugin) => plugin.spec.key === yCursorPluginKey),
+          "the peer cursors never went in"
+        ).toBe(true);
+        expect(focusouts, "the editable lost the focus as the editor changed its plugins").toEqual(
+          []
+        );
+        expect(
+          root.ownerDocument.activeElement === view.dom,
+          "the focus is no longer in the editable"
+        ).toBe(true);
+        expect(
+          view.dom.parentElement === box,
+          "the editable was taken out of its box and put in another"
+        ).toBe(true);
+        expect(root.querySelectorAll(".milkdown").length).toBe(1);
+      } finally {
+        await handle.destroy();
+        awareness?.destroy();
+      }
+      expect(
+        root.querySelectorAll(".milkdown").length,
+        "the editable's box outlived the editor"
+      ).toBe(0);
+    });
+  });
+
+  // A key the browser moves the caret with - End, Home, an arrow - moves the page's selection in
+  // its own task, and the browser reports that move with a `selectionchange` a task later, which
+  // is when ProseMirror reads it (`prosemirror-view`'s `DOMObserver`). A batch that lands in
+  // between is a transaction of the editor's, whose redraw writes the editor's own selection to
+  // the page (`selectionToDOM`, from `EditorView.updateState`): the selection from before the
+  // key, so the key's move is lost. Measured in Chromium on Dispatch's document page, during a
+  // 4,000-block build at 8x CPU throttling: of 36 moves made as End makes them, a batch landed
+  // before the browser's report for 16, and 14 of those 16 moves were lost; none of the 20 moves
+  // with no batch in between was. On the issue page, End pressed in a row's editor as its long
+  // spec built was lost in 2 runs of 11, and the words typed next were stored at the start of the
+  // statement.
+  test("keeps a caret move the browser has not yet reported when the next batch lands", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let builtAtKey = 0;
+      let end = -1;
+      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` waits it out), so
+      // that only the batch stands between the reader's move and the browser's report of it.
+      // The focus timer is "keeps a caret move made right after a focus when a batch is due at
+      // once"'s subject.
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "as the next batch lands",
+        ({ root, text }) => {
+          builtAtKey = blocksBuilt(root);
+          reports.holdBack();
+          end = theReaderPressesEnd(text);
+        }
+      );
+      // The next batch lands, in the microtask after the hold lets go, with the move still
+      // unreported.
+      await endOfTask();
+      expect(blocksBuilt(reader.root), "no batch landed after the reader's key").toBeGreaterThan(
+        builtAtKey
+      );
+      // The browser's report arrives.
+      reports.letThrough();
+
+      const handle = await reader.building;
+      try {
+        expect(
+          reader.view.dom.ownerDocument.getSelection()?.focusOffset,
+          "a batch put the caret back where it stood before the reader's key"
+        ).toBe(end);
+        expect(
+          reader.view.state.selection.head,
+          "the editor holds the caret before the reader's key"
+        ).toBe(1 + end);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+});
+
+/** Where the reader clicks in the first block, `Paragraph 0 of the ledger.`: after its first
+ *  word, which is where a row's character or composition goes in. */
+const CLICKED_AT = "Paragraph".length;
+
+/** The text an input method puts together in a row's composition. */
+const COMPOSED = "日本";
+
+/** The id of the block another person appends in the adoption's own task. */
+const APPENDED = "appended-before-the-adoption";
+
+/** What another person writes at the start of the first block, the reader's, in a row's act. */
+const THEIRS = "Aardvark. ";
+
+/** The moment, right before one write of the build's own, at which a row has the reader act. */
+type Moment =
+  /** Right as the hold after the first batch lets go: the next batch, which the hold's promise
+   *  resumes in a microtask queued before anything the act queues, lands before ProseMirror's
+   *  `MutationObserver` delivers a change the act made to the DOM. */
+  | "as the next batch lands"
+  /** In a task of the page's own between the last batch and the build's own task for the
+   *  adoption: a 0 ms timer set behind the build's hand-back after each batch, of which the one
+   *  set before the last batch runs after it. */
+  | "in a task before the adoption"
+  /** In the adoption's own task, right before it. In the task above, another person appends a
+   *  block, which the adoption's task draws as a batch of its own before it adopts (the last
+   *  loop of `buildTheDocumentInBatches`), and the act runs as that batch has landed, from what
+   *  `onBatch` answered for it. */
+  | "in the adoption's own task"
+  /** In the peer cursors' own task, right before their install: as `bind` sets the reader's
+   *  user on the awareness the cursors read, which another person's caret is in. */
+  | "in the cursors' own task";
+
+/** A build a row's reader acts in, and what the row reads it by. */
+interface Reader {
+  /** Settles once the reader has acted. */
+  readonly acted: Promise<void>;
+  /** The awareness the peer cursors read, for a build that has them. */
+  readonly awareness: Awareness | undefined;
+  /** The Yjs document's blocks as the build began, each the Yjs type it is. */
+  readonly blocks: readonly (Y.XmlElement | Y.XmlText | Y.XmlHook)[];
+  readonly building: Promise<ProofEditorHandle>;
+  readonly fragment: Y.XmlFragment;
+  readonly root: HTMLElement;
+  /** The first block's text on the page, where the reader clicked. */
+  readonly text: Text;
+  readonly view: EditorView;
+  /** What `text` held when the reader clicked. */
+  readonly words: string;
+  /** The Y.Doc the build is over, which another person's change goes into. */
+  readonly ydoc: Y.Doc;
+}
+
+/** What a row's act is handed: the editor, the Y.Doc it is built over, and the text the reader
+ *  clicked into. */
+type Clicked = Pick<Reader, "root" | "text" | "view" | "ydoc">;
+
+/** A build `startTheHeldBuild` has started and holds after its first batch. */
+interface HeldBuild {
+  /** The handle the build ends in. */
+  readonly building: Promise<ProofEditorHandle>;
+  /** Lets the hold go. */
+  readonly letGo: () => void;
+  readonly root: HTMLElement;
+  readonly view: EditorView;
+}
+
+/** What `startTheHeldBuild` starts a build with beside its Y.Doc. */
+interface HeldBuildOptions {
+  /** The awareness the editor draws its peer cursors from, for a build that has them. */
+  readonly awareness?: Awareness;
+  /** Run with the editor's root after each batch from the second to the one before the last,
+   *  right after the build has set its hand-back's timer (`endOfTask`): a 0 ms timer set here
+   *  runs after the task the next batch lands in. */
+  readonly behindEachHandBack?: (root: HTMLElement) => void;
+  readonly onBatch: CreateProofEditorOptions["onBatch"];
+  /** What the hold resumes the build on, made of `released`, the promise that `letGo` settles:
+   *  that promise itself, or a task after it. */
+  readonly resumesOn: (released: Promise<void>) => Promise<void>;
+}
+
+/**
+ * Starts the editor's build in `window` over `ydoc`, holds it after its first batch until
+ * `letGo`, and answers once it holds, without waiting for the build to end. After the hold, the
+ * build hands the thread back between batches with `endOfTask`.
+ */
+async function startTheHeldBuild(
+  window: HappyWindow,
+  ydoc: Y.Doc,
+  { awareness, behindEachHandBack, onBatch, resumesOn }: HeldBuildOptions
+): Promise<HeldBuild> {
+  const root = window.document.body.appendChild(
+    window.document.createElement("div")
+  ) as unknown as HTMLElement;
+  const built = Promise.withResolvers<EditorView>();
+  const held = Promise.withResolvers<"held">();
+  const letGo = Promise.withResolvers<void>();
+  const building = createProofEditor(root, {
+    awareness,
+    beforeBuild: (view) => built.resolve(view),
+    betweenBatches: (batchesDone) => {
+      if (batchesDone === 1) {
+        held.resolve("held");
+        return resumesOn(letGo.promise);
+      }
+      const handBack = endOfTask();
+      behindEachHandBack?.(root);
+      return handBack;
+    },
+    heatMapMode: "hidden",
+    onBatch,
+    onMarkClick: () => {},
+    onMarkHover: () => {},
+    user: { color: "#0369a1", name: "alice" },
+    ydoc,
+  });
+  const view = await built.promise;
+  const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
+  expect(first, "the build ended without stopping after its first batch").toBe("held");
+  return { building, letGo: () => letGo.resolve(), root, view };
+}
+
+/**
+ * Starts the editor's build in `window` over a Y.Doc holding `update`, holds it after its first
+ * batch (`startTheHeldBuild`) while the reader clicks into the first block
+ * (`theReaderClicksIn`), and has `act` run once, at `moment`. Answers as the hold lets go,
+ * without waiting for the build to end.
+ */
+async function theReaderActsIn(
+  window: HappyWindow,
+  update: Uint8Array,
+  moment: Moment,
+  act: (clicked: Clicked) => void
+): Promise<Reader> {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, update);
+  const fragment = ydoc.getXmlFragment("prosemirror");
+  const blocks = fragment.toArray();
+  const acted = Promise.withResolvers<void>();
+  let clicked: Clicked | undefined;
+  const actNow = (): void => {
+    if (clicked === undefined) return;
+    const reader = clicked;
+    clicked = undefined;
+    act(reader);
+    acted.resolve();
+  };
+  const awareness = moment === "in the cursors' own task" ? new Awareness(ydoc) : undefined;
+  if (awareness !== undefined) {
+    anotherPersonsCaretIn(awareness, fragment);
+    awareness.on("change", ({ updated }: { updated: number[] }) => {
+      if (updated.includes(awareness.clientID) && awareness.getLocalState()?.user !== undefined) {
+        actNow();
+      }
+    });
+  }
+  const { building, letGo, root, view } = await startTheHeldBuild(window, ydoc, {
+    awareness,
+    behindEachHandBack: (root) => {
+      setTimeout(() => {
+        if (blocksBuilt(root) < BLOCKS) return;
+        if (moment === "in a task before the adoption") actNow();
+        if (moment === "in the adoption's own task") anotherPersonAppendsAParagraph(ydoc);
+      }, 0);
+    },
+    onBatch: (ids) => (ids.includes(APPENDED) ? actNow : undefined),
+    resumesOn: (released) => released,
+  });
+  const text = await theReaderClicksIn(view);
+  const words = text.textContent ?? "";
+  clicked = { root, text, view, ydoc };
+  letGo();
+  if (moment === "as the next batch lands") actNow();
+  return {
+    acted: acted.promise,
+    awareness,
+    blocks,
+    building,
+    fragment,
+    root,
+    text,
+    view,
+    words,
+    ydoc,
+  };
+}
+
+/**
+ * The reader clicks into the editor's first block, `CLICKED_AT` characters into its text, and
+ * the page waits out ProseMirror's own focus timer, which writes the editor's selection over the
+ * page's 20 ms after a focus wherever the two differ (`prosemirror-view`'s `handlers.focus`):
+ * what a row's act meets after this is the build's write, and nothing else. A real 50 ms, since
+ * what it waits out is that real 20 ms timer of ProseMirror's, which no event announces. Answers
+ * the block's text on the page.
+ */
+async function theReaderClicksIn(view: EditorView): Promise<Text> {
+  view.focus();
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1 + CLICKED_AT)));
+  const focusTimer = Promise.withResolvers<void>();
+  setTimeout(focusTimer.resolve, 50);
+  await focusTimer.promise;
+  return firstBlocksText(view);
+}
+
+/** The first block's text on the page. */
+function firstBlocksText(view: EditorView): Text {
+  const block = view.dom.querySelector("[data-block-id]");
+  const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
+  expect(text?.nodeType, "the first block holds no text").toBe(3);
+  return text as Text;
+}
+
+/** The browser's reports of a selection change, which a row holds back until the write it
+ *  reads has been made, as a browser's own come a task after the move. The capturing
+ *  `selectionchange` listener goes on before the reader's click, whose write of the editor's
+ *  selection puts the editor's own listener after it. */
+function theBrowsersReports(window: HappyWindow): { holdBack(): void; letThrough(): void } {
+  const doc = window.document as unknown as Document;
+  let reporting = true;
+  doc.addEventListener(
+    "selectionchange",
+    (event) => {
+      if (!reporting) event.stopImmediatePropagation();
+    },
+    true
+  );
+  return {
+    holdBack: () => {
+      reporting = false;
+    },
+    letThrough: () => {
+      reporting = true;
+      doc.dispatchEvent(new window.Event("selectionchange") as unknown as Event);
+    },
+  };
+}
+
+/** End: the browser moves the caret to the end of `text`, as the key does, and answers where. */
+function theReaderPressesEnd(text: Text): number {
+  const end = (text.textContent ?? "").length;
+  text.ownerDocument.getSelection()?.collapse(text, end);
+  return end;
+}
+
+/** The browser puts `characters` into `text` at `offset`, with the caret after them, as a key or
+ *  an input method does. ProseMirror reads the change when its `MutationObserver` delivers it, a
+ *  microtask after this (`prosemirror-view`'s `DOMObserver`; happy-dom's `MutationObserver`
+ *  delivers in a microtask, as a browser's does): a write that runs before that microtask finds
+ *  the character in the DOM and not yet read, and reads it itself or not at all. */
+function theBrowserPutsIn(text: Text, offset: number, characters: string): void {
+  text.insertData(offset, characters);
+  text.ownerDocument.getSelection()?.collapse(text, offset + characters.length);
+}
+
+/**
+ * The reader types `s` and then `t` where they clicked, each where the browser puts a key in:
+ * `s` at the caret, which the write that follows finds in the DOM and not yet read, and `t` at
+ * the page's caret right after that write, before ProseMirror's own late read of `s`.
+ *
+ * A write that redraws the editor over a change ProseMirror has not read takes the change off
+ * its `MutationObserver` and reads it 20 ms later (`DOMObserver.stop`), and meanwhile writes the
+ * editor's caret, in front of `s`, over the page's (`selectionToDOM`). A character read late
+ * still ends with the editor's caret after it (`src/caret-after-typing.ts`), so the loss shows in
+ * the next key, which the browser puts in where the page's caret is: ahead of `s`. `t` goes in
+ * a microtask queued here, which runs after the write - made in the run of script this act is
+ * in, or in a microtask queued before this one - and before any timer, as a browser may serve the
+ * next key before ProseMirror's timer.
+ */
+function theReaderTypesTwoKeys(text: Text): void {
+  theBrowserPutsIn(text, CLICKED_AT, "s");
+  queueMicrotask(() => {
+    const page = text.ownerDocument.getSelection();
+    const at = page?.focusNode;
+    // A caret on an element rather than in text leaves `t` out, which the row then finds.
+    if (at?.nodeType === 3) theBrowserPutsIn(at as Text, page?.focusOffset ?? 0, "t");
+  });
+}
+
+/** The reader begins to compose where they clicked: `compositionstart` on the editable, as a
+ *  browser dispatches it, and the input method's text in the DOM. */
+function theReaderComposes(window: HappyWindow, view: EditorView, text: Text): void {
+  view.dom.dispatchEvent(
+    new window.CompositionEvent("compositionstart", { bubbles: true }) as unknown as Event
+  );
+  theBrowserPutsIn(text, CLICKED_AT, COMPOSED);
+}
+
+/** The reader's composition ends: `compositionend` on the editable, as a browser dispatches it. */
+function theCompositionEnds(window: HappyWindow, view: EditorView): void {
+  view.dom.dispatchEvent(
+    new window.CompositionEvent("compositionend", { bubbles: true }) as unknown as Event
+  );
+}
+
+/** Another person's caret, as their client's awareness tells this one: four characters into the
+ *  document's third block, away from the reader's, where the peer cursors draw it. Drawing it is
+ *  what makes the install redraw a block of the editor, and so write its selection to the page. */
+function anotherPersonsCaretIn(awareness: Awareness, fragment: Y.XmlFragment): void {
+  const words = (fragment.get(2) as Y.XmlElement).get(0) as Y.XmlText;
+  const at = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(words, 4));
+  const theirs = new Awareness(new Y.Doc());
+  theirs.setLocalState({
+    cursor: { anchor: at, head: at },
+    user: { color: "#b45309", name: "bob" },
+  });
+  applyAwarenessUpdate(awareness, encodeAwarenessUpdate(theirs, [theirs.clientID]), "their socket");
+  theirs.destroy();
+}
+
+/** Another person appends a paragraph to the document, as their client sends it. */
+function anotherPersonAppendsAParagraph(ydoc: Y.Doc): void {
+  const theirs = new Y.Doc();
+  Y.applyUpdate(theirs, Y.encodeStateAsUpdate(ydoc));
+  const block = new Y.XmlElement("paragraph");
+  block.setAttribute("blockId", APPENDED);
+  const words = new Y.XmlText();
+  words.insert(0, "Pangolin.");
+  block.insert(0, [words]);
+  const fragment = theirs.getXmlFragment("prosemirror");
+  fragment.insert(fragment.length, [block]);
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(theirs, Y.encodeStateVector(ydoc)));
+}
+
+/** Another person writes `THEIRS` at the start of the document's first block, as their client
+ *  sends it. */
+function anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc: Y.Doc): void {
+  const theirs = new Y.Doc();
+  Y.applyUpdate(theirs, Y.encodeStateAsUpdate(ydoc));
+  const block = theirs.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+  (block.get(0) as Y.XmlText).insert(0, THEIRS);
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(theirs, Y.encodeStateVector(ydoc)));
+}
+
+/** Whether `view` holds the plugin of `key`: the binding's sync plugin once it has adopted the
+ *  document, the peer cursors' once they are in. */
+function holds(view: EditorView, key: typeof ySyncPluginKey): boolean {
+  return view.state.plugins.some((plugin) => plugin.spec.key === key);
+}
+
+/**
+ * Finds `typed` where the reader put it, as it would be with no write between: in the first
+ * block of the editor's document and of the Yjs fragment at the reader's click, with the caret
+ * after it on the page and in the editor, and the Yjs fragment holding the blocks the editor
+ * holds, each block it began with still the Yjs type it was. A block deleted from the document
+ * and written into it again by the binding's first write after the adoption reads back as the
+ * same text, so only its type says it went.
+ */
+function expectTypedWhereTheReaderTyped(reader: Reader, typed: string): void {
+  const { blocks, fragment, view, words } = reader;
+  const { doc } = view.state;
+  const inTheEditor = Array.from(
+    { length: doc.childCount },
+    (_, index) => doc.child(index).textContent
+  );
+  expect(inTheEditor[0], "the editor's first block does not hold what the reader typed").toBe(
+    `${words.slice(0, CLICKED_AT)}${typed}${words.slice(CLICKED_AT)}`
+  );
+  expect(everyBlockText(fragment), "the Yjs document's blocks are not the editor's").toEqual(
+    inTheEditor
+  );
+  const kept = fragment.toArray().slice(0, blocks.length);
+  expect(
+    blocks.filter((block, index) => kept[index] !== block).length,
+    "blocks of the Yjs document were deleted and written into it again"
+  ).toBe(0);
+  const after = 1 + CLICKED_AT + typed.length;
+  const page = view.dom.ownerDocument.getSelection();
+  const { focusNode, focusOffset } = page ?? { focusNode: null, focusOffset: 0 };
+  expect(
+    focusNode === null ? -1 : view.posAtDOM(focusNode, focusOffset),
+    "the caret on the page is not after what the reader typed"
+  ).toBe(after);
+  expect(view.state.selection.head, "the editor's caret is not after what the reader typed").toBe(
+    after
+  );
+}
+
+/** Runs `row` in a window of its own (`withDomWindow`), with that window's `getComputedStyle` as
+ *  the global one, as a browser's is: ProseMirror calls it bare the first time it reads a DOM
+ *  change of a view (`checkCSS`, from `DOMObserver.flush`), and `withDomWindow` installs only
+ *  `document` and `window`. */
+function withAPage(row: (window: HappyWindow) => Promise<void>): Promise<void> {
+  return withDomWindow((window) =>
+    withStandIn(globalThis, "getComputedStyle", window.getComputedStyle.bind(window), () =>
+      row(window)
+    )
+  );
+}
+
+// Every write the build makes to the editor's view - each batch, another person's change, the
+// binding's adoption, the peer cursors' install - is made over what the reader did on the page
+// that ProseMirror has not read yet (`readThePage` in `src/progressive-build.ts`). Each but
+// another person's change also waits while the reader composes (`afterTheComposition`); theirs
+// goes into the editor in the task it arrives in, composition or not. The row above is a batch
+// over a caret move. These are the other eight of the three writes that wait and the three acts
+// the browser may not have reported at one - a caret move, a character put in, and a
+// composition in progress - and another person's change over a caret move, the one act of the
+// three ProseMirror has not read by the time their change arrives, in a task of its own. Each
+// finds the act ending as it would with no write between.
+describe("an act of the reader the browser has not reported, at each write of the build", () => {
+  test("keeps a character the browser has put in and not reported when the next batch lands", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let builtAtTheKey = 0;
+      let readAtTheKey = true;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "as the next batch lands",
+        ({ root, text, view }) => {
+          builtAtTheKey = blocksBuilt(root);
+          reports.holdBack();
+          theReaderTypesTwoKeys(text);
+          readAtTheKey = view.state.doc.firstChild?.textContent === text.textContent;
+        }
+      );
+      // The next batch has landed, in the microtask after the hold let go.
+      await endOfTask();
+      expect(readAtTheKey, "ProseMirror read the character before the batch").toBe(false);
+      expect(blocksBuilt(reader.root), "no batch landed after the reader's key").toBeGreaterThan(
+        builtAtTheKey
+      );
+      reports.letThrough();
+
+      const handle = await reader.building;
+      try {
+        expectTypedWhereTheReaderTyped(reader, "st");
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("places no batch while the reader composes, and places the next once it ends", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      let builtAtTheKey = 0;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "as the next batch lands",
+        ({ root, text, view }) => {
+          builtAtTheKey = blocksBuilt(root);
+          theReaderComposes(window, view, text);
+        }
+      );
+      // Twenty tasks, in any one of which a build that did not wait would have placed a batch.
+      await twentyTasks();
+      expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
+      expect(blocksBuilt(reader.root), "a batch was placed while the reader composed").toBe(
+        builtAtTheKey
+      );
+
+      theCompositionEnds(window, reader.view);
+      const handle = await reader.building;
+      try {
+        expect(blocksBuilt(reader.root)).toBe(BLOCKS);
+        expectTypedWhereTheReaderTyped(reader, COMPOSED);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps a caret move the browser has not yet reported when another person's change lands", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let adoptedAtTheirChange = true;
+      let end = -1;
+      let pageAfterTheirs: number | undefined;
+      let editorAfterTheirs = -1;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in a task before the adoption",
+        ({ text, view, ydoc }) => {
+          adoptedAtTheirChange = holds(view, ySyncPluginKey);
+          reports.holdBack();
+          end = theReaderPressesEnd(text);
+          anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc);
+          pageAfterTheirs = view.dom.ownerDocument.getSelection()?.focusOffset;
+          editorAfterTheirs = view.state.selection.head;
+        }
+      );
+      await reader.acted;
+      // Their words went in ahead of the reader's caret, which moves along with them (`redraw`
+      // in `src/progressive-build.ts`): End stands after them.
+      const atEnd = end + THEIRS.length;
+      expect(adoptedAtTheirChange, "the binding adopted before their change").toBe(false);
+      expect(
+        pageAfterTheirs,
+        "their change put the caret back where it stood before the reader's key"
+      ).toBe(atEnd);
+      expect(editorAfterTheirs, "the editor holds the caret before the reader's key").toBe(
+        1 + atEnd
+      );
+
+      const handle = await reader.building;
+      try {
+        // The browser's report arrives, after their change and the adoption.
+        reports.letThrough();
+        expect(
+          reader.view.dom.ownerDocument.getSelection()?.focusOffset,
+          "once the browser's report arrived after the adoption, the caret on the page is not where End put it"
+        ).toBe(atEnd);
+        expect(
+          reader.view.state.selection.head,
+          "once the browser's report arrived after the adoption, the editor's caret is not where End put it"
+        ).toBe(1 + atEnd);
+        expect(
+          reader.view.state.doc.firstChild?.textContent,
+          "their words are not in the editor's first block"
+        ).toBe(`${THEIRS}${reader.words}`);
+        expect(
+          everyBlockText(reader.fragment)[0],
+          "their words are not in the Yjs document's first block"
+        ).toBe(`${THEIRS}${reader.words}`);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  // The adoption writes nothing to the page: the plugins `collabService.connect()` adds - the
+  // sync plugin, its undo plugin and its keymap - bring no node view and no decoration, and the
+  // sync plugin, given the batches' mapping, draws nothing. Given no mapping, it rerenders the
+  // editor from the fragment, and the document it makes equals the editor's, with the selection
+  // kept. Either way ProseMirror's `updateState` neither redraws the editor nor writes its
+  // selection (`updateStateInner`), so these two rows pass with or without the adoption's read
+  // of the page. An adoption that changes what the editor draws - a plugin among those
+  // `connect()` adds that puts a node decoration on the first block - redraws the editor and
+  // writes its selection to the page: these two rows fail without that read, and pass with it.
+  test("keeps a caret move the browser has not yet reported when the binding adopts", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let adoptedAtTheKey = true;
+      let end = -1;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in a task before the adoption",
+        ({ text, view }) => {
+          adoptedAtTheKey = holds(view, ySyncPluginKey);
+          reports.holdBack();
+          end = theReaderPressesEnd(text);
+        }
+      );
+      await reader.acted;
+
+      const handle = await reader.building;
+      try {
+        expect(adoptedAtTheKey, "the binding adopted before the reader's key").toBe(false);
+        expect(holds(reader.view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        // The browser's report arrives, after the adoption.
+        reports.letThrough();
+        expect(
+          reader.view.dom.ownerDocument.getSelection()?.focusOffset,
+          "the adoption put the caret back where it stood before the reader's key"
+        ).toBe(end);
+        expect(
+          reader.view.state.selection.head,
+          "the editor holds the caret before the reader's key"
+        ).toBe(1 + end);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps a character the browser has put in and not reported when the binding adopts", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let adoptedAtTheKey = true;
+      let readAtTheKey = true;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in the adoption's own task",
+        ({ text, view }) => {
+          adoptedAtTheKey = holds(view, ySyncPluginKey);
+          reports.holdBack();
+          theReaderTypesTwoKeys(text);
+          readAtTheKey = view.state.doc.firstChild?.textContent === text.textContent;
+        }
+      );
+      await reader.acted;
+
+      const handle = await reader.building;
+      try {
+        expect(adoptedAtTheKey, "the binding adopted before the reader's key").toBe(false);
+        expect(readAtTheKey, "ProseMirror read the character before the adoption").toBe(false);
+        expect(holds(reader.view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        reports.letThrough();
+        await endOfTask();
+        expectTypedWhereTheReaderTyped(reader, "st");
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("makes no adoption while the reader composes, and adopts once the composition ends", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in a task before the adoption",
+        ({ text, view }) => theReaderComposes(window, view, text)
+      );
+      await reader.acted;
+      // Twenty tasks, in the first of which a build that did not wait would have adopted.
+      await twentyTasks();
+      expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
+      expect(blocksBuilt(reader.root)).toBe(BLOCKS);
+      expect(
+        holds(reader.view, ySyncPluginKey),
+        "the binding adopted while the reader composed"
+      ).toBe(false);
+
+      theCompositionEnds(window, reader.view);
+      const handle = await reader.building;
+      try {
+        expect(holds(reader.view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        expectTypedWhereTheReaderTyped(reader, COMPOSED);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps a caret move the browser has not yet reported when the peer cursors go in", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let cursorsAtTheKey = true;
+      let end = -1;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in the cursors' own task",
+        ({ text, view }) => {
+          cursorsAtTheKey = holds(view, yCursorPluginKey);
+          reports.holdBack();
+          end = theReaderPressesEnd(text);
+        }
+      );
+
+      const handle = await reader.building;
+      try {
+        expect(cursorsAtTheKey, "the peer cursors went in before the reader's key").toBe(false);
+        expect(holds(reader.view, yCursorPluginKey), "the peer cursors never went in").toBe(true);
+        expect(
+          reader.root.querySelectorAll(".ProseMirror-yjs-cursor").length,
+          "the other person's caret is not drawn"
+        ).toBe(1);
+        // The browser's report arrives, after the install.
+        reports.letThrough();
+        expect(
+          reader.view.dom.ownerDocument.getSelection()?.focusOffset,
+          "the install put the caret back where it stood before the reader's key"
+        ).toBe(end);
+        expect(
+          reader.view.state.selection.head,
+          "the editor holds the caret before the reader's key"
+        ).toBe(1 + end);
+      } finally {
+        await handle.destroy();
+        reader.awareness?.destroy();
+      }
+    });
+  });
+
+  test("keeps a character the browser has put in and not reported when the peer cursors go in", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let cursorsAtTheKey = true;
+      let readAtTheKey = true;
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in the cursors' own task",
+        ({ text, view }) => {
+          cursorsAtTheKey = holds(view, yCursorPluginKey);
+          reports.holdBack();
+          theReaderTypesTwoKeys(text);
+          readAtTheKey = view.state.doc.firstChild?.textContent === text.textContent;
+        }
+      );
+
+      const handle = await reader.building;
+      try {
+        expect(cursorsAtTheKey, "the peer cursors went in before the reader's key").toBe(false);
+        expect(readAtTheKey, "ProseMirror read the character before the install").toBe(false);
+        expect(holds(reader.view, yCursorPluginKey), "the peer cursors never went in").toBe(true);
+        expect(
+          reader.root.querySelectorAll(".ProseMirror-yjs-cursor").length,
+          "the other person's caret is not drawn"
+        ).toBe(1);
+        reports.letThrough();
+        await endOfTask();
+        expectTypedWhereTheReaderTyped(reader, "st");
+      } finally {
+        await handle.destroy();
+        reader.awareness?.destroy();
+      }
+    });
+  });
+
+  test("installs no peer cursors while the reader composes, and installs them once it ends", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "in the cursors' own task",
+        ({ text, view }) => theReaderComposes(window, view, text)
+      );
+
+      const handle = await reader.building;
+      try {
+        await reader.acted;
+        // Twenty tasks, by the first of which an install that did not wait would have gone in.
+        await twentyTasks();
+        expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
+        expect(
+          holds(reader.view, yCursorPluginKey),
+          "the peer cursors went in while the reader composed"
+        ).toBe(false);
+
+        theCompositionEnds(window, reader.view);
+        await twentyTasks(() => holds(reader.view, yCursorPluginKey));
+        expect(
+          holds(reader.view, yCursorPluginKey),
+          "the peer cursors did not go in once the composition ended"
+        ).toBe(true);
+        expectTypedWhereTheReaderTyped(reader, COMPOSED);
+      } finally {
+        await handle.destroy();
+        reader.awareness?.destroy();
+      }
+    });
+  });
+});
+
+// On focus, ProseMirror sets a 20 ms timer (`handlers.focus` in `prosemirror-view`). When a
+// batch runs right after the focus and lasts past 20 ms, End arrives during or right after it
+// and its `selectionchange` report is queued behind the overdue timer. Published 1.42.3's timer
+// writes the editor's old selection over End. The repository patches 1.42.3 with 1.42.9's
+// handler (`patches/prosemirror-view@1.42.3.patch`), which records the selection at the focus
+// and leaves a selection that has moved alone.
+describe("a focus of the editable while the build runs", () => {
+  test("keeps a caret move made right after a focus when a batch is due at once", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const clock = createHeldClock();
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, update);
+      const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+        // Each batch holds the thread 30 ms on the held clock, past the focus timer's 20 ms. The
+        // first spends its 30 ms before any timer is on that clock, which moves none of them:
+        // a timer falls due relative to the clock's time when it is set.
+        onBatch: () => () => clock.spend(30),
+        resumesOn: (released) => released.then(endOfTask),
+      });
+      const text = firstBlocksText(view);
+
+      let end = -1;
+      let handle: ProofEditorHandle | undefined;
+      try {
+        await withStandIn(globalThis, "setTimeout", clock.setTimeout, () =>
+          withStandIn(globalThis, "clearTimeout", clock.clearTimeout, async () => {
+            // Release the hold so the next batch's `endOfTask()` timer is due at once.
+            letGo();
+            await turn();
+            // The reader focuses the editable at that same time, with the caret at the start of
+            // block 1.
+            text.ownerDocument.getSelection()?.collapse(text, 0);
+            view.focus();
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+            // End arrives 10 ms after the focus, within its 20 ms; the browser reports the move
+            // in a task of its own.
+            clock.setTimeout(() => {
+              reports.holdBack();
+              end = theReaderPressesEnd(text);
+              clock.setTimeout(() => reports.letThrough(), 0);
+            }, 10);
+
+            let finished = false;
+            void building.then(
+              (resolved) => {
+                handle = resolved;
+                finished = true;
+              },
+              () => {
+                finished = true;
+              }
+            );
+            while (!finished && (await clock.runNext())) {
+              // Step every timer until the build resolves.
+            }
+          })
+        );
+        handle ??= await building;
+        expect(end).toBeGreaterThan(0);
+        expect(
+          view.dom.ownerDocument.getSelection()?.focusOffset,
+          "ProseMirror's focus timer put the caret back where it stood before End"
+        ).toBe(end);
+        expect(view.state.selection.head, "the editor holds the caret from before End").toBe(
+          1 + end
+        );
+      } finally {
+        await handle?.destroy();
+      }
+    });
+  });
+});

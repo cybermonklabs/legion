@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // nodeFacts is a node's six facts as a test compares them: each actor as "kind:id", each time as
@@ -673,7 +673,7 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 // version adds names that version's author as its maker.
 func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
@@ -768,10 +768,14 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 
 // R12: a block ask belongs to its document at the version that added its block, the version
 // current when it was written. A later edit of the document and the ask's answer, which each move
-// the block's changed version, leave it there.
+// the block's changed version, leave it there. The ask is opened, and the answer's version
+// written, by the document's settlements, which run on a fake clock the test moves through them
+// (awaitSettledOn); a clocktest.New one, since no moment the service reads off its clock reaches
+// the database in this test.
 func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	documentClock := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Context paragraph.\n")
@@ -781,7 +785,28 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 		"op": "insert", "after": "end",
 		"markdown": ":::ask{#decide urgency=\"med\" multiple=\"false\"}\nShip the decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
 	}})
-	awaitIndexedAskBlock(t, handler, spec, "decide", "Ship the decision?")
+	// The inbox's ask blocks, as awaitIndexedAskBlock reads them.
+	awaitSettledOn(t, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", "decide", spec), func() ([]string, bool) {
+		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if inbox.Code != http.StatusOK {
+			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+		}
+		var listed []string
+		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
+			if ask.BlockID == nil {
+				continue
+			}
+			listed = append(listed, *ask.BlockID)
+			if *ask.BlockID != "decide" {
+				continue
+			}
+			if ask.Question != "Ship the decision?" || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != spec {
+				t.Fatalf("indexed ask = %#v", ask)
+			}
+			return listed, true
+		}
+		return listed, false
+	}, documentClock)
 	var askID string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1 and block_id = 'decide'`, spec).Scan(&askID); err != nil {
 		t.Fatalf("read the block ask: %v", err)
@@ -806,10 +831,10 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	succeeded(t, "answer the block ask", dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
 	}, "alice"))
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
+	awaitSettledOn(t, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
 		changed := readNode(t, handler, blockRef).ChangedVersion
 		return changed, changed > before
-	})
+	}, documentClock)
 	want("after its answer")
 }
 

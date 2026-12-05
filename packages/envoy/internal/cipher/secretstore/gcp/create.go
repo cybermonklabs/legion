@@ -1,9 +1,3 @@
-// The GCP writer's create and its recovery: the empty secret it makes, labelled with a value of
-// its own, before the value is read (newSecret), the add of that value, and every cleanup that
-// settles what a failed or lost call left - reading the secret back, listing its versions,
-// deleting only an empty secret this create made - with the commands it prints for settling it by
-// hand, signed in as the create was. The sign-in and the other writes are in writer.go.
-
 package gcp
 
 import (
@@ -49,7 +43,6 @@ func (b *writer) PrepareCreate(id string, tags map[string]string) secretstore.Cr
 	return &newSecret{b: b, name: id, secretID: strings.TrimPrefix(id, b.parent()+"/secrets/"), display: b.displayName(id), tags: tags, token: newCreateToken()}
 }
 
-// addPermission is the permission Store needs on the secret Begin makes.
 const addPermission = "secretmanager.versions.add"
 
 // Begin makes the secret, empty and labelled with this create's token, under the writer's call deadline,
@@ -135,7 +128,6 @@ func (n *newSecret) settleLostCreate(ctx context.Context) (secretstore.DiscardOu
 	return outcome, lost + "; reading it back finds it, made by this create and empty, so it is deleted again and nothing stays"
 }
 
-// countVersions is how many versions the secret named id holds, listed under the writer's call deadline.
 func (b *writer) countVersions(ctx context.Context, id string) (int, error) {
 	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
@@ -183,8 +175,6 @@ func (b *writer) gcloudPin() string {
 	return ""
 }
 
-// agentSecrets is an agent-secrets command line for printing, with the sign-in prefix that makes
-// it sign in as this command did (RerunPrefix, shellword.Command).
 func (b *writer) agentSecrets(words ...string) string {
 	return shellword.Command(b.RerunPrefix(), words...)
 }
@@ -204,7 +194,6 @@ type newSecret struct {
 	mayHoldValue, deleted   atomic.Bool
 }
 
-// Store adds value as the secret's first version, under the writer's call deadline.
 func (n *newSecret) Store(ctx context.Context, value string) error {
 	n.mayHoldValue.Store(true)
 	ctx, cancel := n.b.deadline.Bound(ctx)
@@ -216,9 +205,6 @@ func (n *newSecret) Store(ctx context.Context, value string) error {
 	return err
 }
 
-// Discard reads the secret back and goes on through discardRead, which deletes it only where it is
-// this create's, empty, unchanged, and no add of this create's may still land. A secret already gone
-// is deleted, for this create.
 func (n *newSecret) Discard(ctx context.Context) (secretstore.DiscardOutcome, error) {
 	getCtx, cancel := n.b.deadline.Bound(ctx)
 	secret, err := n.b.client.GetSecret(getCtx, &secretmanagerpb.GetSecretRequest{Name: n.name})
@@ -312,10 +298,6 @@ func (n *newSecret) settleLostDelete(ctx context.Context, why string, deleteErr 
 		lost, n.agentSecrets("secret", "show", n.display), n.clearCommand(), deleteErr)
 }
 
-// Unsettled says what the store may hold should the form end now: nothing once the empty secret
-// is deleted; the secret, empty or holding the value, once the add has begun and nothing has shown
-// it empty, which `secret show` tells apart; else the empty secret, or another writer's secret of
-// that name. Each names the command that clears the empty secret.
 func (n *newSecret) Unsettled() string {
 	switch {
 	case n.deleted.Load():
@@ -328,15 +310,12 @@ func (n *newSecret) Unsettled() string {
 		n.name, n.b.gcloud("secrets", "describe", n.secretID, "--project", n.b.settings.GCPProject), createLabel, n.token, n.agentSecrets("secret", "show", n.display), n.clearCommand())
 }
 
-// clearCommand is the gcloud command that deletes the secret outright, as gcloud prints it.
 func (n *newSecret) clearCommand() string {
 	return n.b.gcloud("secrets", "delete", n.secretID, "--project", n.b.settings.GCPProject)
 }
 
-// agentSecrets is an agent-secrets command line signing in as this create did.
 func (n *newSecret) agentSecrets(words ...string) string { return n.b.agentSecrets(words...) }
 
-// MadeBeforeValue is true: Begin makes the empty secret, which waits in the store for its value.
 func (*newSecret) MadeBeforeValue() bool { return true }
 
 // gcpDefiniteRefusal reports whether err is an answer Secret Manager gives before it acts on a

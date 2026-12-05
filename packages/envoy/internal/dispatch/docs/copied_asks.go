@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -160,9 +161,6 @@ type blockAsks struct {
 	owner   *artifactOwner
 }
 
-// copySourcesRead is how readBlockAsks reads the asks the blocks no row indexes are copies of:
-// copiedAskSources, which takes the owner's copy lock first, or readCopiedAskSources, which takes
-// none.
 type copySourcesRead func(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -232,9 +230,6 @@ type copiedSource struct {
 	document string
 }
 
-// projectCopiesLock is the statement lockProjectCopies takes the copy lock with: a two-key
-// transaction advisory lock, its first key copiedAsksLockNamespace and its second the project's
-// hashtext.
 const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 
 // copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
@@ -378,7 +373,6 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 	`, ownerKey
 }
 
-// documentAsks is asks of one document, artifactID, whose owner is owner.
 type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
@@ -596,23 +590,43 @@ func likeLiteral(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
-// asks reports whether block asks exactly what content does.
 func (block askBlock) asks(content model.AskEditPrevious) bool {
 	return block.question == content.Question && slices.Equal(block.options, content.Options) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 
-// copiedAskHistoryQuery reads what each ask asked and decided: an ask.opened event its wording when
-// it opened, an ask.edited event its wording after the edit and before it (previous), an
-// ask.answered event an answer, an ask.resolved event a resolution. Its type list is a subset of
-// events_ask_payload_id's, which the planner needs to use that index (migration 0030). askHistories
-// puts the rows in id order itself, which for one ask's events is commit order (askHistory): an
-// order by id here would offer the planner a walk of the events' primary key in place of that index.
+// copiedAskHistoryTypes are the events copiedAskHistoryQuery reads of each ask, as a SQL list: an
+// ask.opened event its wording when it opened, an ask.edited event its wording after the edit and
+// before it (previous), an ask.answered event an answer, an ask.resolved event a resolution.
+const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`
+
+// copiedAskHistoryQuery reads what each ask asked and decided at the present, from its events of
+// copiedAskHistoryTypes. Its type list is a subset of events_ask_payload_id's, which the planner
+// needs to use that index (migration 0030). askHistories puts the rows in id order itself, which
+// for one ask's events is commit order (askHistory): an order by id here would offer the planner a
+// walk of the events' primary key in place of that index.
 const copiedAskHistoryQuery = `
 	select id, payload->>'id', type, payload
 	from events
-	where type in ('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved') and payload->>'id' = any($1)
+	where type in ` + copiedAskHistoryTypes + ` and payload->>'id' = any($1)
 `
+
+// copiedAskHistoryStatement is the read of what each ask asked and decided under ctx, $1 the ask
+// ids: copiedAskHistoryQuery at the present. At the cut that ctx carries (textAsks opens its
+// transaction under it), it reads the asks' events from asof.AskEventsAtCut and tests the types
+// outside it; the present keeps copiedAskHistoryQuery, since only a read at a cut may take
+// events_ask_state (migration 20261120004316).
+func copiedAskHistoryStatement(ctx context.Context) string {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return copiedAskHistoryQuery
+	}
+	return `
+	select e.id, e.payload->>'id', e.type, e.payload
+	from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
+	where e.type in ` + copiedAskHistoryTypes + `
+`
+}
 
 // askHistory is what one ask asked and decided, from its events in commit order: events.id. One
 // ask's events all belong to the ask's owner (its issue, or the unlinked document it is on), and the
@@ -635,8 +649,6 @@ type askWording struct {
 	from, until int64
 }
 
-// askDecision is one ask.answered or ask.resolved event: its id, and the at of the answer or
-// resolution it records.
 type askDecision struct {
 	event int64
 	at    time.Time
@@ -682,10 +694,8 @@ func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
 	return 0, false
 }
 
-// askHistories is the history of each of the asks ids names, keyed by ask id, read from the
-// events that record it (copiedAskHistoryQuery).
 func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askHistory, error) {
-	rows, err := tx.Query(ctx, copiedAskHistoryQuery, ids)
+	rows, err := tx.Query(ctx, copiedAskHistoryStatement(ctx), ids)
 	if err != nil {
 		return nil, fmt.Errorf("load copied asks' histories: %w", err)
 	}

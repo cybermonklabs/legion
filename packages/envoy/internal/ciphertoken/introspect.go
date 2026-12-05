@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // IntrospectPath is the broker's RFC 7662 introspection route, which answers what the broker
@@ -74,11 +75,11 @@ const ScopeResults = oauthwire.ScopeResults
 // (Introspection.CI), carried here for the reason the project scopes are.
 type CIRun = oauthwire.CIRun
 
-// ScopeApprove is the one OAuth scope an approve-only token holds: beside ProjectScopePerson, a
-// person, and no service, no projects and no cut (approveShapeOf) it is the token the broker mints
-// for a person's approve grant and spends through its proxy, which a verifier accepts only under
-// Options.ServesApproveOnly, and in any other shape it is no session's credential
-// (ErrNotASession).
+// ScopeApprove is the OAuth scope that a confirmed box sign-in holds beside person. A verifier
+// accepts that shape as an ordinary session token (approveShapeOf). ScopeApprove alone marks
+// the approve-only token the broker mints for a person's approve grant and spends through its
+// proxy. A verifier accepts that shape only under Options.ServesApproveOnly. No other shape
+// with ScopeApprove is a session's credential (ErrNotASession).
 const ScopeApprove = oauthwire.ScopeApprove
 
 // ScopeLegionStatus is the OAuth scope the broker grants a Legion daemon's own token, in the
@@ -155,9 +156,10 @@ func cutOf(answer Introspection) (time.Time, error) {
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
 // yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. LegionStatus is
-// whether Scope holds the word ScopeLegionStatus, read one word at a time as
-// shapeOf reads it and with no slice built, since this too runs on every request a verifier
+// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
+// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
+// LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
+// as shapeOf reads it and with no slice built, since this too runs on every request a verifier
 // decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
@@ -183,9 +185,15 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		}
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
-		if word == ScopeLegionStatus {
+		switch word {
+		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			break
+			return caller
+		case ScopeApprove:
+			// Of the shapes accepted by sessionCaller, only person approve is ordinary
+			// and holds approve.
+			caller.Approve = shape == shapeOrdinary
+			return caller
 		}
 	}
 	return caller
@@ -205,7 +213,7 @@ func notHeldUntilOf(answer Introspection) time.Time {
 // the account token Dispatch could not read, a transport failure, a status the broker does not
 // answer a sound request with, a body that does not decode — is ErrBrokerUnreachable, never a
 // refusal: a caller told its token was refused would discard a token that may be perfectly live,
-// while 503 asks it to come back.
+// while 503 asks it to come back. A 503 that names a wait carries it (RetryAfter).
 func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, error) {
 	account, err := v.account.Read()
 	if err != nil {
@@ -235,8 +243,18 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if response.StatusCode != http.StatusOK {
 		// A 429 is the broker's own account-class bucket, a 401 or 403 Dispatch's own account
 		// token, a 5xx the broker failing: none of them says anything about the token presented,
-		// so none of them refuses it.
-		return Introspection{}, fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
+		// so none of them refuses it. The broker answers 503 ISSUER_UNAVAILABLE, asking for a wait,
+		// when it could not check Dispatch's own account token because the key set of that
+		// token's issuer could not be read, and the wait goes, as serverwait.Read reads it, to
+		// whoever mounts this check, which answers its own caller no sooner (RetryAfter says why
+		// the wait is not capped).
+		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
+		if response.StatusCode == http.StatusServiceUnavailable {
+			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+				return Introspection{}, &serverwait.Waited{Err: unreachable, Wait: wait}
+			}
+		}
+		return Introspection{}, unreachable
 	}
 	var answer struct {
 		Introspection
@@ -264,3 +282,13 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	answer.Person = fold.Login(answer.Person)
 	return answer.Introspection, nil
 }
+
+// RetryAfter is the wait err carries anywhere in its chain (serverwait.WaitIn): the Retry-After of
+// the broker's 503 to an introspection as serverwait.Read reads it, never capped here. Whoever
+// mounts this check answers its own caller 503 with a Retry-After no shorter (Dispatch's
+// brokerTokenActor, the listener's refuseBrokerToken), so it needs the broker's whole wait: a cap
+// here would tell that caller to come back sooner than the broker asked. Each such caller bounds
+// the wait by its own rule. ok is false for an error that carries none: every other
+// ErrBrokerUnreachable, a 503 that named no wait or a wait of zero among them, which each keeps
+// answering as it did before the broker named one.
+func RetryAfter(err error) (time.Duration, bool) { return serverwait.WaitIn(err) }

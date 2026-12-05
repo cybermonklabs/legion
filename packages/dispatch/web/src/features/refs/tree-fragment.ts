@@ -23,19 +23,19 @@ function childrenOf(node: DisplayTree): readonly DisplayTree[] | undefined {
   return content;
 }
 
-/** The words a node holds, its children's included, with no symbol the author typed to format
- *  them. It is also what `pmdoc.FindQuote` matches a quote against, since a quote names the
- *  document's text and never its markdown. The server writes one space wherever two text runs
- *  are not adjacent in the document's own positions (`pmdoc.buildFlattenedText`), which is
- *  wherever anything was entered, left or passed between them: the break inside a wrapped line,
- *  or the end of one list item and the start of the next. Two runs are adjacent only as
- *  consecutive children of one parent, so everything else this walk crosses opens the space the
- *  server wrote. */
-export function wordsOf(node: DisplayTree): string {
+/** A raw-HTML node's characters (`attrs.value`), or `undefined` for any other node. */
+function htmlOf(node: DisplayTree): string | undefined {
+  if (node.type !== "html") return undefined;
+  const attrs = node.attrs as { readonly value?: unknown } | undefined;
+  return typeof attrs?.value === "string" ? attrs.value : undefined;
+}
+
+/** The runs `runOf` reads out of a node and its children, joined as `wordsOf` says. */
+function joinedRuns(node: DisplayTree, runOf: (node: DisplayTree) => string | undefined): string {
   let words = "";
   let apart = false;
   const read = (current: DisplayTree): void => {
-    const text = textOf(current);
+    const text = runOf(current);
     if (text !== undefined) {
       words += apart && words !== "" ? ` ${text}` : text;
       apart = false;
@@ -54,6 +54,26 @@ export function wordsOf(node: DisplayTree): string {
   };
   read(node);
   return words;
+}
+
+/** The words a node holds, its children's included, with no symbol the author typed to format
+ *  them. It is also what `pmdoc.FindQuote` matches a quote against, since a quote names the
+ *  document's text and never its markdown. The server writes one space wherever two text runs
+ *  are not adjacent in the document's own positions (`pmdoc.buildFlattenedText`), which is
+ *  wherever anything was entered, left or passed between them: the break inside a wrapped line,
+ *  or the end of one list item and the start of the next. Two runs are adjacent only as
+ *  consecutive children of one parent, so everything else this walk crosses opens the space the
+ *  server wrote. */
+export function wordsOf(node: DisplayTree): string {
+  return joinedRuns(node, textOf);
+}
+
+/** The words a body shows of a node the server read in the body mode: `wordsOf`'s, with each
+ *  `html` node read as the characters it holds, as a body draws raw HTML. Only the body mode has
+ *  dropped every HTML comment from its `html` nodes; a tree read in any other mode keeps each one
+ *  as an `html` node, which this would read as words. */
+export function bodyWordsOf(node: DisplayTree): string {
+  return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
 }
 
 /** Whether a node holds any words, its children's included: whether `wordsOf(node)` holds

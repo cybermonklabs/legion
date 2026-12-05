@@ -17,6 +17,7 @@ import (
 // which the stream refuses. Each refusal names the value's size and the bound it is past. A value
 // under both bounds is the control: the same calls store it.
 func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)

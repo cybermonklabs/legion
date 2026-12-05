@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+    The worker image carries Oh My Pi `18.18.6-sami.20261203-095017` of cybermonklabs/oh-my-pi,
+    which `.omp-pin` names, in place of `18.18.6-sami.20261201-121057`. Across the eight releases
+    between them: resumed sessions keep eval tool names, `/tan` spawn policies, and device-removal
+    notices after prompt rebuilds, and aside receipts settle cleanly on dispose; redirected
+    OpenAI, Anthropic, and Foundry requests trust `NODE_EXTRA_CA_CERTS`; SQL and Redis session
+    storage read session titles with their bytes instead of caching them in the index, drop closed
+    subagent lease paths from parent claims, reject missing-session title updates with `ENOENT`,
+    and build parked-subagent rosters from opening records rather than whole transcripts alongside
+    parked-subagent memory fixes; GPT-6.2+ OpenAI Responses sessions bind an append-only prompt
+    prefix and keep empty error-turn controls readable; process stops drop unread-process
+    reporting; `jq -s` no longer copies input at every filter step; `--resume-in-cwd` keeps the
+    launch directory on a named resume; subagent ids are sanitized and no longer take reserved
+    session folders or collide by case; and concurrent `pr://.../diff` reads share one GitHub
+    fetch while large URL-scheme `grep` reads stream in 64 KiB pieces. Its SQL session store makes
+    and checks the same tables, indexes, and declared columns as `18.18.6-sami.20261201-121057`,
+    so a deployment already on that pin needs no owner run before this one.
+time: 2026-12-03T18:24:11Z
+custom:
+    Issue: pr6757

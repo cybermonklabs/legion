@@ -66,7 +66,7 @@ const URI = "[A-Za-z0-9:/._-]{1,200}";
  *  joins them (`oauthwire.ConsentableScopes`). */
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
-/** The exchange policy's one sentence of what a session name may be (Go's `sessionRule`). */
+/** The exchange policy's one sentence of what a session name may be (Go's `exchange.SessionRule`). */
 const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
 

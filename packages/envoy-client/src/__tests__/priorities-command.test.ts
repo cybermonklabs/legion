@@ -194,6 +194,7 @@ function issueBody() {
     open_asks: [],
     repo: null,
     resolved_repo: null,
+    due_date: null,
     last_seq: 0,
     advances: advancesOf(),
     advances_revision: 7,

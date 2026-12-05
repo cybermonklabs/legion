@@ -8,17 +8,16 @@ import {
   useMemo,
 } from "react";
 
+import { successText, textPrimaryOnSurface } from "../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  successText,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { CONTROL } from "./control-names";
 import { useScrollEnds } from "./useScrollEnds";
 

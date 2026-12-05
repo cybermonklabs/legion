@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# From the repository root: .github/scripts/check-changelog-fragments.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

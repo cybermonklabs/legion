@@ -56,13 +56,10 @@ func HasLinkKinds() bool {
 	return len(active.Load().linkKinds) > 0
 }
 
-// SchemaJSON returns a copy of the installed block schema as JSON: what the store's nodes built,
-// or the embedded file where nothing has been installed over it.
 func SchemaJSON() []byte {
 	return append([]byte(nil), active.Load().json...)
 }
 
-// IsTypedBlock reports whether name is a typed block the schema declares.
 func IsTypedBlock(name string) bool {
 	_, ok := typedBlock(name)
 	return ok
@@ -497,8 +494,6 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-// defaultAttributes is the attributes a block of typ holds before it names any of its own: each
-// attribute's written default (writtenDefault).
 func defaultAttributes(typ BlockTypeSchema) Attrs {
 	attrs := make(Attrs, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
@@ -543,8 +538,6 @@ func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-// withWrittenDefaults is attrs, a typed block's attributes as a stored tree holds them, with the
-// written default of each attribute of typ that it does not hold. It adds to attrs in place.
 func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
@@ -560,10 +553,6 @@ func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
 	return attrs
 }
 
-// TypedBlockAttributes is each attribute node carries, in the order its type declares them
-// (schema/blocks.json), which is the order its opening line writes them: the values a reader of
-// that line reads back, with no escape and no quotes. A block of no type the schema declares
-// carries none, and so does one whose attributes the renderer would refuse.
 func TypedBlockAttributes(node *Node) []model.BlockAttributeValue {
 	typ, ok := typedBlock(node.Type)
 	if !ok {

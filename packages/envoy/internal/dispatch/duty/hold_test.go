@@ -82,59 +82,169 @@ func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	mustTakeHold(t, second.Pool, first, opts)
 }
 
-// A holder that stops renewing, as a killed process does, lets the hold lapse on the database's
-// clock, and a standby that arms one timer to the lapse through Expiry takes it within a second of
-// it, measured on that clock: the take-over writes now() + TTL, so its own expiry minus the TTL is
-// the moment it ran.
-func TestHoldTakesOverWithinASecondAfterTheLapse(t *testing.T) {
-	// Not parallel: it holds the standby's take-over to within a second of the lapse on the
-	// database's clock, and its try before the lapse to inside the 2 s TTL; the parallel tests'
-	// load could push either past its bound.
+// stampedHolds satisfies duty.Holds over pool by running each Exec in a transaction of its own
+// that reads and records the database's now() before running the statement, so a test can compare
+// each statement's exact database transaction start time against a row's lapse.
+type stampedHolds struct {
+	pool *store.Pool
+
+	mu     sync.Mutex
+	stamps []time.Time
+}
+
+func (s *stampedHolds) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	s.mu.Lock()
+	s.stamps = append(s.stamps, now)
+	s.mu.Unlock()
+	return tag, nil
+}
+
+func (s *stampedHolds) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return s.pool.QueryRow(ctx, sql, args...)
+}
+
+func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.stamps) == 0 {
+		t.Fatal("stampedHolds recorded no Exec statement")
+	}
+	return s.stamps[0]
+}
+
+// A holder that stops renewing, as a killed process does, lets its hold lapse on the database's
+// clock. Four facts are proven on that clock, with no bound on the test's own schedule:
+//
+//  1. A standby try whose statement runs before the row's lapse is refused: the standby's first
+//     transaction opens before the first holder takes the hold, so its transaction start time
+//     (now()) is fixed before the row's lapse however long the test pauses before trying.
+//  2. The first standby try whose statement runs at or after the lapse takes the hold, and the
+//     row then names the standby: each try runs in a transaction whose own now() is recorded
+//     beside the statement, so a refusal at or after the lapse or a take before it fails at once.
+//  3. Expiry before the lapse agrees with the row's lapse on the database's clock: called inside
+//     that same early transaction, Expiry compares the row's expires_at against that same now()
+//     and must return lapse - now() to the microsecond.
+//  4. The first holder reports its loss before the row lapses: its fake clock starts at a
+//     clock_timestamp() read before the take, so its loss deadline (Deadline) is at least Margin
+//     before the row's lapse, and moving the fake clock to that deadline closes Lost.
+func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	dying := storetest.SecondProcess(t, database)
-	opts := duty.HoldOptions{TTL: 2 * time.Second, Renew: 300 * time.Millisecond, Margin: time.Second}
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 
-	first, err := duty.TryHold(ctx, dying.Pool, holdName, uuid.New(), opts)
-	if err != nil || first == nil {
-		t.Fatalf("take the hold on the first process: hold %v, error %v", first, err)
+	// Open the standby's first transaction before the first holder takes the hold so its now() is
+	// fixed before the row's lapse regardless of how long later steps take.
+	early, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the standby's early transaction: %v", err)
 	}
-	// Closing the first process's pool waits for its renewal in flight and fails every later one.
+	t.Cleanup(func() { _ = early.Rollback(context.Background()) })
+	var s0 time.Time
+	if err := early.QueryRow(ctx, `select now()`).Scan(&s0); err != nil {
+		t.Fatalf("read the standby transaction's now(): %v", err)
+	}
+
+	var c0 time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&c0); err != nil {
+		t.Fatalf("read the database's clock_timestamp() before the take: %v", err)
+	}
+	fake := clocktest.New(c0)
+	firstOpts := duty.HoldOptions{
+		TTL:    500 * time.Millisecond,
+		Renew:  100 * time.Millisecond,
+		Margin: 200 * time.Millisecond,
+		Clock:  fake,
+	}
+	first := mustTakeHold(t, dying.Pool, uuid.New(), firstOpts)
+	// Closing the first process's pool fails every later renewal of first.
 	dying.Pool.Close()
 	_, _, lapse := holdRow(t, database.Pool)
+	if !s0.Before(lapse) {
+		t.Fatalf("the standby's early transaction now() %s is not before the row's lapse %s", s0, lapse)
+	}
 
 	standby := uuid.New()
-	if refused, err := duty.TryHold(ctx, database.Pool, holdName, standby, opts); err != nil || refused != nil {
-		t.Fatalf("the standby's try before the lapse: hold %v, error %v; want neither", refused, err)
+	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
+
+	// Fact 1: a standby try whose statement runs before the lapse (at s0) is refused.
+	if refused, err := duty.TryHold(ctx, early, holdName, standby, standbyOpts); err != nil {
+		t.Fatalf("the standby's try before the lapse: %v", err)
+	} else if refused != nil {
+		t.Cleanup(func() { _ = refused.Release(context.Background()) })
+		t.Fatalf("the standby took the hold at database now() %s, before the row's lapse %s", s0, lapse)
 	}
-	remaining, held, err := duty.Expiry(ctx, database.Pool, holdName)
-	if err != nil || !held || remaining <= 0 {
-		t.Fatalf("Expiry before the lapse = %s, held %v, error %v; want a positive remainder of a held name", remaining, held, err)
+
+	// Fact 3: Expiry before the lapse agrees with the row's lapse on the database's clock.
+	remaining, held, err := duty.Expiry(ctx, early, holdName)
+	if err != nil {
+		t.Fatalf("Expiry before the lapse: %v", err)
 	}
-	time.Sleep(remaining)
-	var taken *duty.Hold
-	for give := time.Now().Add(3 * time.Second); taken == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(give) {
-			t.Fatal("the standby did not take the hold within 3 s of its expiry")
-		}
-		if taken, err = duty.TryHold(ctx, database.Pool, holdName, standby, opts); err != nil {
+	if want := lapse.Sub(s0); !held || remaining != want {
+		t.Fatalf("Expiry before the lapse at database now() %s = %s (held %v), want %s (lapse %s - now() %s)",
+			s0, remaining, held, want, lapse, s0)
+	}
+	// Roll back early before any later try: the refused take holds a row lock until its
+	// transaction ends.
+	if err := early.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the standby's early transaction: %v", err)
+	}
+
+	// Fact 4: the first holder reports its loss at least Margin before the row lapses.
+	latestLoss := lapse.Add(-firstOpts.Margin)
+	deadline := first.Deadline()
+	if deadline.After(latestLoss) {
+		t.Fatalf("first holder's loss deadline %s is after lapse %s - Margin %s (%s)",
+			deadline, lapse, firstOpts.Margin, latestLoss)
+	}
+	fake.Set(deadline)
+	waitLost(t, first)
+	if after := first.Deadline(); after.After(latestLoss) {
+		t.Fatalf("first holder's loss deadline after Lost closed = %s, want at or before lapse %s - Margin %s (%s)",
+			after, lapse, firstOpts.Margin, latestLoss)
+	}
+
+	// Fact 2: the first try at or after the lapse takes the hold, and no try before it does.
+	taken := testwait.Until(t, "the standby to take the hold", func() (*duty.Hold, bool) {
+		try := &stampedHolds{pool: database.Pool}
+		hold, err := duty.TryHold(ctx, try, holdName, standby, standbyOpts)
+		if err != nil {
 			t.Fatalf("the standby's try: %v", err)
 		}
-	}
+		at := try.firstStamp(t)
+		if hold == nil {
+			if !at.Before(lapse) {
+				t.Fatalf("the standby's try at database now() %s was refused at or after the row's lapse %s", at, lapse)
+			}
+			return nil, false
+		}
+		if at.Before(lapse) {
+			t.Cleanup(func() { _ = hold.Release(context.Background()) })
+			t.Fatalf("the standby took the hold at database now() %s, before the row's lapse %s", at, lapse)
+		}
+		return hold, true
+	})
 	t.Cleanup(func() { _ = taken.Release(context.Background()) })
 
-	holder, _, expiresAt := holdRow(t, database.Pool)
-	if holder != standby {
+	if holder, _, _ := holdRow(t, database.Pool); holder != standby {
 		t.Fatalf("the row names %s, want the standby %s", holder, standby)
-	}
-	after := expiresAt.Add(-opts.TTL).Sub(lapse)
-	if after < 0 || after > time.Second {
-		t.Fatalf("the standby took the hold %s after the lapse on the database's clock, want within [0, 1s]", after)
-	}
-	select {
-	case <-first.Lost():
-	default:
-		t.Error("the first holder had not reported its loss when the standby took the hold")
 	}
 }
 

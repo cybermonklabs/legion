@@ -13,7 +13,8 @@ import (
 // TestTheFixedSettingsFieldsAreTheBodysOwnKeys: fixedSettingsFields, the names Register refuses a
 // store's field, are the keys GET /v1/settings writes for settingsResponse's own fields, read from a
 // body with every one of them set and no store field. So a fixed field added to the body is one no
-// store can take, and MarshalJSON can never write a key twice.
+// store can take, and MarshalJSON can never write a key twice. A slice field holds one element, so
+// a field that leaves out an empty list is set too.
 //
 // The named revert: write the names by hand and leave one out, and the body holds a key the list
 // does not.
@@ -34,6 +35,8 @@ func TestTheFixedSettingsFieldsAreTheBodysOwnKeys(t *testing.T) {
 			m := reflect.MakeMap(field.Type())
 			m.SetMapIndex(reflect.ValueOf("k"), reflect.Zero(field.Type().Elem()))
 			field.Set(m)
+		case reflect.Slice:
+			field.Set(reflect.MakeSlice(field.Type(), 1, 1))
 		default:
 			t.Fatalf("settingsResponse.%s is a %s, which this test does not fill", v.Type().Field(i).Name, field.Kind())
 		}

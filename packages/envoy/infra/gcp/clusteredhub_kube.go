@@ -11,14 +11,8 @@ import (
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-)
 
-// The nats chart the hub installs: the chart, its version and the repository serving it. The
-// values (clusteredHubChartValues) are written against this version's values.yaml and templates.
-const (
-	clusteredHubChart           = "nats"
-	clusteredHubChartVersion    = "2.15.1"
-	clusteredHubChartRepository = "https://nats-io.github.io/k8s/helm/charts/"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 )
 
 const (
@@ -149,13 +143,15 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
+	archivePath, err := natschart.Path()
+	if err != nil {
+		return err
+	}
 	if _, err := helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
-		Chart:          pulumi.String(clusteredHubChart),
-		Version:        pulumi.String(clusteredHubChartVersion),
-		RepositoryOpts: &helmv4.RepositoryOptsArgs{Repo: pulumi.String(clusteredHubChartRepository)},
-		Name:           pulumi.String(s.name),
-		Namespace:      pulumi.String(s.namespace),
-		Values:         clusteredHubChartValues(s),
+		Chart:     pulumi.String(archivePath),
+		Name:      pulumi.String(s.name),
+		Namespace: pulumi.String(s.namespace),
+		Values:    clusteredHubChartValues(s),
 	}, chartOpts...); err != nil {
 		return err
 	}

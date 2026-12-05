@@ -15,10 +15,11 @@ import (
 )
 
 // readOutput runs c under ctx and hands read the child's standard output as the child writes it,
-// so that no copy of the whole output is held: a push's added paths and diff are read this way
-// (Guard.gitWith). It answers the child's exit status, and fails as run does: a child that did not
-// start, one the end of ctx stopped (a *stoppedError), one a signal ended; and, after those, an
-// error read answered. An error of read closes the pipe, which ends the child's writes.
+// so that no copy of the whole output is held: a push's added paths, the listing of a commit's
+// files and a merge's diff are read this way (Guard.gitWith). It answers the child's exit status,
+// and fails as run does: a child that did not start, one the end of ctx stopped (a *stoppedError),
+// one a signal ended; and, after those, an error read answered. An error of read closes the pipe,
+// which ends the child's writes.
 //
 // The standard output is a pipe this function owns, its write end handed to the child as a file,
 // so exec copies none of it and Wait, run in a goroutine of its own, returns when the child exits

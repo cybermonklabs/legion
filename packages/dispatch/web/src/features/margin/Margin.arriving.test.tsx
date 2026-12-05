@@ -42,7 +42,7 @@ import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { Margin } from "./Margin";
 import { MarginProvider, marginComposeKeptKey, marginReplySendKey } from "./margin-context";

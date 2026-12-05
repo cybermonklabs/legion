@@ -10,19 +10,18 @@ import type {
   DeliveryRunJobDetail,
   DeliverySessionGroup,
 } from "../../api/types";
+import { inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderStrong,
   dangerText,
   dismissButtonText,
-  inlineWarningText,
   linkText,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
 import { parentAgentLabel } from "./lib/parentAgent";
@@ -90,7 +89,6 @@ function PRDetail({
           )}
         </dd>
         <dt className={textMutedOnSurface}>Priority</dt>
-        {/* The words the list's Issue cell says, the source of an inherited one as text. */}
         <dd>{issuePriorityLabel(pr)}</dd>
         <dt className={textMutedOnSurface}>Components</dt>
         <dd>{componentText}</dd>

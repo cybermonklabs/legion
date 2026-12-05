@@ -15,8 +15,9 @@
 // entry is a spec file as specgraph.IsFile decides of the tree's entry (a regular file directly in
 // the directory whose name ends in specgraph.FileSuffix, ".yaml"), a directory that the commit
 // does not hold is the empty tree, and then specgraph.Judge with no retired list, so a tree has
-// one answer in both places. It reads the report with specgraph.ReadGoTestJSON. planReports
-// decides the outcome of each check of the job. For each pass, fail and could_not_run it runs
+// one answer in both places. It reads the report with specgraph.ReadGoTestJSON.
+// specreport.PlanReports decides the outcome of each check of the job. For each pass, fail and
+// could_not_run it runs
 //
 //	<dispatch-cli> result --project <key> --check <id> --verdict <outcome> --commit <sha> --observed-file -
 //
@@ -111,6 +112,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
@@ -198,12 +200,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	planned := planReports(tree, *job, ran)
+	planned := specreport.PlanReports(tree, *job, ran)
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
 	written, failed, token := 0, 0, os.Getenv(resultsToken)
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
-		if recorded(p.Outcome) {
+		if specreport.Recorded(p.Outcome) {
 			code, id, why, stored := calls.record(p)
 			l.Exit, l.ResultID = &code, id
 			if why != "" {
@@ -386,7 +388,7 @@ type caller struct {
 // that stored its result it reads only the stored row's id, and it never prints the rest. A write
 // that landed with its answer lost, {"landed_without_answer":"<code>"} with exit 0, stored the
 // result, and its id is unknown.
-func (c caller) record(p Planned) (code int, id, why string, stored bool) {
+func (c caller) record(p specreport.Planned) (code int, id, why string, stored bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.bound)
 	defer cancel()
 	args := append(slices.Clone(c.cli[1:]), "result", "--project", c.project, "--check", p.Check, "--verdict", p.Outcome,

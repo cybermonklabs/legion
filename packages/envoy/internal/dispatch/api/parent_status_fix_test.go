@@ -503,7 +503,6 @@ func TestASecondStartOfTheFixChangesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	rig.fix(t)
-	awaitNoSettlementOwed(t, rig.database)
 	fixed := databaseFingerprint(t, rig.database)
 
 	if sent := rig.leaseStatementsOfAFix(t); sent != 0 {

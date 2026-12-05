@@ -90,10 +90,6 @@ func heldAWSProfiles() []string {
 	return slices.Compact(held)
 }
 
-// awsSignInFailure is err, the AWS SDK's failure to load or to read the sign-in this command's
-// environment gives it, as what failed and the SDK's failure in words of this client's own
-// (awsWords), a failure no branch names said as one it could not sign in from this environment
-// with. It unwraps to err, so errors.As still finds the SDK's own error.
 func awsSignInFailure(what string, err error) error {
 	return fmt.Errorf("%s: %w", what, redact.Masked(err, awsWords(err, "the AWS SDK could not sign in from this environment")))
 }
@@ -164,10 +160,6 @@ func awsStoreFailure(operation string, err error) error {
 	return redact.Masked(err, "Secrets Manager "+operation+": "+awsWords(err, "the call failed"))
 }
 
-// awsAPIWords is err's AWS API error as a message prints it, and whether err is one: its code
-// alone, where it is a code this client names (awsCodes), and the permission AWS's message says is
-// missing, where it names one this client's calls need (awsMissingPermission); never the rest of
-// AWS's message.
 func awsAPIWords(err error) (string, bool) {
 	var api smithy.APIError
 	if !errors.As(err, &api) {
@@ -213,8 +205,6 @@ var awsCallPermissions = map[string][]string{
 	"AssumeRoleWithWebIdentity": {"sts:AssumeRoleWithWebIdentity"},
 }
 
-// awsPermissions are the IAM actions a message names by name (awsMissingPermission): every one
-// some call of awsCallPermissions needs, and no other.
 var awsPermissions = secretstore.PermissionsOf(awsCallPermissions)
 
 // awsMissingPermission is the IAM action message, AWS's own text, says the caller is not
@@ -391,8 +381,6 @@ func sdkSaid(err error, words string) bool {
 	return false
 }
 
-// errorChain is err and every error it wraps, depth first, through Unwrap() error and
-// Unwrap() []error alike.
 func errorChain(err error) []error {
 	if err == nil {
 		return nil
@@ -409,7 +397,6 @@ func errorChain(err error) []error {
 	return chain
 }
 
-// awsVariableName is the shape of an AWS setting's name as the SDK's text names it.
 var awsVariableName = regexp.MustCompile(`\bAWS_[A-Z0-9_]{1,64}\b`)
 
 // awsSettingsNamed is the AWS settings a sign-in failure whose own text is not printed names, so
@@ -429,9 +416,6 @@ func awsSettingsNamed(err error) []string {
 	return named
 }
 
-// awsFileReason is why the AWS SDK could not load the shared config or credentials file at path:
-// the file call's operation and the system's reason where reading it fails (redact.File), and
-// that it does not parse where it reads.
 func awsFileReason(path string) string {
 	if _, err := os.ReadFile(path); err != nil {
 		return redact.File(err).Error()
@@ -460,8 +444,6 @@ func awsFileName(path string) string {
 	return "a file the AWS SDK reads"
 }
 
-// awsAddressSettings are the settings that name an address the AWS SDK calls: an endpoint, or a
-// container's credentials endpoint.
 var awsAddressSettings = []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL_SECRETS_MANAGER", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"}
 
 // awsAddressesSet names the AWS address settings that are set, for a request that failed: one of

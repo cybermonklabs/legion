@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
@@ -77,7 +78,7 @@ async function answerTheBuildPoll(page: Page): Promise<void> {
  *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
  *  state, which is a state no stubbed row means to assert. */
 async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket("**/ws/live", (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     socket.onMessage((sent) => {
       if (typeof sent !== "string") return;
       let frame: LiveClientFrame;
