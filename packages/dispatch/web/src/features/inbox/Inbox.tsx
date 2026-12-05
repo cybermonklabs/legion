@@ -28,7 +28,7 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
-import { firstFocusableIn, focusLost } from "../../components/focus-place";
+import { armHandOff, firstFocusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -1861,13 +1861,19 @@ function InboxBody({
    *  column's noted focus is told to be in (`paneFocus`). Nothing else writes it, so the record
    *  itself still names a row and nothing more. */
   const shownQuestion = useRef<string | undefined>(undefined);
-  /** The element in the column that holds the focus, and the question the column showed as it
-   *  took it: what the column's own hand-off reads once a commit has taken that element away
-   *  (below `paneScroller`). Noted by the document's `focusin` below, and forgotten wherever the
+  /** The element in the column that holds the focus, the column's wrapper it is in, and the
+   *  question the column showed as it took it: what the column's own hand-off reads once a commit
+   *  has taken that element away (below `paneScroller`). The wrapper is the place that hand-off
+   *  asks whether a press or a key of the reader's was made in (`pressMadeIn`), since the wrapper
+   *  can go with the element. Noted by the document's `focusin` below, and forgotten wherever the
    *  focus lands outside a column still drawn, wherever it leaves the column for nothing
    *  (`forgetPaneReturn`), and at a step of the selection taken with the focus outside the column
    *  (`move`), so a reader who left the column is owed no hand-off. */
-  const paneFocus = useRef<{ element: Element; question: string | undefined } | null>(null);
+  const paneFocus = useRef<{
+    element: Element;
+    pane: Element;
+    question: string | undefined;
+  } | null>(null);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
   // commit, as the selection's own settling is (`pane-selection.ts`), and dropped here rather
@@ -1938,8 +1944,9 @@ function InboxBody({
           };
         }
       }
-      if (focused !== null && paneRef.current?.contains(focused) === true) {
-        paneFocus.current = { element: focused, question: shownQuestion.current };
+      const pane = paneRef.current;
+      if (focused !== null && pane?.contains(focused) === true) {
+        paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
       paneReturn.current = null;
@@ -1984,6 +1991,16 @@ function InboxBody({
     const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
     return state !== undefined && state !== "open";
   };
+  /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
+   *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it
+   *  (`PaneFrame`'s `armOnPress`): the commit that key's step or dismissal makes, which takes the
+   *  question away, is then a loss the reader caused (`armHandOff`, `pressMadeIn`). A key from
+   *  anywhere else arms nothing here. */
+  const armPaneKey = () => {
+    const focused = document.activeElement;
+    const pane = paneRef.current;
+    if (focused !== null && pane?.contains(focused) === true) armHandOff(focused, pane);
+  };
   /** That step, taken from wherever the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
    *  editable target, and a step from an approval to a question the column draws as a card
@@ -2003,11 +2020,15 @@ function InboxBody({
    *  would keep it in the list after the reader stepped off it, for as long as they stood there.
    *  The focus stays in the column instead, and the step's commit hands it to the next
    *  question's stop if it takes it away (below `paneScroller`): where the reader stands then
-   *  does not turn on whether that read landed before their `j` or after it. */
+   *  does not turn on whether that read landed before their `j` or after it.
+   *
+   *  A step taken with the focus in the column is the reader's own act there, so it arms the
+   *  column's hand-off as a press in the column does (`armPaneKey`). */
   const move = (delta: 1 | -1) => {
-    if (mode === "columns" && focusInPane()) {
-      if (!shownQuestionClosed()) paneSelection.selectedRow()?.focus();
-    } else if (!focusInPane()) {
+    if (focusInPane()) {
+      armPaneKey();
+      if (mode === "columns" && !shownQuestionClosed()) paneSelection.selectedRow()?.focus();
+    } else {
       paneFocus.current = null;
     }
     stepInMode(delta);
@@ -2060,18 +2081,25 @@ function InboxBody({
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
   // The column's own hand-off, for the focus its question took with it. A press in the head that
   // takes away the question the column shows - its Snooze, Assign to me under the Unassigned
-  // filter, a thread's Dismiss - and a question the server takes away under the reader's focus
-  // both take the selected row off the list: the column goes with it, in a commit that draws
-  // none, and the selection's settling hands the next row the selection on the layout lane, so
-  // the column is drawn again for that row in the same task (`pane-selection.ts`). The focus the
-  // column held has fallen to the body, and what now stands where it was is the next question,
-  // not what the reader pressed for. So the focus goes to the column's own focus stop, with no
-  // scroll, whoever caused the loss, and `j`, `k` and Enter answer from there as they do from the
-  // body. It runs on the layout lane, in the commit that draws the column again. A focus the
-  // column lost while it still shows the same question - an editor a press opened in place - is
-  // none of this hand-off's, and nor is one that has gone somewhere by then. `focusLost`, not the
-  // body alone, so an engine that names a removed element focused until its focus fixup is read
-  // the same way.
+  // filter, a thread's Dismiss - a key of the reader's from the column that steps or dismisses
+  // (`armPaneKey`), and a question the server takes away under the reader's focus all take the
+  // shown question away: the column goes with it, in a commit that draws none, and the
+  // selection's settling hands the next row the selection on the layout lane, so the column is
+  // drawn again for that row in the same task (`pane-selection.ts`). The focus the column held
+  // has fallen to the body, and what now stands where it was is the next question, not what the
+  // reader pressed for. Where the loss is the reader's own - a press or a key of theirs made in
+  // the column it was lost from is still armed (`pressMadeIn`, read of the wrapper the focus was
+  // in, since that wrapper may have gone with it) - the focus goes to the column's own focus
+  // stop, with no scroll, and `j`, `k` and Enter answer from there as they do from the body. A
+  // loss the reader did not cause - a question the server withdraws or another writer's change
+  // takes off the list, with nothing of theirs armed - leaves the focus on the body, and nothing
+  // scrolls, as `components/focus-place.ts` answers every such loss; `j`, `k` and Enter answer
+  // from the body too. It runs on the layout lane, in the commit that draws the column again. A
+  // focus the column lost while it still shows the same question - an editor a press opened in
+  // place, or the card's own hand-off to this stop as it swaps to its closed record - is none of
+  // this hand-off's, and nor is one that has gone somewhere by then. `focusLost`, not the body
+  // alone, so an engine that names a removed element focused until its focus fixup is read the
+  // same way.
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null || noted.element.isConnected) return;
@@ -2081,7 +2109,7 @@ function InboxBody({
     // row to hand the selection to, the commit the selection's settling makes draws it.
     if (stop === null && lost && mode === "columns" && presented.current.length > 0) return;
     paneFocus.current = null;
-    if (stop !== null && lost && paneSelection.id !== noted.question) {
+    if (stop !== null && lost && paneSelection.id !== noted.question && pressMadeIn(noted.pane)) {
       stop.focus({ preventScroll: true });
     }
   });
@@ -2452,7 +2480,10 @@ function InboxBody({
         : `Dismiss the ${acted} thread`,
       run: () => {
         const named = dismissableRow();
-        if (named !== undefined) dismissRows([named]);
+        if (named === undefined) return;
+        // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
+        armPaneKey();
+        dismissRows([named]);
       },
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.

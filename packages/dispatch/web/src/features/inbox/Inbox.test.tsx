@@ -7213,18 +7213,22 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
 
 // A question the server takes off the list while the reader's focus is in its answer box, with
 // nothing typed there, so the column keeps nothing of it, in the shell's main content, as the app
-// shell draws it. The column goes in the commit that drops the row: React lets go of the column's
-// wrapper first and then of the card's form, whose hand-off puts the focus on the column's stop as
-// it goes (`AskCard`'s `handOffFocus`). The column drawn next for the next question takes the focus
-// on its own stop, so it is not left on the page.
-test("in the reading column, a question taken off the list under the focus in its answer box hands the focus to the next question's focus stop", async () => {
+// shell draws it, and no press or key of the reader's live when it lands. The column goes in the
+// commit that drops the row, and the column drawn next shows another question: that loss is no
+// act of the reader's, so the focus stays on the page's body and nothing scrolls, as
+// `components/focus-place.ts` answers every such loss, and the Inbox's `j` answers from there.
+test("in the reading column, a question taken off the list under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then selects the next row", async () => {
+  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served = [first, second];
+  const third = inboxIssue("ask-c", "CORE-3", "Which owner?");
+  let served = [first, second, third];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
-  const getAsk = mockAskReads([first, second]);
+  const getAsk = mockAskReads([first, second, third]);
   const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -7247,22 +7251,30 @@ test("in the reading column, a question taken off the list under the focus in it
     act(() => answer.focus());
     await afterFrameAndTasks();
     expect(answer).toHaveFocus();
+    // Read only the scrolls after the box has taken the focus.
+    scrolls.length = 0;
 
     // A refetch the reader did not cause takes the question off the list.
-    served = [second];
+    served = [second, third];
     await act(async () => {
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(rowIds()).toEqual(["ask-b"]);
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
     expect(answer).not.toBeInTheDocument();
     await afterFrameAndTasks();
 
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Question body" })).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy();
   } finally {
     view.unmount();
     narrow();
+    stopWatching();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

@@ -272,6 +272,49 @@ test("a question the server withdraws leaves the list at once and the next row i
   }
 });
 
+// The same withdrawal with the reader's focus in the selected question's answer box, nothing typed
+// there, and no press or key of theirs live when it lands. The column drawn next shows another
+// question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
+// scrolls, as `components/focus-place.ts` answers every such loss, and `j` answers from there.
+test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then steps", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const pane = inboxPane(page);
+    await page.goto(inboxAt(seed.anchoredAskId));
+    const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
+    await expect(card).toContainText(ANCHORED_QUESTION);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const answer = card.locator("[data-ask-answer]");
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.anchoredAskId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
+      0
+    );
+    await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
+    const next = await selectedRow(page).getAttribute("data-inbox-row");
+    expect(next, "the Inbox selected the next row").not.toBeNull();
+    await expectStillOnBody(page, offsets, before, "the column was drawn for the next question");
+
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", next ?? "");
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
   browser,
 }) => {
