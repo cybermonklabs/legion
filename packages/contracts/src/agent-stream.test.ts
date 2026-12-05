@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+  completedShellOutput,
   isShellCommandReport,
   isTypableCommandName,
   shellCommandReportOutput,
@@ -51,4 +52,37 @@ test("a shell command report keeps everything after the original command and sep
   expect(shellCommandReportOutput(`! ls\t\n\n${output}`, "! ls\t")).toBe(output);
   expect(shellCommandReportOutput(`!ls\n\n${output}`, "! ls\t")).toBeUndefined();
   expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
+});
+
+test.each([
+  ["normal exit", "```\nhello\n```"],
+  ["empty output", "The command printed nothing."],
+  ["nested fences", "````\n```text\nhello\n```\n````"],
+  ["nonzero exit", "The command printed nothing.\n\nThe command ended with exit status 3."],
+  ["stopped", "The command printed nothing.\n\nThe command was stopped."],
+  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+  ],
+  [
+    "failed to start",
+    "The command printed nothing.\n\nThe command could not start: shell not found.",
+  ],
+])("returns the complete output of a %s report", (_form, output) => {
+  const body = "! printf hello\t";
+  expect(completedShellOutput(`${body}\n\n${output}`, body)).toBe(output);
+});
+
+test("a spawn failure with multiline details is not a completed report", () => {
+  const body = "!pwd";
+  for (const lineBreak of ["\n", "\r", "\r\n"]) {
+    const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
+    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+  }
 });

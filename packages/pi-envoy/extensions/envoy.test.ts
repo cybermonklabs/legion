@@ -38,6 +38,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import {
   askgateState,
   MARKER_MAX_AGE_MS,
@@ -114,7 +115,6 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { SHELL_OUTPUT_MAX } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -12,7 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isShellCommandReport } from "@legion/contracts";
+import {
+  completedShellOutput,
+  isShellCommandReport,
+  SHELL_OUTPUT_MAX,
+} from "@legion/contracts/agent-stream";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -21,7 +25,6 @@ import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
-  SHELL_OUTPUT_MAX,
   type ShellCommandResult,
   shellCommandBusyReport,
   shellCommandFrom,
@@ -426,6 +429,22 @@ describe("running a person's command", () => {
     }
   });
 
+  test("puts multiline spawn errors on one line in the completed report", async () => {
+    const spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => {
+      throw new Error("shell not found\r\nCheck settings.\nTry another shell");
+    });
+    try {
+      const result = await runShellCommand("pwd", { cwd: process.cwd(), limitMs: 10_000 });
+      const report = shellCommandReport("!pwd", result);
+      const output =
+        "The command printed nothing.\n\nThe command could not start: shell not found Check settings. Try another shell.";
+      expect(report).toBe(`!pwd\n\n${output}`);
+      expect(completedShellOutput(report, "!pwd")).toBe(output);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   test("keeps what the shell itself printed on its error stream", async () => {
     const directory = scratch();
     try {
@@ -711,7 +730,9 @@ describe("the texts a command becomes", () => {
   };
 
   test("carry the person's line and what the command printed, fenced", () => {
-    expect(shellCommandReport(line, ran)).toBe("!printf hi\n\n```\nhi\n```");
+    const report = shellCommandReport(line, ran);
+    expect(report).toBe("!printf hi\n\n```\nhi\n```");
+    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
   });
 
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
@@ -793,8 +814,9 @@ describe("the texts a command becomes", () => {
       const withheld = shellCommandWithheldReport(
         shellCommandReport(sent, { ...ran, output: "one.txt" })
       );
-      expect(withheld).toStartWith(`${sent}\n\n\`\`\`\none.txt\n\`\`\`\n\n`);
-      expect(isShellCommandReport(withheld, sent)).toBe(true);
+      expect(completedShellOutput(withheld, sent)).toBe(
+        "```\none.txt\n```\n\nThe agent was not handed this output: this session is no longer the one open here."
+      );
     }
   });
 

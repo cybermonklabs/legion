@@ -21,6 +21,7 @@ import {
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
+import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   type AskgateOwner,
@@ -273,7 +274,6 @@ import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import { transcriptMessages } from "../src/transcript-messages";
 import { TypedPictures } from "../src/typed-pictures";
 import {
-  MOVED_SESSION_REASON,
   runShellCommand,
   shellCommandBusyReport,
   shellCommandFrom,

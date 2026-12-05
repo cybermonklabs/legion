@@ -10,8 +10,8 @@ import type {
   MessageDeliveryMode,
 } from "@legion/contracts";
 import {
+  completedShellOutput,
   SHELL_COMMAND_REPORT_SEPARATOR,
-  shellCommandReportOutput,
 } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -120,43 +120,8 @@ interface StoredShellReports {
   readonly replies: ReadonlySet<string>;
 }
 
-const NOTHING_PRINTED = "The command printed nothing.";
-const CUT = `${SHELL_COMMAND_REPORT_SEPARATOR}The output was cut at 8000 characters.`;
-const WITHHELD = `${SHELL_COMMAND_REPORT_SEPARATOR}The agent was not handed this output: this session is no longer the one open here.`;
-const FENCE = /^(`{3,})\n/u;
-const EXIT_STATUS =
-  /^\n\nThe command (?:ended with exit status -?[1-9]\d*|was stopped|was killed by SIG[A-Z0-9]+(?:[+-]\d+)?)\.$/u;
-const TIMEOUT =
-  /^\n\nThe command was stopped after -?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity) ms\.$/u;
-const SPAWN_FAILURE = /^\n\nThe command could not start: [\s\S]*\.$/u;
-
 function isShellCommand(body: string): boolean {
   return body.startsWith("!") && body.slice(1).trim() !== "";
-}
-
-/** The shared helper checks the exact prefix. The live view also checks what follows it:
- *  `shellCommandReport` fences even output that looks like a trailer, and refusals have
- *  neither a fence nor the sentence for empty output. */
-function completedShellOutput(text: string, body: string): string | undefined {
-  const output = shellCommandReportOutput(text, body);
-  if (output === undefined || !isShellCommand(body)) return undefined;
-  const fence = FENCE.exec(output)?.[1];
-  let end: number;
-  if (fence === undefined) {
-    if (!output.startsWith(NOTHING_PRINTED)) return undefined;
-    end = NOTHING_PRINTED.length;
-  } else {
-    // The writer chooses a fence longer than any backtick run in the output. Its first
-    // reappearance must therefore close the block on its own line after nonempty output.
-    const close = output.indexOf(fence, fence.length + 1);
-    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
-    end = close + fence.length;
-  }
-  let tail = output.slice(end);
-  if (tail.endsWith(WITHHELD)) tail = tail.slice(0, -WITHHELD.length);
-  if (fence === undefined && SPAWN_FAILURE.test(tail)) return output;
-  if (tail.startsWith(CUT)) tail = tail.slice(CUT.length);
-  return tail === "" || EXIT_STATUS.test(tail) || TIMEOUT.test(tail) ? output : undefined;
 }
 
 /** Reuse the parts that are already drawn, including a replay's single full report part. */

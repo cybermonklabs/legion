@@ -1,5 +1,10 @@
 import { basename } from "node:path";
-import { SHELL_COMMAND_REPORT_SEPARATOR } from "@legion/contracts";
+import {
+  MOVED_SESSION_REASON,
+  SHELL_COMMAND_REPORT_SEPARATOR,
+  SHELL_COMMAND_REPORT_TEXT,
+  SHELL_OUTPUT_MAX,
+} from "@legion/contracts/agent-stream";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
@@ -49,11 +54,6 @@ import { procmgr } from "@oh-my-pi/pi-utils";
  * session's own terminal never reaches here, so it keeps the host's own shell mode.
  */
 
-/** Characters of a command's output each of the three texts carries; past it the text is cut and
- *  says so. The CLI keeps a head of a command's output and saves the rest as an artifact; this
- *  bound is the one answering through a Dispatch reply needs, whose body is bounded. */
-export const SHELL_OUTPUT_MAX = 8_000;
-
 /** Bytes of a command's output this module keeps, for the same reason the character cut has. Four
  *  times the character cut, so what is kept always holds more characters than the cut keeps,
  *  whatever the encoding costs. Past it every byte is read and thrown away, so a command that
@@ -65,8 +65,6 @@ const SHELL_OUTPUT_BYTES = 4 * SHELL_OUTPUT_MAX;
  *  group is killed. They end as the pipes close, in milliseconds; this only stops a stream some
  *  process the command left behind still holds from holding the person's reply. */
 const SHELL_DRAIN_GRACE_MS = 1_000;
-
-const NOTHING_PRINTED = "The command printed nothing.";
 
 /** What the agent is told before the command and its output: it is the person's command, not a
  *  request of its own. */
@@ -311,7 +309,7 @@ export async function runShellCommand(
     return {
       cut: false,
       output: "",
-      status: `The command could not start: ${messageFor(error)}.`,
+      status: SHELL_COMMAND_REPORT_TEXT.spawnFailure(messageFor(error)),
       keptBytes: 0,
     };
   }
@@ -375,10 +373,10 @@ function statusOf(
   ended: "limit" | "stop" | undefined,
   limitMs: number
 ): string | undefined {
-  if (ended === "limit") return `The command was stopped after ${limitMs} ms.`;
-  if (ended === "stop") return "The command was stopped.";
-  if (child.signalCode !== null) return `The command was killed by ${child.signalCode}.`;
-  if (child.exitCode !== 0) return `The command ended with exit status ${child.exitCode}.`;
+  if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
+  if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;
+  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(child.signalCode);
+  if (child.exitCode !== 0) return SHELL_COMMAND_REPORT_TEXT.exitStatus(child.exitCode);
   return undefined;
 }
 
@@ -404,7 +402,7 @@ function fenced(output: string): string {
  * reply on Dispatch and the agent's transcript all carry. A command that printed nothing says so,
  * so every `!` message has an answer. The person's line is the first paragraph and the separator
  * follows it, which is the rule the Agents page reads this text back by
- * (`isShellCommandReport`, `@legion/contracts`).
+ * (`completedShellOutput`, `@legion/contracts/agent-stream`).
  *
  * `line` is that message as the person sent it and as Dispatch stored it, the mark and every
  * space around it kept: `! ls` opens with `! ls` and `!ls\t` with `!ls\t`, while `ls` is what
@@ -413,27 +411,21 @@ function fenced(output: string): string {
  * and the view draws the person's line twice.
  */
 export function shellCommandReport(line: string, result: ShellCommandResult): string {
-  const parts = [line, result.output === "" ? NOTHING_PRINTED : fenced(result.output)];
-  if (result.cut) parts.push(`The output was cut at ${SHELL_OUTPUT_MAX} characters.`);
+  const output = result.output === "" ? SHELL_COMMAND_REPORT_TEXT.empty : fenced(result.output);
+  const parts = [line, output];
+  if (result.cut) parts.push(SHELL_COMMAND_REPORT_TEXT.cut);
   if (result.status !== undefined) parts.push(result.status);
   return parts.join(SHELL_COMMAND_REPORT_SEPARATOR);
 }
-
-/** Why nothing was done for a person's message: the session it named is not the one open here,
- *  because a `/new`, a `/resume`, or a move the host made with no event for it put the host on
- *  another conversation. Every text that stops for this ends with this sentence - the two
- *  reports below and the delivery path's own refusal (`MOVED_SESSION_REFUSAL` in
- *  `extensions/envoy.ts`, built from this) - so the words a person reads exist once. */
-export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
 
 /** The report with one sentence more, for a command whose session is not the one open here by
  *  the time it ends: the agent of that session was handed no copy (the `sessionOpen` guard in
  *  `runShellCommandTurn`), so the person reading the reply, and the live view of the session
  *  that ran the command, are told that rather than left to assume the agent read it. The
  *  sentence goes last, so the text still opens with the person's line and the live view still
- *  reads it back (`isShellCommandReport`, `@legion/contracts`). */
+ *  reads it back (`completedShellOutput`, `@legion/contracts/agent-stream`). */
 export function shellCommandWithheldReport(report: string): string {
-  return `${report}${SHELL_COMMAND_REPORT_SEPARATOR}The agent was not handed this output: ${MOVED_SESSION_REASON}`;
+  return `${report}${SHELL_COMMAND_REPORT_SEPARATOR}${SHELL_COMMAND_REPORT_TEXT.withheld}`;
 }
 
 /** The report as the agent reads it in its transcript, under the line that says whose command it
