@@ -14,10 +14,15 @@ interface GapBounds {
   readonly newer: AgentStreamMessage;
 }
 
-interface HistoryCursor {
-  readonly before: string;
-  /** The turn the host issued this cursor before. A fresh tail has no fixed position. */
+interface CursorTurn {
+  /** The first turn after the cursor and any intervening tool results. */
   readonly beforeTurnId: string | undefined;
+  /** The records-only replay that supplies this turn, even after a page advances the cursor. */
+  readonly recordsBefore?: string | undefined;
+}
+
+interface HistoryCursor extends CursorTurn {
+  readonly before: string;
 }
 
 export interface PageableGap extends GapBounds, HistoryCursor {
@@ -32,10 +37,9 @@ type HistoryGap =
   | (GapBounds & { readonly kind: "unavailable" })
   | (GapBounds & { readonly kind: "waiting" });
 
-interface PendingGap {
+interface PendingGap extends CursorTurn {
   readonly older: AgentStreamMessage;
   readonly before: string | undefined;
-  readonly beforeTurnId: string | undefined;
   readonly error: boolean;
   /** An update of a retained turn is not the first turn after the gap. */
   readonly keptIds: ReadonlySet<string>;
@@ -73,7 +77,11 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   /** A replay's replacement for an expired top cursor. It does not move a working top or gap. */
   readonly replayEarlier:
-    | { readonly cursor: HistoryCursor | null; readonly replay: number }
+    | {
+        readonly cursor: HistoryCursor | null;
+        readonly replay: number;
+        readonly awaitingTurn?: { readonly after: number; readonly keptIds: ReadonlySet<string> };
+      }
     | undefined;
   readonly top: HistoryTop;
 }
@@ -108,12 +116,14 @@ export function pauseHistory(
     newSubscription || history.beforeReplay === undefined || history.beforeReplay.length === 0
       ? conversation.messages
       : history.beforeReplay;
+  const { replayEarlier } = history;
   if (
     history.beforeReplay === beforeReplay &&
     top === history.top &&
     top.kind !== "loading" &&
     top.kind !== "probe" &&
-    history.loadingGap === undefined
+    history.loadingGap === undefined &&
+    replayEarlier?.awaitingTurn === undefined
   ) {
     return history;
   }
@@ -121,6 +131,11 @@ export function pauseHistory(
     ...history,
     beforeReplay,
     loadingGap: undefined,
+    // A later subscription may have missed the first turn after a records-only replay.
+    replayEarlier:
+      replayEarlier?.awaitingTurn === undefined
+        ? replayEarlier
+        : { cursor: replayEarlier.cursor, replay: replayEarlier.replay },
     top: top.kind === "loading" ? top.page : top.kind === "probe" ? { kind: top.previous } : top,
   };
 }
@@ -145,6 +160,16 @@ function messageCoverage(frames: readonly unknown[]): MessageCoverage | undefine
   return first === undefined || last === undefined ? undefined : { first, last, ids };
 }
 
+function lastResultTime(frames: readonly unknown[]): number | undefined {
+  let after: number | undefined;
+  for (const frame of frames) {
+    if (isRenderableFrame(frame) && frame.kind === "tool-result" && frame.seq > 0) {
+      after = after === undefined ? frame.result.at : Math.max(after, frame.result.at);
+    }
+  }
+  return after;
+}
+
 function pendingCursor(gap: PendingGap | undefined): gap is PageablePendingGap {
   return gap?.before !== undefined;
 }
@@ -161,6 +186,7 @@ function gapBetween(
     : {
         before: cursor.before,
         beforeTurnId: cursor.beforeTurnId,
+        ...(cursor.recordsBefore !== undefined && { recordsBefore: cursor.recordsBefore }),
         error,
         kind: "gap",
         newer,
@@ -178,11 +204,47 @@ function reachesNewer(coverage: MessageCoverage, newer: AgentStreamMessage): boo
   return coverage.ids.has(newer.id) || compareMessages(coverage.last, newer) >= 0;
 }
 
+function anchorReplayCursor(history: AgentHistory, beforeTurnId: string): AgentHistory {
+  const { replayEarlier, top } = history;
+  const cursor = replayEarlier?.cursor;
+  const origin = cursor?.recordsBefore;
+  if (replayEarlier === undefined || cursor == null || origin === undefined) return history;
+
+  const anchor = <T extends CursorTurn | undefined>(position: T): T =>
+    position?.recordsBefore === origin ? { ...position, beforeTurnId } : position;
+  return {
+    ...history,
+    gaps: history.gaps.some((gap) => gap.kind === "gap" && gap.recordsBefore === origin)
+      ? history.gaps.map((gap) => (gap.kind === "gap" ? anchor(gap) : gap))
+      : history.gaps,
+    loadingGap: anchor(history.loadingGap),
+    pendingGap: anchor(history.pendingGap),
+    replayEarlier: { cursor: anchor(cursor), replay: replayEarlier.replay },
+    top:
+      top.kind === "loading" && top.page.recordsBefore === origin
+        ? { kind: "loading", page: anchor(top.page) }
+        : top.kind === "page" || top.kind === "error"
+          ? anchor(top)
+          : top,
+  };
+}
+
 /** Anchor on a streamed turn; a fetched page supplies its own coverage and cursor. */
 export function anchorPendingGap(
   history: AgentHistory,
-  { applied, messages }: AgentConversation
+  conversation: AgentConversation
 ): AgentHistory {
+  const awaiting = history.replayEarlier?.awaitingTurn;
+  const { applied, messages } = conversation;
+  if (awaiting !== undefined) {
+    const newer = messages.find(
+      (message) =>
+        message.at >= awaiting.after &&
+        !awaiting.keptIds.has(message.id) &&
+        Object.hasOwn(applied, `m:${message.id}`)
+    );
+    if (newer !== undefined) history = anchorReplayCursor(history, newer.id);
+  }
   const { beforeReplay, pendingGap } = history;
   if (pendingGap === undefined) {
     const older = beforeReplay?.at(-1);
@@ -263,7 +325,13 @@ function topAt(
 ): SettledTop {
   return cursor === null
     ? { kind: "start" }
-    : { before: cursor.before, beforeTurnId: cursor.beforeTurnId, kind, replay };
+    : {
+        before: cursor.before,
+        beforeTurnId: cursor.beforeTurnId,
+        ...(cursor.recordsBefore !== undefined && { recordsBefore: cursor.recordsBefore }),
+        kind,
+        replay,
+      };
 }
 
 function topAfterReplay(
@@ -292,7 +360,7 @@ export function acceptHistoryReplay(
   responding: boolean | undefined,
   boundary: number | undefined
 ): HistoryTranscript {
-  const history =
+  let history =
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)
       : EMPTY_HISTORY;
@@ -310,8 +378,33 @@ export function acceptHistoryReplay(
     typeof earlier === "string" || older !== undefined || gaps.length > 0
       ? messageCoverage(frames)
       : undefined;
+  const afterRecords =
+    typeof earlier === "string" && coverage === undefined ? lastResultTime(frames) : undefined;
+  const priorCursor = history.replayEarlier?.cursor;
+  if (
+    typeof earlier === "string" &&
+    priorCursor?.recordsBefore === earlier &&
+    coverage !== undefined
+  ) {
+    history = anchorReplayCursor(history, coverage.first.id);
+    ({ gaps, pendingGap } = history);
+  }
   const issued =
-    typeof earlier === "string" ? { before: earlier, beforeTurnId: coverage?.first.id } : earlier;
+    typeof earlier === "string"
+      ? {
+          before: earlier,
+          beforeTurnId:
+            coverage?.first.id ??
+            (afterRecords !== undefined && priorCursor?.before === earlier
+              ? priorCursor.beforeTurnId
+              : undefined),
+          ...(afterRecords !== undefined && { recordsBefore: earlier }),
+        }
+      : earlier;
+  const awaitingTurn =
+    afterRecords !== undefined && issued?.beforeTurnId === undefined
+      ? { after: afterRecords, keptIds: new Set(kept.map(({ id }) => id)) }
+      : undefined;
   if (gaps.length > 0) {
     gaps = gaps.flatMap((gap) => gapAfterReplay(gap, coverage, issued ?? undefined) ?? []);
   }
@@ -352,9 +445,10 @@ export function acceptHistoryReplay(
       ) {
         pendingGap = {
           before: earlier,
-          beforeTurnId: undefined,
+          beforeTurnId: issued?.beforeTurnId,
+          ...(issued?.recordsBefore !== undefined && { recordsBefore: issued.recordsBefore }),
           error: false,
-          keptIds: new Set(kept.map(({ id }) => id)),
+          keptIds: awaitingTurn?.keptIds ?? new Set(kept.map(({ id }) => id)),
           older,
           replayBefore: earlier,
         };
@@ -368,7 +462,8 @@ export function acceptHistoryReplay(
         pendingGap = {
           ...pendingGap,
           before: earlier,
-          beforeTurnId: undefined,
+          beforeTurnId: issued?.beforeTurnId,
+          recordsBefore: issued?.recordsBefore,
           error: false,
           replayBefore: earlier,
         };
@@ -393,8 +488,13 @@ export function acceptHistoryReplay(
       : topEarlier === null && !provesStart
         ? undefined
         : topEarlier;
+  const priorReplay = history.replayEarlier;
   const replayEarlier =
-    replacement === undefined ? history.replayEarlier : { cursor: replacement, replay };
+    replacement !== undefined
+      ? { cursor: replacement, replay, ...(awaitingTurn !== undefined && { awaitingTurn }) }
+      : priorReplay?.awaitingTurn === undefined
+        ? priorReplay
+        : { cursor: priorReplay.cursor, replay: priorReplay.replay };
   if (firstHeld !== undefined && provesStart) {
     top = { kind: "start" };
   } else if (
@@ -414,13 +514,14 @@ export function acceptHistoryReplay(
       replay
     );
   }
+  const conversation = mergeReplay(
+    boundary === undefined
+      ? previous.conversation
+      : resetStreamedTurns(previous.conversation, boundary),
+    frames
+  );
   return {
-    conversation: mergeReplay(
-      boundary === undefined
-        ? previous.conversation
-        : resetStreamedTurns(previous.conversation, boundary),
-      frames
-    ),
+    conversation,
     history: anchorPendingGap(
       {
         ...history,
@@ -431,7 +532,7 @@ export function acceptHistoryReplay(
         replayEarlier,
         top,
       },
-      previous.conversation
+      boundary === undefined ? previous.conversation : conversation
     ),
   };
 }
@@ -503,6 +604,9 @@ export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): 
               ? {
                   before: read.cursor.before,
                   beforeTurnId: read.cursor.beforeTurnId,
+                  ...(read.cursor.recordsBefore !== undefined && {
+                    recordsBefore: read.cursor.recordsBefore,
+                  }),
                   kind: "page",
                   replay: read.cursor.replay,
                 }
@@ -514,7 +618,7 @@ export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): 
 
 function fillGaps(
   gaps: readonly HistoryGap[],
-  { before, beforeTurnId }: HistoryCursor,
+  { before, beforeTurnId, recordsBefore }: HistoryCursor,
   coverage: MessageCoverage | undefined,
   next: HistoryCursor | undefined,
   addedTurns: boolean
@@ -546,7 +650,10 @@ function fillGaps(
       reachesNewer(coverage, newer) ||
       beforeTurnId === newer.id ||
       // An unpositioned tail can locate its gap only once the page enters the interval.
-      (requested && beforeTurnId === undefined && compareMessages(last, older) > 0);
+      (requested &&
+        beforeTurnId === undefined &&
+        recordsBefore === undefined &&
+        compareMessages(last, older) > 0);
     if (reachesUpperEdge && reachesLowerEdge) return [];
     if (reachesUpperEdge) {
       const edge = first.id === newer.id ? newer : first;
@@ -587,7 +694,17 @@ export function acceptHistoryPage(
 ): HistoryTranscript {
   const merged = mergeHistory(conversation, frames);
   const addedTurns = merged.messages !== conversation.messages;
-  const { before } = read.cursor;
+  // A live turn can position this cursor after the read captured it, including a pending read
+  // whose gap is now inline. The replay's cursor retains the position of all its aliases.
+  const replayCursor = history.replayEarlier?.cursor;
+  const cursor =
+    read.cursor.beforeTurnId === undefined &&
+    read.cursor.recordsBefore !== undefined &&
+    replayCursor?.recordsBefore === read.cursor.recordsBefore &&
+    replayCursor.beforeTurnId !== undefined
+      ? { ...read.cursor, beforeTurnId: replayCursor.beforeTurnId }
+      : read.cursor;
+  const { before } = cursor;
   const nextBefore = typeof earlier === "string" && earlier !== before ? earlier : undefined;
   const exhausted = typeof earlier !== "string";
   const { gaps, pendingGap } = history;
@@ -600,7 +717,14 @@ export function acceptHistoryPage(
       ? messageCoverage(frames)
       : undefined;
   const next =
-    nextBefore === undefined ? undefined : { before: nextBefore, beforeTurnId: coverage?.first.id };
+    nextBefore === undefined
+      ? undefined
+      : {
+          before: nextBefore,
+          beforeTurnId: coverage?.first.id ?? cursor.beforeTurnId,
+          // A page of records advances the wire cursor, not its first following turn.
+          recordsBefore: coverage === undefined ? cursor.recordsBefore : undefined,
+        };
   const firstHeld = conversation.messages[0];
   const reachesFirst =
     firstHeld !== undefined && coverage !== undefined && reachesOlder(coverage, firstHeld);
@@ -612,7 +736,7 @@ export function acceptHistoryPage(
         ? undefined
         : { ...pendingGap, ...next, error: failed };
   }
-  let filled = gaps.length === 0 ? gaps : fillGaps(gaps, read.cursor, coverage, next, addedTurns);
+  let filled = gaps.length === 0 ? gaps : fillGaps(gaps, cursor, coverage, next, addedTurns);
   const lastHeld = conversation.messages.at(-1);
   if (
     addedTurns &&
@@ -622,7 +746,7 @@ export function acceptHistoryPage(
   ) {
     // A page can supply the first turn after the retained tail just as a stream frame can.
     // Keep its continuation regardless of which control started the read.
-    filled = [...filled, gapBetween(lastHeld, coverage.first, next ?? read.cursor, before, failed)];
+    filled = [...filled, gapBetween(lastHeld, coverage.first, next ?? cursor, before, failed)];
     if (remaining?.older.id === lastHeld.id) remaining = undefined;
   }
   let { top } = history;
@@ -633,7 +757,7 @@ export function acceptHistoryPage(
     top =
       addedTurns && (next !== undefined || (exhausted && firstHeld === undefined))
         ? topAt("page", next ?? null, replay)
-        : topAt("error", next ?? read.cursor, replay);
+        : topAt("error", next ?? cursor, replay);
   } else if (
     next !== undefined &&
     direct === undefined &&
@@ -709,6 +833,7 @@ export function rejectHistoryPage(
       : {
           before: retry.before,
           beforeTurnId: retry.beforeTurnId,
+          ...(retry.recordsBefore !== undefined && { recordsBefore: retry.recordsBefore }),
           kind: "error",
           replay,
           ...(noAnswer && { awaitingReplay: true }),
