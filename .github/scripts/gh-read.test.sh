@@ -41,9 +41,6 @@ fi
 # The stand-in GitHub is .github/scripts/gh-read-stand-in.py: its header names the files a case
 # writes to its state directory ($work/state here) and what each makes it answer.
 
-# stand_in <state dir> <port file> [<stderr file>]: starts a stand-in GitHub on that state, its
-# stderr the job log (or that file), and waits until it has written its port. Each one's process is
-# kept in servers, which the exit trap stops.
 stand_in() {
   if [ -n "${3:-}" ]; then
     python3 "$script_dir/gh-read-stand-in.py" "$1" "$2" 2> "$3" &
@@ -78,11 +75,6 @@ github() {
   : > "$work/state/log"
 }
 
-# drive [--no-worker] [NAME=value...] -- <shell code>: runs the code in a bash that has sourced
-# gh-read.sh, as a step's shell under the stand-in Runner.Worker (none with --no-worker), with gh
-# pointed at the stand-in GitHub and the NAME=value pairs set; JOB_TIMEOUT_MINUTES and
-# STEP_TIMEOUT_MINUTES are unset unless a pair sets them. Sets out (stdout), err (stderr) and
-# status.
 drive() {
   local worker=yes
   local -a assignments=()
@@ -134,9 +126,6 @@ logged_wait_names() {
   { [ "$(warnings)" -eq 0 ] || { [ "$(warnings)" -eq 1 ] && grep -q -e "$1" <<<"$err"; }; } && echo true || echo false
 }
 
-# The stand-in clock (the stand-in GitHub's header says what it is). $work/clockbin holds a sleep
-# that waits one real second, then adds its whole seconds to the stand-in's clock-offset, and a date whose
-# `+%s` answers the real time plus that offset, every other form of it being the real date's.
 mkdir -p "$work/clockbin"
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nreal_sleep=%q\n' "$work/state" "$(command -v sleep)"
@@ -428,17 +417,11 @@ secondary() {
   echo "$1 $2" > "$work/state/secondary"
   [ "${3:-}" != always ] || touch "$work/state/secondary-always"
 }
-# reply <status> <message> [spent]: this case's GitHub answers every route request that status and
-# message, with no rate-limit header, or with `spent` the headers of an answer that spent the last
-# of the budget (x-ratelimit-remaining: 0, its reset an hour off).
 reply() {
   echo "$1 $2" > "$work/state/reply"
   [ "${3:-}" != spent ] ||
     printf 'x-ratelimit-remaining: 0\nx-ratelimit-reset: %s\n' "$(($(date +%s) + 3600))" > "$work/state/reply-headers"
 }
-# own_failure <route> <stderr pattern>: the checks of a failure that is gh's own, in a case driven
-# with drive_recording_sleep: gh's status, no sleep, one call to the route, no rate_limit read,
-# gh's words on stderr, and no line of the helper's own.
 own_failure() {
   check "exits as gh does" "$(is "$status" 1)"
   check "with no sleep" "$(is "$(slept)" '')"
@@ -763,7 +746,6 @@ check "with neither INT (bit 2) nor QUIT (bit 3) ignored" \
 rm -rf "$work/maskbin" "$work/sigign"
 
 echo "case: a KILL that ends the command leaves nothing of the helper's in TMPDIR"
-# The helper's work directory holds the request's log, and it removes that directory itself.
 github never
 echo 30 > "$work/state/route-delay"
 rm -rf "$work/tmpcase"

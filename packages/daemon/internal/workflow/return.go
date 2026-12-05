@@ -266,15 +266,15 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, back)
+	s, err := e.standingScope(ctx, tx, back)
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, back, w, standingInputs{})
+	at, err := e.standingPart(ctx, tx, s.issue, s.walk, standingInputs{})
 	if err != nil {
 		return false, err
 	}
-	return true, e.awaitChildren(ctx, tx, back, w, childrenHold{Start: back.Phase, Task: returnToWorkTask(back, at), Open: open,
+	return true, e.awaitChildren(ctx, tx, s, childrenHold{Start: back.Phase, Task: returnToWorkTask(back, at), Open: open,
 		Cause: fmt.Sprintf("the first boot of the release that stores no tree brought it back into Legion's work in %s", back.Phase)})
 }
 
@@ -296,7 +296,7 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 	if err := e.store.PutIssue(ctx, tx, back); err != nil {
 		return record.Issue{}, err
 	}
-	if err := e.resumeStoppedTask(ctx, tx, back); err != nil {
+	if err := e.resumeStoppedTask(ctx, tx, issue); err != nil {
 		return record.Issue{}, err
 	}
 	e.logOnCommit(ctx, "workflow: an issue a stop left came back into Legion's work", "issue", back.Key, "phase", back.Phase,
@@ -327,11 +327,22 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 // (releaseHeldRoot), starts it again. A task in any other state, and a run with no plan rows, is
 // left as it stands. The place does not move, so issues.phase stays the phase it derives.
 func (e *Engine) resumeStoppedTask(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored || w.State != record.TaskStopped || record.HeldFor(issue, record.HoldTaskStopped) {
+	if record.HeldFor(issue, record.HoldTaskStopped) {
+		return nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
 		return err
 	}
-	return e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, w.Place, record.TaskRunning)
+	reason := fmt.Sprintf("%s is %s", issue.Key, issue.Status)
+	for _, task := range stored.Tasks {
+		if task.State == record.TaskStopped && task.StoppedReason == reason {
+			if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, task.Place, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // leaveTaskOfRun ends the task of issue's run that a new run replaces (NewRun), keeping its
@@ -339,12 +350,17 @@ func (e *Engine) resumeStoppedTask(ctx context.Context, tx pgx.Tx, issue record.
 // unless the merge's close ended it done already (the reopen of an issue its merge closed). The
 // new run takes a task of its own at its first step (planFirstStep).
 func (e *Engine) leaveTaskOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored {
+	scopes, err := e.scopes(ctx, tx, issue)
+	if err != nil {
 		return err
 	}
-	if state := endedState(w, false); state != w.State {
-		return e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, w.Place, state)
+	for _, s := range scopes {
+		w := s.walk
+		if state := endedState(w, false); w.Stored && state != w.State {
+			if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, w.Place, state); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -381,13 +397,20 @@ func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 		}
 		return e.closeAwaitingMerge(ctx, tx, issue)
 	}
-	w, err := e.walk(ctx, tx, issue)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
 	for _, step := range steps {
-		standing := IssueAtStep(issue, step)
-		if err := e.start(ctx, tx, standing, w, step.Role, func(at Standing) string { return returnToWorkTask(standing, at) }, nil, step.Phase, true); err != nil {
+		s, err := scopeOfStepOn(issue, stored, step)
+		if err != nil {
+			return err
+		}
+		at, err := e.standingPart(ctx, tx, s.issue, s.walk, standingInputs{})
+		if err != nil {
+			return err
+		}
+		if err := e.start(ctx, tx, s, step.Role, record.WaitedStart{StartTask: returnToWorkTask(s.issue, at), StepWaitFrom: step.Phase, StartMovedBack: true}); err != nil {
 			return err
 		}
 	}
@@ -520,7 +543,11 @@ func (e *Engine) StartCarriedRun(ctx context.Context, tx pgx.Tx, root record.Iss
 		return err
 	}
 	for _, step := range steps {
-		if err := e.StartPromotedWorker(ctx, tx, IssueAtStep(root, step), step.Role); err != nil {
+		scope, err := e.scopeOfStep(ctx, tx, root, step)
+		if err != nil {
+			return err
+		}
+		if err := e.StartPromotedWorker(ctx, tx, scope, step.Role); err != nil {
 			return err
 		}
 	}
@@ -550,15 +577,15 @@ func (e *Engine) carriedStartHeld(ctx context.Context, tx pgx.Tx, root record.Is
 	if err != nil || len(open) == 0 {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, root)
+	s, err := e.standingScope(ctx, tx, root)
 	if err != nil {
 		return false, err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, root, w, nil)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
 		return false, err
 	}
-	return true, e.awaitChildren(ctx, tx, root, w, childrenHold{Start: root.Phase, Task: task, Open: open,
+	return true, e.awaitChildren(ctx, tx, s, childrenHold{Start: root.Phase, Task: task, Open: open,
 		Cause: fmt.Sprintf("its promotion resumed the %s phase a hand-over of the release before carried it in at", root.Phase)})
 }
 

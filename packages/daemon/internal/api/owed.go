@@ -115,7 +115,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())

@@ -27,10 +27,12 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		versionBelowOwners int
+		keepTaskMigrations bool
 	}{
-		{"to main's session agent", claimSessionAgentVersion},
-		{"to main's phase step key", phaseStepKeyVersion},
-		{"past main's outbox kinds table", mergedIntoIssueBaseVersion},
+		{"to main with task migrations", claimSessionAgentVersion, true},
+		{"to main's session agent", claimSessionAgentVersion, false},
+		{"to main's phase step key", phaseStepKeyVersion, false},
+		{"past main's outbox kinds table", mergedIntoIssueBaseVersion, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +60,13 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				}
 			}
 			conn := openWayBackConn(t, st)
+			if !tc.keepTaskMigrations {
+				for _, version := range []int{deliveryBranchVersion, waitedStartsVersion, stepWaitVersion, taskHeldVersion} {
+					if _, err := conn.run(t, wayBackOf(t, version, "the task migrations"), ""); err != nil {
+						t.Fatalf("way back of %d: %v", version, err)
+					}
+				}
+			}
 			back := wayBackOf(t, retentionEndVersion, conversionRelease)
 			for run := range 2 {
 				if _, err := conn.run(t, back, ""); err != nil {
@@ -88,8 +97,12 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 					t.Fatalf("queue retention_end under the old check: %v, want a check refusal", err)
 				}
 			}
-			if version, err := st.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-				t.Fatalf("schema version after rollback = %d (%v), want %d", version, err, statusCountOwnersVersion)
+			wantVersion := statusCountOwnersVersion
+			if tc.keepTaskMigrations {
+				wantVersion = deliveryBranchVersion
+			}
+			if version, err := st.SchemaVersion(ctx); err != nil || version != wantVersion {
+				t.Fatalf("schema version after rollback = %d (%v), want %d", version, err, wantVersion)
 			}
 			var versionBelowOwners int
 			if err := st.pool.QueryRow(ctx, `select max(version) from schema_version where version < $1::bigint`, statusCountOwnersVersion).Scan(&versionBelowOwners); err != nil || versionBelowOwners != tc.versionBelowOwners {
@@ -100,8 +113,8 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatalf("roll forward: %v", err)
 			}
-			if version, err := st.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, statusCountOwnersVersion)
+			if version, err := st.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, deliveryBranchVersion)
 			}
 			var inserted bool
 			if err := st.pool.QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`, retentionEndVersion).Scan(&inserted); err != nil || !inserted {

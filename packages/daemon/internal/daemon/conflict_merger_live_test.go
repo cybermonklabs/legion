@@ -595,7 +595,7 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // phase it entered (`to`). A parent held before its retro (holdBeforeRetro) is logged with its
 // retro as `to` while it stands held. No other write of an issue's phase logs the line: a failed
 // claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
-// restart at its first step (restartTask) and its wait for that step again (waitForFirstStep); a
+// restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
 // held parent's start of its retro (StartHeldRetro); the end of the run of a root that may not
 // resume (LeaveUnresumable, through endTaskWithLeave); a root's move into awaiting_person
 // (enterAwaiting) and admission's move of it back to admitted once its wait is answered; a

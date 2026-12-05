@@ -102,7 +102,8 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // moves raise an issue's phase entry after rows of it are queued — a transition's status before
 // its start, a return's notice before its worker's new entry — and each such row is the entry's
 // the fact leaves the issue at, so none is a late effect of the entry it was queued beside. A
-// second settle of one fact settles nothing.
+// freed agent goes to the step that waited longest for it (handOnAgents) before the queued rows
+// take their final fences. A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -115,7 +116,118 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
 		return err
 	}
+	if err := e.handOnAgents(ctx, tx, record.IssuesWritten(ctx)); err != nil {
+		return err
+	}
 	return e.store.RefenceFactRows(ctx, tx)
+}
+
+// handOnAgents is the one place an agent a step of another task waits for is handed on, after each
+// move and each start of the fact: so a move that frees an agent and a move that puts a step of the
+// same agent at its task's place, in one fact, each had their own start first (Engine.start), and
+// the step a move made ready in the same act waits behind the steps that waited longer. The issues
+// of keys, each issue the fact wrote, that hold a step that waits for its agent are read first, in
+// one query for them all (record.Store.IssuesWithAgentWaiters), so a fact that leaves no step
+// waiting reads nothing more. For each of them, in the order the fact wrote them, each step of a
+// running task that waits for its agent, the one that waited longest first
+// (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
+// (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
+// next. An issue out of Legion's work starts nothing. An issue in
+// awaiting_children hands agents on to the tasks that hold no start of the wait: where the plan's
+// tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds none
+// works on at its own place while the issue waits on another task's start (record.StandingOfTask).
+// Only a waiting step whose own start the wait holds is skipped (handOn): the return out of
+// awaiting_children starts it then (ReturnFromChildren, Engine.start), and the settle of that
+// return hands any freed agent on.
+func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	waited, err := e.store.IssuesWithAgentWaiters(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if !slices.Contains(waited, key) {
+			continue
+		}
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil || !record.InLegionsWork(*issue) {
+			continue
+		}
+		waiting, err := e.store.AgentWaiters(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if len(waiting) == 0 {
+			continue
+		}
+		for _, step := range waiting {
+			if err := e.handOn(ctx, tx, key, step.Task); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// handOn starts the step of task id of the issue keyed key that waits for its agent, where no
+// running step of the issue holds that agent: the issue, the task's scope and the running steps
+// are read again, since each start before it in the same settle changed the issue's running steps.
+// The running steps are read on s.issue, the copy of the issue standing at the task's own place
+// (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
+// stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
+// no steps for it, whereas s.issue stands at its task's step and reads every running step of the
+// issue. A running step of another task whose own start the children wait holds
+// (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it does
+// not hold its agent busy (agentBusyIn). A waiting step whose own start the children wait holds, by
+// that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the waiters
+// skips it, is skipped here, so its wait settles at the return. The step
+// starts through Engine.start, the start of every step, which ends its wait where it waited longest
+// for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
+// telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
+// a move back's report, reason and mark, a move forward's report of the step before, a return's
+// task as written, with the phase the move left. Only a step waits for its agent, so the role it
+// reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
+// caller whose start left the step waiting cleared the role's row where the task stands
+// (clearHandoff) just before that start, which this start makes again. The row this start raises
+// holds what was written on it during the wait: a person's decision of the round, which stands,
+// and no review-App review, which decides nothing for a step that waits for its agent
+// (earlierRound).
+func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	s, err := e.scopeOf(ctx, tx, *issue, id)
+	if err != nil {
+		return err
+	}
+	w := s.walk
+	step, ok := w.stepAt(w.Place)
+	agent := step.AgentName()
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" ||
+		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
+		return nil
+	}
+	running, err := e.store.RunningSteps(ctx, tx, s.issue)
+	if err != nil {
+		return err
+	}
+	if _, busy := agentBusyIn(running, *issue, s.plan, agent, id); busy {
+		return nil
+	}
+	row, ok := s.plan.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
+	}
+	role := w.endingRole(w.placePhase())
+	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
+		"place", placeWords(w.Place), "role", role, "agent", agent)
+	return e.start(ctx, tx, s, role, row.WaitedStart)
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.
@@ -208,6 +320,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	if err != nil {
 		return err
 	}
+	// The plan of each run's own generation is read once for its issue and generation, for the end
+	// rule (runOver) and the step the end is written for: nothing in the loop writes plan rows.
+	type runOf struct {
+		issue      string
+		generation uint64
+	}
+	plans := map[runOf]*record.StoredPlan{}
 	for _, row := range stored {
 		if row.Run != record.RunOpen {
 			continue
@@ -217,8 +336,15 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
+		ranPlan, ok := plans[runOf{row.Issue, row.Generation}]
+		if !ok {
+			if ranPlan, err = e.store.Plan(ctx, tx, row.Issue, row.Generation); err != nil {
+				return err
+			}
+			plans[runOf{row.Issue, row.Generation}] = ranPlan
+		}
 		restarted := starting != nil && starting.issue == row.Issue && starting.place == row.Place
-		ended, err := e.runOver(ctx, tx, run, now, restarted)
+		ended, err := e.runOver(ctx, tx, run, now, ranPlan, restarted)
 		if err != nil {
 			return err
 		}
@@ -230,14 +356,20 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			stood = *now
 		}
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
-		// end is written for the step of that run's plan, whichever run the issue stands in now.
-		stood.Generation, stood.Hold = row.Generation, nil
-		w, err := e.walk(ctx, tx, stood)
+		// end is written for the step of that run's plan, whichever run the issue stands in now:
+		// the walk of the run's task, read on its scope (scopeOrNoPlan).
+		stood.Generation = row.Generation
+		ran, onPlan, err := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
 		if err != nil {
 			return err
 		}
+		stood, w := ran.issue, ran.walk
+		stood.Hold = nil
 		var onWalk bool
-		if stood.Phase, onWalk = phaseAt(w, row.Place); !onWalk {
+		if onPlan {
+			stood.Phase, onWalk = phaseAt(w, row.Place)
+		}
+		if !onWalk {
 			if err := e.endOffWalk(ctx, tx, row, runs.endOf(run)); err != nil {
 				return err
 			}
@@ -274,20 +406,22 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 }
 
 // runOver is the end rule, the one answer to whether run is over. now is its issue as it stands
-// (nil for none) and restarted whether a start of its place is about to begin. A run is over when
-// its issue has no record, or stands at another place on the walk of its run or in another
-// generation (standingStep, which an issue its plan holds stands in no step of); when a start of
-// its place begins; or when its issue is out of Legion's work, unless it is a merge that can still
-// land (mergeCanLand). One run is none of these whatever the issue's standing: the retro of a run
-// whose retro after the close is open (record.RunRetro.Open), which runs after the issue left its
-// phases and Legion's work, at the run it is of, and ends by its report, its bound or a todo, each
-// of which ends the record first. The record is read only where the rule of the standing answers
-// over.
-func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.Issue, restarted bool) (bool, error) {
+// (nil for none), stored the plan of run's issue at run's generation, which the caller read (nil
+// for none), and restarted whether a start of its place is about to begin. A run is over when its
+// issue has no record, or the task of its run stands at another place on the walk of its run or
+// in another generation (standingStep, on the copy of the issue read for that task,
+// scopeOrNoPlan, which a task its plan no longer holds has none of, and which a task its plan
+// holds stands in no step of); when a start of its place begins; or when its
+// issue is out of Legion's work, unless it is a merge that can still land (mergeCanLand).
+// One run is none of these whatever the issue's standing: the retro of a run whose retro after
+// the close is open (record.RunRetro.Open), which runs after the issue left its phases, at the
+// run it is of, and ends by its report, its bound or a todo, each of which ends the record first.
+// The record is read only where the rule of the standing answers over.
+func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.Issue, stored *record.StoredPlan, restarted bool) (bool, error) {
 	if restarted || now == nil {
 		return true, nil
 	}
-	over, err := e.runOverByStanding(ctx, tx, run, *now)
+	over, err := e.runOverByStanding(ctx, tx, run, *now, stored)
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
@@ -299,45 +433,45 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.
 }
 
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
-// generation, or at another place on the walk of its run, or it is out of Legion's work and run is
-// no merge that can still land.
-func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, now record.Issue) (bool, error) {
+// generation, or the task of run stands at another place on the walk of its run, read on the copy
+// of now read for that task on stored, the plan of run's generation (scopeOrNoPlan), or the
+// issue is out of Legion's work and run is no merge that can still land.
+func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, now record.Issue, stored *record.StoredPlan) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	w, err := e.walk(ctx, tx, now)
+	s, onPlan, err := scopeOrNoPlan(now, stored, run.place.Task)
 	if err != nil {
 		return false, err
 	}
-	if step, ok := standingStep(w, now); !ok || step.place != run.place {
+	view, w := s.issue, s.walk
+	if !onPlan {
+		return true, nil
+	}
+	if step, ok := standingStep(w, view); !ok || step.place != run.place {
 		return true, nil
 	}
 	if record.InLegionsWork(now) {
 		return false, nil
 	}
-	if !awaitsMerge(now) {
+	if !awaitsMerge(view) {
 		return true, nil
 	}
-	canLand, err := e.mergeCanLand(ctx, tx, now)
+	canLand, err := e.mergeCanLand(ctx, tx, view)
 	return !canLand, err
 }
 
-// uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether issue stands in an open run
-// that no start of this release counted, and that run: issue stands in a step whose runs are
-// recorded on the walk of its run (standingStep), the end rule does not hold that run over
-// (runOver), the issue is not the operator's, which runs no step of the workflow
-// (record.OperatorHolds), and its generation started a run (generationStarted).
-func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) (runAt, bool, error) {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return runAt{}, false, err
-	}
+// uncountedRunOpen reads whether s's task stands in a run that no start of this release
+// counted. The run is at the task's own place, is not over (runOver), is not the operator's
+// (record.OperatorHolds), and its generation started (generationStarted).
+func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, s TaskScope) (runAt, bool, error) {
+	issue, w := s.issue, s.walk
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return runAt{}, false, nil
 	}
 	run := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
-	over, err := e.runOver(ctx, tx, run, &issue, false)
+	over, err := e.runOver(ctx, tx, run, &issue, s.plan, false)
 	if err != nil || over {
 		return run, false, err
 	}
@@ -374,13 +508,11 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 	return !record.AwaitsPromotion(chains, issue, record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, holds), nil
 }
 
-// mergeCanLand says whether the merge of member, out of Legion's work while it awaits its landing,
-// can still land: while its pull request is open, a person can merge it, and the merge is what ends
-// the step. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.PullRequestRow), with none of what the pull request remembers of its settled
-// heads.
+// mergeCanLand says whether a person can still merge the pull request of the task that
+// merges, while its issue is out of Legion's work. The row's state is all it reads
+// (record.Store.MergePullRequestRow).
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.PullRequestRow(ctx, tx, member.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
 	if err != nil {
 		return false, err
 	}

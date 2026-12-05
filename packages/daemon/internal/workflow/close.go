@@ -93,19 +93,19 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	if err != nil {
 		return err
 	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
 	if kind == closeKindMerge {
 		// The merge step ends with the close, as the merge's transition ended it (nameMoveEnd).
 		trigger = string(TriggerPullRequestMerged)
-		if err := e.nameMoveEnd(ctx, w, issue, TriggerPullRequestMerged, phase.Done, record.PhaseRow{}); err != nil {
+		s, err := e.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := e.nameMoveEnd(ctx, s.walk, s.issue, TriggerPullRequestMerged, phase.Done, record.PhaseRow{}); err != nil {
 			return err
 		}
 	}
 	issue.PendingClose, issue.Status = nil, "done"
-	if err := e.endTaskWithLeave(ctx, tx, &issue, w, kind == closeKindMerge); err != nil {
+	if err := e.endTaskWithLeave(ctx, tx, &issue, kind == closeKindMerge); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {

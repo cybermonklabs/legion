@@ -13,7 +13,7 @@ It clears saved decisions and the markers for open plain status attempts.
 The rest of the per-project block removes `tracksCount` from status writes that remain queued.
 It keeps permanent gate marks.
 The columns, index, and migration version stay in place.
-The store still reports `20261203194600` however far below it the rollback goes.
+The store reports its highest recorded version: `20261204000300` while the delivery branch migration remains, or `20261203194600` once all four task migrations are removed.
 The index has no entry for an issue whose provisional mark the rollback clears.
 The earlier daemon does not read or write these columns.
 Its inserts take the defaults.

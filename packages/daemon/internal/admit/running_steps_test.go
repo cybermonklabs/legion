@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,29 +94,13 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	}
 }
 
-// oneTaskPlans is a record store whose read of a run's plan answers its first task alone, the one
-// task a walk reads (record.StoredPlan.Task refuses a plan of several), while the plan rows an
-// issue's running steps are read from (pods.RunningColumn) keep each task.
-type oneTaskPlans struct{ record.Store }
-
-func (s oneTaskPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	stored, err := s.Store.Plan(ctx, tx, issue, generation)
-	if err != nil || stored == nil || len(stored.Tasks) < 2 {
-		return stored, err
-	}
-	first := stored.Tasks[0]
-	stored.Tasks, stored.Steps = stored.Tasks[:1], map[string][]record.PlanStep{first.Task: stored.Steps[first.Task]}
-	return stored, nil
-}
-
 // A carried issue's own promotion starts both running roles, not just the role of its aggregate
-// phase. Use the same first-task walk as the original test: registration still refuses parallel
-// plans in this release.
+// phase. Seed the tasks directly because registration still refuses parallel plans.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	plans := oneTaskPlans{record.NewStore()}
+	plans := record.NewStore()
 	engine := workflow.New(plans, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Clock: func() time.Time { return fixedNow }}, log)
 	admission := New(plans, engine, 1, testProject, log)
@@ -124,8 +109,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	carriedRoot(t, pool, member, phase.Implementing, "B6")
 	putThreeTasks(t, pool, member, 2)
 	tick(t, pool, admission, "promote the carried issue")
-	// Each start raises its role's entry. Assert both entries as on main: the outbox still
-	// coalesces pending slot-bound starts per issue in this release.
+	// Each task's start raises its role's entry.
 	var rows []record.PhaseRow
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
@@ -142,5 +126,43 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
 		t.Fatalf("the promotion of %s raised entries for %v, want %v: the worker of each running step", member, got, want)
+	}
+}
+
+func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
+	pool := migratedPool(t)
+	const root, key = "LEGION-750", "LEGION-751"
+	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1)
+	takeSlot(t, pool, key)
+	putThreeTasks(t, pool, key, 1)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.AgentToken(project, key, "reviewer-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
+			StepTask: "b", StepPlace: 2, Entry: seededEntry, EntryRaisedAt: fixedNow}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	tick(t, pool, quiet(t, 1), "converge-pass-1")
+	starts := roleStarts(t, pool, key, claim.RoleReviewer)
+	if len(starts) != 1 || starts[0].Phase != phase.Reviewing || starts[0].Entry != seededEntry ||
+		starts[0].PlanTask != "b" || starts[0].Branch != "legion/LEGION-751.b" ||
+		!strings.Contains(starts[0].Task, "Task: b. Step 2 of 3: reviewer.") ||
+		!strings.Contains(starts[0].Task, "Resume the existing phase work.") {
+		t.Fatalf("entry repair queued %+v, want one resume of b's step 2 on its own branch at entry %d", starts, seededEntry)
+	}
+	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("entry repair queued %+v for the implementer, which is owed no entry", starts)
 	}
 }

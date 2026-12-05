@@ -461,3 +461,30 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsNextRun(t *testin
 		})
 	}
 }
+
+// Opening a new run of a closed issue ends its old held task without carrying the hold or the
+// task's place to the new run. The old task stays at its review step, marked left. The new
+// generation starts at the first step of its owner's plan.
+func TestAReadmittedRootLeavesTheHeldTaskOfItsOldRun(t *testing.T) {
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	closedRoot(t, pool)
+	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().HoldTask(context.Background(), tx, pathsRoot, 1, "a", record.HoldEscalated); err != nil {
+			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
+		}
+	})
+
+	readmitAndOpen(t, pool, admission)
+
+	left := storedPlanAt(t, pool, pathsRoot, 1)
+	if left == nil || len(left.Tasks) != 1 {
+		t.Fatalf("the plan of %s at generation 1 = %+v, want its one task", pathsRoot, left)
+	}
+	if task := left.Tasks[0]; task.State != record.TaskLeft || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
+		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it left at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
+	}
+	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
+}

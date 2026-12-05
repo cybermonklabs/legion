@@ -221,6 +221,11 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			newest: claimSessionAgentVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
 		},
+		{
+			name:   "main at fa7a102e",
+			newest: deliveryBranchVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion},
+		},
 	} {
 		t.Run(release.name, func(t *testing.T) {
 			t.Parallel()
@@ -254,8 +259,8 @@ func checkMainsNewestKinds(t *testing.T, store *Store, kinds []string) {
 	if once := rowsAsText(t, store, `select kind from outbox group by kind having count(*) = 1 order by kind`); !slices.Equal(once, kinds) {
 		t.Fatalf("outbox kinds with exactly one pending row after the upgrade = %v, want %v", once, kinds)
 	}
-	if version, err := store.SchemaVersion(t.Context()); err != nil || version != statusCountOwnersVersion {
-		t.Fatalf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d", version, err, statusCountOwnersVersion)
+	if version, err := store.SchemaVersion(t.Context()); err != nil || version != deliveryBranchVersion {
+		t.Fatalf("after the upgrade the store reports schema version %d (%v), want %d", version, err, deliveryBranchVersion)
 	}
 	if err := queueRowOfKind(store, "retention_end"); err != nil {
 		t.Fatalf("queue a retention_end row after the upgrade: %v", err)
@@ -1320,8 +1325,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if got := rowsAsText(t, store, queued); !slices.Equal(got, []string{"1"}) {
 					t.Errorf("the queued conflict notice rows after the upgrade = %v, want the one main's daemon left, kept", got)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at 73fb109d = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at 73fb109d = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1360,8 +1365,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if got := rowsAsText(t, store, queued); !slices.Equal(got, []string{"1"}) {
 					t.Errorf("the queued owner-step rows after the upgrade = %v, want the one main's daemon left, kept", got)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at 2099ee27 = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at 2099ee27 = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1408,8 +1413,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 							want.token, got.ReviewLaunchHead, got.ReviewLaunchGeneration, want.head, want.generation)
 					}
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at a4e7a55b = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at a4e7a55b = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1438,8 +1443,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if got.Start.Phase != "testing" || got.Start.Generation != 1 {
 					t.Errorf("the tester's claim after the upgrade records the start %+v, want testing of run 1, as main's daemon wrote it", got.Start)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at d85a26a3 = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at d85a26a3 = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1467,8 +1472,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if err := store.pool.QueryRow(ctx, `select publication_revision from controllers where project = 'legion'`).Scan(&revision); err != nil || revision != 7 {
 					t.Errorf("the controller's publication revision after the upgrade = %d (%v), want 7, as main's daemon wrote it", revision, err)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at 5da5c22c = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at 5da5c22c = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1504,8 +1509,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if got, want := rowsAsText(t, store, waiting), []string{"(LEGION-731,verifying,2,6610,c0ffee,main)"}; !slices.Equal(got, want) {
 					t.Errorf("the issue in verifying after the upgrade (key, phase, generation, merge number, commit, base) = %v, want %v, as the database held it", got, want)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at e95fb04f = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at e95fb04f = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},
@@ -1545,8 +1550,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if err := queueRowOfKind(store, "task_branch"); err != nil {
 					t.Errorf("queue task_branch after upgrading main at cef0916a: %v", err)
 				}
-				if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
-					t.Errorf("schema version after upgrading main at cef0916a = %d (%v), want %d", version, err, statusCountOwnersVersion)
+				if version, err := store.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
+					t.Errorf("schema version after upgrading main at cef0916a = %d (%v), want %d", version, err, deliveryBranchVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

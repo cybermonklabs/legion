@@ -563,8 +563,10 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
-// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed.
-type Contracts struct{ Daemon, Floor, FirstFloor int }
+// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
+// the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
+// BelowTaskBranch); zero holds no pod below it.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -609,6 +611,24 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 		return runtime.DriftReason{}, false
 	}
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
+}
+
+// BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
+// TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
+// a step on such a branch waits by (Runtime.PodLacksTaskBranch). It reads the record as Below
+// does: a pod that records no contract counts as made at the first floor, which stands below every
+// entry since the record began, and a record this daemon cannot read as a number is below, since
+// nothing shows the pod's shim adopts a task's branch. A pod recorded at or above TaskBranch is not
+// below, whatever image it runs. A zero TaskBranch holds no pod below it.
+func (c Contracts) BelowTaskBranch(pod PodContract) bool {
+	if c.TaskBranch <= 0 {
+		return false
+	}
+	if !pod.Present {
+		return c.FirstFloor < c.TaskBranch
+	}
+	made, err := strconv.Atoi(pod.Recorded)
+	return err != nil || made < c.TaskBranch
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built

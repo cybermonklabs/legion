@@ -196,6 +196,37 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The plan task a pending task's start named (pending_task_deliveries.plan_task) round-trips with
+// the delivery, as a restart reads it: the send of a held task reads the text of its own task by it
+// (workflow.SentTask), so a delivery rebuilt without it would be sent its plan's one task's text,
+// or none, and one rebuilt with another task's id that task's text. The write of the claim's next
+// task, which names none, leaves none of it on the row.
+func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.Pending = &supervise.Delivery{ID: "delivery-1", Task: "Continue the issue. Issue: LEGION-209. Phase: implementing.",
+		Phase: phase.Implementing, Generation: 4, Entry: 2, PlanTask: "b", QueuedAt: at(1)}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
+
+	sameClaim(t, onlyClaim(t, store), want)
+
+	next := *want.Pending
+	next.ID, next.PlanTask = "delivery-2", ""
+	if err := store.PutDelivery(ctx, want.Token, next); err != nil {
+		t.Fatalf("put the next delivery: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "delivery-2" || got.PlanTask != "" {
+		t.Fatalf("the next delivery read back = %+v, want delivery-2 naming no plan task", got)
+	}
+}
+
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
 // many failed, when the last of them failed and the error it failed with. A restart rebuilds
 // every claim from this table, so a record lost here is a claim that has waited days on a send

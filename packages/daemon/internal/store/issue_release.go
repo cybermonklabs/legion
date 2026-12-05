@@ -597,12 +597,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// news alone nor a worker start that still waits for an admission slot its issue does not
 		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
 		// any start wakes one, and the role comes back with its news or its task in the pod that
-		// replaces this one. Nor does a start that waits because the pod was built before its role:
-		// it starts in that pod. The release reads every other queued start row where
-		// IssueSuspension reads only a production check's look and the starts of a retro after a
-		// close. The read above already cancels for an issue out of the workflow unless a retro
-		// holds the pod. A queued start here is either work of the live issue or the retro's own
-		// work or wake. The cause is the one a role stop reads for it.
+		// replaces this one. Nor does a start that waits for the pod, built before its role or unable
+		// to adopt its task's branch: it starts in that pod. The release reads every other queued
+		// start row where IssueSuspension reads only a production check's look and the starts of a
+		// retro after a close. The read above already cancels for an issue out of the workflow unless
+		// a retro holds the pod. A queued start here is either work of the live issue or the retro's
+		// own work or wake. The cause is the one a role stop reads for it.
 		//
 		// The one start passed over is a wake's own: a start that names no phase, waits for no
 		// slot and carries the wake's kind (wakeStartRow), of a role in the mark's suspended set

@@ -50,11 +50,12 @@ func planID(key string, generation uint64, version int) string {
 	return fmt.Sprintf("plan:%s:%d:%s:%d", key, generation, planArtifact, version)
 }
 
-// mustTake fails unless result is a plan taken: no refusal, and spent.
+// mustTake fails unless result, what applied what names, is taken: spent, with no refusal, and no
+// duplicate of a fact applied before.
 func mustTake(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent || result.Duplicate {
-		t.Fatalf("%s = %+v, want it taken", what, result)
+		t.Fatalf("%s = %+v (refusal %+v), want it taken", what, result, result.Refusal)
 	}
 }
 

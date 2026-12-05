@@ -122,7 +122,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -347,11 +347,7 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // goes back with the row once the root has left (dropStatusWrites).
 func (e *Engine) LeaveUnresumable(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.dropStatusWrites(ctx, tx, root.Key, func() error {
-		w, err := e.walk(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		if err := e.endTaskWithLeave(ctx, tx, &root, w, false); err != nil {
+		if err := e.endTaskWithLeave(ctx, tx, &root, false); err != nil {
 			return err
 		}
 		return e.leave(ctx, tx, root, root.Status)
@@ -370,16 +366,24 @@ func (e *Engine) LeaveUnresumable(ctx context.Context, tx pgx.Tx, root record.Is
 // task that is not running keeps where and how it stands: one waiting for its first step, one its
 // owner stopped already, and one that is done or left. So does a run with no plan rows.
 func (e *Engine) stopTaskAtLeave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored || w.State != record.TaskRunning {
+	scopes, err := e.scopes(ctx, tx, issue)
+	if err != nil {
 		return err
 	}
-	if step, ok := standingStep(w, issue); ok {
-		if err := e.nameEnd(ctx, issue, step, stepStopped); err != nil {
+	for _, s := range scopes {
+		if !s.walk.Stored || s.walk.State != record.TaskRunning {
+			continue
+		}
+		if step, ok := standingStep(s.walk, s.issue); ok {
+			if err := e.nameEnd(ctx, s.issue, step, stepStopped); err != nil {
+				return err
+			}
+		}
+		if err := e.store.StopTask(ctx, tx, issue.Key, issue.Generation, s.walk.Task, fmt.Sprintf("%s is %s", issue.Key, status)); err != nil {
 			return err
 		}
 	}
-	return e.store.StopTask(ctx, tx, issue.Key, issue.Generation, w.Task, fmt.Sprintf("%s is %s", issue.Key, status))
+	return nil
 }
 
 // endedState is the state the task of w ends its run in: done where its last step passed, which
@@ -397,20 +401,23 @@ func endedState(w Walk, merged bool) record.TaskState {
 	return record.TaskLeft
 }
 
-// endTaskWithLeave writes issue at phase done, its run ended: its task ends with the run where it
-// stands on w, the walk of its run the caller read, in the state endedState gives it (merged for
-// the merge's close), through moveTask, which writes the phase done, and its hold, its wait on a
-// person and the start it holds in awaiting_children are cleared, in the caller's transaction
-// (writeIssueOn). Every end of a run that writes phase done comes here: a close that landed
-// (closeLanded) and a root waiting on a person that may not resume (LeaveUnresumable). A leave
-// that keeps the run (leave) stops the task instead (stopTaskAtLeave). issue is the caller's
-// record, which it writes with any field it set, and which stands as written after.
-func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, w Walk, merged bool) error {
-	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, endedState(w, merged)); err != nil {
+// endTaskWithLeave ends each task at its own place. Only the merging task ends done at a merge
+// close; tasks that already ended keep their state. A leave that keeps the run stops its running
+// tasks instead (stopTaskAtLeave).
+func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, merged bool) error {
+	scopes, err := e.scopes(ctx, tx, *issue)
+	if err != nil {
 		return err
 	}
-	issue.Hold, issue.Awaiting, issue.ChildrenWait = nil, nil, nil
-	return e.writeIssueOn(ctx, tx, *issue, w)
+	for i := range scopes {
+		s := &scopes[i]
+		if err := e.moveTask(ctx, tx, s, phase.Done, endedState(s.walk, merged && s.walk.Merges)); err != nil {
+			return err
+		}
+		issue.Running = s.issue.Running
+	}
+	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
+	return e.WriteIssue(ctx, tx, *issue)
 }
 
 // closeAwaitingMerge queues the close of merged when its own merge was waiting on its children: an
@@ -423,14 +430,18 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if !awaitsMerge(merged) {
 		return nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
 	}
 	if pr.MergedIntoIssueBase {
 		return nil
 	}
-	waiting, err := e.closeMerged(ctx, tx, merged, pr)
+	s, err := e.pullRequestScope(ctx, tx, merged, *pr)
+	if err != nil {
+		return err
+	}
+	waiting, err := e.closeMerged(ctx, tx, s, pr)
 	if err != nil || len(waiting) > 0 {
 		return err
 	}

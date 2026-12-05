@@ -421,6 +421,10 @@ func (r *treeDaemon) rollbackStep() []string {
 		}
 		run(name, path)
 	}
+	wayBack(20261204000300, "", "")
+	wayBack(20261204000201, "", "")
+	wayBack(20261204000200, "", "")
+	wayBack(20261204000100, "", "")
 	wayBack(20261203194500, "20261203194500_retention_end.md", "## Removing the retention end kind")
 	printed := run("the step's SQL block", file)
 	wayBack(20261203110224, "", "")

@@ -285,7 +285,11 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				return err
 			}
 		case role == phase.RoleFor(issue.Phase):
-			if err := engine.StartPromotedWorker(ctx, tx, issue, role); err != nil {
+			s, err := engine.PromotedScope(ctx, tx, issue, role)
+			if err != nil {
+				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
+			}
+			if err := engine.StartPromotedWorker(ctx, tx, s, role); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -430,7 +434,11 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		planning := member
 		planning.Phase = phase.Planning
 		fact := engine.OpenFact(ctx)
-		if err := engine.StartPromotedWorker(fact, probe, planning, claim.RolePlanner); err != nil {
+		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		if err != nil {
+			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
+		}
+		if err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
