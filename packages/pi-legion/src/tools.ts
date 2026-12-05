@@ -321,14 +321,20 @@ function wakesWaitingSummary(state: LegionState): string {
  * intake gave up on that no replay or discard has closed. One line for each consumer with any
  * open, with how many and the newest stream sequence among them, which is the `throughSeq` of a
  * replay_give_up or discard_give_up of all of them; `intake give-ups (none)` while none is open.
- * A state that carries no such key has no such line: the daemon leaves the key off the state it
- * serves a caller it reads as below the contract that added it (`api.stateFor`,
- * `withoutIntakeGiveUps`). Each field is taken off the state's own `intakeGiveUps` and the
+ * A state that carries no such key says nothing of what is open, where `(none)` would say that
+ * nothing is: the daemon leaves the key off the state it serves a caller it reads as below
+ * contract 228, the contract that added it (`api.stateFor`, `withoutIntakeGiveUps`). Its line
+ * says so and names no consumer, as the wakes line does for `wakesWaiting`
+ * (wakesWaitingSummary). Each field is taken off the state's own `intakeGiveUps` and the
  * `consumers` under it, the names `LEGION_ANSWER_READS` declares.
  */
 function intakeGiveUpsSummary(state: LegionState): readonly string[] {
   const giveUps = state.intakeGiveUps;
-  if (giveUps === undefined) return [];
+  if (giveUps === undefined) {
+    return [
+      "intake give-ups unknown: the daemon left intakeGiveUps off this state, as it does for a caller it reads as below contract 228",
+    ];
+  }
   if (giveUps.consumers.length === 0) return ["intake give-ups (none)"];
   return giveUps.consumers.map(
     (consumer) =>
@@ -354,7 +360,7 @@ const SUMMARY_LEGEND =
   "unknown: where the daemon served no count; " +
   "intake give-ups <consumer> open <count> newest seq <stream sequence>, one line for each " +
   "consumer with messages the daemon's intake gave up on and no replay or discard has closed, " +
-  "or intake give-ups (none); " +
+  "or intake give-ups (none), or intake give-ups unknown: where the daemon served none; " +
   "capability <name> <status> [detail] [config <legion.yaml line>]; " +
   "repository <repo> [(served as <name>)]: <why>, as `legion state` prints it, for each " +
   "repository the live records name that GitHub's last read did not name or a role App is not " +
@@ -422,8 +428,9 @@ function stateSummary(state: LegionState): string {
       lines.push(`held ${held.issue ?? "-"} ${held.reason ?? "-"}${by}`);
     }
   }
-  // Printed for every body, one without `wakesWaiting` too, unlike the lines above: a summary with
-  // no wakes line was read to say that no wave held the starts (wakesWaitingSummary).
+  // Printed for every body, one without `wakesWaiting` or `intakeGiveUps` too, unlike the lines
+  // above: a summary with no wakes line was read to say that no wave held the starts
+  // (wakesWaitingSummary), and one with no give-ups line reads as none open.
   lines.push(wakesWaitingSummary(state));
   lines.push(...intakeGiveUpsSummary(state));
   for (const capability of state.capabilities ?? []) {

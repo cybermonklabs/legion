@@ -4611,8 +4611,9 @@ test("read_state's summary prints a slots line that counts its P0 holders, and s
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for
 // each consumer with open give-ups, with how many and the newest stream sequence among them, which
 // is the throughSeq of a replay or a discard of all of them, and one line saying none is open.
-// A state without the key, served to a caller below the contract that added it, says nothing.
-test("the read_state summary prints each consumer's open give-ups and their newest sequence", async () => {
+// A state without the key, served to a caller below the contract that added it, has a line that
+// says the daemon served no give-ups.
+test("the read_state summary prints each consumer's open give-ups and their newest sequence, or that the daemon served none", async () => {
   const giveUpLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("intake give-ups"));
 
@@ -4630,8 +4631,19 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   );
   expect(giveUpLines(none)).toEqual(["intake give-ups (none)"]);
 
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(giveUpLines(unsaid)).toEqual([]);
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 228,
+  // the contract that added it (`LegionStateResponse`). A summary with no give-ups line reads as
+  // one with none open, so the line names the key and that contract, and is neither
+  // `intake give-ups (none)` nor a consumer's count.
+  const unsaid = giveUpLines(
+    await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon)
+  );
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toBe("intake give-ups (none)");
+  expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
+  expect(unserved).toContain("intakeGiveUps");
+  expect(unserved).toMatch(/\b228\b/);
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {
