@@ -117,7 +117,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		var hit *model.SearchResult
 		for _, result := range decodeBody[searchResultsV2](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
-				hit = &result
+				hit = &result.SearchResult
 			}
 		}
 		switch {

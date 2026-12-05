@@ -85,7 +85,7 @@ Each item below names a variable, then its purpose.
   A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.
   A search whose meaning statement answers before the hedge runs no second statement, and a search at a past time keeps its own split of the bound, 9 s and then 6 s, whatever the setting (Reads at a past time, below).
   What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the shared pool's connections (`store.sharedPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
-  Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
+  Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer (`keyword-several`, `keyword-until` or `keyword-several-until` for a `GET /api/v2/search-results` search of two or more projects or with a `to`) and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
 - `DISPATCH_TEST_HOOKS`
@@ -238,7 +238,7 @@ Each of them reads one list of the server's origins, which `text.ServerOrigins` 
 The link's scheme and host are compared without regard to case, with the scheme's default port dropped, as the web page compares them.
 So a link written at an address keeps its target after the address moves to the former list.
 The web page reads the list from `GET /auth/whoami` when it starts (`web/src/api/origins.ts`), and opens such a link at the page's own origin.
-The `dispatch` command reads the same list from `GET /api/v1/whoami` (Routes, below).
+The `dispatch` command reads the same list from `GET /api/v1/whoami`, and `GET /api/v2/me` names it too (Routes, below).
 
 Each entry of the two lists is an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin: a lowercase scheme and host, and no default port (`parseOriginList`, `weborigin.Parse`).
 One trailing slash is trimmed.
@@ -257,7 +257,7 @@ The start refuses each of these, naming the setting, with host names compared at
 - Either list with `DISPATCH_DEV_SIGNIN=1`, whose fence answers every other `Host` `421 HOST_MISMATCH`.
 
 `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read both lists and run the same checks before they open the database.
-A server with both lists empty answers as before, and its `GET /auth/whoami` and `GET /api/v1/whoami` name no `origins`.
+A server with both lists empty answers as before, and its `GET /auth/whoami`, `GET /api/v1/whoami` and `GET /api/v2/me` name no `origins`.
 
 A deployment that moves from its tailnet address to a load balancer's address serves both addresses for a while, and then the load balancer's address alone:
 
@@ -432,8 +432,8 @@ Every GET route's declaration states one read class (`routeDecl.Read`, `internal
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
-A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
-Every other read, each `/api/v2` read but `GET /api/v2/me` among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present: no `/api/v2` route answers `as_of`.
+A read that answers `as_of`, of either version, answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
+Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
@@ -481,9 +481,8 @@ The run itself holds only the broker's proxy placeholder: the broker's airlock p
 The token holds the OAuth scope `results` alone and the project scope `results`, and names a person, one project, the session of its workflow and the run (`ci`).
 That person stays inside Dispatch: the result such a token writes names the run's session and principal as its recorder and no person, and the access log names the run's session as the caller.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesResults` set too, so Dispatch accepts such a token and marks its credential results-only with the run (`model.Credential.ResultsOnly`, `model.Credential.CI`), with no OAuth scope.
-Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, where a CI job writes the result of a check of the spec files at its commit.
-No `/api/v2` route states it: that route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`).
-Every other route of the table, every `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
+Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, where a CI job writes the result of a check of the spec files at its commit, and on the `/api/v2` route each of them names as its `Successor`, today `POST /api/v2/projects/{key}/spec-check-results`: the table compiles that one statement onto both versions (`results_policy.go`).
+Every other route of the table, every other `/api/v2` route among them (`GET /api/v2/projects/{key}/spec-check-results` included), and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
@@ -5981,22 +5980,27 @@ Each item below names a field of the line, then what it holds.
 - `search_key`
 
   Only on a search's line (`GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`): 16 hex characters, the first 64 bits of an HMAC-SHA256 of the normalized request.
-  The request is one JSON array of `q` after trimming, `project` (a `/api/v2` search that names one `project` included), the projects of a `/api/v2` search that names two or more, `number_project`, `status`, `author`, `updated_since` or a `/api/v2` search's `from` (RFC 3339 in UTC with nanoseconds, or empty), a `/api/v2` search's `to` (the same, or empty), `kind` (the normalized kind set), `limit`, `offset`, `keywords_only`, whether the caller reads display trees, and `as_of`, the cut a search at a past time reads, by its `as_of` or by a token that carries one (RFC 3339 in UTC with nanoseconds, or empty for a search of the present); the caller is not in it.
+  The request is one JSON array of `q` after trimming, `project`, `number_project`, `status`, `author`, `updated_since` (RFC 3339 in UTC with nanoseconds, or empty), `kind` (the normalized kind set), `limit`, `offset`, `keywords_only`, whether the caller reads display trees, and `as_of`, the cut a search at a past time reads, by its `as_of` or by a token that carries one (RFC 3339 in UTC with nanoseconds, or empty for a search of the present); the caller is not in it.
   So a search at a past time and the same search of the present carry two keys, as do the same search at two cuts, while one cut spelled in two time zones carries one.
   One search sent again carries one key, and two searches that differ in any of those carry two, so the log counts repeats of a search without holding its text.
+  `GET /api/v2/search-results` hashes the same twelve, with `from` in the place of `updated_since` and, in the place of `project`, the one `project` value it names, or empty where it names none or two or more.
+  Where it names two or more `project` values or a `to`, the array holds two more members: those `project` values in the order asked, each once (an empty list where it names fewer than two), and `to` (RFC 3339 in UTC with nanoseconds, or empty).
+  So two `/api/v2` searches that differ in one of their projects, or only in `to`, carry two keys, while a search that names a project twice carries the key of the same search naming it once, and one `to` spelled in two time zones carries one.
   The key of the HMAC is 32 random bytes the server makes when it starts and never writes out, so no setting names it, two processes key the same search differently, and nobody who reads the log can hash a guessed query to match it.
 
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
   `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
+  A `GET /api/v2/search-results` search of two or more projects names its shape followed by `-several`, one with a `to` by `-until`, and one of both by `-several-until`, before `+broadened`, and each such shape names a statement only `/api/v2` runs: `keyword-several`, `keyword-until` and `keyword-several-until`, the same after `keyword-degraded`, `meaning-scoped-several` and `meaning-joined-several` (as `meaning-scoped` and `meaning-joined` choose), and `meaning-joined-until` and `meaning-joined-several-until`, since a `to` narrows every leg as `from` does; `none` and `busy` take no suffix.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
 
 - `search_fallback`
 
   `keyword` when a canceled meaning statement caused a bounded keyword read, whose answer the search then gave: its hits, marked `degraded: "meaning_timeout"`, on a `200`, or `503 SEARCH_TIMEOUT` where it failed or found nothing.
   With `DISPATCH_SEARCH_HEDGE_AFTER` set, a search whose meaning statement runs past the hedge names `keyword` the same way once its meaning statement has run out, and `keyword-cancelled` where, after the hedge started the keyword read, the meaning statement answered or failed otherwise than at its bound, and the search discarded the read, cancelling it if it still ran: on a `200` that is a full answer.
-  So a `200` naming `keyword` is a marked answer, whichever way the keyword read was started, and a line naming neither ran no keyword read beside or after its meaning statement.
+  A `GET /api/v2/search-results` search of two or more projects, or with a `to`, names the keyword statement it fell back to as `search_shape` names it, with the same suffix, whichever way the keyword read was started: `keyword-several`, `keyword-until` or `keyword-several-until`; `keyword-cancelled` takes no suffix.
+  So a `200` naming `keyword`, or one of its suffixed forms, is a marked answer, whichever way the keyword read was started, and a line that names no `search_fallback` ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
 - `cut`
@@ -6070,7 +6074,7 @@ A read route of kind *answers* takes `as_of`, a past time, and answers what exis
 A fraction of a second follows a period: RFC 3339 does not allow a comma there, though Go's `time.Parse` reads one.
 The time in UTC is in the year 1 or later: PostgreSQL does not read an earlier year in a `timestamptz` literal.
 Dispatch rounds it down to the microsecond, the precision of PostgreSQL (`asof.ParseCut`).
-The description of each GET row in `GET /api/v1` and in the OpenAPI document says how the route answers `as_of` and a token that carries a cut (`asOfDescription`, `internal/dispatch/api/read_classes.go`), but that of a `/api/v2` row whose query the decoder reads, which says nothing of `as_of` (below).
+The description of each GET row in `GET /api/v1`, in `GET /api/v2` and in each version's OpenAPI document says how the route answers `as_of` and a token that carries a cut (`asOfDescription`, `internal/dispatch/api/read_classes.go`), but that of a `/api/v2` row whose query the decoder reads and that does not answer `as_of`, which says nothing of `as_of` (below).
 For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
 A route that is not a GET row says nothing of `as_of`, and refuses it (below).
 
@@ -6080,13 +6084,15 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   These are the routes that the list "The members an answer can leave out at a cut" names, below.
-  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
+  A `/api/v2` row is of this kind where a `/api/v1` row of this kind names it as its successor, or as the route that answers for its deletion.
+  The row states the kind in its own file (`answersAtACut`), and `routes()` refuses a table whose `/api/v2` row states another kind, or refuses at a cut another element of its query, than the `/api/v1` rows give it (`applyAsOfPolicy`, `internal/dispatch/api/read_classes.go`).
+  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`, or the `/api/v2` row's `Query`), but `GET /api/v1/search`.
   A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
-  `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
+  `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds each version's committed OpenAPI document to these declarations.
 
-- *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
+- *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, each `/api/v2` row that no `/api/v1` row of kind answers names among them.
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
-  A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
+  A `/api/v2` row of this kind whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
   A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`.
   A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too.
   The reference graph (`GET /api/v1/references`, `GET /api/v1/issues/{key}/references`), an issue's coverage, the live sessions (`GET /api/v1/agents`), the credential requests, the read marks (`GET /api/v1/me/replies`) and the search coverage are of this kind, because no record keeps their past.
@@ -6118,6 +6124,9 @@ An ask's answer state at a cut is the one its newest state event at the cut carr
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
+On a `/api/v2` row of kind answers, whose query the decoder reads, `asOfGate` reads `as_of` before the decoder, which would refuse an `as_of` sent twice, or a query whose `as_of` pair does not decode, with `400 INVALID_QUERY`; the decoder then reads the `as_of` that is left, a cut the gate has read.
+Under a read-only token that carries a cut, the gate takes each pair that names `as_of` out of the query, so the decoder reads no `as_of` of that request.
+The layer just behind the decoder (`refuseCutElements`) refuses a request at a cut whose decoded query, its defaults applied, names an element of its query that the row refuses at a cut (`readEntry.Refuses`), with `400 AS_OF_NOT_SERVED`, before the handler runs (The `/api/v2` reads at a cut, below).
 
 **The headers of an answer at a cut.**
 Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.
@@ -6140,6 +6149,9 @@ A server logs each of them, and answers `500 INTERNAL` with none of the handler'
 Where the answer's status already went out, the server sends no more of the body and drops the connection, so that the client cannot read a part of the answer as the whole answer.
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
+A `/api/v2` route of kind answers names the members of the `/api/v1` rows of kind answers that name it as their successor, or as the route that answers for their deletion, each at its pointer into the `/api/v2` answer: a list's rows are its `items`, the one row of a single read is the answer itself, the reach of an issue's route and its holder's liveness are its read's `reach`, and an ask's thread is its `thread`.
+Two members of those rows have no `/api/v2` member at a cut: the pull request of an issue read, which `GET /api/v2/issues/{key}` does not answer, and the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
+Each member that a `/api/v2` route can leave out is optional in `dispatch-openapi-v2.json`, and is in each present answer that holds it now.
 
 - `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
 
@@ -6180,6 +6192,40 @@ An answer names a member only when it leaves that member out.
 - `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`.
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
+
+- `GET /api/v2/issues/{key}`, whose `include=reach` gives the route's reach: `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/approval/documents`, `/components/ids`, `/components/unknown`, `/design_gates`, `/open_asks/*/anchor/block_id`, `/open_asks/*/answer/id`, `/open_asks/*/approval/documents`, `/open_asks/*/multiple`, `/open_asks/*/options`, `/open_asks/*/options/*/id`, `/open_asks/*/question`, `/open_asks/*/question_tree`, `/open_asks/*/referenced_by_count`, `/open_asks/*/revision`, `/open_asks/*/urgency`, `/open_asks/*/waiting_on_person`, `/reach/holder_state`, `/reach/last_seen`, `/reach/route_holder`, `/reach/route_status`, `/reach/route_status_reason`, `/reach/takeable_at`, `/referenced_by_count`.
+
+- `GET /api/v2/issues`: `/items/*/components/ids`, `/items/*/components/unknown`, `/items/*/route_holder`, `/items/*/route_status`, `/items/*/route_status_reason`.
+
+- `GET /api/v2/artifacts/{id}/versions/{number}`, `GET /api/v2/comments/{id}/corrections` and `GET /api/v2/messages/{id}/corrections` leave out no member.
+
+- `GET /api/v2/issues/{key}/events`, `GET /api/v2/artifacts/{id}/events` and `GET /api/v2/events`: `/items/*/payload/answer/id`, `/items/*/payload/body`, `/items/*/payload/options/*/id`, `/items/*/payload/referenced_by_count`, `/items/*/payload/revision`.
+
+- `GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments`: `/items/*/anchor/block_id`, `/items/*/anchor/orphaned`, `/items/*/body`, `/items/*/deliveries/*/created_at`, `/items/*/deliveries/*/delivery`, `/items/*/deliveries/*/envelope_id`, `/items/*/deliveries/*/reply_id`, `/items/*/deliveries/*/resolve_error`, `/items/*/deliveries/*/session_id`, `/items/*/deliveries/*/state`, `/items/*/reply_block/removed`, `/items/*/reply_block/text`, `/items/*/reply_block/text_tree`.
+
+- `GET /api/v2/comments/{id}`: `/anchor/block_id`, `/anchor/orphaned`, `/anchor_block`, `/body`, `/deliveries/*/created_at`, `/deliveries/*/delivery`, `/deliveries/*/envelope_id`, `/deliveries/*/reply_id`, `/deliveries/*/resolve_error`, `/deliveries/*/session_id`, `/deliveries/*/state`, `/replies/*/anchor/block_id`, `/replies/*/anchor/orphaned`, `/replies/*/body`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/resolve_error`, `/replies/*/deliveries/*/session_id`, `/replies/*/deliveries/*/state`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text`, `/replies/*/reply_block/text_tree`, `/reply_block/removed`, `/reply_block/text`, `/reply_block/text_tree`.
+
+- `GET /api/v2/issues/{key}/messages`: `/items/*/body`, `/items/*/deliveries/*/created_at`, `/items/*/deliveries/*/delivery`, `/items/*/deliveries/*/envelope_id`, `/items/*/deliveries/*/reply_id`, `/items/*/deliveries/*/requested_by`, `/items/*/deliveries/*/session_id`, `/items/*/deliveries/*/state`, `/items/*/replies/*/body`, `/items/*/replies/*/deliveries/*/created_at`, `/items/*/replies/*/deliveries/*/delivery`, `/items/*/replies/*/deliveries/*/envelope_id`, `/items/*/replies/*/deliveries/*/reply_id`, `/items/*/replies/*/deliveries/*/requested_by`, `/items/*/replies/*/deliveries/*/session_id`, `/items/*/replies/*/deliveries/*/state`, `/items/*/replies/*/reply_block/removed`, `/items/*/replies/*/reply_block/text`, `/items/*/replies/*/reply_block/text_tree`, `/items/*/reply_block/removed`, `/items/*/reply_block/text`, `/items/*/reply_block/text_tree`.
+
+- `GET /api/v2/messages/{id}`: `/body`, `/deliveries/*/created_at`, `/deliveries/*/delivery`, `/deliveries/*/envelope_id`, `/deliveries/*/reply_id`, `/deliveries/*/requested_by`, `/deliveries/*/session_id`, `/deliveries/*/state`, `/replies/*/body`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/requested_by`, `/replies/*/deliveries/*/session_id`, `/replies/*/deliveries/*/state`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text`, `/replies/*/reply_block/text_tree`, `/reply_block/removed`, `/reply_block/text`, `/reply_block/text_tree`.
+
+- `GET /api/v2/issues/{key}/asks` and `GET /api/v2/asks`, whose `include=thread` gives each ask its thread: `/items/*/anchor/block_id`, `/items/*/answer/id`, `/items/*/approval/documents`, `/items/*/multiple`, `/items/*/options`, `/items/*/options/*/id`, `/items/*/question`, `/items/*/question_tree`, `/items/*/referenced_by_count`, `/items/*/revision`, `/items/*/thread/replies/*/anchor/block_id`, `/items/*/thread/replies/*/anchor/orphaned`, `/items/*/thread/replies/*/body`, `/items/*/thread/replies/*/deliveries/*/created_at`, `/items/*/thread/replies/*/deliveries/*/delivery`, `/items/*/thread/replies/*/deliveries/*/envelope_id`, `/items/*/thread/replies/*/deliveries/*/reply_id`, `/items/*/thread/replies/*/deliveries/*/resolve_error`, `/items/*/thread/replies/*/deliveries/*/session_id`, `/items/*/thread/replies/*/deliveries/*/state`, `/items/*/thread/replies/*/reply_block/removed`, `/items/*/thread/replies/*/reply_block/text`, `/items/*/thread/replies/*/reply_block/text_tree`, `/items/*/thread/route_holder`, `/items/*/thread/route_status`, `/items/*/thread/route_status_reason`, `/items/*/urgency`, `/items/*/waiting_on_person`.
+
+- `GET /api/v2/artifacts/{id}/asks`: `/items/*/anchor/block_id`, `/items/*/answer/id`, `/items/*/approval/documents`, `/items/*/multiple`, `/items/*/options`, `/items/*/options/*/id`, `/items/*/question`, `/items/*/question_tree`, `/items/*/referenced_by_count`, `/items/*/revision`, `/items/*/urgency`, `/items/*/waiting_on_person`.
+
+- `GET /api/v2/asks/{id}`, whose `include=thread` gives its thread: `/anchor/block_id`, `/anchor_block`, `/answer/id`, `/approval/documents`, `/multiple`, `/options`, `/options/*/id`, `/question`, `/question_tree`, `/referenced_by_count`, `/revision`, `/thread/replies/*/anchor/block_id`, `/thread/replies/*/anchor/orphaned`, `/thread/replies/*/body`, `/thread/replies/*/deliveries/*/created_at`, `/thread/replies/*/deliveries/*/delivery`, `/thread/replies/*/deliveries/*/envelope_id`, `/thread/replies/*/deliveries/*/reply_id`, `/thread/replies/*/deliveries/*/resolve_error`, `/thread/replies/*/deliveries/*/session_id`, `/thread/replies/*/deliveries/*/state`, `/thread/replies/*/reply_block/removed`, `/thread/replies/*/reply_block/text`, `/thread/replies/*/reply_block/text_tree`, `/thread/route_holder`, `/thread/route_status`, `/thread/route_status_reason`, `/urgency`, `/waiting_on_person`.
+
+- `GET /api/v2/agents/{session_id}/answers`: `/items`, `/items/*/ask/question`, `/total`.
+
+- `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`, whose `include=blocks` gives each document its blocks: `/items/*/approval/content_sha256`, `/items/*/approval/content_sha256_source`, `/items/*/approval/documents`, `/items/*/blocks/*/embedding`, `/items/*/blocks/*/id`, `/items/*/blocks/*/references`, `/items/*/blocks/*/table/rows/*/cells/*/id`, `/items/*/blocks/*/table/rows/*/id`, `/items/*/blocks/*/token`.
+
+- `GET /api/v2/agents/{session_id}/artifacts`: `/items/*/approval/content_sha256`, `/items/*/approval/content_sha256_source`, `/items/*/approval/documents`.
+
+- `GET /api/v2/artifacts/{id}`, whose `include=blocks` gives the blocks of the document's newest version at the cut: `/approval/content_sha256`, `/approval/content_sha256_source`, `/approval/documents`, `/blocks/*/embedding`, `/blocks/*/id`, `/blocks/*/references`, `/blocks/*/table/rows/*/cells/*/id`, `/blocks/*/table/rows/*/id`, `/blocks/*/token`, `/token`.
+
+- `GET /api/v2/issues/{key}/checks`: `/items/*/ci`, `/items/*/compared_nothing`, `/items/*/compared_with`, `/items/*/pass_stands`, `/items/*/results/*/check_words_moved`, `/items/*/results/*/commit_stands`, `/items/*/results/*/currency`, `/items/*/results/*/not_counted`, `/items/*/sha256`, `/items/*/version`.
+
+- `GET /api/v2/search-results`: `/items/*/href`, `/items/*/snippet`, `/items/*/snippet_tree`, `/query/broadened`.
 
 The reasons, which `asof.AbsentFields` gives for each member:
 
@@ -6247,7 +6293,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
 **A read-only token that carries a cut** (`model.Credential.Cut`, the broker's `as_of`) reads at that cut.
 On a route of kind answers, Dispatch answers as of the token's cut, whatever `as_of` the request sends (none, an earlier one or a later one), and reads no `as_of`.
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
-`GET /api/v1/whoami` answers the token and names its cut.
+`GET /api/v1/whoami` and `GET /api/v2/me` answer the token and name its cut.
 Each other read of the read class, and `GET /ws/live`, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
 The live socket checks the cut before it gives `READ_ONLY_TOKEN`.
 A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token.
@@ -6257,16 +6303,19 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 - `400 INVALID_AS_OF` (`contracts.DispatchInvalidAsOf`): an `as_of` that is not an RFC 3339 time with a date, a time and an offset, a comma before the fraction of a second, a time before the year 1 in UTC, a cut later than the database's `now()`, or an `as_of` that the request sends more than once.
   A query that names `as_of` (a pair whose key, as sent or decoded, is `as_of`) and does not decode is refused the same, because the pair that `url.ParseQuery` drops can be the `as_of`.
   Examples are `as_of=%zz`, an `as_of` whose value ends in a `%` that escapes nothing, and an `as_of` pair that holds a semicolon.
-  A route that does not answer `as_of` refuses such a query with `400 AS_OF_NOT_SERVED`, as it refuses every `as_of`.
+  A route that does not answer `as_of` refuses such a query with `400 AS_OF_NOT_SERVED`, as it refuses every `as_of`; a `/api/v2` row of that kind whose query the decoder reads refuses it with `400 INVALID_QUERY` instead, as it refuses every query that does not decode.
   A query that names no `as_of` is served as before, whatever else in it does not decode.
+  Both versions give this code: on a `/api/v2` row of kind answers, `asOfGate` reads `as_of` before the decoder (How a read at a cut runs, above).
 
 - `400 AS_OF_NOT_SERVED` (`contracts.DispatchAsOfNotServed`): an `as_of` sent to a route that does not answer it, with the message `as_of: <route> holds no history; it answers the present only`.
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
+  A `/api/v2` route of kind answers gives it for each element of its query that it refuses at a cut, which its description names, and `GET /api/v2/agents/{session_id}/answers` for a window that the records at the cut do not give (The `/api/v2` reads at a cut, below).
+  A `/api/v2` row whose query the decoder reads and that does not answer `as_of` refuses an `as_of` with `400 QUERY_KEY_UNKNOWN` instead (above).
 
 - `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on a read that holds no past answer (above).
 
-- `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a search at a cut that the fill of the keyword table has not reached (below).
+- `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a search at a cut that the fill of the keyword table has not reached, on both versions (below).
 
 **A search at a cut.**
 `GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
@@ -6291,17 +6340,29 @@ Where the fill has reached a time, its message names that time, and so does the 
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
 While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
 
+**The `/api/v2` reads at a cut.**
+A `/api/v2` route of kind answers, one that the list "The members an answer can leave out at a cut" names, above, answers at a cut what the `/api/v1` routes it answers for answer at the same cut, through the reads of their handlers (the `*AtTheCut` functions of `internal/dispatch/api`), in its own shape.
+An element of its query is a key, one value of a key that takes values, a key sent twice, or the form that names none of the keys the `/api/v1` rows name it with.
+An element answers a cut `400 AS_OF_NOT_SERVED` where only `/api/v1` rows of kind no history name it, where no `/api/v1` row names it, and where it is a key whose `/api/v1` counterpart refuses a cut or that has none (`readEntry.Refuses`, `refuseCutElements`), with the message `as_of: at a cut <route> does not answer a query that names <element>: the records at the cut do not give its answer`; the route's description names each such element, and every other element answers at the cut.
+Two forms answer at a cut though no `/api/v1` row names them, because a `/api/v1` row of kind answers answers their members at a cut (`cutMembersAnsweredBy`): `include=thread` on `GET /api/v2/asks/{id}` answers the thread that `GET /api/v1/asks/{id}` answers at the cut, and `include=blocks` on `GET /api/v2/artifacts/{id}` the blocks that `GET /api/v1/artifacts/{id}/text?blocks=true` answers at the cut.
+`as_of_v2_routes_test.go` holds the routes and the elements of their queries to the plan's inventory of them (`theInventorysV2Cuts`).
+`GET /api/v2/search-results` answers a cut for one `project` or none, and no `to`, as the `/api/v1` search does; two or more `project` values, or a `to`, answer a cut `400 AS_OF_NOT_SERVED`.
+`GET /api/v2/agents/{session_id}/answers` answers a cut `400 AS_OF_NOT_SERVED` where an event in its window names the session's topic and the outbox had not settled it by the cut, since the records at the cut then give neither its `items` nor its `total`, which a list always holds and `GET /api/v1/agents/{session_id}/answers` leaves out.
+At a cut a `/api/v2` list takes no present validator and no kept answer, and reads its page each time, as the `/api/v1` lists do.
+
 **Windows count from the cut.**
 At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.
 It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, and answers no item for a `since` after the cut.
 An agent host's own poll sends `since` 72 hours before the present (`packages/envoy-client/src/session-answers.ts`).
 So under a token that carries a cut, that poll gets the items from that time to the cut, which are none when the cut is more than 72 hours old, and it is never refused.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
+At a cut, `GET /api/v2/agents/{session_id}/answers` counts its window from the cut in the same way, with `from` in the place of `since`.
 
-**Two members already named `as_of`** keep their meaning: the database time at which the answer stands.
+**Three members already named `as_of`** keep their meaning: the database time at which the answer stands.
 `GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.
+`GET /api/v2/asks` answers `as_of` too, and at a cut that member is the cut.
 `GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
-Neither member tells a client that Dispatch read at a cut, because a build before this change sends them too.
+None of them tells a client that Dispatch read at a cut, because a build before this change sends them too.
 Only `Dispatch-As-Of` does.
 
 **The error of a cut.**
@@ -6355,7 +6416,7 @@ The test hooks keep their `/api/v1` rules the same way: a query key they do not 
 The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
-A `/api/v1` route a merge on main added after `/api/v2`'s freeze names no `Successor` until its `/api/v2` route lands, and `internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt` lists each such route, exactly (`TestAwaitingV2RoutesMatchTheAwaitingList`).
+Every other `/api/v1` route file names its `Successor`, the `/api/v2` route that answers it or its deletion, and the table refuses to build, naming the route, where one names neither (`routes()`).
 A branch made before routes moved into files adopts that layout in its merge of main with the adopter, run from `packages/envoy` of a checkout that holds it, with the branch's worktree on a clean tree:
 
 ```sh
@@ -6424,7 +6485,7 @@ Each item below names a rule, then what a caller meets.
 
   A path that names an object Dispatch stores, which does not exist, answers `404` with that object's code (`ISSUE_NOT_FOUND`, `PROJECT_NOT_FOUND`, `ASK_NOT_FOUND`, `VERSION_NOT_FOUND`, `BLOCK_NOT_FOUND`, …);
   a `{session_id}` and a repository's app installation keep `/api/v1`'s answer, since Dispatch cannot tell a session that never existed from one that has gone, and GitHub answers alike for a missing repository and one the App cannot see;
-  and the `PUT` of a plan (`/api/v2/issues/{key}/plans/{id}`), of an architecture source (`/api/v2/projects/{key}/architecture-sources/{owner}/{repo}`) and of a step run that names the run's identity (`/api/v2/issues/{key}/steps/{id}`, its `/rating` and its `/experiment`) makes the object its path names.
+  and the `PUT` of a plan (`/api/v2/issues/{key}/plans/{id}`), of an architecture source (`/api/v2/projects/{key}/architecture-sources/{owner}/{repo}`), of a spec source (`/api/v2/projects/{key}/spec-sources/{owner}/{repo}`) and of a step run that names the run's identity (`/api/v2/issues/{key}/steps/{id}`, its `/rating` and its `/experiment`) makes the object its path names.
 
 - An unknown path
 
@@ -6445,7 +6506,6 @@ and a `Link`: a route's answer carries `Link: </api/v2/…>; rel="successor-vers
 Where the `/api/v2` path needs a value the `/api/v1` request does not carry, an artifact's id or an issue's key, the handler records the one it resolved;
 an answer that holds none, a request refused before its handler resolves one, links `</api/v2>` with `title="<METHOD> /api/v2/<pattern>"`, and a keyed write's replay of the answer its key kept links what the first answer linked.
 `GET /api/v1/settings/architecture-sources`, every project's sources, carries one `Link` value per project its answer holds, `</api/v2/projects/{key}/architecture-sources>`, and `</api/v2/projects>` when it holds none.
-A route that awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`) links `</api/v2>` on the answers, a refusal included, beside the same `Deprecation`.
 While `DISPATCH_API_V1_END` is ahead `/api/v1` answers carry `Sunset` too, and once it has passed a `/api/v1` path answers `410 API_V1_ENDED`.
 With `DISPATCH_DEV_SIGNIN=1` a request whose `Host` is not the dashboard origin is refused `421 HOST_MISMATCH` (`requireHost`) before the router sets any of the three or answers the `410`, so that refusal, on a `/api/v1` path too, carries none of them.
 On any server, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written (`resolveClientAddress`) is answered before the router sets any of the three or answers the `410` too, so it carries none of them either.
@@ -6466,7 +6526,7 @@ A signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (below).
 In this list, header identity means only the test/local harness mode described above.
 Production Dispatch uses cookie identity through the sign-in pool.
 The `/api/v1` routes in it are as `/api/v1` serves them:
-`GET /api/v2` and the docs site's reference describe each `/api/v2` route, and an `/api/v1` answer's `Link` header names the one that answers for it, or `GET /api/v2` for a route awaiting its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`), for an unknown path, for the cookie-origin guard's refusal, for the `410` after the end and for a refusal sent before the handler resolves a value the successor's path needs.
+`GET /api/v2` and the docs site's reference describe each `/api/v2` route, and an `/api/v1` answer's `Link` header names the one that answers for it, or `GET /api/v2` for an unknown path, for the cookie-origin guard's refusal, for the `410` after the end and for a refusal sent before the handler resolves a value the successor's path needs.
 
 Each item below names a path with its method and identity, then its purpose.
 
@@ -7213,7 +7273,7 @@ Each item below names a path with its method and identity, then its purpose.
     Both are always present, and null where there is none, because the Legion daemon reads an absent `resolved_priority` as a Dispatch that resolves none (`packages/daemon/internal/dispatch/wire.go`).
     One rule resolves them for every read, the walk `refs.IssuePriorityTerms` in `internal/dispatch/refs/issues.go`; this list reads that walk's rows from its one walk up its rows' parent chains (`refs.IssueChainTerm`), which takes the same step.
     A chain that reaches the cap with no priority resolves none, and the read refuses nothing.
-    Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
+    Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, every `/api/v2` read that answers an ask (`GET /api/v2/asks` in every `state`, `GET /api/v2/asks/{id}`, an issue's and a document's asks, `include=open_asks` and `include=open_questions`, each ask carrying `resolved_priority` and `priority_from`, null on a project document's ask) and `sort=priority` on `GET /api/v2/asks`, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -7601,7 +7661,7 @@ Each item below names a path with its method and identity, then its purpose.
   `include=` still adds the members it names, each read as on the default read.
   The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
   `404 ISSUE_NOT_FOUND` for no such issue.
-  It serves no read at a cut, as no `/api/v2` read does: a read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
+  At a cut, by `as_of` or by a read-only token that carries one, it reads the issue's row as it stood at the cut, as `GET /api/v2/issues/{key}` does (Reads at a past time, above): an issue made after the cut is `404 ISSUE_NOT_FOUND`, and `include=legion` is `400 AS_OF_NOT_SERVED`.
   A Dispatch from before the `exclude` key answers `400 QUERY_KEY_UNKNOWN` naming `exclude`, before any lookup, as every `/api/v2` route answers a query key it does not declare.
 
 - `/api/v1/issues/{key}/summary` (GET; cookie, trusted header, or bearer)
@@ -8795,9 +8855,9 @@ Each item below names a path with its method and identity, then its purpose.
   `terms` is the list of terms of the root, sorted by term, each `{term, definition, document, version, issue}`.
   It is empty when no root holds the document.
   `unread` is each approved version under the root that Dispatch could not read as it made the list, also a version of this document (When Dispatch cannot read a version, above).
-  A version that the document does not have is `404 VERSION_NOT_FOUND`.
-  A `version` that is not a whole number of 1 or more is `400 INVALID_QUERY`.
+  A `version` that is not a whole number from 1 to 2147483647 is `400 INVALID_QUERY`, and a version in that range that the document does not have is `404 VERSION_NOT_FOUND`.
   Without `version`, a document with no settled version is `409 NO_VERSION`.
+  Its `/api/v2` successor, `GET /api/v2/artifacts/{id}/spec-form?version=`, answers the same read from the same code (`readSpecForm`), with no envelope, and refuses as this route does, except an undeclared query key, which it answers `400 QUERY_KEY_UNKNOWN`.
 
 - `/api/v1/artifacts/{id}/plan-reviews` (POST; cookie, trusted header, or bearer)
 

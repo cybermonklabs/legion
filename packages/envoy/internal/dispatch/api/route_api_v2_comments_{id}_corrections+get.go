@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/comments/{id}/history"),
+		Read: answersAtACut(declaredRead("GET /api/v1/comments/{id}/history"), asOfPostCorrectionsAtACut("comment")),
 		Description: "Every body an edit or a delete of this comment replaced, each with the actor that replaced it " +
 			"and the time, beside the comment's own deleted_at and deleted_by, null on " +
 			"a comment that stands. Read by whoever reads the comment, which is any authenticated caller. A comment " +

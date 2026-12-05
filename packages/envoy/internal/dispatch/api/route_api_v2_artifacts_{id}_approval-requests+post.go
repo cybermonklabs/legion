@@ -21,7 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no " +
 			"requirements`, empty for any other document and where coverage_unread says its read failed, and refuses " +
 			"nothing. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec " +
-			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule" +
+			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule. spec_form says what Dispatch read in a " +
+			"covered document, and its unread names each approved document under the root whose approved version " +
+			"Dispatch cannot read, so that no rule compared its texts" +
 			". 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.requestArtifactApprovalV2,

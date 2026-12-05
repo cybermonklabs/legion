@@ -34,7 +34,8 @@ import (
 // reads the list (lockSpecTerms), and two approvals under one root take turns. A move into a root
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
-// nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
+// nothing: the read (readSpecForm, the work both versions' route hands it: getArtifactSpecForm at
+// /api/v1, getArtifactSpecFormV2 at /api/v2) and the restore of a reopen and of the repair pass
 // (prepareRestoration), which judges a request at the versions it names once the reopen ends and
 // leaves a broken approval request resolved rather than open it again (docs.WriteRestoredAsks,
 // which only it calls, writes the others open). Every route that opens an approval request or

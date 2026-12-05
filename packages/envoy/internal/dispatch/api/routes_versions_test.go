@@ -17,11 +17,6 @@ import (
 // holds and how a row is added to it).
 const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 
-// v1AwaitingV2List is the list of the routes /api/v1 alone serves that a merge on main added after
-// /api/v2's freeze, each awaiting its /api/v2 route and naming no Successor until it lands (its
-// header says what it holds).
-const v1AwaitingV2List = "testdata/v1-awaiting-v2-routes.txt"
-
 // v2RouteBound is R2's bound: the 184 rows of c8a44f97 mapped to /api/v2 name at most 137 distinct
 // /api/v2 routes.
 const v2RouteBound = 137
@@ -87,7 +82,7 @@ func v1OnlyRowsOutside(rows []routeDecl, frozen map[string]bool) []string {
 }
 
 // v1Declarations is every route file's declaration but a test hook's: the routes /api/v1 alone
-// serves, each naming its Successor except those on v1AwaitingV2List, by pattern and then method.
+// serves, each naming its Successor, by pattern and then method.
 func v1Declarations() []routeDecl {
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	return slices.DeleteFunc(declared, func(route routeDecl) bool { return route.TestHook })
@@ -119,116 +114,6 @@ func successorBoundFault(rows []routeDecl, frozen map[string]bool) error {
 	return nil
 }
 
-// readAwaitingV2Routes reads the awaiting list: its routes by "<METHOD> <path>", in the order the
-// list holds them, each line ending in a ` # ` note naming the pull request that brought it.
-func readAwaitingV2Routes(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile(v1AwaitingV2List)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var awaiting []string
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		name, note, noted := strings.Cut(line, " # ")
-		if !noted || strings.TrimSpace(note) == "" {
-			t.Fatalf("%s: %q names no pull request in a ` # ` note", v1AwaitingV2List, line)
-		}
-		if slices.Contains(awaiting, name) {
-			t.Fatalf("%s lists %s twice", v1AwaitingV2List, name)
-		}
-		awaiting = append(awaiting, name)
-	}
-	return awaiting
-}
-
-// awaitingV2Mismatches names every row of rows - the routes /api/v1 alone serves - that names no
-// Successor and that awaiting does not hold, and every route awaiting holds that is no such row,
-// sorted: the awaiting list and the successor-less route files, held to each other both ways.
-func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
-	var mismatches []string
-	successorLess := map[string]bool{}
-	for _, row := range rows {
-		if row.Successor.Method != "" {
-			continue
-		}
-		name := row.Method + " " + row.Pattern
-		successorLess[name] = true
-		if !slices.Contains(awaiting, name) {
-			mismatches = append(mismatches, name+": it names no /api/v2 route, and "+v1AwaitingV2List+" does not hold it; name its Successor, or list it there if a merge on main added it after /api/v2's freeze")
-		}
-	}
-	for _, name := range awaiting {
-		if !successorLess[name] {
-			mismatches = append(mismatches, name+": "+v1AwaitingV2List+" holds it, and no route file declares it naming no Successor")
-		}
-	}
-	slices.Sort(mismatches)
-	return mismatches
-}
-
-// TestAwaitingV2RoutesMatchTheAwaitingList: the routes /api/v1 alone serves that name no
-// Successor are exactly the routes the awaiting list holds (testdata/v1-awaiting-v2-routes.txt):
-// the post-freeze /api/v1 routes that await their /api/v2 route. Each is on the frozen list too,
-// as a row other work added, and the list is sorted by path and then method. A synthetic
-// /api/v1 row that names no Successor and is not on the list is refused, and so is a line of the
-// list that matches no successor-less /api/v1 row: one no route file declares, or one whose route
-// file names a Successor.
-func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
-	t.Parallel()
-	awaiting := readAwaitingV2Routes(t)
-	rows := v1Declarations()
-	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves."}
-	madeUpName := madeUp.Method + " " + madeUp.Pattern
-
-	t.Run("the-successor-less-rows-are-the-awaiting-list", func(t *testing.T) {
-		if mismatches := awaitingV2Mismatches(rows, awaiting); len(mismatches) > 0 {
-			t.Fatalf("the route files that name no /api/v2 route and %s disagree:\n%s", v1AwaitingV2List, strings.Join(mismatches, "\n"))
-		}
-		frozen := readV1OnlyRoutes(t)
-		for _, name := range awaiting {
-			if later, listed := frozen[name]; !listed || !later {
-				t.Errorf("%s holds %s, which %s does not hold with a note naming the pull request that brought it", v1AwaitingV2List, name, v1OnlyRoutesList)
-			}
-		}
-		if !slices.IsSortedFunc(awaiting, func(left, right string) int {
-			leftMethod, leftPattern, _ := strings.Cut(left, " ")
-			rightMethod, rightPattern, _ := strings.Cut(right, " ")
-			return patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod)
-		}) {
-			t.Errorf("%s is not sorted by path and then method: %q", v1AwaitingV2List, awaiting)
-		}
-		t.Logf("%d /api/v1 routes await their /api/v2 route: %q", len(awaiting), awaiting)
-	})
-
-	t.Run("a-successor-less-row-off-the-list-is-refused", func(t *testing.T) {
-		mismatches := awaitingV2Mismatches(append(slices.Clone(rows), madeUp), awaiting)
-		if len(mismatches) != 1 || !strings.HasPrefix(mismatches[0], madeUpName+": it names no /api/v2 route") {
-			t.Fatalf("a synthetic /api/v1 row naming no Successor and off the list was answered %q, want it refused alone", mismatches)
-		}
-	})
-
-	t.Run("a-line-matching-no-successor-less-row-is-refused", func(t *testing.T) {
-		listed := append(slices.Clone(awaiting), madeUpName)
-		named := madeUp
-		named.Successor = successorIs(http.MethodGet, "/widgets")
-		for _, test := range []struct {
-			what string
-			rows []routeDecl
-		}{
-			{"a line no route file declares", rows},
-			{"a line whose route file names a Successor", append(slices.Clone(rows), named)},
-		} {
-			mismatches := awaitingV2Mismatches(test.rows, listed)
-			if len(mismatches) != 1 || !strings.HasPrefix(mismatches[0], madeUpName+": "+v1AwaitingV2List+" holds it") {
-				t.Errorf("%s was answered %q, want it refused alone", test.what, mismatches)
-			}
-		}
-	})
-}
-
 // handlerResolvedSuccessors are the rows whose successor's path needs a value the v1 request does
 // not carry, which the v1 handler resolves while it answers: rows 6, 17, 89, 91, 92, 161, 164 and
 // 165 of the route map, which need an artifact id or an issue key, and row 178, which answers one
@@ -258,20 +143,29 @@ func wildcardsOf(pattern string) []string {
 
 // TestEveryV1RowNamesItsV2Route holds the map the table records of each v1 row to its /api/v2
 // route (R2): every row /api/v1 alone serves names the /api/v2 route that answers it, or its
-// deletion with the route that answers for it, but a post-freeze row the awaiting list holds,
-// which names none and links GET /api/v2 until its route lands
-// (TestAwaitingV2RoutesMatchTheAwaitingList); the rows marked OfINFRA979 are served in both
-// versions instead; every value the successor's path needs is one the v1 request or its handler
-// gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names
-// 138 fails; and every successor is a route /api/v2 serves, GET /api/v2 for an awaiting row
+// deletion with the route that answers for it, and a row that names neither fails it, as it fails
+// the table's build (TestAV1RowWithNoSuccessorFailsTheBuild); the rows marked OfINFRA979 are
+// served in both versions instead; every value the successor's path needs is one the v1 request
+// or its handler gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a
+// table that names 138 fails; and every successor is a route /api/v2 serves
 // (successors-are-mounted).
 func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	t.Parallel()
 	served := &server{}
 	rows := v1Declarations()
+	// Each row that names neither a /api/v2 route nor a deletion is named before the table is
+	// built, since routes() refuses a table that holds one.
+	var unnamed []string
+	for _, row := range rows {
+		if row.Successor.Method == "" {
+			unnamed = append(unnamed, row.Method+" "+row.Pattern)
+		}
+	}
+	if len(unnamed) > 0 {
+		t.Fatalf("%d v1 rows name neither the /api/v2 route that answers them nor their deletion (Successor):\n%s", len(unnamed), strings.Join(unnamed, "\n"))
+	}
 	routes := served.routes()
 	frozen := readV1OnlyRoutes(t)
-	awaiting := readAwaitingV2Routes(t)
 	mounted := map[string]apiRoute{}
 	for _, route := range routes {
 		mounted[route.Method+" "+route.Pattern] = route
@@ -291,12 +185,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 			switch {
 			case ofINFRA979[name]:
 				t.Errorf("%s is a row of the INFRA-979 tree, served in both versions by its routeRow, and no route file", name)
-			case slices.Contains(awaiting, name):
-				if next.Method != "" {
-					t.Errorf("%s names %s, and %s still holds it", name, successorRoute(next), v1AwaitingV2List)
-				}
-			case next.Method == "":
-				t.Errorf("%s names no /api/v2 route, and %s does not hold it", name, v1AwaitingV2List)
 			case strings.HasPrefix(next.Pattern, "/api/"):
 				t.Errorf("%s names its successor %s with a version prefix; a successor's pattern is version-free", name, successorRoute(next))
 			case next.Pattern != "" && !strings.HasPrefix(next.Pattern, "/"):
@@ -355,14 +243,12 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		}
 		every := map[string]bool{}
 		for _, row := range rows {
-			if row.Successor.Method != "" {
-				every[successorRoute(row.Successor)] = true
-			}
+			every[successorRoute(row.Successor)] = true
 		}
-		t.Logf("v1 rows, which /api/v1 alone serves: %d (%d of c8a44f97, %d other work added after it, %d of them awaiting their /api/v2 route); rows of the INFRA-979 tree, served in both versions: %d",
-			len(rows), ofC8a44f97, later, len(awaiting), len(infra979))
+		t.Logf("v1 rows, which /api/v1 alone serves: %d (%d of c8a44f97, %d other work added after it); rows of the INFRA-979 tree, served in both versions: %d",
+			len(rows), ofC8a44f97, later, len(infra979))
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
-		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes every v1 row that names one names: %d",
+		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes the v1 rows name: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
 		removed := 0
 		for _, count := range v1RowsMainRemoved {
@@ -405,23 +291,84 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		}
 	})
 
-	// Every successor is a route the table mounts at /api/v2.
-	// A row of the v1 table is mounted at its /api/v1 pattern alone (v1Route). A row the
-	// awaiting list holds names none, and its answers link GET /api/v2 (linkSuccessor), which the
-	// table mounts too.
+	// Every successor is a route the table mounts at /api/v2. A row of the v1 table is mounted at
+	// its /api/v1 pattern alone (v1Route).
 	t.Run("successors-are-mounted", func(t *testing.T) {
 		var unmounted []string
 		for _, row := range rows {
 			at := row.Successor.Method + " /api/v2" + row.Successor.Pattern
-			if slices.Contains(awaiting, row.Method+" "+row.Pattern) {
-				at = http.MethodGet + " /api/v2"
-			}
 			if _, ok := mounted[at]; !ok {
 				unmounted = append(unmounted, row.Method+" "+row.Pattern+" -> "+at)
 			}
 		}
 		if len(unmounted) > 0 {
 			t.Errorf("%d v1 rows name a /api/v2 route the table does not serve:\n%s", len(unmounted), strings.Join(unmounted, "\n"))
+		}
+	})
+}
+
+// formerAwaitingRows are the /api/v1 rows checked below, each declaring a Successor, by
+// "<METHOD> <path>".
+var formerAwaitingRows = []string{
+	"GET /api/v1/artifacts/{id}/spec-form",
+	"DELETE /api/v1/comments/{id}/followers/{session_id}",
+	"PUT /api/v1/comments/{id}/followers/{session_id}",
+	"GET /api/v1/issues/{key}/handoffs/bodies",
+	"GET /api/v1/projects/{key}/results",
+	"POST /api/v1/projects/{key}/results",
+	"GET /api/v1/projects/{key}/spec-sources",
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+}
+
+// TestAV1RowWithNoSuccessorFailsTheBuild: a /api/v1 route file's declaration that names neither
+// the /api/v2 route that answers it nor its deletion (Successor) is refused as the table is built,
+// naming the row, so no server mounts it and none of its answers links a route that does not
+// answer it. Each row of formerAwaitingRows, planted with no Successor, is refused, and all of
+// them at once in one refusal that names each; such a row naming its deletion builds. The table as
+// it stands builds, with its test hooks
+// mounted too, whose declarations name no Successor: a hook's successor is its own /api/v2/_test
+// path, which the table gives it (testHookRoutes).
+func TestAV1RowWithNoSuccessorFailsTheBuild(t *testing.T) {
+	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
+	// the package reads at Register (plantedRefusal, withRouteRegistry).
+	if refusal := registerRefusal(t); refusal != "" {
+		t.Fatalf("api.Register refused the table as it stands: %s", refusal)
+	}
+	hooks := 0
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		if strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+			hooks++
+		}
+	}
+	if hooks == 0 {
+		t.Fatal("the table built with its test hooks mounts no /api/v2/_test route")
+	}
+
+	noSuccessor := func(route *routeDecl) { route.Successor = successor{} }
+	refused := func(t *testing.T, refusal, name string) {
+		t.Helper()
+		if !strings.Contains(refusal, "name neither the /api/v2 route that answers them nor their deletion") || !strings.Contains(refusal, name) {
+			t.Fatalf("api.Register refused %q, want a refusal of the row with no Successor naming %s", refusal, name)
+		}
+	}
+	all := make([]routeChange, 0, len(formerAwaitingRows))
+	for _, name := range formerAwaitingRows {
+		all = append(all, routeChange{name, noSuccessor})
+		t.Run(name, func(t *testing.T) { refused(t, plantedRefusal(t, routeChange{name, noSuccessor}), name) })
+	}
+	t.Run("all of them at once", func(t *testing.T) {
+		refusal := plantedRefusal(t, all...)
+		for _, name := range formerAwaitingRows {
+			refused(t, refusal, name)
+		}
+	})
+	t.Run("a row naming its deletion", func(t *testing.T) {
+		const bodies = "GET /api/v1/issues/{key}/handoffs/bodies"
+		if refusal := plantedRefusal(t, routeChange{bodies, func(route *routeDecl) {
+			route.Successor = deletedFor(route.Successor.Method, route.Successor.Pattern)
+		}}); refusal != "" {
+			t.Fatalf("api.Register refused %s naming its deletion: %s", bodies, refusal)
 		}
 	})
 }

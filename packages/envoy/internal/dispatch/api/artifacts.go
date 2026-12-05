@@ -70,7 +70,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
+	approvalsAtTheCut(r.Context(), artifacts, "")
 	WriteJSON(w, http.StatusOK, reads)
 }
 
@@ -1284,7 +1284,7 @@ func readsAsks(r *http.Request) bool {
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
 // the blocks for a request that asked for them with ?blocks=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r), "")
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1300,16 +1300,17 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactT
 // tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
 // were not computed over; nil blocks for a read that asked for none, which pays for none of that
 // rendering. At a cut they come from the document's newest version then, in the same form, and the
-// live document is not read (artifactTextAtTheCut). The version is read once the markdown is
-// rendered, by that markdown: no database read holds a room's tree, so the version cannot come from
-// the tree's read, and a version another session writes between the two stores other text, so it
-// is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (artifactText, error) {
+// live document is not read (artifactTextAtTheCut), which names what it leaves out by place, the
+// document's place in the answer ("" for the text routes). The version is read once the markdown
+// is rendered, by that markdown: no database read holds a room's tree, so the version cannot come
+// from the tree's read, and a version another session writes between the two stores other text,
+// so it is not named over this one.
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool, place string) (artifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept, place); err != nil {
 			return artifactText{}, err
 		}
 	} else {
@@ -1361,7 +1362,7 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	// At a cut the blocks are those of the document's newest version then, and the live document
 	// is not read (artifactBlocksAtTheCut).
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
+		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1515,8 +1516,10 @@ const maxIntegerColumn = math.MaxInt32
 // in its body (replyComment and replyMessage, each answering it as the delivery it is not, 404),
 // an event list's after and before (parseEventPosition), a result's three counts
 // (checkResultInput.refusal, 400 RESULT_INPUT), the issue read position's last_read_seq
-// (lastReadSeqRefusal, 400 INVALID_STATE), and a going stream's Last-Event-ID header
-// (goingResumeFrom, which reads it as no point to resume from).
+// (lastReadSeqRefusal, 400 INVALID_STATE), a going stream's Last-Event-ID header
+// (goingResumeFrom, which reads it as no point to resume from), and the version that the read of
+// the form of The Spec takes in its query, which parseQueryInt holds to maxIntegerColumn itself
+// (getArtifactSpecForm, 400 INVALID_QUERY).
 // The plan review's body needs no check of its
 // own, since it refuses every version above the plan's latest, which is within the bound
 // (createArtifactPlanReview). A reference's `@v<n>` pin is held to the same bound by its own
@@ -2200,7 +2203,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
+	approvalsAtTheCut(r.Context(), artifacts, "")
 	WriteJSON(w, http.StatusOK, reads)
 }
 

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -28,6 +30,25 @@ func (f *flakyIdentity) Login(r *http.Request) (string, error) {
 		return "", errorf(apicode.SigninUnavailable, "the identity lookup failed for a moment")
 	}
 	return f.inner.Login(r)
+}
+
+// flakyBroker fails its next `failures` introspections as a secrets broker that cannot be reached
+// for a moment does, then sends each as inner does: the caller lookup of a broker-issued token
+// (brokerTokenActor), so a results token's lookup fails with the broker's 503
+// (BROKER_UNAVAILABLE) as a person's fails with the identity's (flakyIdentity).
+type flakyBroker struct {
+	inner    http.RoundTripper
+	failures atomic.Int32
+}
+
+func (f *flakyBroker) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.failures.Add(-1) >= 0 {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, errors.New("the secrets broker could not be reached for a moment")
+	}
+	return f.inner.RoundTrip(r)
 }
 
 // writeRequest is a write of body to thing as login, under key when key is not empty, its length
@@ -84,8 +105,9 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 //   - a body that declared no length ran past the limit as it was spooled (body.size): the same.
 //   - every write row of the table the keyed layer keys (keyedMethod), each a row of the walk:
 //     whether its chain held a handler back from a failed lookup was up to the layer that looked
-//     first. A row that names OAuth scopes was held back by its scope gate (gateRouteScopes),
-//     which resolves the caller ahead of the keyed layer and refuses one it cannot; every other
+//     first. A row that names OAuth scopes was held back by its scope gate (gateRouteScopes), and
+//     a /api/v2 row the results list names by its results gate (gateResultsScope), each of which
+//     resolves the caller ahead of the keyed layer and refuses one it cannot; every other
 //     row ran its handler and left the refusal to it, and a handler that never looks up its
 //     caller would have written with no key. The layer's own refusal now holds every row back,
 //     whatever its handler does.
@@ -168,18 +190,33 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
 	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
 	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes) and every other row runs. The walk's chain is one it builds, so each row is
+	// (gateRouteScopes), a /api/v2 row the results list names at its results gate
+	// (gateResultsScope), and every other row runs. The walk's chain is one it builds, so each row is
 	// also sent through the server's own mux with a malformed key, which only the keyed layer
 	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
 	// fails here. That every write the server mounts is a row of this table is the routes package's
 	// TestAKeyedWriteNeverRunsUnkeyed.
+	//
+	// Each row is sent as alice but a /api/v2 row the results list names: its results gate refuses
+	// every credential but a results token of the path's project, alice's 403
+	// RESULTS_SCOPE_REQUIRED, before the keyed layer, so only its control is alice's, and the rest
+	// is held with the caller the row serves, a results token of TEST, the project its probe path
+	// names. That token's caller lookup is the broker's introspection (brokerTokenActor), which
+	// fails while alice's does (flakyBroker). Each such row has a token of its own: the verifier
+	// remembers a live answer, and a lookup it remembered would not fail.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		broker := &flakyBroker{inner: http.DefaultTransport}
+		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true}, func(o *ciphertoken.Options) {
+			o.HTTP = &http.Client{Transport: broker}
+		})
+		handler, served := rig.handler, rig.served
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
-		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
+		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer. Its
+		// project TEST is the one a results token's project and results gates find.
 		createArtifactIssue(t, handler)
 		flaky := &flakyIdentity{inner: served.deps.Identity}
 		served.deps.Identity = flaky
+		caller := newBrokerCaller(t)
 		t.Run("control", func(t *testing.T) {
 			// A write row mounted with its handler bare, as register would mount one it forgot to
 			// wrap, answers the malformed key with its handler's own answer, not the keyed layer's.
@@ -195,7 +232,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
 			}
 		})
-		walked, handedOn := 0, 0
+		walked, handedOn, resultsRows := 0, 0, 0
 		for row, route := range readOnlyTable() {
 			if !keyedMethod(route) {
 				continue
@@ -216,18 +253,37 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
-			send := func(key string, failing bool) *httptest.ResponseRecorder {
-				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("X-Dispatch-User", "alice")
+			resultsGated := route.ResultsScope && route.Version == apiV2
+			token := fmt.Sprintf("a-results-token-of-row-%d", row)
+			if resultsGated {
+				resultsRows++
+				rig.broker.Says(token, resultsOnlyToken(caller.jkt, resultsTokenProject))
+			}
+			// probe is the row's probe under key, none when key is empty: alice's, or, asToken,
+			// the row's results token under the DPoP scheme with a fresh proof of caller's key.
+			probe := func(t *testing.T, asToken bool, key string) *http.Request {
+				t.Helper()
+				var request *http.Request
+				if asToken {
+					request = caller.presenting(t, route.Method, path, token, json.RawMessage(routeProbeBody(route)))
+				} else {
+					request = httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set("X-Dispatch-User", "alice")
+				}
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
+				return request
+			}
+			// send sends request through the row's chain, with every caller lookup, alice's and
+			// the broker's, failing while failing is set.
+			send := func(request *http.Request, failing bool) *httptest.ResponseRecorder {
 				if failing {
 					flaky.failures.Store(1 << 30)
+					broker.failures.Store(1 << 30)
 					defer flaky.failures.Store(0)
+					defer broker.failures.Store(0)
 				}
 				response := httptest.NewRecorder()
 				alone.ServeHTTP(response, request)
@@ -236,33 +292,29 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
-					if len(route.OAuthScopes) > 0 {
+					if len(route.OAuthScopes) > 0 || resultsGated {
 						want = 0
 					} else {
 						handedOn++
 					}
 					before := ran.Load()
-					if response := send("", true); ran.Load()-before != want {
+					if response := send(probe(t, false, ""), true); ran.Load()-before != want {
 						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want %d", ran.Load()-before, response.Code, response.Body.String(), want)
 					}
 				})
 
 				key := fmt.Sprintf("row-%d", row)
 				before := ran.Load()
-				if refused := send(key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
+				if refused := send(probe(t, resultsGated, key), true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
 					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
 						ran.Load()-before, refused.Code, refused.Body.String())
 				}
-				if response := send(key, false); ran.Load() != before+1 {
+				if response := send(probe(t, resultsGated, key), false); ran.Load() != before+1 {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
-				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set("X-Dispatch-User", "alice")
-				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
-				handler.ServeHTTP(answer, mounted)
+				handler.ServeHTTP(answer, probe(t, resultsGated, "not a key"))
 				if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
 					t.Fatalf("through the server's own mux: status=%d body=%s, want the keyed layer's 400 %s",
 						answer.Code, answer.Body.String(), contracts.IdempotencyKeyInvalid)
@@ -270,17 +322,19 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			})
 		}
 		// The count is held to the keyed rows the registered server mounts (its own table), so a
-		// walk that skipped a row, or walked none, fails.
+		// walk that skipped a row, or walked none, fails; and a walk that sent no row a results
+		// token fails too.
 		mounted := 0
 		for _, route := range served.routes() {
 			if keyedMethod(route) {
 				mounted++
 			}
 		}
-		if walked == 0 || walked != mounted || handedOn == 0 {
-			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
+		if walked == 0 || walked != mounted || handedOn == 0 || resultsRows == 0 {
+			t.Fatalf("walked %d write rows (%d handed on with no key, %d sent a results token), want every one of the %d the server mounts, some handed on and some sent a results token",
+				walked, handedOn, resultsRows, mounted)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate",
-			walked, handedOn, walked-handedOn)
+		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope or results gate, %d of them sent a results token",
+			walked, handedOn, walked-handedOn, resultsRows)
 	})
 }

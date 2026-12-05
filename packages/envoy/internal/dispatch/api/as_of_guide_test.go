@@ -2,6 +2,7 @@ package api
 
 import (
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,9 +19,11 @@ const asOfGuideList = "**The members an answer can leave out at a cut**"
 
 // The guide's list of the members that an answer at a cut can leave out names, for each route of
 // kind answers (asOfAnswers), exactly the members asof.AbsentFields holds for that route, and no
-// route of another kind. An operator or a client author reads that list to know what an answer at
-// a cut may lack, so a member the table gained, lost or moved to another route, and a route that
-// joined or left the routes that answer as_of, would make the guide wrong with nothing failing.
+// route of another kind: each /api/v1 route whose declaration states the kind (declaredReads), and
+// each /api/v2 route the server mounts with it (mountedReads). An operator or a client author
+// reads that list to know what an answer at a cut may lack, so a member the table gained, lost or
+// moved to another route, and a route that joined or left the routes that answer as_of, would make
+// the guide wrong with nothing failing.
 //
 // Each item of the list names one or more routes in code spans that start with GET, then the
 // members in code spans that start with /, or none, and the list ends at the next paragraph that
@@ -35,6 +38,11 @@ func TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut(t *testing.T) {
 	var answers []string
 	for name, entry := range declaredReads() {
 		if entry.AsOf == asOfAnswers {
+			answers = append(answers, name)
+		}
+	}
+	for name, route := range mountedReads() {
+		if strings.HasPrefix(name, http.MethodGet+" "+versionPrefix(apiV2)+"/") && route.Read.AsOf == asOfAnswers {
 			answers = append(answers, name)
 		}
 	}

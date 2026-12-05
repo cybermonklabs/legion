@@ -61,9 +61,10 @@ import (
 // (searchAsOfQuery, searchAsOfMeaningQuery) and never broadens (runSearch).
 //
 // logKey is the keyed hash of the request (searchRequestKey), which the search names on its
-// request line beside the shape of each statement it chooses (noteShape). The search route sets
-// it; the answerer's own search leaves it empty and names nothing, since the context it runs on
-// is another request's, whose line is not this search's.
+// request line beside the shape of each statement it chooses (noteShape). Each search route sets
+// it - GET /api/v1/search and GET /api/v1/search/results (search), and GET
+// /api/v2/search-results (searchResultsV2); the answerer's own search leaves it empty and names
+// nothing, since the context it runs on is another request's, whose line is not this search's.
 type searchParameters struct {
 	text          string
 	project       string

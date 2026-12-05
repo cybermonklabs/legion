@@ -347,7 +347,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 || stored.Project != "CIR1" {
 		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded for CIR1 with 1 result", stored, found)
 	}
-	results, err := specresults.Results(h.ctx, h.pool, "CIR1", runsHead, "")
+	results, err := specresults.Results(h.ctx, h.pool, "CIR1", runsHead, "", 0, 0)
 	if err != nil || len(results) != 1 || results[0].Attestation.Predicate.Check != "widget-passes" || results[0].Attestation.Predicate.Verdict != "pass" {
 		t.Fatalf("the results = %+v, %v; want widget-passes pass alone", results, err)
 	}

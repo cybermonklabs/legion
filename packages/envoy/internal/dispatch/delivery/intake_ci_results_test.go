@@ -86,7 +86,7 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 			if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject || stored.WorkflowPath != row.path {
 				t.Fatalf("the record of the read = %+v, %v; want recorded for %s with 2 results, of %s", stored, found, ciResultsProject, row.path)
 			}
-			results, err := specresults.Results(t.Context(), pool, ciResultsProject, ciResultsHead, "")
+			results, err := specresults.Results(t.Context(), pool, ciResultsProject, ciResultsHead, "", 0, 0)
 			if err != nil || len(results) != 2 {
 				t.Fatalf("the results read = %d results, %v; want 2", len(results), err)
 			}
@@ -197,7 +197,7 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 		t.Fatalf("the record of the read = %+v, %v; want refused REPOSITORY_NOT_THE_PROJECTS naming CIRS and CIRT", stored, found)
 	}
 	for _, project := range []string{"CIRS", "CIRT"} {
-		if results, err := specresults.Results(t.Context(), pool, project, ciResultsHead, ""); err != nil || len(results) != 0 {
+		if results, err := specresults.Results(t.Context(), pool, project, ciResultsHead, "", 0, 0); err != nil || len(results) != 0 {
 			t.Fatalf("%s's results = %d, %v; want none", project, len(results), err)
 		}
 	}

@@ -107,10 +107,7 @@ func approveList(declared []routeDecl) []approveRoute {
 // An approve list that opens nothing, or opens more than it names, reads as though it did not, so
 // routes refuses to build a table it names any of rather than mount it.
 func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
-	position := make(map[string]int, len(table))
-	for at, route := range table {
-		position[route.Method+" "+route.Pattern] = at
-	}
+	resolver := newTokenListResolver(table)
 	// admission is what the list gives one row, of either version: the states it takes of the
 	// token, none for a row it takes whole and for every /api/v1 row, and whether the row answers
 	// asks of every kind.
@@ -119,24 +116,11 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 		asks   bool
 	}
 	var faults []string
-	listed := map[string]bool{}
 	admitted := map[int]*admission{}
 	for _, entry := range list {
-		at, mounted := position[entry.v1]
-		switch {
-		case listed[entry.v1]:
-			faults = append(faults, entry.v1+" is listed twice")
-			continue
-		case !mounted || table[at].Version != apiV1:
-			faults = append(faults, entry.v1+" is no /api/v1 route the table mounts")
-			continue
-		}
-		listed[entry.v1] = true
-		next := table[at].Successor
-		target := next.Method + " " + versionPrefix(apiV2) + next.Pattern
-		row, served := position[target]
-		if next.Method == "" || next.Deleted || !served {
-			faults = append(faults, entry.v1+" has no /api/v2 route of its own for the token to call ("+target+")")
+		at, row, target, fault := resolver.resolve(entry.v1)
+		if fault != "" {
+			faults = append(faults, fault)
 			continue
 		}
 		body := table[row].Body
@@ -176,6 +160,49 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 		table[row].ApproveStates = slices.Compact(granted.states)
 	}
 	return nil
+}
+
+// tokenListResolver resolves the entries of a limited token's list, the approve list or the
+// results list, against the route table (applyApprovePolicy, applyResultsPolicy): each entry an
+// /api/v1 route, "<method> <pattern>", that the token may call, to its row and to the row of the
+// /api/v2 route it has as its Successor, which the token may call too.
+type tokenListResolver struct {
+	table []apiRoute
+	// position is the row of each route of table, by "<method> <pattern>".
+	position map[string]int
+	// listed is each entry resolve has resolved, so an entry named twice is a fault.
+	listed map[string]bool
+}
+
+func newTokenListResolver(table []apiRoute) tokenListResolver {
+	position := make(map[string]int, len(table))
+	for at, route := range table {
+		position[route.Method+" "+route.Pattern] = at
+	}
+	return tokenListResolver{table: table, position: position, listed: map[string]bool{}}
+}
+
+// resolve answers the row of entry, at, the row of the /api/v2 route it has as its Successor,
+// row, and that route's "<method> <pattern>", target. Where entry does not map onto the table it
+// answers the fault instead, naming entry: an entry that names a route twice, one that is no
+// /api/v1 route of the table, and one whose route has no /api/v2 successor of its own for the
+// token to call (none declared, one that a successor row deletes, or one the table does not mount).
+func (resolver tokenListResolver) resolve(entry string) (at, row int, target, fault string) {
+	at, mounted := resolver.position[entry]
+	switch {
+	case resolver.listed[entry]:
+		return 0, 0, "", entry + " is listed twice"
+	case !mounted || resolver.table[at].Version != apiV1:
+		return 0, 0, "", entry + " is no /api/v1 route the table mounts"
+	}
+	resolver.listed[entry] = true
+	next := resolver.table[at].Successor
+	target = next.Method + " " + versionPrefix(apiV2) + next.Pattern
+	row, served := resolver.position[target]
+	if next.Method == "" || next.Deleted || !served {
+		return 0, 0, "", entry + " has no /api/v2 route of its own for the token to call (" + target + ")"
+	}
+	return at, row, target, ""
 }
 
 // approveOnlyRefusalFor is the message of a 403 APPROVE_ONLY_TOKEN the route check answers

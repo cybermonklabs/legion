@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
-// handoffs it answered, and the ids it left for a later request.
+// handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies and GET
+// /api/v2/issues/{key}/handoffs/bodies answer: the bodies of the handoffs it answered, and the ids
+// it left for a later request.
 type handoffBodies struct {
 	// Bodies holds one entry for each id answered, in the order asked.
 	Bodies []handoffBody `json:"bodies"`
@@ -28,16 +29,68 @@ type handoffBodies struct {
 // handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
-// and nil where they would take the answer past its limit (getHandoffBodies).
+// and nil where they would take the answer past its limit (serveHandoffBodies).
 type handoffBody struct {
 	ID         string                       `json:"id"`
 	Body       *string                      `json:"body"`
 	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
 }
 
+// handoffBodiesReadText is the description of version's read of an issue's handoff bodies. Each
+// version's own are the handoff read it names (GET <prefix>/handoffs/{id}) and its refusals, in
+// the order it answers them: /api/v2 refuses a key no issue has first, /api/v1 once the ids are
+// held to their rules.
+func handoffBodiesReadText(version apiVersion) string {
+	ids := fmt.Sprintf("ids absent, empty or given twice, an empty id, or an id asked twice, 400 INVALID_QUERY; more than %d ids, "+
+		"400 INVALID_QUERY; an id that is not a uuid, 400 HANDOFF_ID_INPUT", contracts.HandoffBodiesMaxIDs)
+	refusals := ids + "; a key no issue has, 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it"
+	if version == apiV2 {
+		refusals = "a key no issue has, 404 ISSUE_NOT_FOUND; " + ids
+	}
+	return fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole uuids, in one answer: "+
+		"{bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order asked, body the exact "+
+		"text written, or null for an id that is no handoff of this issue, another issue's handoff included. The answer adds "+
+		"each entry's size as sent to a count - its body as a JSON string, each <, > and & written as six bytes, and its "+
+		"field_trees where it carries them - and stops before the first entry that would take the count past %[2]d bytes: "+
+		"that id and each id after it are left, in the order asked, for a later request. The first id asked is always "+
+		"answered, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text its "+
+		"card draws, as GET %[3]s/handoffs/{id} carries them, counted beside its body; a first entry whose body and trees "+
+		"together pass the limit is sent with its body and no trees. Refusals, in this order: %[4]s. A closed issue's read "+
+		"too. The route writes nothing, and reads the issue and the bodies in one read-only transaction.",
+		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, versionPrefix(version), refusals)
+}
+
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
 // contracts.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
-// bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each.
+// bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each
+// (serveHandoffBodies). The ids are held to their rules before anything is read, and a key that
+// names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it.
+func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	s.serveHandoffBodies(w, r, r.PathValue("key"), r.URL.Query()["ids"])
+}
+
+// getHandoffBodiesV2 is GET /api/v2/issues/{key}/handoffs/bodies: the answer GET
+// /api/v1/issues/{key}/handoffs/bodies gives for the same ids (serveHandoffBodies), of the decoded
+// query's ids, once the issue is held to exist: a key that names no issue is 404 ISSUE_NOT_FOUND
+// whatever the ids hold, as every /api/v2 path that names no stored object answers.
+func (s *server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
+		return
+	}
+	// The decoder reads ids as one value, "" where the query leaves it out, which
+	// parseHandoffBodyIDs refuses as it refuses /api/v1's absent ids.
+	s.serveHandoffBodies(w, r, key, []string{v2Query[handoffBodiesQuery](r).IDs})
+}
+
+// serveHandoffBodies answers the bodies of the handoffs ids names of the issue key names, ids the
+// values of the request's one `ids`, which both versions' routes read.
 //
 // The answer adds each entry's size as it is sent to a count: its body as a JSON string as
 // WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
@@ -50,16 +103,13 @@ type handoffBody struct {
 // names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
 // nothing: the trees are read where they stand (shapeBuilt), since they are values inside a
 // stored text, which no writer stores a tree of.
-func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
+func (s *server) serveHandoffBodies(w http.ResponseWriter, r *http.Request, key string, values []string) {
+	ids, err := parseHandoffBodyIDs(values)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	stored, err := s.readHandoffBodies(r.Context(), key, ids)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

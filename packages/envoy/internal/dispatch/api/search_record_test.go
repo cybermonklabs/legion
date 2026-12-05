@@ -266,7 +266,9 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	}
 	var results []model.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
-		results = decodeBody[searchResultsV2](t, response).Items
+		for _, item := range decodeBody[searchResultsV2](t, response).Items {
+			results = append(results, item.SearchResult)
+		}
 	} else {
 		results = decodeBody[model.SearchResponse](t, response).Results
 	}
@@ -763,7 +765,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("measure the worst row: %v", err)
 	}
 	for _, hit := range answer.Items {
-		for what, text := range map[string]string{"title": hit.Owner.Title, "snippet": hit.Snippet} {
+		// A search of the present answers every hit's snippet (searchResultV2).
+		for what, text := range map[string]string{"title": hit.Owner.Title, "snippet": *hit.Snippet} {
 			if strings.Contains(row, text) {
 				t.Errorf("the row holds the %s %q of a hit", what, text)
 			}
@@ -1883,7 +1886,7 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
 		}
 		newer := decodeBody[searchResultsV2](t, response)
-		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b model.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
+		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a model.SearchResult, b searchResultV2) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
 			older.Total != newer.Total {
 			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
 		}

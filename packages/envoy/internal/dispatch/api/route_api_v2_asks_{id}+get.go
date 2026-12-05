@@ -9,7 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/asks/{id}"),
+		Read: answersAtACut(declaredRead("GET /api/v1/asks/{id}"), "At a cut the route reads the ask at its newest state event at or before the cut, "+
+			"and include=thread its thread with the replies, the edits, the answers and the followers that it had then. "+
+			"An ask made after the cut is 404 ASK_NOT_FOUND.", "include=mark"),
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + askRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +

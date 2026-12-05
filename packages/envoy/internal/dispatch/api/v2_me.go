@@ -129,17 +129,20 @@ type meV2 struct {
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
 	SignInRequired bool `json:"sign_in_required"`
+	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), as GET
+	// /api/v1/whoami answers them, absent where it names none.
+	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
-// getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
-// server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2.
+// getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape, with
+// the server's origins whoami names beside it (Deps.WhoamiOrigins), for every credential.
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential), Origins: s.deps.WhoamiOrigins}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil

@@ -21,6 +21,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -66,13 +67,37 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 }
 
 // probe is the request token's holder sends route when it walks the table: the probe path and
-// body (readOnlyProbePath, routeProbeBody) and a valid Idempotency-Key, presented as the token is
-// (presenting).
+// body (readOnlyProbePath, routeProbeBody), the query cutProbeQuery names, and a valid
+// Idempotency-Key, presented as the token is (presenting).
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
-	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), json.RawMessage(routeProbeBody(route)))
+	path := readOnlyProbePath(route.Pattern)
+	if query := cutProbeQuery(route, token); query != nil {
+		path += "?" + query.Encode()
+	}
+	request := token.presenting(t, caller, route.Method, path, json.RawMessage(routeProbeBody(route)))
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
+}
+
+// cutProbeQuery is the query the probe of token names on route: none, except for a token that
+// carries a cut on a /api/v2 row of kind answers whose read class refuses a bare form at a cut
+// (readEntry.Refuses, "no <key>, ..."), where it names that form's first key, with a value. A row
+// answers a cut 400 AS_OF_NOT_SERVED at its bare form before its handler runs (refuseCutElements),
+// so the walk reaches the handler through a form the row answers at the cut, as a caller at a cut
+// reads it.
+func cutProbeQuery(route apiRoute, token readOnlyWalkToken) url.Values {
+	read := declaredClass(route)
+	if token.cut == "" || read.AsOf != asOfAnswers {
+		return nil
+	}
+	for _, element := range read.Refuses {
+		if keys, bare := strings.CutPrefix(element, "no "); bare {
+			key, _, _ := strings.Cut(keys, ", ")
+			return url.Values{key: {"x"}}
+		}
+	}
+	return nil
 }
 
 // theReadOnlyRefusal is the message of every 403 READ_ONLY_TOKEN: one fixed text that names no
@@ -217,10 +242,11 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 // and the routes of kind answers for a token that carries a cut; OAUTH_SCOPE_REQUIRED on a read
 // whose scopes the token's credential does not hold, the scopes of an authority rule the probe
 // meets among them: each rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
-// as the decoder reads it, which names no query key and no body member a read takes, so a rule
-// that holds for a key's absence (a list form that names no slug) holds for it. The class and the
-// kind are read from the declarations (declaredClass) and not from the mounted route, so a table
-// routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
+// as the decoder reads it, which names no body member a read takes and no query key but the one
+// cutProbeQuery names, so a rule that holds for a key's absence (a list form that names no slug)
+// holds for it where that key is absent. The class and the kind are read from the declarations
+// (declaredClass) and not from the mounted route, so a table routes() or mountRow built wrong fails
+// the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	if route.Method != http.MethodGet {
 		return contracts.DispatchReadOnlyToken
@@ -238,7 +264,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return readWalkScopeCode
 		}
 	}
-	probe := &v2Request{}
+	probe := &v2Request{values: cutProbeQuery(route, token)}
 	for _, rule := range route.Authorities {
 		if !rule.holdsFor(probe) {
 			continue

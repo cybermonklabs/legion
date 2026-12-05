@@ -46,7 +46,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
-			"including a job's token, an exchange entry's token naming its account and every read-only credential.",
+			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
+			"origins is the origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names " +
+			"them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and " +
+			"each former address (DISPATCH_FORMER_ORIGINS), the list GET /api/v1/whoami names, for every credential; " +
+			"it is absent where the server is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},

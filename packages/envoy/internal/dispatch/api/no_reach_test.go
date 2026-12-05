@@ -707,6 +707,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/projects/{key}/spec-check-results":            "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -745,7 +746,9 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/search-records":    searchedWindow,
+		// As its /api/v1 read's: a handoff id no seed writes, answered null.
+		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
+		"GET /api/v2/search-records":               searchedWindow,
 	}
 }
 

@@ -2,12 +2,19 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents/{session_id}/answers"),
+		Read: answersAtACut(declaredRead("GET /api/v1/agents/{session_id}/answers"), "At a cut the window counts from the cut: "+
+			"from defaults to 72 hours before the cut, a from more than 7 days before the cut is 400 INVALID_QUERY, "+
+			"and a from after the cut answers an empty page. Each item has its words at the cut. "+
+			"An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. "+
+			"If a qualifying event names the session's topic but has no such publication time, the records at the cut give "+
+			"neither the page's items nor its total, and the read is 400 "+contracts.DispatchAsOfNotServed+".", "to"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +

@@ -97,14 +97,21 @@ func reparentFormIssue(t *testing.T, handler http.Handler, issue, parent string)
 	}
 }
 
-// requestFormApproval is the asking agent's approval request of the document.
+// requestFormApproval is the asking agent's approval request of the document on /api/v1.
 func requestFormApproval(t *testing.T, handler http.Handler, artifactID string, extra map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return requestFormApprovalOn(t, handler, apiV1, artifactID, extra)
+}
+
+// requestFormApprovalOn is the asking agent's approval request of the document on version: POST
+// /api/v1/artifacts/{id}/approval-requests, or its /api/v2 successor, with the same body.
+func requestFormApprovalOn(t *testing.T, handler http.Handler, version apiVersion, artifactID string, extra map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"actor": sessionActor()}
 	for key, value := range extra {
 		body[key] = value
 	}
-	return sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", body)
+	return sessionRequest(t, handler, http.MethodPost, versionPrefix(version)+"/artifacts/"+artifactID+"/approval-requests", body)
 }
 
 // approvalRequestRead is the part of an approval request's answer the form tests read.

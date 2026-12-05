@@ -224,16 +224,17 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 		model.DisplayTree(treeAt(t, handler, "/api/v2/priorities", "items.0.description_tree")), written)
 }
 
-// GET /api/v2/handoffs/{id}, and GET /api/v2/issues/{key}/handoffs read as the latest handoff of a
-// phase (phase=, sort=-version, limit=1, include=body), answer under `Dispatch-Trees: 1` the
-// field_trees GET /api/v1/handoffs/{id} and GET /api/v1/issues/{key}/handoffs/{phase}/latest answer
-// (writeHandoff, handoffRead): the tree of each string the body's card draws, under its JSON
-// Pointer, so a client that moves off /api/v1 to the route that answers for it loses no member.
-// Each answer holds to the committed /api/v2 document (tourContract.hold), with the header and
-// without it, and a read without the header carries no field_trees. On an issue with two versions
-// of one phase and a handoff of another, the list with include=body carries on every row the
-// field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone, with
-// version 2's trees.
+// GET /api/v2/handoffs/{id}, GET /api/v2/issues/{key}/handoffs read as the latest handoff of a
+// phase (phase=, sort=-version, limit=1, include=body), and GET /api/v2/issues/{key}/handoffs/bodies
+// answer under `Dispatch-Trees: 1` the field_trees GET /api/v1/handoffs/{id}, GET
+// /api/v1/issues/{key}/handoffs/{phase}/latest and GET /api/v1/issues/{key}/handoffs/bodies answer
+// (writeHandoff, handoffRead, answerHandoffBodies): the tree of each string the body's card draws,
+// under its JSON Pointer, so a client that moves off /api/v1 to the route that answers for it loses
+// no member. Each answer holds to the committed /api/v2 document (tourContract.hold), with the
+// header and without it, and a read without the header carries no field_trees. On an issue with two
+// versions of one phase and a handoff of another, the list with include=body carries on every row
+// the field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone,
+// with version 2's trees.
 func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -272,20 +273,25 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	})
 	alice := tourPerson("alice")
 	for _, read := range []struct {
-		name, pattern, v1, trees string
-		request                  tourRequest
+		name, pattern, v1, v1Trees, trees string
+		request                           tourRequest
 	}{
 		{
-			name: "one handoff by id", pattern: "/handoffs/{id}", v1: "/api/v1/handoffs/" + id, trees: "field_trees",
+			name: "one handoff by id", pattern: "/handoffs/{id}", v1: "/api/v1/handoffs/" + id, v1Trees: "field_trees", trees: "field_trees",
 			request: tourRequest{Path: map[string]string{"id": id}, As: alice},
 		},
 		{
 			name: "a phase's latest, with its body", pattern: "/issues/{key}/handoffs",
-			v1: "/api/v1/issues/" + issue.Key + "/handoffs/implement/latest", trees: "items.0.field_trees",
+			v1: "/api/v1/issues/" + issue.Key + "/handoffs/implement/latest", v1Trees: "field_trees", trees: "items.0.field_trees",
 			request: tourRequest{
 				Path:  map[string]string{"key": issue.Key},
 				Query: url.Values{"phase": {"implement"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
 			},
+		},
+		{
+			name: "the bodies of an issue's handoffs", pattern: "/issues/{key}/handoffs/bodies",
+			v1: "/api/v1/issues/" + issue.Key + "/handoffs/bodies?ids=" + id, v1Trees: "bodies.0.field_trees", trees: "bodies.0.field_trees",
+			request: tourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"ids": {id}}, As: alice},
 		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -310,7 +316,7 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 			if !held {
 				t.Fatalf("GET %s with the header carries no %s", route.Pattern, read.trees)
 			}
-			want, _ := valueAt(t, treesRequest(t, tour.handler, read.v1, true), "field_trees")
+			want, _ := valueAt(t, treesRequest(t, tour.handler, read.v1, true), read.v1Trees)
 			gotTrees, wantTrees := fieldTrees(t, got), fieldTrees(t, want)
 			if _, summary := wantTrees["/summary"]; !summary || len(wantTrees) != 2 {
 				t.Fatalf("GET %s answers the field_trees %s, want the trees of /summary and /proof/0 alone", read.v1, want)

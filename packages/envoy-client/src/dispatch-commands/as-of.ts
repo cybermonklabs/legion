@@ -145,6 +145,8 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   currency: "the GitHub currency of each result",
   not_counted: "why a result counts for nothing against the program's deploy now",
   "checks/*/version": "the document version of each check",
+  // GET /api/v2/issues/{key}/checks answers its checks as the list's items.
+  "/items/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
   "query/broadened": "the broadened query",
