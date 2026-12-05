@@ -4,7 +4,7 @@ Read it when a check of the issue's Verification document carries `ci_check`, be
 
 ## What it is
 
-`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / merge`).
+`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / shard (1)`).
 Such a check has no `run`, its `when` is `before_merge`, and it names its `negative_control`.
 The architect writes it as `skill://legion-architect/references/design-gate.md` says.
 
@@ -60,7 +60,7 @@ When the head's checks have settled and no run of the name answers:
 
 1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
 
-2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
+2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / shard (1)`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
    The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
 3. On cybermonklabs/legion, `dispatch-browser-pr / <job>` is absent only while the run selects the full browser lane, which runs the same `@pr` rows in `dispatch-browser / <job>`.

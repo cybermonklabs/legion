@@ -202,9 +202,10 @@ runs:
         # The one check this action cannot run before the install: the bytes it must hold are
         # the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin
         # on the job's PATH itself, before it downloads them. A refused binary left there is one
-        # a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs
-        # `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal
-        # takes the binary away. ci_tools_verify leaves the file where it is, by design, and
+        # a later step of the same job runs — the merge step of
+        # .github/actions/dispatch-browser-report/action.yml runs `bunx playwright merge-reports`
+        # under `!cancelled()`, after a failed step too — so the refusal takes the binary away.
+        # ci_tools_verify leaves the file where it is, by design, and
         # this is the call site that owns it.
         if ! ci_tools_verify "${{ steps.bun-second-source.outputs.row }}" "$bun" "${{ steps.bun-second-source.outputs.source }}"; then
           # Every bun this refusal takes away: the one it refused, at the path it was found at,

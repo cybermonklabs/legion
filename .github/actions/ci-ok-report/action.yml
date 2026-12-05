@@ -1,7 +1,8 @@
 name: Report ci-ok when this job decides a merge-group run
 description: >-
-  The last step of every job of ci.yaml but `changes` and those CI_OK_EXEMPT names, and of the job
-  of each workflow ci.yaml calls. On a merge-group run of the group at the front of the queue,
+  The last step of every job of ci.yaml but `changes` and those CI_OK_EXEMPT names, and of each job
+  of each workflow ci.yaml calls, except one whose `permissions:` grant `id-token: write`. On a
+  merge-group run of the group at the front of the queue,
   when this job's own result decides that group — its failure or its cancellation, or a `changes`
   that failed or was cancelled — it posts the failing ci-ok on the group's commit at once
   (.github/scripts/ci-ok-report.sh says how), so the queue takes the pull request out at the first
