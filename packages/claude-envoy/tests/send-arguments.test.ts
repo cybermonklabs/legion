@@ -23,7 +23,6 @@ test("takes the key an unconfirmed send named, ahead of the target", async () =>
   expect(
     parseSendArguments(["--idempotency-key", "k-1", "ses_receiver", "ready", "for", "QA"]),
   ).toEqual({ targetSession: "ses_receiver", message: "ready for QA", idempotencyKey: "k-1" })
-  // A message whose words begin with the flag's name, after the target, is the message.
   expect(parseSendArguments(["ses_receiver", "--idempotency-key", "x"])).toEqual({
     targetSession: "ses_receiver",
     message: "--idempotency-key x",
@@ -92,8 +91,6 @@ const AWKWARD = [
   "",
 ]
 
-/** Runs the resend command each awkward word makes through `argv`'s shell, and checks the stand-in
- *  `bun` got exactly the words the send had. */
 async function sameWordsUnder(shell: string, argv: (command: string) => string[]): Promise<void> {
   const bin = standInBun()
   for (const word of AWKWARD) {

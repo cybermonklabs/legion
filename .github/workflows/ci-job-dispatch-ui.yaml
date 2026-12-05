@@ -128,7 +128,11 @@ jobs:
 
   dispatch-ui-harness:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
+    # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s,
+    # and this job installs no zsh now. This measurement does not guarantee future run times.
+    # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
+    timeout-minutes: 15 # 829 s < 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
