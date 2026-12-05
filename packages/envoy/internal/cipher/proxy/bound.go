@@ -1,9 +1,8 @@
 // packages/envoy/internal/cipher/proxy/bound.go
 // One request on a bound host: the proxyrules.Request it is read as, the one (name, slot) pair of
 // the grant it is handled for, the real value behind that pair, the decision and the swap
-// (proxyrules.Decide and proxyrules.Rewrite, which decide and swap everything here, with a private
-// project's Slack check beside them for a Limited name, slack.go), what goes upstream, and the
-// line the call logs.
+// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token
+// and for a Limited name's Slack channels), what goes upstream, and the line the call logs.
 package proxy
 
 import (
@@ -26,6 +25,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -476,6 +476,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAccessToken, err.Error())
 			return
 		}
+	}
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
+		(request.ConnectHost != s.gitHubAPIHost ||
+			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
+			!proxyrules.PathUnder("/app", request)) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
+			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
+		return
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of

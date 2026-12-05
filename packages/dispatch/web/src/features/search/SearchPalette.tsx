@@ -6,7 +6,10 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
+  type RefObject,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -16,12 +19,11 @@ import { useNavigate } from "react-router-dom";
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
-import { filterChips } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
@@ -363,11 +365,74 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
  *  as the Delivery page's facets are. */
 type FilterListName = "project" | "status";
 
+/** The Author box keeps its draft renders inside the filter panel. */
+function AuthorFilter({
+  clearRef,
+  keptText,
+  takeAuthor,
+}: {
+  clearRef: Ref<() => void>;
+  keptText: RefObject<string>;
+  takeAuthor: () => void;
+}): ReactNode {
+  const [author, setAuthor] = useState(() => keptText.current);
+  const authorBox = useRef<HTMLInputElement>(null);
+  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
+
+  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
+  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
+  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
+  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
+  // and the panel stays open with the text in its box.
+  useEffect(() => {
+    const listening = new AbortController();
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.key === "Escape" &&
+          !inputMethodKey(event) &&
+          event.target === authorBox.current
+        ) {
+          keptText.current = "";
+          setAuthor("");
+        }
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [keptText]);
+
+  return (
+    <SearchBox
+      className="w-full"
+      label="Author"
+      onBlur={takeAuthor}
+      onChange={(text) => {
+        keptText.current = text;
+        setAuthor(text);
+      }}
+      onKeyDown={(event) => {
+        // An Enter that ends or moves an input method's composition is the composition's
+        // (`inputMethodKey`).
+        if (event.key === "Enter" && !inputMethodKey(event)) {
+          event.preventDefault();
+          takeAuthor();
+        }
+      }}
+      placeholder="Author"
+      ref={authorBox}
+      value={author}
+    />
+  );
+}
+
 /**
- * The four narrowings the bar offers, in the panel its one trigger opens: a project, an issue
- * status, an author and the day since which the item was last written. Each is a control in the
- * panel while it is unset and a chip in the row once the person has chosen, and pressing that
- * chip drops that narrowing alone and brings its control back.
+ * The four narrowings the bar offers, as the props of the control bar's one trigger (`ControlRow`,
+ * **Filter**) and the content of the panel it opens: a project, an issue status, an author and
+ * the day since which the item was last written. Each is a control in the panel while it is unset
+ * and a chip in the bar once the person has chosen, which the panel lists at its top too, and
+ * pressing that chip drops that narrowing alone and brings its control back.
  *
  * The project and the status are each picked from the shared list's single-pick mode
  * (`MultiSelect`), a text box over the options that narrows them. Its `option` rows join neither
@@ -385,7 +450,7 @@ type FilterListName = "project" | "status";
  * have failed when the panel opens: it says which, as the Agents composer's Issue list does,
  * rather than call an unread list empty.
  */
-function SearchNarrowing({
+function useSearchNarrowing({
   filters,
   onFilters,
   projects,
@@ -393,145 +458,98 @@ function SearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): ReactNode {
+}): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
-  const [author, setAuthor] = useState("");
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
   // the panel's own handler moves the focus off the box and shuts the panel, each of which takes
   // the author, all inside the one key and so before React has drawn the emptied box.
   const typedAuthor = useRef("");
-  const authorBox = useRef<HTMLInputElement>(null);
+  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const typeAuthor = (text: string) => {
-    typedAuthor.current = text;
-    setAuthor(text);
-  };
   const takeAuthor = () => {
     const typed = typedAuthor.current.trim();
     if (typed !== "") {
-      typeAuthor("");
+      typedAuthor.current = "";
+      clearAuthor.current?.();
       set({ author: typed });
     }
   };
-  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
-  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
-  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
-  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
-  // and the panel stays open with the text in its box.
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          typedAuthor.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, []);
-
-  return (
-    <PanelTrigger
-      label="Filter"
-      onOpenChange={(next) => {
-        // Shutting the panel is leaving the author box as much as moving off it is: a press
-        // outside takes the box away with the panel, before it could lose focus on its own. An
-        // Escape has emptied the box by then, so its shut takes nothing.
-        if (!next) takeAuthor();
-        setOpen(next);
-      }}
-      open={open}
-      stacked
-    >
-      {() => (
-        <>
-          {filters.project === undefined ? (
-            <MultiSelect
-              {...filterList("project")}
-              emptyMessage={
-                projects.isPending
-                  ? "Loading projects…"
-                  : projects.isError || projectList.length > 0
-                    ? "No project matches that."
-                    : "No projects yet"
-              }
-              error={projects.isError ? "Could not load projects." : null}
-              label="Project"
-              mode="single"
-              onPick={(project) => set({ project })}
-              options={projectList.map((project) => project.key)}
-              searchLabel="Search projects"
-            />
-          ) : null}
-          {filters.status === undefined ? (
-            <MultiSelect
-              {...filterList("status")}
-              emptyMessage="No status matches that."
-              label="Status"
-              mode="single"
-              onPick={(status) => set({ status })}
-              optionLabel={statusText}
-              options={issueStatuses}
-              searchLabel="Search statuses"
-            />
-          ) : null}
-          {filters.author === undefined ? (
-            <SearchBox
-              className="w-full"
-              label="Author"
-              onBlur={takeAuthor}
-              onChange={typeAuthor}
-              onKeyDown={(event) => {
-                // An Enter that ends or moves an input method's composition is the composition's
-                // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event)) {
-                  event.preventDefault();
-                  takeAuthor();
-                }
-              }}
-              placeholder="Author"
-              ref={authorBox}
-              value={author}
-            />
-          ) : null}
-          {/* The date box carries its words on screen: a browser draws an empty one as its own
+  return {
+    label: "Filter",
+    onOpenChange: (next) => {
+      // Shutting the panel is leaving the author box as much as moving off it is: a press
+      // outside takes the box away with the panel, before it could lose focus on its own. An
+      // Escape has emptied the box by then, so its shut takes nothing.
+      if (!next) takeAuthor();
+      setOpen(next);
+    },
+    open,
+    stacked: true,
+    children: () => (
+      <>
+        {filters.project === undefined ? (
+          <MultiSelect
+            {...filterList("project")}
+            emptyMessage={
+              projects.isPending
+                ? "Loading projects…"
+                : projects.isError || projectList.length > 0
+                  ? "No project matches that."
+                  : "No projects yet"
+            }
+            error={projects.isError ? "Could not load projects." : null}
+            label="Project"
+            mode="single"
+            onPick={(project) => set({ project })}
+            options={projectList.map((project) => project.key)}
+            searchLabel="Search projects"
+          />
+        ) : null}
+        {filters.status === undefined ? (
+          <MultiSelect
+            {...filterList("status")}
+            emptyMessage="No status matches that."
+            label="Status"
+            mode="single"
+            onPick={(status) => set({ status })}
+            optionLabel={statusText}
+            options={issueStatuses}
+            searchLabel="Search statuses"
+          />
+        ) : null}
+        {filters.author === undefined ? (
+          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
+        ) : null}
+        {/* The date box carries its words on screen: a browser draws an empty one as its own
               date format and nothing else, so without them a reader cannot tell what the box
               narrows. */}
-          {filters.updatedSince === undefined ? (
-            <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-              Updated since
-              <input
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-                onChange={(event) => {
-                  // A date the reader types is taken once its year is whole: an engine reports a
-                  // valid date from the year's first digit (Chromium reads `2` as the year 0002),
-                  // and taking that would narrow to a year the reader is still typing and draw
-                  // the box away from under their next keys. The box holds no `value` of its
-                  // own: React puts a controlled empty value back after every change it hands
-                  // here, so Chromium's date would be emptied at each digit before its year is
-                  // whole.
-                  const { value } = event.target;
-                  if (Number(value.slice(0, 4)) >= 1000) {
-                    set({ updatedSince: value });
-                  }
-                }}
-                type="date"
-              />
-            </label>
-          ) : null}
-        </>
-      )}
-    </PanelTrigger>
-  );
+        {filters.updatedSince === undefined ? (
+          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
+            Updated since
+            <input
+              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+              onChange={(event) => {
+                // A date the reader types is taken once its year is whole: an engine reports a
+                // valid date from the year's first digit (Chromium reads `2` as the year 0002),
+                // and taking that would narrow to a year the reader is still typing and draw
+                // the box away from under their next keys. The box holds no `value` of its
+                // own: React puts a controlled empty value back after every change it hands
+                // here, so Chromium's date would be emptied at each digit before its year is
+                // whole.
+                const { value } = event.target;
+                if (Number(value.slice(0, 4)) >= 1000) {
+                  set({ updatedSince: value });
+                }
+              }}
+              type="date"
+            />
+          </label>
+        ) : null}
+      </>
+    ),
+  };
 }
 
 export function SearchPalette({
@@ -647,6 +665,7 @@ function PaletteDialog({
   // The project chip's own list, which every open of the bar offers, and the rows a query that
   // names a project leads to.
   const projects = useQuery(projectsQuery());
+  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
@@ -944,46 +963,41 @@ function PaletteDialog({
           role="dialog"
         >
           {scope.header}
-          {/* The bar's one row of controls, which is the dialog's own strip rather than a row
-              added to it: the box the words are typed in, the panel the four narrowings are
-              added from, and a chip for each narrowing that is on. */}
-          <ControlRow
-            chips={filterChips(
-              narrowings.map(({ label, name }) => ({
+          {/* The search bar's control bar, in the dialog's own strip rather than a row added to
+              it: the box the words are typed in, the panel the four narrowings are added from,
+              and a chip for each narrowing that is on. The strip keeps the dialog's padding and
+              its rule, so the bar itself is one line as tall as its controls. */}
+          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+            <ControlRow
+              chips={narrowings.map(({ label, name }) => ({
                 key: name,
                 label,
                 remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))
-            )}
-            className={`shrink-0 border-b p-3 ${borderDefault}`}
-            search={
-              <SearchBox
-                className="w-full"
-                combobox={{
+              }))}
+              search={{
+                combobox: {
                   activeId: activeRow?.id,
                   controls: "search-results",
                   expanded: rows.length > 0,
-                }}
-                label="Search"
+                },
+                label: "Search",
                 // The bar names the limit rather than cutting the words a reader typed, so its
                 // box takes a query over it (the message below the list says so).
-                maxLength={null}
-                onChange={(value) => {
+                maxLength: null,
+                onChange: (value) => {
                   setQuery(value);
-                  // A new query is a new list, so the highlight is undecided again and the
-                  // first hits to answer it take the head.
+                  // A new query is a new list, so the highlight is undecided again and the first
+                  // hits to answer it take the head.
                   setActive({ hits: "", id: null });
-                }}
-                onKeyDown={handleKeyDown}
-                placeholder="Search Dispatch"
-                ref={inputRef}
-                value={query}
-              />
-            }
-            trigger={
-              <SearchNarrowing filters={filters} onFilters={setFilters} projects={projects} />
-            }
-          />
+                },
+                onKeyDown: handleKeyDown,
+                placeholder: "Search Dispatch",
+                ref: inputRef,
+                value: query,
+              }}
+              trigger={{ ...narrowing, count: narrowings.length }}
+            />
+          </div>
           {/* What the words themselves can do, between the controls and the hits: the three
               operator forms. The line saying that meaning search did not run is NOT here: it
               arrives with an answer, so a narrowing that degraded the search would push every

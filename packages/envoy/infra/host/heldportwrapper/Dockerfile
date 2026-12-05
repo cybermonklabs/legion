@@ -23,6 +23,9 @@ WORKDIR /src/packages/envoy/infra
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
+
 # The module builds in the workspace of packages/envoy/infra/go.work, as the envoy-infra-go job
 # builds it, which settles the two modules' requirements. Both modules are copied whole, so a new
 # import of the wrapper builds with no edit to this file; Dockerfile.dockerignore beside this file

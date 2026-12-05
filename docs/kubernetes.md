@@ -8,8 +8,7 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md` checks the layout, and `--write` fixes it.
 
-The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox;
-its live proof is `scripts/e2e/stage4b-sandbox-tree.sh` on the production cluster.
+The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox.
 The TypeScript daemon no longer runs on Kubernetes:
 it refuses `runtime: kubernetes` at config load and names the Go daemon (LEGION-286), and its sources were deleted on 2026-10-03.
 Its runtime's section below is kept for reference until someone removes it (LEGION-223).
@@ -673,7 +672,7 @@ A failure seen before the deadline still fails, and a failure decides over a che
 Where nothing failed and something has no verdict, `legion probe-image` prints `legion probe-image: worker probe has no verdict: <check>: <detail>; …` and exits 75, `EX_TEMPFAIL` (`bootprobe.NoVerdictExit`); every failure still exits 1.
 The boot log names a derived bound when it applies, and so does `legion config check`.
 Oh My Pi's boot after it fits the registration deadline, `worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals` (360 s by default).
-The stage 4a harness's `image-probe` and `root-ready` checks (`scripts/e2e/README.md`) are where a launch of the published image on the production cluster is measured.
+The stage 4a harness's `image-probe` and `root-ready` checks ([`live_install_test.go`](../packages/daemon/internal/runtime/sandbox/live_install_test.go) and [`live_lifecycle_test.go`](../packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go), respectively) are where a launch of the published image on the production cluster is measured.
 
 ### The image is probed before it publishes
 
@@ -686,7 +685,7 @@ the same two probes, run by the daemon's own code, plus three that only the imag
 that root's built channel server (`dist/envoy-channel.js`) and generated Legion plugin (`legion/.claude-plugin/plugin.json`), each a regular file, and the daemon API contract the root's own manifest declares, which the image's build of it wrote;
 and Claude Code's pin, which must name one exact version and lock that release and its `linux-x64` package, the one whose binary a pod's install runs, at that version with the `sha512` integrity `npm ci` holds each tarball to.
 The lane reads the pin and fetches nothing:
-installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script and by `scripts/e2e/claude-backend-sandbox.sh` (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`).
+installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`).
 Each of the lane's refusals names a build of the image from this daemon's commit.
 The two probes the daemon shares hold the Legion plugin to the daemon's own contract number ([Contract discipline](#contract-discipline)), the Envoy plugin's interface to the one the Legion plugin speaks, and resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) by name through the same launch (the agents and skills each plugin ships are listed below), so a build whose OMP or plugins are broken fails instead of publishing.
 
@@ -1696,7 +1695,9 @@ The daemon fills it for every Oh My Pi launch with the first word of the agent's
 The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`.
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
-It resolves the path's links once, because `/proc/<pid>/exe` names the file the links lead to.
+The launcher resolves the path's links before it checks the process.
+For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
+It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
 
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
@@ -2596,6 +2597,31 @@ The earlier daemon's answer to its launcher's hello carries no `memoryGuard` mem
 From that answer on the guard ends nothing, and the launcher sends no `launcher_memory_kill` frame on that connection: a report waiting then is dropped with a line.
 Such a pod is bounded by the kernel's stop of the whole container alone, until a launch that installs nothing replaces it with a pod of the earlier image.
 
+#### Rolling back below the release that ends an issue pod's grown agent
+
+The release that moved an issue pod's default act share to 75, made an issue pod's guard end a role's grown agent and act again after it gave a rise up, and added the guard's and the guest watch's `processes` lines ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)) is the one that carries the daemon API contract entry 20261203014205, `guard-agent-kills` (dispatch://INFRA-7466).
+It adds no key and no store migration, so a rollback below it needs no step of its own.
+
+**An issue pod's default act share moves back to 85.**
+A `legion.yaml` that sets no `issue_pods.act_percent` gets the earlier release's default, 85, which the earlier daemon hands each launcher at its next hello, and a file that sets the key keeps its value under either release.
+To keep 75 across the rollback, set `issue_pods.act_percent: 75`, which the earlier loader reads.
+The controller's pod keeps 85 under either release.
+
+**A pod of this release's image ends no agent under an earlier daemon.**
+No launch replaces a running issue pod for an image change alone ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)), so the issue pods this release made go on running after the earlier daemon starts.
+That daemon's answer to each hello carries no `agentKills`, so each of their guards ends no role's agent and gives such a rise up as before, and its other kills and their reports go on unchanged.
+It still writes its `processes` lines and acts again after a give-up, which need nothing of the daemon, at the act share that daemon hands it.
+
+**A pod of an earlier image ignores `agentKills` under this release's daemon.**
+An issue pod that an earlier release made runs on under this release's daemon until a launch replaces it.
+Its launcher decodes the answer without the member it does not know, so its guard ends no agent, writes no `processes` line and gives a rise up as it did, at the act share this daemon hands it.
+Its hello does not say that its guard acts again after a give-up (`actsAfterGiveUp`), so where the file sets no `issue_pods.act_percent` this daemon hands it 85 rather than 75: such a guard reads nothing after a give-up while the reading stays at or above the mark, and at 75 a busy pod rests there.
+Where the file sets the key, it gets the file's value, as every issue pod launcher does.
+
+**Nothing in the database needs a statement.**
+The note of an agent's end is a `role_message` outbox row (`record.RoleMessage`), a kind the release before it decodes, so a note still queued at the rollback is delivered as any other role message.
+A launcher sends a `guard-agent` report only on a connection whose answer carried `agentKills`, so no earlier daemon receives one.
+
 ### Cutting over to the pod-owned disk
 
 This section is for a deployment already running issue pods of the release before this one (`legion-v10.1.0` to `legion-v10.2.x`), where each issue's Sandbox owned an `issue` volume claim that outlived its pods.
@@ -3032,19 +3058,43 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 1. Stop every daemon of the database, for every project.
 
-2. On a store that recorded `20261203085337_phase_step_key`, first run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, since the ways back of a rollback run newest first.
-   It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
-   On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in the same session, or, where step 2 has run nothing yet, in one such session, before the task copies' way back.
-   It drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows and drops the table, so that each way back after it writes the check over a check rather than beside the foreign key.
-   On a store that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in the same session, or, where step 2 has run nothing yet, in one such session.
-   It drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
-   On a store that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) in the same session, or, where step 2 has run nothing yet, in one such session.
-   It deletes each unsent `branch-refused` notice, which the release before does not decode, drops the table `branch_refusals` and deletes that migration's version row.
-   On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, and then the way back in the header of `20261202072600_task_copies.up.sql`, which drops that column, the last paragraph of each header, in the same session, or, where step 2 has run nothing yet, in one such session, since the ways back of a rollback run newest first ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
-   The task copies' way back deletes each queued `task_branch` row, which the check that step 3 writes would refuse, and writes the check again as `20261201223438_merged_new_work` wrote it.
-   On a store that the merged-new-work release or the done-by-checks release migrated, next run the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which delete each queued `merge_read`, `close_read` and `close_wait_publish` row, which the check that step 3 writes would refuse too, and write the check again as `20261201022639_project_controller_publish` wrote it.
-   On a store that `20261201022639_project_controller_publish` or a later release migrated, next follow **Rolling back or recovering controller publication** below and delete every pending `project_controller_publish` row (`delete from outbox where kind = 'project_controller_publish';`), since step 3 restores an older `outbox_kind_check` that excludes `project_controller_publish`; step 3 then writes the check again with `merge_holds_changed`.
-   On a store that none of those releases migrated, go on to step 3.
+2. Run, in this order, each way back below that the store needs:
+
+   - On a store that recorded `20261204000300_delivery_branch`, first run the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), the last paragraph of that header, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, since the ways back of a rollback run newest first.
+     It takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that migration's version row, and the earlier release adopts the issue's working copy for each delivery.
+
+   - On a store that recorded `20261204000201_waited_starts`, next run the way back in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
+     It drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back` and deletes that migration's version row.
+
+   - On a store that recorded `20261204000200_step_wait`, next run the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
+     It drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that migration's version row.
+
+   - On a store that recorded `20261204000100_task_held`, next run the way back in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
+     It takes `planTask` off each queued supervise start, drops `pending_task_deliveries.plan_task`, `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task`, `plan_tasks.children_wait_reason` and `plan_tasks.hold_reason`, writes each held task running again, writes `plan_tasks`'s state check again without `held` and deletes that migration's version row.
+
+   - On a store that recorded `20261203110224_claim_session_agent`, next run the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session) in the same session, or, where step 2 has run nothing yet, in one such session.
+     It takes the key `agent` off each queued `supervise` row, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that migration's version row.
+
+   - On a store that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) in the same session, or, where step 2 has run nothing yet, in one such session.
+     It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+
+   - On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in the same session, or, where step 2 has run nothing yet, in one such session, before the task copies' way back.
+     It drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows and drops the table, so that each way back after it writes the check over a check rather than beside the foreign key.
+
+   - On a store that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in the same session, or, where step 2 has run nothing yet, in one such session.
+     It drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
+
+   - On a store that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) in the same session, or, where step 2 has run nothing yet, in one such session.
+     It deletes each unsent `branch-refused` notice, which the release before does not decode, drops the table `branch_refusals` and deletes that migration's version row.
+
+   - On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, and then the way back in the header of `20261202072600_task_copies.up.sql`, which drops that column, the last paragraph of each header, in the same session, or, where step 2 has run nothing yet, in one such session, since the ways back of a rollback run newest first ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
+     The task copies' way back deletes each queued `task_branch` row, which the check that step 3 writes would refuse, and writes the check again as `20261201223438_merged_new_work` wrote it.
+
+   - On a store that the merged-new-work release or the done-by-checks release migrated, next run the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which delete each queued `merge_read`, `close_read` and `close_wait_publish` row, which the check that step 3 writes would refuse too, and write the check again as `20261201022639_project_controller_publish` wrote it.
+
+   - On a store that `20261201022639_project_controller_publish` or a later release migrated, next follow **Rolling back or recovering controller publication** below and delete every pending `project_controller_publish` row (`delete from outbox where kind = 'project_controller_publish';`), since step 3 restores an older `outbox_kind_check` that excludes `project_controller_publish`; step 3 then writes the check again with `merge_holds_changed`.
+
+   - On a store that none of those releases migrated, go on to step 3.
 
 3. Run this release's way back in the same session, or, where step 2 ran nothing, in one such session.
    It is the last paragraph of the header of `20261129041016_drop_merge_holds.up.sql`:
@@ -3242,6 +3292,23 @@ The given-up records it counted stay, and after the roll forward the state lists
 Each deleted open failure takes with it the time of its message's first failure: a message that still fails after the roll forward opens a new row at its next failure, and its hour counts from then.
 While the earlier release runs, it handles a failing message as it did before this release: it puts the message back and takes it again until it applies or the stream deletes it, and it terminates a message that does not decode, with no record of either.
 The given-up records stay as they were, and after the roll forward a replay or a discard takes them as before.
+
+#### Rolling back the release that tells the controller of a start that waits for its pod
+
+This release, cybermonklabs/legion#6855, tells the project's controller of a start that waits because the issue's pod was built before the deployment defined the start's role, where nothing ends that wait, in a controller notice of a new kind, `pod-wait-held` ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses) and [Idle release](#idle-release) say when).
+It adds no migration, no outbox kind and no contract entry: each notice is a `controller_notice` outbox row whose payload's `kind` is `pod-wait-held`.
+An earlier release refuses a controller notice of a kind it does not know (`record.DecodeOutboxPayload`, `unknown controller notice kind`), and its runner retries such a row on its backoff for ever.
+Run this with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`:
+
+```sql
+-- The notices to the controller of a start that waits for its pod.
+delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'pod-wait-held'
+  and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Each deleted row is a notice the controller never gets: a wait that a start's fence told, or a streak of a held suspension that keeps a waiting pod, which the release of a pod no claim owns told.
+Each such start goes on waiting on its row under a release that has the wait (`outbox.awaits_pod_since`); a rollback past that column also runs the way back of `20261201160224_outbox_awaits_pod`.
+After the roll forward, the fence tells again each wait whose row the earlier release tried, since that try's words carry no mark that the wait was told, and it tells no wait whose row still carries that mark.
 
 #### Rolling back the release that publishes each issue's role sessions to Dispatch
 
@@ -3572,7 +3639,7 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Where the rollback also goes past the release that keys a phases row by its step, run that release's way back first ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), the natural order of a rollback, which undoes the newest migration first.
+Where the rollback also goes past the release that records the agent of a claim's session and the release that keys a phases row by its step, run their ways back before this block, in that order ([Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), then [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), after the way back of each migration above them that the store recorded, the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then the one in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), then the one in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)) and then the one in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)): the natural order of a rollback, which undoes the newest migration first.
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
 So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
 A wrong order fails loudly and keeps nothing; run that way back, then this block again.
@@ -3784,17 +3851,30 @@ This release also writes two new reasons of a hold on `issues.hold_reason`: `tas
 An earlier release serves `holdReason` as the record holds it, and its plugin reads the key with the one value `escalated` (`LegionStateResponse` in that release's `packages/contracts/src/legion-api.ts`) and refuses the whole state body for another, so every agent's `read_record` and each completion's read of the state on that project would fail while any issue stands held for either reason.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
-A rollback undoes the newest migration first, so run the way back in the header of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)) first of all, and this release's block last.
-On a store that recorded `20261203085337_phase_step_key`, run that way back once, in the first project's session, before the block below: it folds each role's phases rows to the one with the highest entry, writes the key `(issue, role)` again and deletes that migration's version row.
+A rollback undoes the newest migration first, so run the ways back in the headers of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then `20261204000201_waited_starts.up.sql`, then `20261204000200_step_wait.up.sql` and then `20261204000100_task_held.up.sql` first of all, then the one in the header of `20261203110224_claim_session_agent.up.sql` ([Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)), then the one in the header of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), and this release's block last.
+On a store that the delivery branch's release of dispatch://INFRA-4113 or a later one migrated, run the way back of `20261204000300_delivery_branch` in that session, first: it takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that migration's version row, and the earlier release adopts the issue's working copy for each delivery.
+On a store that the waited starts' release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261204000201_waited_starts.up.sql`, the last paragraph of that header, in that session.
+It drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back`, what the start of a step that waits for its agent keeps for the start after the wait (the phase its move left, its report, a task it tells as written and whether its move was a move back), and deletes that migration's version row, so the roll-forward's `Migrate` adds the four columns again to the `plan_tasks` it creates, with nothing kept on any task.
+The earlier release names none of the four columns, nor any column of the step wait, so it boots and writes its tasks whether they stand or not; a step that waits for its agent at the rollback reads under it as a running step whose start is due, and starts with no phase its move left, no report and no move back, and only a plan of several tasks, which `register_plan` refuses, holds such a step.
+Left out, that version row stays, the roll-forward creates `plan_tasks` without the four columns, and every read of the plan tasks fails (`column plan_tasks.step_wait_from does not exist`).
+Each of its statements runs again with no error too, where the columns or the table are gone, so it runs in each project's session as well.
+On a store that the step wait's release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261204000200_step_wait.up.sql`, the last paragraph of that header, in that session.
+It drops `plan_tasks.step_wait` and `plan_tasks.step_wait_since`, what the step at a running task's place waits for and since when, with the checks on them, and `plan_tasks.start_reason`, the reason of a start of that step that waits for its agent, and deletes that migration's version row, so the roll-forward's `Migrate` adds the three columns again to the `plan_tasks` it creates, with no wait on any task.
+The earlier release names none of the three columns, so it boots and writes its tasks whether they stand or not; a step that waits for its agent at the rollback reads under it as a running step whose start is due, and only a plan of several tasks, which `register_plan` refuses, holds such a step.
+Left out, that version row stays, the roll-forward creates `plan_tasks` without the three columns, and every read of the plan tasks fails (`column plan_tasks.step_wait does not exist`).
+Each of its statements runs again with no error too, where the columns or the table are gone, so it runs in each project's session as well.
+On a store that the held task's release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261204000100_task_held.up.sql`, the last paragraph of that header, in that session.
+It takes `planTask` off each queued supervise start of every project that shares the database, drops `pending_task_deliveries.plan_task`, the plan task of each claim's pending task, drops `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task` and `plan_tasks.children_wait_reason`, the start of a task of a parent of several tasks that its open children hold, and `plan_tasks.hold_reason`, writes each held task running again, writes the state check of `plan_tasks` again without `held`, and deletes that migration's version row, so the roll-forward's `Migrate` adds the columns and the state again to the `plan_tasks` it creates, and `pending_task_deliveries.plan_task` again, empty on every pending task.
+That release names the plan task on each start of a run with plan rows (`planTask`, `record.SuperviseRequest.PlanTask`), which an earlier release does not know and decodes strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), so a start still queued with it would fail its decode at every attempt until the roll forward; each start keeps its task and the rest of its payload, and the earlier release writes a later start of its issue over it as it writes one over any start it owes.
+It touches no column of `issues`, so the issue's one wait (`issues.children_wait_start` and the columns beside it) stands as it stood: a parent in `awaiting_children` keeps the start its wait holds, which for a parent of several tasks is that of its first task, in task id order, that held one.
+Left out, that version row stays, the roll-forward creates `plan_tasks` without the columns, and every read of the plan tasks fails (`column plan_tasks.hold_reason does not exist`).
+Each of its statements runs again with no error too, where the columns or the table are gone, so it runs in each project's session as well.
+On a store that recorded `20261203110224_claim_session_agent`, next run its way back once, in the first project's session, before the phase step key's: it takes the key `agent` off each queued `supervise` row of every project, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that migration's version row.
+On a store that recorded `20261203085337_phase_step_key`, next run the phase step key's way back once, in the first project's session, before the block below: it folds each role's phases rows to the one with the highest entry, writes the key `(issue, role)` again and deletes that migration's version row.
 Its delete reads `phases.step_task` and `phases.step_place`, which the block below drops with the key of `phases`, so run in a later project's session, after that block, it fails on the missing column, and `ON_ERROR_STOP` stops `psql` before that project's queued rows and hold reasons are cleared; each later session finds the key already `(issue, role)` and the columns gone.
 The ways back named between the phase step key's and the block run before the block, each where its store records its migration, and may run in any order among themselves, since each drops a table or column the others leave alone, but for the outbox kinds' way back and the pull-requests-by-task's way back, which run before the task copies' way back, as the paragraphs below say.
 Each later migration that adds a column to one of the three tables and carries a way back of its own in its header runs that way back before the block below, so the roll-forward's `Migrate` runs each of those migrations again after this release's and adds its column again to the table it creates.
-On a store that the release that names each step's agent or a later one migrated, run the way back in the header of `20261128145833_plan_step_agent.up.sql`: it drops `plan_steps.agent` and deletes that migration's version row.
-It names `plan_steps`, which the block below drops, so run it once, in the first project's session, before that block; each later session finds the column and the row already gone.
-Left out, its row stands, the roll-forward creates `plan_steps` with no `agent` column, and the daemon's first read of an issue fails with `column s.agent does not exist`.
-On a store that cybermonklabs/legion#5310's release or a later one migrated, run the way back in the header of `20261124033010_plan_earlier_givers.up.sql`: it drops `issue_plans.earlier_givers` where the table still stands and deletes that migration's version row.
-Each of its statements runs again with no error, so it runs in each project's session as the block below does.
-On a store that recorded `20261203030347_outbox_kinds`, run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in that session, before the task copies' way back, since it stands above the task copies'.
+On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in that session, before the task copies' way back, since it stands above the task copies'.
 It drops the outbox's foreign key to `outbox_kinds`, writes the outbox's kind check again from that table's rows, drops the table and deletes that migration's version row, so that the task copies' way back writes the check over a check rather than beside the foreign key, and the roll-forward's `Migrate` creates the table and the foreign key again.
 Each of its statements runs again with no error too, so it runs in each project's session as well.
 On a store that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in that session.
@@ -3803,11 +3883,16 @@ Each of its statements runs again with no error too, so it runs in each project'
 On a store that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) in that session.
 It deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that migration's version row, so the roll-forward's `Migrate` creates the table again.
 Each of its statements runs again with no error too, so it runs in each project's session as well.
-On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, next run the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, and then the way back in the header of `20261202072600_task_copies.up.sql`, which drops that column, the last paragraph of each header, in that session, before the way back of the merged-new-work release ([Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column)), the two blocks of the done-by-checks release ([Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass)), the controller publication rollback (**Rolling back or recovering controller publication** below, which deletes pending `project_controller_publish` rows before restoring an older check), the way back of `20261129041016_drop_merge_holds.up.sql` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the givers' way back and the block below, since the ways back of a rollback run newest first.
+On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, the next is the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, and then the way back in the header of `20261202072600_task_copies.up.sql`, which drops that column, the last paragraph of each header, in that session, before the way back of the merged-new-work release ([Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column)), the two blocks of the done-by-checks release ([Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass)), the controller publication rollback (**Rolling back or recovering controller publication** below, which deletes pending `project_controller_publish` rows before restoring an older check), the way back of `20261129041016_drop_merge_holds.up.sql` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the way back of `20261128145833_plan_step_agent.up.sql` below, the givers' way back and the block below, since the ways back of a rollback run newest first.
 The task copies' way back deletes each queued `task_branch` row, writes the outbox's kind check again as `20261201223438_merged_new_work` wrote it, drops `plan_tasks.branch` and `plan_tasks.join_conflicts` where the table still stands and the table `plan_branches`, and deletes that migration's version row, so the roll-forward's `Migrate` adds the two columns again to the `plan_tasks` it creates and creates `plan_branches` again.
 Left out, that version row stays, the roll-forward creates `plan_tasks` without the two columns, and every read of the plan tasks fails (`column plan_tasks.branch does not exist`).
 Each of its statements runs again with no error too, so it runs in each project's session as well.
 The way back of `20261202072700_pull_requests_by_task` does not run again with no error, since it drops keys and a column without `if exists`, but it deletes that migration's version row, so it runs in the first project's session alone: a later project's session finds the store no longer records `20261202072700_pull_requests_by_task` and skips it.
+On a store that the release that names each step's agent or a later one migrated, run the way back in the header of `20261128145833_plan_step_agent.up.sql`: it drops `plan_steps.agent` and deletes that migration's version row.
+It names `plan_steps`, which the block below drops, so run it once, in the first project's session, before that block; each later session finds the column and the row already gone.
+Left out, its row stands, the roll-forward creates `plan_steps` with no `agent` column, and the daemon's first read of an issue fails with `column s.agent does not exist`.
+On a store that cybermonklabs/legion#5310's release or a later one migrated, run the way back in the header of `20261124033010_plan_earlier_givers.up.sql`: it drops `issue_plans.earlier_givers` where the table still stands and deletes that migration's version row.
+Each of its statements runs again with no error, so it runs in each project's session as the block below does.
 An earlier release refuses a `legion.yaml` that names `projects.<KEY>.default_steps`, with `Unknown key "projects.<KEY>.default_steps"` (`readProject` in `config/stage3.go`), so remove that key from `legion.yaml` before you pin the earlier image, where the file sets it.
 The block below drops the three tables and the two columns and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row).
 The drop of `plan_tasks` takes with it `plan_tasks.parent_ref`, which a later migration, `20261124022547_plan_tasks_parent_ref.up.sql`, adds.
@@ -3929,7 +4014,12 @@ A `merge-unread` notice tells of a merge read that ended unread or stopped, so a
 The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
-On a database that recorded `20261203085337_phase_step_key`, run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) first, since it stands above this one and every other way back below, the ways back of a rollback running newest first: it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+On a database that recorded `20261204000300_delivery_branch`, run the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), the last paragraph of that header, first, since it stands above this one and every other way back below, the ways back of a rollback running newest first: it takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that migration's version row, and the earlier release adopts the issue's working copy for each delivery.
+On a database that recorded `20261204000201_waited_starts`, next run the way back in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), the last paragraph of that header, since it stands above this one and above `20261204000200_step_wait`: it drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back` and deletes that migration's version row.
+On a database that recorded `20261204000200_step_wait`, next run the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, since it stands above this one and above `20261204000100_task_held`: it drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that migration's version row.
+On a database that recorded `20261204000100_task_held`, next run the way back in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), the last paragraph of that header, since it stands above this one and above `20261203110224_claim_session_agent`: it takes `planTask` off each queued supervise start, drops `pending_task_deliveries.plan_task`, `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task`, `plan_tasks.children_wait_reason` and `plan_tasks.hold_reason`, writes each held task running again, writes `plan_tasks`'s state check again without `held` and deletes that migration's version row.
+On a database that recorded `20261203110224_claim_session_agent`, next run the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), since it stands above this one and above `20261203085337_phase_step_key`: it takes the key `agent` off each queued `supervise` row, which the release before decodes strictly, and drops `claims.session_agent`.
+On a database that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), since it stands above `20261203030347_outbox_kinds` and above this one: it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
 On a database that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), since it stands above this one and above the task copies': it drops the outbox's foreign key to `outbox_kinds` and writes the outbox's kind check again from that table's rows, so that the ways back after it write the check over a check rather than beside the foreign key.
 On a database that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), since it stands above this one too: it drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
 On a database that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), since it stands above this one too: it deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that migration's version row.
@@ -4140,6 +4230,30 @@ It writes the daemon's status as that release writes it, with no read of the eve
 **Each project rolls back on its own.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and the outbox is one table for all of them, but each daemon runs only its own project's rows (`DueRows` in `record/store.go`).
 So one project can roll back while another stays on this release, and the statement names the project: a daemon left on this release keeps the check on its own set-backs.
+
+#### Rolling back the release that writes an acceptance before it records it
+
+In this release a `sign_off` that accepts the issue, and every `close_root`, write `retro` or `done` in Dispatch before the daemon records the act, under an `Idempotency-Key` for each request; a `sign_off` its plan moves to a later step writes nothing ahead.
+Before each request, the route queues a set-back of that request: the status Dispatch showed before the act, written back over the act's status, observed at the sequence the request is fenced on (`record.ReassertStatusWrite`, the route's `queueSetBack`).
+The act's fact drops it once taken, and a refusal of the request, or a write back that landed, deletes it.
+A set-back left standing is the undo of a write the daemon sent and did not record: a daemon that stopped between the write and the fact, a write Dispatch did not settle within the act, or a write back that failed.
+Where Dispatch still stands at the request's sequence, this release first posts a message to the issue (the outbox's `fenceUnlanded`), after which Dispatch refuses any request fenced on that sequence, and then judges the issue as Dispatch shows it.
+
+**Nothing is removed before the earlier image is pinned.**
+The row is a set-back as the release before writes one: the kind `reassert` with `observedSeq`, which that release decodes and runs.
+That release writes the status before the act back where Dispatch shows the act's status and no one but the daemon changed the issue's status after the request's sequence, and writes nothing where Dispatch shows another status.
+It does not post the fence.
+So a request still in flight in front of Dispatch when the earlier release runs the row can land after it, and nothing then moves that status back by itself: a late `retro` stays until a person or a status repair of the earlier release moves it, and a late `done` stays until a person moves it, because the status repair of the earlier release passes over an issue Dispatch shows done.
+That needs a write Dispatch did not answer, a stop or a rollback while it is in flight, and a request that reaches Dispatch after the row ran; Dispatch runs a keyed request for at most ten minutes.
+
+To see what a project carries before it rolls back, run this with `<PROJECT>` replaced by the project's key, as the block above takes it:
+
+```sql
+-- The set-backs of one project over a retro or a done: those an acceptance or a close the daemon sent and did not record queued, and those of a session's retro or done.
+select id, issue, payload->>'status' as back, payload->>'observedStatus' as sent, payload->>'observedSeq' as seq from outbox where kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'observedStatus' in ('retro', 'done') and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Each project rolls back on its own, as the set-backs above do.
 
 #### Rolling back the release that tells a holder of an approved new version
 
@@ -4904,8 +5018,37 @@ A launch replaces a pod other roles of its issue still run in only when the pod 
 it runs the layout before one container, one launcher container per role, or its launchers dial a worker stream other than the one a pod created now is handed and never redial it.
 A pod the launch finds suspended, ended, with a failed init container, never started by its node (scheduled with `PodReadyToStartContainers=False`, created longer than the boot timeout ago, and scheduled longer than half the boot timeout or a minute ago, whichever is less), with a disk of the shape before the pod-owned disk, or whose launcher Secret no longer binds it is replaced too.
 A pod running as a ServiceAccount other than the configured one is replaced by a launch only where no round covers that pod, the project controller's (`accountDrift`, `roundCovers`): the account is fixed for the pod's life, and no round will ever come for such a pod.
-Everything else a running pod cannot be changed to carry — its image, its pod kind's reservation, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
-— is drift, which no launch replaces the pod for: drift of a kind that breaks opens an update round, which replaces the pod whatever the read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+Everything else a running pod cannot be changed to carry
+— its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
+— is drift, which no launch replaces the pod for:
+drift of a kind that breaks opens an update round, which replaces the pod whatever the read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)), unless a start waits on it (below).
+The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
+every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until its release.
+The drift breaks nothing, but a start waits on it:
+only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
+A launch of such a claim with no start row, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
+it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
+That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
+the sweep after that try opens the round again.
+That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold;
+where the read finds such work or fails, the round keeps the pod.
+A decline of the pod on record — that keep, the idle release's own decline, or a left pod's close, which write the issue's one row
+— holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
+a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
+A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
+a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
+While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline).
+The sweep alone decides the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
+Where no claim records the pod, no round is open over it and no pause's hold keeps it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice):
+under no idle release, or where the decline of the pod on record holds it against the idle release, by that release's own rule over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`).
+That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped or a retired claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
+after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`), and not at all where the issue's Sandbox keeps a volume for its next pod, which that release keeps.
+A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
+The resume of a project's pause ends the pause's hold of the pod only where a role of the pod is live (`endLiveHolds`).
+A hold whose pauses owe a launch only to roles the pod was built without stays standing so the unowned release or the update round still reads every head of the disk (`workspace.ReadAllWork`) before replacing or releasing the pod.
+After its pause ends, such a standing hold reads as unused from the latest pause's end wherever nothing else needs the pod — no standing pause, no held outbox row, no claim that records a process, and no claim or owed launch of a role the pod has (`PausePodHold.RolesOnly`, `pods.IdleView.PauseRolesOnly`, `podLacksAllRoles`, `podHolds.lacked`).
+A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too.
+A hold over a pod that reads as unused holds nothing back, for the sweep, the unowned release and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
@@ -5334,13 +5477,18 @@ A rollback of a store that the task copies' release of dispatch://INFRA-4113 mig
 A rollback of a store that the release that ends a branch row GitHub refuses for good migrated, one that recorded `20261202160500_branch_refusals`, runs the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) before the line above's, with every daemon of the database stopped, since it stands above the task copies' and above `20261202072700_pull_requests_by_task`: it deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that version's row.
 A rollback of a store that the release that records stacked merges migrated, one that recorded `20261203030000_merged_into_issue_base`, runs the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) before the line above's, with every daemon of the database stopped, since it stands above the branch refusals': it drops `pull_requests.merged_into_issue_base` and deletes that version's row.
 A rollback of a store that the outbox kinds' release migrated, one that recorded `20261203030347_outbox_kinds`, runs the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) before the line above's, with every daemon of the database stopped, since it stands above the migrations of the two lines above and above the task copies', whose way back writes the outbox's kind check again: it drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows, drops the table and deletes that version's row.
-A rollback of a store that the release that keys a phases row by its step migrated, one that recorded `20261203085337_phase_step_key`, runs the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) before the line above's, with every daemon of the database stopped, since it stands above the outbox kinds' and every migration below: it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+A rollback of a store that the release that keys a phases row by its step migrated, one that recorded `20261203085337_phase_step_key`, runs the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) before the line above's, with every daemon of the database stopped, since it stands above the outbox kinds': it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+A rollback of a store that the release that records the agent of a claim's session migrated, one that recorded `20261203110224_claim_session_agent`, runs the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session) before the line above's, with every daemon of the database stopped, since it stands above the phase step key's and every migration below: it takes the key `agent` off each queued `supervise` row, which the release before decodes strictly, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that version's row.
+A rollback of a store that the held task's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000100_task_held`, runs the way back in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above the claim session agent's and every migration below: it takes `planTask` off each queued supervise start, drops `pending_task_deliveries.plan_task`, `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task`, `plan_tasks.children_wait_reason` and `plan_tasks.hold_reason`, writes each held task running again, writes `plan_tasks`'s state check again without `held` and deletes that version's row.
+A rollback of a store that the step wait's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000200_step_wait`, runs the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000100_task_held`: it drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that version's row.
+A rollback of a store that the waited starts' release of dispatch://INFRA-4113 migrated, one that recorded `20261204000201_waited_starts`, runs the way back in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000200_step_wait`: it drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back` and deletes that version's row.
+A rollback of a store that the delivery branch's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000300_delivery_branch`, runs the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000201_waited_starts` and every migration below: it takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that version's row, and the earlier release adopts the issue's working copy for each delivery.
 A rollback of a store that the release whose owner does a step migrated runs the statement of [Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step) for each project that rolls back, with that project's daemon stopped, which deletes the queued `owner-step` notices of that project; where every daemon of the database rolls back, it then runs the way back in the header of `20261128211638_step_owner_told.up.sql`, which drops `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at` and deletes that version's row.
 A rollback of a store that the release with `20261129151407_pod_replacement_pause_hold.up.sql` migrated runs that migration's rollback before dropping `pod_replacements`, while a rollback that keeps the table can keep the nullable column and its version row.
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
-A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the way back of the line above for the phase step key's release first, where that release migrated the store, then the way back of the line above for the outbox kinds' release, where that release migrated the store, then the way back of the line above for the release that records stacked merges and then the way back of the line above for the release that ends a branch row GitHub refuses for good, each where that release migrated the store, then the ways back of the line above for the task copies' release, in that line's order, where that release migrated the store, then deletes any pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below where `20261201022639_project_controller_publish` migrated the store, then runs the way back of the line above for the release that removes the project merge holds, then the way back of the line above for the release that counts each step's models, then the way back of its own section, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped, which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row, then the way back of the line above for the release that releases a left session's claim, then #4194's statement of the line above and then the steps of #5285's line above, since that release carries the release that removes the project merge holds, the release that counts each step's models, the release that releases a left session's claim, #4194's release and #5285's; that store then reports the highest version it still records after the blocks, `20261126163320_state_events`'s 20261126163320, which stands above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for` and whose rollback deletes no version row, as the merge holds' deletes none.
+A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the way back of the line above for the delivery branch's release of dispatch://INFRA-4113 first, where that release migrated the store, then the way back of the line above for the waited starts' release, where that release migrated the store, then the way back of the line above for the step wait's release, where that release migrated the store, then the way back of the line above for the held task's release of dispatch://INFRA-4113, where that release migrated the store, then the way back of the line above for the release that records the agent of a claim's session, where that release migrated the store, then the way back of the line above for the phase step key's release, where that release migrated the store, then the way back of the line above for the outbox kinds' release, where that release migrated the store, then the way back of the line above for the release that records stacked merges and then the way back of the line above for the release that ends a branch row GitHub refuses for good, each where that release migrated the store, then the ways back of the line above for the task copies' release, in that line's order, where that release migrated the store, then deletes any pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below where `20261201022639_project_controller_publish` migrated the store, then runs the way back of the line above for the release that removes the project merge holds, then the way back of the line above for the release that counts each step's models, then the way back of its own section, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped, which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row, then the way back of the line above for the release that releases a left session's claim, then #4194's statement of the line above and then the steps of #5285's line above, since that release carries the release that removes the project merge holds, the release that counts each step's models, the release that releases a left session's claim, #4194's release and #5285's; that store then reports the highest version it still records after the blocks, `20261126163320_state_events`'s 20261126163320, which stands above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for` and whose rollback deletes no version row, as the merge holds' deletes none.
 
 To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
 On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
@@ -5478,7 +5626,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
 20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
-20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first (after the way back of 20261203085337_phase_step_key on a database that recorded it, the way back of 20261203030347_outbox_kinds on a database that recorded it, the way back of 20261203030000_merged_into_issue_base on one that recorded it, the way back of 20261202160500_branch_refusals on one that recorded it, the way back of 20261202072700_pull_requests_by_task on one that recorded it, the way back of 20261202072600_task_copies on one the task copies' release migrated, the way-back block of 20261201223438_merged_new_work on one the merged-new-work release migrated, and the blocks of 20261201223437_done_by_checks on one the done-by-checks release migrated), with every daemon of the database stopped, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
+20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first (after the way back of 20261204000300_delivery_branch on a database that recorded it, the way back of 20261204000201_waited_starts on one that recorded it, the way back of 20261204000200_step_wait on one that recorded it, the way back of 20261204000100_task_held on one that recorded it, the way back of 20261203110224_claim_session_agent on one that recorded it, the way back of 20261203085337_phase_step_key on one that recorded it, the way back of 20261203030347_outbox_kinds on one that recorded it, the way back of 20261203030000_merged_into_issue_base on one that recorded it, the way back of 20261202160500_branch_refusals on one that recorded it, the way back of 20261202072700_pull_requests_by_task on one that recorded it, the way back of 20261202072600_task_copies on one the task copies' release migrated, the way-back block of 20261201223438_merged_new_work on one the merged-new-work release migrated, and the blocks of 20261201223437_done_by_checks on one the done-by-checks release migrated), with every daemon of the database stopped, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
@@ -6263,7 +6411,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (A test database in the pod, above)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (A test database in the pod, above)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (The memory guard in an issue pod, The memory guard in the controller's pod, and Memory in a microVM pod, below)
-      issue_pods: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
+      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
     volume_trim: { enabled: true, high_percent: 85, low_percent: 70, min_age_minutes: 15, interval_seconds: 60 }   # optional, the defaults: the cache trimmer in each issue pod's launcher (below)
 bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
@@ -6621,7 +6769,7 @@ A volume may also be an existing network share: [Network shares](#network-shares
 `provider_keys` names keys of the providers Secret, which every pod mounts, those keys alone, for the shim to export.
 `deploy/kubernetes/operator-route/` is an example of one:
 the Hawk model gateway, keyed by a projected ServiceAccount token, with a `models.yml`, a settings overlay, and the pod that mounts them;
-the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a and 4b proofs run on the example, each with its own copy of its ConfigMap.
+the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
 A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads its route from its own environment:
@@ -7541,7 +7689,7 @@ launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel s
 
 It runs the guest watch in the guard's place (`memoryguard.Guest`, `packages/daemon/internal/memoryguard/guest.go`, started by `serveMemoryGuard`, `packages/daemon/internal/launcher/memoryguard.go`).
 The guest watch ends no process itself.
-It steers the pod's kernel to stop a command before an agent, names each process the kernel stopped, tells that process's role, and logs the pod's memory each hour.
+It steers the pod's kernel to stop a command before an agent, names each process the kernel stopped, tells that process's role, logs the pod's memory each hour, and beside each hour line and after each kill writes a line that names each large process.
 As the guard does, it runs only where the launcher is the container's first process: a launcher started any other way writes the guard's `off reason=the launcher is pid <n>, …` line and runs neither.
 The launcher knows that its pod runs in a microVM from its own `--microvm` flag, which is fixed when the pod is built, and never from the daemon's answer.
 `runtime.kubernetes.memory_guard` configures the gVisor guard alone, `issue_pods` the gVisor issue pods' and `controller_pod` the gVisor controller pod's:
@@ -7837,6 +7985,7 @@ launcher: guest memory: wake off reason=<why>
 launcher: guest memory: killed unnamed count=<k> oom_kill=<total> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes>
 launcher: guest memory: score failed pid=<pid> start_time=<ticks> score=<n> reason=<why>
 launcher: guest memory: hour start=<time> end=<time> current=<bytes> current_high=<bytes> current_high_at=<time> working_set=<bytes> working_set_high=<bytes> working_set_high_at=<time> anon=<bytes> file=<bytes> inactive_file=<bytes> shmem=<bytes> limit=<bytes> oom_kills=<n> unnamed=<n> raised=<n> unraised=<n>
+launcher: guest memory: processes trigger=<hour|kill> window=<time> at=<time> reading=<bytes|-> limit=<bytes|-> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=0 no_role=<JSON> roles=<JSON> processes=<JSON>
 ```
 
 `start` comes once, when the watch starts.
@@ -7885,6 +8034,26 @@ The watch reads the usage at every scan, and `memory.stat` and the limit every 5
 
 A day's highest working set, the figure dispatch://INFRA-3735's canary compares with the node's, is the highest `working_set_high` of that day's lines.
 Read a pod's hourly lines with `kubectl logs <pod> -c roles | grep '^launcher: guest memory: hour '`.
+
+`processes` is the guard's `processes` line with the watch's prefix, its fields in the same order and read by the same rule ("The lines" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), with these differences:
+
+- `trigger` is `hour` or `kill`.
+  One comes right after each `hour` line, its `window` the hour that line closes.
+  One comes after each process the guest kernel killed, its `window` the hour it is written in: after the kill's `ended` line where the watch named it, and after the `killed unnamed` line, one for each kill that line counts, all in the order of the kills.
+  The watch writes them once its scan's own work is done, so a kill that a wake named or counted has its line at the first scan after that wake, and the wake's passes, which run while the kernel reaps its victim, read nothing for it.
+
+- Each line is one read of every process, made as it is written: `at` is the time of that read, and `reading` and `limit` are the cgroup's usage and limit read then, before the processes, each `-` where it does not read, as the `hour` line writes them.
+  So no read is left out, and `left_out` is always 0.
+
+- A process's `size` is the `RssAnon` plus the `RssShmem` of its `/proc/<pid>/status`, its resident anonymous and shared memory, which the guest kernel counts once in one process, and not its `VmRSS`, which adds the pages of the files it maps.
+  The roles' sums are sums of those sizes, not the cgroup's figure.
+
+- `unread` counts each process whose `status` did not read, one that left `/proc` since the list among them, or lacks either of those lines, as a zombie's does and a live process's whose main thread has exited, and each pid whose `stat` did not read: a missing line is no proof that the process holds no memory, so none of them is named or summed.
+
+- A kill's line is read after the kill, so it may no longer name the killed process; its `ended` line names it.
+  A watch that reads no `/proc` writes each line with no process.
+
+Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: guest memory: processes '`.
 
 ### The deployment's capability report
 
@@ -8129,7 +8298,7 @@ reviewer, merger):
    - It reaps every orphan its PID namespace adopts (what a `kubectl exec` leaves behind, and in a microVM pod a role's process that outlived its role-init, once the launcher's sweep has killed it), never a role's own generation, whose exit its role reads.
      Nor does it reap a process it runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter), which its `pidGuard` holds until that step's own wait has read the exit: a step whose exit the reaper took first would fail with `waitid: no child processes`, or under gVisor at times `wait: no child processes` or `waitid: no such process`, which for the leak-check install refuses the role's launch.
 
-   - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod).
+   - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod), and a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more.
      In a microVM issue pod it runs the guest watch instead, which steers the pod's own kernel to stop a command ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
    - It sweeps the clone's stale git locks (item 3): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
@@ -8572,8 +8741,7 @@ Six role shims share one workspace, so the warm-up holds a lease at `.codegraph/
 — an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two shims that both read one stale lease never both build
 — and a shim that finds the lease held leaves the build to its holder.
 When a build finishes, the shim's warm-up logs one line in the `roles` container's log, prefixed `<role>: `, `codegraph warm-up for <workspace> built the index: codegraph init took
-<duration>, done <duration> after launch` — the build's own duration and the time since the role's launch (`codegraph index` in place of `init` for a repair)
-— which stage 4b's `repository-tools` checkpoint reads (`kubectl logs <pod> --all-containers`).
+<duration>, done <duration> after launch` — the build's own duration and the time since the role's launch (`codegraph index` in place of `init` for a repair).
 A stop mid-build — role-init's one SIGTERM to every process of the role, then its `kill(-1)` as a gVisor role's PID 1, or its SIGKILL to each process left in a microVM pod —
 ends Oh My Pi and the `codegraph` build together, the build in its own process group included, and the shim, which also ends the warm-up, exits only once the warm-up has released its lease:
 it waits for that release at least 3 s and at most what the pod's `terminationGracePeriodSeconds` (`worker_stop_timeout_seconds`, which the launcher passes the shim as `--stop-grace`) leaves once the agent's 5 s grace and the 1 s stdout drain are spent (4 s with the default 10 s).
@@ -8587,6 +8755,9 @@ above 3,328 MiB it sends the group SIGKILL and logs `codegraph <subcommand> for 
 The cap was measured in a Job of an issue pod's shape (2 CPUs, 8Gi, gVisor, the worker image's CodeGraph 1.6.4): `codegraph init` of cybermonklabs/legion, 12,651 indexed files, peaked at 2,792 MiB and of a second repository of 5,412 indexed files at 2,264 MiB, each at one parse worker.
 The cap is the larger plus a quarter, rounded up to a multiple of 256 MiB, unless that is above the guard's 85% mark less the median of the guard's hourly `reading_high` in INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that bound.
 With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB, and a pod whose six roles hold their median stays under the mark: a warm-up no longer takes the pod's sandbox down by itself.
+That bound was taken at the guard's mark of 85%, an issue pod's default then; at an issue pod's default of 75% since dispatch://INFRA-7466 the same median gives a bound of 2,528 MiB, below the cap and below the larger peak itself, so a warm-up near its peak beside six roles at their median can take the pod over the mark, where the guard acts and the warm-up and all it starts are processes it may end ("What it protects, and why" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
+The cap stays at 3,328 MiB, since a cap by the bound at 75%, 2,304 MiB, would end every build of cybermonklabs/legion: the guard ends such a build before the host's kill point, and no role's turn ends.
+The warm-up records a build the guard ended as `killed`, ended by a signal, and that record holds every later warm-up of the workspace under the same CodeGraph and cap, so the workspace has no warm-up index until one of the two changes or the workspace is made again.
 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
 Without it, a `sync` of 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB on CodeGraph 1.6.4 and past 1 GiB in 9 s on 1.5.0; with it, to 165 MiB, in 254 s against 137 s.
@@ -9005,7 +9176,8 @@ Every role of such a pod is reported at once, from the boot that re-adopts them:
 the first of them relaunched replaces the pod, under the pod's launch turn, and the others, whose relaunches wait on that turn, resume into the new pod, whose launcher dials the current stream for every role.
 None of them is charged, and none is found gone when the pod is replaced under it.
 What an issue pod lacks that its workers can be asked about first — the broker enrollment its roles are started against now, the exchange identity, the operator mount holding a file `role_config_files` names for any of its roles, the session store it was created under, and the gh projection a pod made now would carry — is drift rather than a moved address (`driftedInPod`):
-the relaunch keeps that pod, and the role runs in it as the pod was built.
+The relaunch keeps that pod.
+If the session store changed, the role waits for its update round instead of starting in it.
 The enrollment, the session store, a gh layout from before contract 152, and the exchange identity where a launch into the pod is refused until a round replaces it break, so an update round replaces the pod, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound; the overlays' mount, a GitHub owner the pod lacks and any other drift of the exchange identity drain, so no round opens, and the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 The controller's pod holds every one of those facets as a moved address, since no round covers it (`roundCovers`):
 it is replaced at its relaunch when its one launcher dials a stale stream, when it lacks the broker enrollment under `runtime.kubernetes.agent_secrets`, and when it lacks the mount of one of its own `role_config_files`.
@@ -9016,8 +9188,6 @@ its task goes back to waiting and is sent again once the relaunched agent is rea
 A claim whose suspension was held for that turn's end is suspended instead, as it is when its process dies.
 
 The record costs one API write per generation started, the annotation's patch (844 bytes in the runtime's tests, with Dispatch and the broker unset), where a start in a running issue pod made none before.
-Stage 4b drives both cases with real agents on the cluster:
-`address-moved-env-same-pod` respells `envoy_url`'s host, and `address-moved-stream-new-pod` swaps the daemon's API and worker-stream ports ([`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh)).
 
 ### A shell on an issue's disk
 
@@ -9775,7 +9945,7 @@ What it may wait on instead is the predecessor's claim being *reaped*
 Under gVisor the container cgroup changes nothing inside the sandbox:
 `runsc` sizes the sandbox from the pod's cgroup, so inside a pod `nproc` is max(2, ⌈Σ cpu limits⌉)
 — except on GKE Autopilot's container-optimized compute platform, where a sandboxed pod reads `nproc` 2 whatever it reserves and whatever its host holds (measured 2026-11-05 at 2, 2.5, 3, 4 and 6 CPU, each on an 8-vCPU node, dispatch://INFRA-928/artifact/measurements-2026-11-05-md):
-there the pod's own cgroup cpu quota (`cpu.cfs_quota_us`/`cpu.cfs_period_us`) read Σ cpu limits exactly at each of those sizes, which is why that quota, not `nproc`, is what [the live proof](../scripts/e2e/README.md) asserts there,
+there the pod's own cgroup cpu quota (`cpu.cfs_quota_us`/`cpu.cfs_period_us`) read Σ cpu limits exactly at each of those sizes, which is why that quota, not `nproc`, is what [the live proof](../packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go) asserts there,
 while a pod of the same cluster placed on a node of a named machine series (`cloud.google.com/machine-family`) read 3 at a 3-CPU limit, its whole reservation, where the rule above holds
 — and `/proc/meminfo`'s `MemTotal` is about Σ memory limits of the pod's containers, and an active role may use the pod's whole reservation while its siblings idle.
 The reservation is the pod's working set, and its request is what the scheduler counts.
@@ -9845,12 +10015,13 @@ An issue pod's six roles share one memory limit, and under gVisor the host kerne
 a container that passes its limit is stopped whole, `OOMKilled`, and every role's turn ends with it ([Liveness rules](#liveness-rules)).
 The memory guard in the pod's launcher, where the deployment runs it (it is on by default), acts before that point.
 When the pod's anonymous memory reaches a share of the limit, the guard ends with `SIGKILL`, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between that share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one that grew since the guard's first kill in that stay, every one that started during that stay and is no fork with memory of its own, and every one new to that stay with memory of its own, each a kill of its own, and the daemon tells the role of each process it ends why, on the role's own topic.
-The rest of the pod goes on: the guard never ends a role's agent, its shim or its `role-init`, so no role's turn ends for the kill, and the command that was ended fails in the turn that ran it.
+The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
+After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
 The guard is `packages/daemon/internal/memoryguard`, and the launcher runs it with the issue pod's rules (`serveMemoryGuard` and `podClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 
 Measured on 2026-11-14 in gVisor test pods with memory limits of 4, 8 and 19 GiB, in the tester's `wc-gvisor` result at `bebc420b` (dispatch://INFRA-3557, from the Jobs of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md):
 with the guard off, the kernel stopped the sandbox when `AnonPages` was 95.5% to 99.4% of the limit;
-with the guard on at the defaults, each growing process — 64 MiB every 0.25 s, 256 MiB every 0.25 s, shared anonymous memory, a memfd written and never mapped, and a grower beside an unwritten 16 GiB memfd or with about 1 MiB of arguments — was ended when the reading was 85.0% to 90.0% of the limit, 8.8 to 14.7 ms after the guard's first reading at the mark, and the pod went on.
+with the guard on at the defaults of that release, an act share of 85, each growing process — 64 MiB every 0.25 s, 256 MiB every 0.25 s, shared anonymous memory, a memfd written and never mapped, and a grower beside an unwritten 16 GiB memfd or with about 1 MiB of arguments — was ended when the reading was 85.0% to 90.0% of the limit, 8.8 to 14.7 ms after the guard's first reading at the mark, and the pod went on.
 The earlier runs of those Jobs, recorded in the same issue's `wc-gvisor` results, put the kernel's lowest kill point at 95.4% (the tester's run at `bde5a751`) and took up to 36.9 ms to decide (the implementer's 8 GiB run of shared anonymous memory at `d6f81bbf`).
 
 **Where it runs.**
@@ -9858,7 +10029,7 @@ Only a launcher that is its container's first process, PID 1, runs the guard: th
 Only that process sees every process of the container, and every process that no `role-init` holds is its own; the rules below rest on both.
 A launcher started any other way writes one `off` line and runs no guard.
 The launcher of the controller's pod runs a guard with rules of its own ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)).
-Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form as its container's first process, and the guard it runs there is this one, over the controller's `role-init`, at the settings the daemon hands the controller's pod (`serveMemoryGuard`).
+Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form as its container's first process, and the guard it runs there knows the controller's processes as this one knows a role's, over the controller's `role-init`, but it is the controller pod's guard: the launcher tells its pod by its one role, `controller`, so that guard starts at the controller pod's act share of 85, takes the settings the daemon hands the controller's pod, ends no agent and takes no step after a give-up (`serveMemoryGuard`).
 A microVM issue pod's launcher runs no guard: the pod's own kernel stops one process rather than the whole pod, and the launcher runs the guest watch in the guard's place ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
 **What it reads.**
@@ -9871,12 +10042,16 @@ In the band below the mark, at or above the mark and after a kill it also lists 
 at the first reading at or above the mark, where the band read sizes, it reads before its kill at most the `smaps` of the processes the band found, with the `exe` link and arguments of those the band read running their parent's program, and, where those show no growth or the reading is at or above the urgent share, one listing of the processes and, within half an interval, the files of the newest of those started since the band's last reading, and it reads every size only after its kill.
 At or above the urgent share, where the processes it may end at that reading hold one that is not new to the stay, it reads on after its kills, up to one interval from the reading at the mark, the files and `smaps` of the processes new to the stay that those reads did not reach ("What it ends", below).
 At or above the urgent share after a kill, once the processes it killed have exited or the wait has passed, it reads the `smaps` of the processes it read at the reading before first, and lists the processes and reads the rest only after the kills those reads send ("After a kill: the rise rule", below).
+At a reading where an issue pod's guard would give a rise up, it reads the `smaps` of every process the pod shows, on its loop, to size the agents ("What it ends where it would give a rise up", below).
+Each scan of every process for a `processes` line runs on a goroutine of its own, which no reading and no kill waits for ("The lines", below).
 Where `AnonPages` or the limit cannot be read, where the limit reads as no limit (2^62 bytes or more), where the system has no `pidfd_open`, through which the guard ends a process, or where the guard cannot list the processes of `/proc`, the guard writes one `off` line and does nothing more while the launcher runs.
 
 **What it ends.**
-The mark is `act_percent` of the limit (85 by default), and the band is the 10% of the limit below the mark, from 75% to 85% of the limit at the default.
+The mark is `act_percent` of the limit, 75 by default in an issue pod and 85 in the controller's pod ("The settings", below), and the band is the 10% of the limit below the mark, from 65% to 75% of the limit at an issue pod's default.
+In an issue pod the guard also ends, where it would otherwise give a rise up, a role's grown agent, and after a give-up it acts again at each further rise of 1% of the limit ("What it ends where it would give a rise up", below).
 At each reading in the band or above it, before a kill and after one, the guard lists every process of the container, finds the ones it may end (below) and reads their sizes.
-It reads no size below the band, none while it is off, and none after it has given a rise up until the reading goes below the mark: a pod below its band pays for its readings alone.
+On its loop it reads no size below the band, none while it is off, and none after it has given a rise up until the reading goes below the mark, but for an issue pod's reading 1% of the limit or more above the lowest since the give-up: a pod below its band pays for its readings and its scans of the hour alone.
+The scans of every process for the `processes` lines run on their own goroutine whether the guard is on or off and after a give-up ("The lines", below).
 The list leaves out a zombie or a dead process, state `Z` or `X` in its `stat`, whose `status` counts one thread or none:
 it holds no memory, and under gVisor its `exe` link answers `EACCES`, which would otherwise count it unread.
 A process in either state whose other threads still run is one whose main thread alone has exited: the guard keeps it in the list as a live process, and counts it unread, since its `exe` does not read ("What it does not do", below).
@@ -9991,7 +10166,7 @@ A process whose `stat`, `exe`, `ns/pid` or `smaps` the guard cannot read is not 
 When such a read fails, the guard reads the process's `stat` again first: a process that has ended meanwhile (gone, its pid taken by another, or now a zombie or dead process with no thread left) is left out with no line, since under gVisor a read of a process that has just exited answers `EACCES` rather than `ENOENT`.
 An `exe` or `ns/pid` that answers `ENOENT` is read the same way, and the process counts unread unless it has ended, since on Linux, by the kernel's source, the `exe` of a process whose main thread alone has exited answers `ENOENT` while its other threads hold its memory.
 A kill that fails, for a reason other than the end of the process, is logged once, that process counts as unread for as long as it lives, and the guard ends the next in the order: at that same reading, by its own sizes, where it chose the process before it listed the processes, and otherwise at the next reading.
-Where the reading at a kill is at or above the urgent share, the mark plus half the distance from the mark to the limit (92.5% of the limit at the default `act_percent`, which sets it, with no setting of its own), the guard ends at that reading, after the first process in its order, every other process it may end that grew over the window by 1 MiB or more, the most grown first, and then every other one of the three sets of the stay below, in its order of ends, each through its own pidfd and start time and each with an `ended` line and a report of its own.
+Where the reading at a kill is at or above the urgent share, the mark plus half the distance from the mark to the limit (87.5% of the limit at an issue pod's default `act_percent` of 75 and 92.5% at the controller pod's 85; `act_percent` sets it, with no setting of its own), the guard ends at that reading, after the first process in its order, every other process it may end that grew over the window by 1 MiB or more, the most grown first, and then every other one of the three sets of the stay below, in its order of ends, each through its own pidfd and start time and each with an `ended` line and a report of its own.
 The three sets of the stay are the processes it may end that grew by 1 MiB or more since the stay's first kill, as the order measures that growth; those that started during the stay, are not forks and hold memory of their own; and those new to the stay that hold memory of their own (INFRA-3531 R1 of spec version 46, by INFRA-3368's architect's decisions of 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z).
 A stay in the band begins at its first reading in the band or above it, and a process started during it is one that the process table of that first reading did not list by its pid and start time, so a process that started in the interval just before that reading did not start during the stay.
 A fork there is a process that runs its parent's program by the fork test above, and it stays one while it runs the program its fork's read found ("After a kill: the rise rule", below), so a sleeping fork that started during the stay is not in the second set, whether it ranks at nothing, at the little it holds over its parent or, its parent ended, at its whole size, while a fork that has run a program of its own is.
@@ -10057,11 +10232,11 @@ At `6a1d8e2f`, which took that read for a fork's read only where a later read of
 Growth since the kill decides this, not the 300 ms window, so a process that grows in steps wider than the window counts as grown, and several processes that together grow faster than one kill frees are ended one after another below the urgent share, each once the one before has exited, and at or above it at one reading, where they grew over the window or since the kill, or are of the three sets of the stay on the condition "What it ends" above states for them (below).
 The order ranks by growth since the stay's first kill instead ("What it ends", above), so where the readings come more than 300 ms apart, or a grower's steps fall between the reads after a kill, or the reading dips below the mark in the band and comes back, a process that grew since that first kill still comes before a larger one that never grew; growth since the previous kill decides only whether the guard goes on.
 At a reading at or above the urgent share where the processes it may end hold one that is not new to the stay, the urgent rule ends each process of the three sets of the stay though it has not grown since the kill ("What it ends", above), so the processes new to the stay that the read-on at the mark did not reach end at the next such reading, and so do growers that started during the stay and have not stepped since the kill: at `4d6665d5`, in `4g-t4latepool-r3`, the next reading read 92.55% of the limit with no grower grown since the kill, so the guard waited there and the host ended the pod a reading later (INFRA-3531 R1 of spec versions 43 and 46).
-Where none of these holds, the guard ends nothing at that reading and reads again, and once the wait has passed it gives the rise up with a `stopped for this rise` line, `reason=not fallen`.
-So a rise that is a protected process's own, such as an agent's, in which nothing the guard may end grows, costs at most one kill below the urgent share; at or above it, where the processes the guard may end hold one that is not new to the stay, it can also cost every process of the three sets of the stay, which the urgent rule ends at the reading of that kill or at a later reading of the wait at or above that share ("What it ends", above).
-It gives the rise up with `reason=nothing to end` when the processes it may end hold less than the floor at a reading it would end one at.
-A stop that repeats writes that line at most once a minute ("The lines", below), and once a rise is given up the guard ends nothing more for it:
-it acts again only after the reading has gone below the mark.
+Where none of these holds, the guard ends nothing at that reading and reads again, and once the wait has passed it gives the rise up with a `stopped for this rise` line, `reason=not fallen`, where an issue pod's guard first ends a grown agent if it finds one ("What it ends where it would give a rise up", below).
+So a rise that is a protected process's own, such as an agent's, in which nothing the guard may end grows, costs at most one kill below the urgent share, and in an issue pod one more for each agent that grew by the floor or more; at or above it, where the processes the guard may end hold one that is not new to the stay, it can also cost every process of the three sets of the stay, which the urgent rule ends at the reading of that kill or at a later reading of the wait at or above that share ("What it ends", above).
+It gives the rise up with `reason=nothing to end` when the processes it may end hold less than the floor at a reading it would end one at, and in an issue pod no agent grew by the floor either.
+A stop that repeats writes that line at most once a minute ("The lines", below), and once a rise is given up the controller pod's guard ends nothing more for it:
+it acts again only after the reading has gone below the mark, where an issue pod's guard acts again at each further rise of 1% of the limit ("What it ends where it would give a rise up", below).
 At a reading at or above the urgent share, once every process killed at the reading of the kill has exited or the wait has passed, the guard first reads again, one at a time, the `smaps` of the processes it read at the reading before, in the order that reading put them in, and ends each one that grew by 1 MiB or more since the previous kill as soon as it has read it, before its next read and before it lists the processes (INFRA-3531 R1 of spec version 43, verification version 36).
 The first of those kills names its own rule, and goes only where the processes it read at the reading before hold the floor at their sizes there, with the sizes read again; each other is `urgent`, and one it read before the first, at whose read they did not hold the floor, goes with that first kill.
 With the first of those kills the reads again also end, by `urgent`, each process they read that grew over the window or, where one of the processes they are to read again is not new to the stay and still runs, is of the three sets of the stay ("What it ends", above): at once, before the next read, each they read before that kill, and each they read after it as soon as they have read it.
@@ -10072,8 +10247,50 @@ The reads again are reads that reading makes anyway, so the order adds no `smaps
 It reads them first because in INFRA-3531's tester's probe run r17 at `41d4f45b` the two readings after the kill at 89.96% of the limit showed nothing grown since that kill, the growers stepped before the next reading, 95.16%, and the guard read every process there for 205 ms before it ended the four growers left; the reading came 12.3 MiB from the 4 GiB kill point.
 Where none of them grew since the kill, or below the urgent share, the guard decides at that reading as above.
 
+**What it ends where it would give a rise up.**
+In an issue pod, and in neither form of the controller's pod, the guard has two rules more, both of dispatch://INFRA-7466, about a rise it would otherwise give up (`memoryguard.Config.IssuePod`, which `serveMemoryGuard` sets by the pod's roles).
+
+The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
+The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
+For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
+So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
+Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
+The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
+An agent with no base, one that scan did not read or that started after it, is never ended: no base is 0, an earlier stay's or a later reading's.
+At or above the mark, at each place where the guard would give a rise up, where the processes it may end hold less than the floor and where the wait after a kill has passed with the reading not fallen and no kill chosen, whatever those processes hold, it first sizes every process the pod shows as a scan of every process does, on its loop.
+It ends the agent whose size grew the most over its base, where that growth is the floor or more, `floor_percent` of the limit (819.2 MiB at 8 GiB by default): a smaller agent that grew more goes first, and of equal growth the lower pid.
+It ends only an agent that this reading read and could end, of a role whose own newest answer carried `agentKills` ("The report and the note", below).
+It ends one agent at a reading, through its pidfd with its start time checked, as any first kill: the wait after a kill follows, and the guard decides again at the next reading.
+Where it finds no agent so grown, it gives the rise up as before.
+So it never ends an agent that grew by less than the floor, a helper of the agent, a Legion process, the test database, a `role-init` or a shim.
+The floor is the growth that marks the agent as the place of the rise: an idle agent moved by 2 MB to 70 MB over 25 to 58 hours, and the agents of the whole-pod kills dispatch://INFRA-7466 read grew by about 3 GB to 4 GB.
+Its `ended` line names `rule=agent` and `sizes=reading`, and its report carries the cause `guard-agent` ("The report and the note", below).
+The end of the agent ends the role's shim and `role-init`, and with them every process of the role: the launcher reports the generation's exit, and the daemon takes back the task the turn was running, counts one failed launch and starts the same session again with that task, or fails the claim at the limit of failed launches.
+The pod and every other role go on.
+
+The second acts again after a give-up (`actAfterStop`).
+Once the guard has given a rise up, for either reason, it keeps the lowest reading since, while the reading stays at or above the mark, and at each reading 1% of the limit or more above that lowest (81.9 MiB at 8 GiB), a step, it assesses the pod again and ends, in this order:
+
+1. where the processes it may end hold the floor between them, the first in its order of ends, as at any reading at the mark ("What it ends", above), its line naming that order's tier;
+
+2. else the process it may end that grew the most since the give-up, where it grew by 1% of the limit or more, whatever the others hold, with `rule=since-stop` and `sizes=reading`.
+   Its growth is its size at the step less its size where the give-up's assessment read it, and a process that started since the give-up, one the give-up's table did not list by its pid or listed with another start time, counts its whole size.
+   A process the give-up listed and did not size, its `smaps` or its `stat` unread there, protected then, or killed and not yet exited, has no base until a later give-up gives it one, so this choice does not choose it, and nor does it choose a process the step could not read;
+
+3. else the agent the first rule chooses, by the floor.
+
+A kill at a step is a kill of the rise: the wait after a kill follows, as after any kill, its `processes` line of trigger `kill` follows ("The lines", below), and what the guard kept of the give-up goes.
+A step that ends nothing gives the rise up again with `reason=nothing to end`, its `stopped for this rise` line under that line's bound of one a minute, and the next step is measured from that reading and from that assessment's sizes.
+A reading below the lowest since the give-up becomes that lowest and does nothing more, a reading less than a step above it assesses nothing and reads no `smaps`, and a reading below the mark ends the rise and what the guard kept of the give-up.
+It acts again because at an act share of 75 many pods rest above the mark, one of INFRA's at 75.8% of its limit for an hour, and where spared memory holds a rise the guard gives it up, after which a command that starts would grow with nothing to end it.
+The floor does not hold back the second choice: in a pod that rests at 77% of its limit in spared memory, a command held to the floor would have to reach 819.2 MiB at 8 GiB, the pod then at 87%, above the kill points of busy pods.
+The fastest single rise measured under gVisor, 43 MiB in one interval, crosses a step in about two intervals, and the mark at 75% is about ten steps below the lowest kill point read in INFRA's issue pods, 85.24% of the limit.
+
 **What it protects, and why.**
 The guard never ends a process whose end would cost a role its turn, or cost every role theirs: ending an agent ends that role's turn, and ending a command the agent ran does not.
+Its one exception is an issue pod's rule for a role's agent that grew by the floor or more, where the guard would otherwise give a rise up ("What it ends where it would give a rise up", above): that end costs that role its turn, and the role starts again in its own session.
 The launcher knows each protected process by its place in the process tree first, and by its executable and its arguments second, so a program that copies a name (an `omp` or a `worker-shim` that a command starts) is not protected (`podClassifier`).
 Outside every role it protects:
 
@@ -10114,31 +10331,39 @@ runtime:
     memory_guard:
       issue_pods:
         enabled: true
-        act_percent: 85
+        act_percent: 75
         floor_percent: 10
         wait_seconds: 5
         interval_milliseconds: 100
 ```
 
 Those are the defaults, and the guard is on under `runtime: kubernetes` wherever the file says nothing.
+An issue pod's default `act_percent` is 75, where the controller pod's is 85 ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)): in INFRA's busy gVisor issue pods the host ended the sandbox while the guard's last reading was 85.24% to 89.65% of the limit, charging about 0.8 GB to more than 1.2 GB that no reading in the sandbox shows, and two more pods lived with `AnonPages` at 75% or more until their kill, so 75% is the highest share below every kill point read (R1 of dispatch://INFRA-7466).
+At 75 the band starts at 65% of the limit and the urgent share is 87.5%.
+A project whose pods have a larger limit loses more room at 75% than it needs, and sets its own `act_percent`: a value the file sets is kept, whatever the default.
+Where the file sets no `act_percent`, the daemon sends 75 only to a launcher whose hello says that its guard acts again after a give-up (`actsAfterGiveUp` in `launcher_hello`), and 85 to every other issue pod launcher.
+A pod made with an earlier image keeps its launcher until a launch replaces it, and that launcher's guard has no steps after a give-up ("What it ends where it would give a rise up", above): it reads nothing after a give-up while the reading stays at or above the mark, so at 75 it would give a rise up and then leave a busy pod resting above the mark with nothing to end.
+A value the file sets is sent to every issue pod launcher, whatever its hello says.
+The pod's kind is told by its role, not by the launcher's form, so a controller's pod in the roles-dir form keeps the controller pod's 85 and its rules (`serveMemoryGuard`).
 The block configures the guard of gVisor issue pods alone, and does not turn off the guest watch of a microVM issue pod ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 The ranges are 50 to 90 for `act_percent`, 1 to 50 for `floor_percent`, 1 to 60 for `wait_seconds` and 50 to 5000 for `interval_milliseconds`, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.issue_pods.act_percent must be between 50 and 90`).
 `act_percent` stops at 90 so that the urgent share (below), halfway from it to the limit, is at most 95% of the limit: at 95 it would be 97.5%, above the lowest kill point INFRA-3531's tester measured at 4 GiB, 96.88% of the limit, where the guard's kills at one reading could not come before the host ends the pod.
-`act_percent` also sets the urgent share, halfway from the mark to the limit (92.5% of the limit at 85), at or above which a kill ends every process that grew over the window and, where the decision also holds a process it may end that is not new to the stay, every process of the three sets of the stay: grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own ("What it ends", above); the urgent share has no setting of its own, and no line prints it.
+`act_percent` also sets the urgent share, halfway from the mark to the limit (87.5% of the limit at 75, 92.5% at 85), at or above which a kill ends every process that grew over the window and, where the decision also holds a process it may end that is not new to the stay, every process of the three sets of the stay: grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own ("What it ends", above); the urgent share has no setting of its own, and no line prints it.
 The mapping is keyed by the kind of pod: `controller_pod` beside `issue_pods` is the block of the controller's pod ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)), and the loader refuses any other member as it refuses any other unknown key.
 Each block is settled from its own members and its own defaults, so a value under one never moves the other.
 The launcher checks the settings against the same ranges on its own side but `act_percent`'s, which goes up to 95 there, so it still takes the settings a daemon of an earlier release sends; settings outside them change nothing and write one `settings refused` line.
 
 The daemon hands the settings to the guard on its answer to each role's hello (`memoryGuard` in `launcher_hello_ack`), so a change reaches a running pod at its next connection, which every daemon restart gives it, and replaces no pod.
 The guard takes the settings of the newest answer of any role, and writes one `settings` line when they change.
-Before the first answer it runs at the defaults, so the pod is guarded while the daemon is away.
+It takes `agentKills` from each role's own newest answer, for that role alone ("The report and the note", below).
+Before the first answer it runs at the defaults, an act share of 75, so the pod is guarded while the daemon is away.
 Under `enabled: false` the daemon's answer carries no settings, the same answer a daemon built before the guard gives: the guard turns off with one line, and a later answer that carries settings turns it on again.
 Off, the guard still takes its readings and writes its hourly lines, and it ends nothing.
 A dropped connection leaves the settings in force.
 
 **The lines.**
 Every line of the guard starts `launcher: memory guard: ` in the `roles` container's log and carries `key=value` fields (`packages/daemon/internal/memoryguard/lines.go`):
-sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes.
+sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
 A line names a process by the base name of its executable, the target of its `/proc/<pid>/exe` link, or by its `comm`, the name in its `stat`, where that link cannot be read (`processName`).
 Each character of the name that does not print is escaped (`\n`, `\x1b`, `\u202e`), and the name is cut to 256 bytes with `…` where it was cut.
 No line prints an argument of a process, because an argument is text the process chose, and it may hold a credential that no masking rule names, such as a positional password.
@@ -10150,12 +10375,13 @@ launcher: memory guard: started act_percent=<n> floor_percent=<n> wait=<d> inter
 launcher: memory guard: settings act_percent=<n> floor_percent=<n> wait=<d> interval=<d>
 launcher: memory guard: off: the daemon's acknowledgement carries no settings
 launcher: memory guard: settings refused: <why>; nothing changes
-launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=<grew|new|grew-since-kill|largest|urgent> sizes=<band|reread|search|reading> less_parent=<bytes> new_read=<-|reached:own> executable="<name>"
+launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=<grew|new|grew-since-kill|largest|urgent|agent|since-stop> sizes=<band|reread|search|reading> less_parent=<bytes> new_read=<-|reached:own> executable="<name>"
 launcher: memory guard: stopped for this rise reason=<not fallen|nothing to end> reading=<bytes> endable=<bytes> protected=<bytes> unread=<bytes> unheld=<bytes> limit=<bytes> left_out=<n> unread_processes=<none|pid[:bytes][,pid[:bytes]]…>
 launcher: memory guard: hour start=<time> end=<time> reading_high=<bytes> reading_high_at=<time> reading_low=<bytes> counter_high=<bytes> counter_low=<bytes> largest_pid=<pid> largest_role=<role> largest_size=<bytes> largest_executable="<name>"
 launcher: memory guard: off reason=<why>
 launcher: memory guard: unread pid=<pid> reason=<why>
 launcher: memory guard: kill failed pid=<pid> reason=<why>
+launcher: memory guard: processes trigger=<hour|band|kill|stopped> window=<time> at=<time> reading=<bytes> limit=<bytes> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=<n> no_role=<JSON> roles=<JSON> processes=<JSON>
 ```
 
 `started` comes once, with the first reading, and `settings` once for each change of the settings.
@@ -10168,11 +10394,13 @@ For a process started since the band's last reading it is the `smaps` the readin
 `grew-since-kill`, none grew or is in the new tier, and it grew the most since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
 `largest`, none of these applies and it is the largest.
 `urgent`, the reading was at or above the urgent share and it grew over the window, or, at a reading after a kill, it was read at the reading before and grew since that kill, or it is of the three sets of the stay (grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own) on the condition "What it ends" above states for them, though it was not the first: a kill beside the first at that reading, whose line names its own rule, or the first kill of a reading after a kill where those sets were the one reason to act and the order put before it a process the urgent rule does not end, such as a pool's parent flat since before the stay's first kill; where the order put no such process before that first kill, its line names its own rule ("What it ends" and "After a kill: the rise rule", above).
+`agent`, a role's agent that an issue pod's guard ended where it would otherwise give the rise up ("What it ends where it would give a rise up", above).
+`since-stop`, a process an issue pod's guard ended at a step after a give-up as the one that grew the most since it, by 1% of the limit or more (the same section).
 `sizes` says where the sizes it was chosen by came from:
 `band`, the band's sizes alone, at the first reading at or above the mark;
 `reread`, those and the `smaps` read again at that reading;
 `search`, those and the processes started since the band's last reading that the reading at the mark found;
-`reading`, the sizes of the reading the kill is sent at, as every kill after a kill of the rise has, and every first kill the band's sizes cannot decide.
+`reading`, the sizes of the reading the kill is sent at, as every kill after a kill of the rise has, every first kill the band's sizes cannot decide, and every kill of `agent` or `since-stop`.
 `less_parent` is how much of its size the order did not count: for a fork that runs its parent's program, its parent's size at the guard's latest read of the parent, or its own size where that is less ("What it ends", above), and 0 for every other process.
 So `size` less `less_parent` is the size it ranked by where its tier ranks by size, and `size` is always the process's own.
 `new_read` says what the reads at the reading at the mark read of the processes new to the stay that the guard may end, for a first kill decided where no process the band found had grown by the band's sizes, or at a reading at or above the urgent share, where those reads always read the band's growers again and look for the processes started since: `<reached>:<own>`, how many of them they read the `smaps` of (the band's processes new to the stay that they reached, and the processes started since that the search found), and of those how many rank above nothing, with memory of their own after the fork discount and their program read again.
@@ -10196,26 +10424,59 @@ writes this line at most once a minute by the guard's clock, and leaves the stop
 the next line written carries in `left_out` how many stops it left out since the line before it, and `left_out=0` when it left out none.
 The sizes of the protected and unread processes, and the list of `unread_processes`, are read and built only for a line written, so a reading that keeps crossing the mark does not read them at every crossing;
 the process scan and the smaps of the processes the guard may end still run at each reading in the band, at or above the mark and after a kill, since they decide whether it acts and what it ends.
-`hour` comes once an hour from the guard's start, with the highest and lowest readings and counters of that hour, the time of the highest reading, and the largest process the guard saw, protected processes included.
-The guard measures that largest process again, in a goroutine of its own that delays no reading, each time a new high of the hour is at least 1% of the limit above the high it last measured at.
-It takes the reading into the hour's highest and lowest, reads the counter every 5 seconds and starts that measure only once it has decided on the reading, so none of them comes between a reading at the mark and its kill.
+In an issue pod, where a stay has agent bases and an eligible agent is listed, the guard also sizes every process at each give-up to find a grown agent (`endAgent`).
+`hour` comes once an hour from the guard's start, with the highest and lowest readings and counters of that hour, the time of the highest reading, and the largest process the guard saw, protected processes included: the first process of that hour's last finished hour scan, whose `processes` line is the last one of the hour's `window` and trigger `hour` before it.
+The guard scans every process again for it, in a goroutine of its own that delays no reading, each time a new high of the hour is at least 1% of the limit above the high its last hour scan started at, and a start that finds a scan running is tried again at the next reading at the hour's high.
+It takes the reading into the hour's highest and lowest, reads the counter every 5 seconds and starts that scan only once it has decided on the reading, so none of them comes between a reading at the mark and its kill.
 `off reason=` turns the guard off while the launcher runs, for one of the reasons in "What it reads" above, and a launcher that is not its container's first process writes it as `off reason=the launcher is pid <n>, not the container's first process, …`.
 A panic on the guard's loop writes `off reason=panic: <value> at <function> (<file>:<line>)`, and one in its measure of the largest process writes `off reason=panic in the scan for the largest process: <value> at …` at the next reading, before the guard decides on it; either turns the guard off for good as an unreadable pod does, so the panic ends the guard rather than the launcher, the pod's first process.
 `unread` comes once for each process the guard could not read, and `kill failed` once for each process a kill failed on, which counts unread from then on; the guard ends no such process, and each is in the `unread_processes` of a `stopped for this rise` line written while it lives.
 Read a pod's hourly lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: hour '`.
 
-The launcher writes three lines of its own about the reports below, each behind the role's `<role>: ` prefix:
+`processes` comes after each scan of every process the pod shows, protected ones among them, at the guard's first reading after that scan ended, and when the guard stops for a scan that ended after its last reading (`processesLine`, `takeScan`).
+`trigger` says what started the scan:
+`hour`, the first reading of the hour and each new high of it 1% of the limit or more above the high the hour's last scan started at;
+`band`, the first reading of each stay at or above the band's start, 65% of the limit at an issue pod's default, and then a reading of the stay 10 seconds or more after the stay's last `band` scan started, whether the guard is on or off, where the stay ends only at a reading below the band's start;
+`kill`, the first kill of a rise once its lines are written, and the first kill of a step after a give-up, but no kill that found its process gone;
+`stopped`, each `stopped for this rise` line written, after that line's own reads, and no stop it left out.
+No scan starts between a reading at or above the mark and its kills: each starts once the reading's decision, its kills and their lines are done.
+One scan runs at a time, on a goroutine of its own that no reading and no kill waits for, and its slot stays busy until its line is written.
+An `hour` or `band` start that finds the slot busy starts no scan and counts in the next line's `left_out`.
+A `kill` or `stopped` start that finds it busy waits as the one pending start, a newer one replacing it and the one replaced counting in nothing, and starts at the first reading after the running scan's line is written.
+So each first kill of a rise and each `stopped` line written has a `processes` line: the first line of trigger `kill` or `stopped` after it.
+`window` is the start of the hour the scan started in, and `at`, `reading` and `limit` are the reading it started at: its time, `AnonPages` and the limit.
+An `hour` line's own `processes` line is the last one of its `window` and trigger `hour` before it; where no hour scan of the hour finished, one line of trigger `hour` follows the `hour` line, names no process, gives the hour's high as its reading and counts the scans left out, and a scan that ends after its hour is written with its own `window` and is no `hour` line's.
+`processes`, the last field, is a JSON array of `{"pid":…,"role":…,"size":…,"executable":…}`: the scan's largest process first whatever its size, then each other process of 16 MiB (16,777,216 bytes) or more, the largest first and of equal sizes the lower pid first, at most 64 in all.
+`size` is the size "What it ends" above counts, over every process the scan read; `role` is the classifier's, JSON `null` for a process of no role, since `none` is a valid role name, where the other lines keep `none`; and `executable` is the name the other lines give, which a JSON parser reads back as it is, a quote, a backslash, a comma or a space in it included.
+`named` is how many processes the list names, and `rest_count` and `rest_bytes` the count and the sum of every other process the scan read, below 16 MiB or past the 64.
+`unread` counts the processes whose `smaps` the scan could not read and that had not ended, and the pids whose `stat` it could not read, none of them named or summed.
+`left_out` counts the `hour` and `band` scans not started since the `processes` line before it because a scan was running.
+`no_role` is `{"count":…,"bytes":…}` over every process of no role the scan read, and `roles` an object from each role to the same over every process of that role the scan read, named or not, so a role named `none` and no role never share a total.
+The processes that hold a pod's resting level are 16 MiB or more, an Oh My Pi daemon broker of about 79 MB and the test database and `legion` of 50 MB to 110 MB each among them, so a small process of a fan-out counts in the rest, and six roles of four such processes each are 24 of the 64.
+A name is at most 256 bytes and its JSON at most twice that, with no HTML character escaped, so 64 names of any length keep the line under 40,000 bytes.
+containerd splits a log record longer than 16,384 bytes, and on 2026-12-02 Cloud Logging gave back lines of 16,385, 20,000 and 40,000 bytes from a gVisor pod of INFRA's issue pods' cluster each as one entry of its whole length (dispatch://INFRA-7466).
+Read the fields up to `left_out` as the other lines' fields, and then each of `no_role`, `roles` and `processes` as one JSON value, `processes` running to the line's end: never split those three on spaces, since a name may hold one.
+A `kill` line's scan starts after the kill is sent, and a killed process took up to 138 ms to exit in the controller pod's measured runs ("What gVisor measured" in [The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)), so that line may name the ended process or not; the `band` lines before it and the kill's `ended` line name it.
+Under gVisor a fork reports the pages it shares with its parent as its own, so the sizes can sum to more than the reading, which the line gives beside them.
+Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: processes '`.
+
+The launcher writes four lines of its own about the reports below, each behind the role's `<role>: ` prefix:
 
 ```text
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=32 reports already wait for a connection, the most a role keeps
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report
+<role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report
 <role>: launcher: memory guard: report unsent sequence=<n> pid=<pid> reason=<why>; the next connection carries it
 ```
 
 **The report and the note.**
 For each process of a role that it ends, the guard gives a report to that role's part of the launcher, which sends it to the daemon as one `launcher_memory_kill` frame on the role's connection:
 the guard's own id, its count of kills, the pid, the process's name as its lines give it (`executable`, at most 256 bytes and no argument), the process's size, the reading, the counter and the limit.
+A report of a role's agent carries the cause `guard-agent`, which the guard's other reports leave out.
 The launcher sends a report only on a connection whose answer carried settings, since a daemon built before the guard closes a connection on a frame it does not know, and it drops a report waiting for any other connection with a line.
+A report of a role's agent goes only on a connection whose own answer carried `agentKills` besides, which a daemon of the daemon API contract entry 20261203014205 or later sets on its answer to every issue pod's launcher, whatever `memory_guard` says, and on no controller pod's.
+On any other connection the launcher drops it with a line and still sends the reports behind it, each report read against the connection that sends it, so one queued across a reconnect goes by the new connection's answer.
+The guard ends a role's agent only where that role's own newest answer carried `agentKills`, so a launcher that meets a daemon of an earlier release ends no agent, and a launcher of an earlier release ignores the member.
 Up to 32 reports wait while the role has no connection, and a 33rd drops the oldest with a line, or the next oldest while the oldest is being written.
 A process of no role has its `ended` line and no report.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, so a report sent twice tells the role once.
@@ -10227,10 +10488,18 @@ The message names the process as the lines do, by its executable's base name or 
 The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. The pod's other processes and your session go on. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
 ```
 
+For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `workflow: the role whose agent the memory guard stopped is told why`:
+
+```text
+The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. Your turn ended with your agent, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
+```
+
+That note does not say that the session goes on: the end of the agent ends the role's generation, which the daemon reads as the role's process gone (`died`, `packages/daemon/internal/supervise/machine.go`), and like the `kernel-protected` note of a microVM pod's agent it may reach nobody, since the daemon has the dead session's registration deleted before the same session starts again ("The report and the note" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
+
 A note can be lost in each of these cases, and in each the `ended` line stays in the container's log:
 
 - The launcher dropped the report, with one of its lines above:
-  32 reports already waited, or the connection's answer carried no settings.
+  32 reports already waited, or the connection's answer carried no settings, or, for a report of a role's agent, no `agentKills`.
 
 - The launcher wrote the report on a connection that the daemon then replaced:
   the launcher counts a report as sent once it is written, and does not send it again.
@@ -10246,7 +10515,8 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
 
 **What it does not do.**
 
-- It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included: that process is a role's agent, which the guard never ends.
+- It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included, but by an issue pod's rule for a grown agent ("What it ends where it would give a rise up", above).
+  An agent that grew by less than the floor since the stay's base scan, or that no scan of the stay read, is never ended, nor an agent whose role's answer carried no `agentKills`, and the controller pod's guard ends no agent.
 
 - It does not free the pages of the pod's memory filesystems (tmpfs): `AnonPages` counts them and no kill frees them, so they show in a `stopped for this rise` line as `unheld`.
 
@@ -10257,9 +10527,10 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
   Where a process holds a written memfd and an unwritten one, or two processes hold different ones, each counts up to the whole `Shmem` reading, so their sizes may together count the same pages more than once.
   The guard can then end a holder whose end frees less than its size said.
 
-- It does not act again while memory it may not end holds the pod above the mark, or once the wait after a kill has passed with the reading not fallen, nothing it may end grown since that kill and, at a reading at or above the urgent share where it may end a process that is not new to the stay, no process of the three sets of the stay ("What it ends", above).
+- It does not act again while memory it may not end holds the pod above the mark, or once the wait after a kill has passed with the reading not fallen, nothing it may end grown since that kill and, at a reading at or above the urgent share where it may end a process that is not new to the stay, no process of the three sets of the stay ("What it ends", above), but for an issue pod's agent rule and its steps after a give-up ("What it ends where it would give a rise up", above).
   When the processes it may end hold less than the floor, it writes `reason=nothing to end`; when a kill freed nothing and nothing it may end grew since it or, at such a reading, is of those sets, or what it may end holds less than the floor, `reason=not fallen`.
-  Either way it ends nothing more until the reading has gone below the mark: a process that grows meanwhile is not ended, and the kernel can still stop the sandbox before then.
+  Either way it ends nothing more until the reading has gone below the mark, or in an issue pod until a step 1% of the limit above the lowest reading since: a process that grows meanwhile by less than a step is not ended, nor at a step an agent that grew by less than the floor, and the kernel can still stop the sandbox before then.
+  dispatch://INFRA-7466 accepts that risk for an agent, since ending one for a rise of 1% of the limit would end agents whose memory only moves up and down.
   A reading that keeps crossing the mark has at most one such line a minute, with the stops left out counted in `left_out`, and a crossing at which the processes it may end hold the floor is still acted on at once.
 
 - It does not stop a fill faster than its margin.
@@ -10301,7 +10572,8 @@ When the pod's anonymous memory reaches a share of the limit, the guard ends wit
 The rest of the pod goes on: the guard never ends the launcher, the shim or Oh My Pi, so the controller's turn does not end for the kill, and the command that was ended fails in the turn that ran it.
 The launcher runs the guard with the controller pod's rules (`serveMemoryGuard` and `controllerClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 "What it reads", "What it ends" and "After a kill: the rise rule" of the issue pod's guard above hold here as written, among them the order of ends with the processes new to the stay in the band that hold memory of their own, growth since the stay's first kill and a fork ranked by its size less its parent's in it, the kill at one reading at or above the urgent share of every process that grew over the window or is of the three sets of the stay (those sets on the condition "What it ends" states for them), the band, and the first kill chosen at the mark, with the `smaps` and a fork's program read again and the processes started since the band's last reading looked for where none grew or at the urgent share, and the `rule`, `sizes`, `less_parent` and `new_read` of each `ended` line.
-The controller's pod has its own list of what the guard spares (below) and its own longest wait after a kill, 1 second by default ("The settings", below).
+The two rules of "What it ends where it would give a rise up" above are an issue pod's alone: in either of the launcher's forms the controller pod's guard ends no agent and, once it has given a rise up, ends nothing more for that rise until the reading has gone below the mark.
+The controller's pod has its own list of what the guard spares (below), its own act share, 85 by default where an issue pod's is 75, and its own longest wait after a kill, 1 second by default ("The settings", below).
 Where `runtime.kubernetes.sandbox.type` is `microvm` the controller's pod runs in a microVM, whose own kernel stops one process of the container rather than the whole container, and its launcher runs the guest watch in this guard's place ("In the controller's pod" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
 **What gVisor measured.**
@@ -10319,7 +10591,7 @@ Across the ten waves of 2026-11-17 and 2026-11-18 at `b895ae8a` to `1c9d541d`, t
 Only the launcher's single-role form runs this guard, and only as the first process of its container, PID 1: the `legion launcher --role controller` of the controller's pod, under `runtime: kubernetes` and `controller: daemon`, in gVisor.
 Only that process sees every process of the container.
 A launcher started any other way writes one `off` line and runs no guard.
-Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form instead, and the guard it runs there is an issue pod's, over the controller's `role-init`, at this pod's settings ("The pod under `writer_audience`" in [Daemon-launched controller](#daemon-launched-controller)).
+Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form instead, and the guard it runs there knows the controller's processes as an issue pod's guard knows a role's, over the controller's `role-init`, but keeps this pod's act share and rules, since the launcher tells the pod by its one role, `controller` ("The pod under `writer_audience`" in [Daemon-launched controller](#daemon-launched-controller)).
 The controller's pod runs in the project's sandbox ([Pods in microVMs](#pods-in-microvms)).
 In gVisor its launcher runs this guard, and its kill reports go on a connection whose acknowledgement carried guard settings, as a gVisor issue pod's do.
 In a microVM, where the launcher is given `--microvm`, it runs the guest watch in the guard's place, and its reports go on a connection whose acknowledgement carried `kernelKills` (`runsGuest`, `packages/daemon/internal/launcher/launcher.go`).
@@ -10403,7 +10675,7 @@ runtime:
 
 Those are the defaults, and the guard is on in a gVisor controller pod wherever the file says nothing.
 The block configures the guard of a gVisor controller pod alone, and does not turn off the guest watch of a microVM controller pod ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
-The block has the five members of `issue_pods`, with the same ranges and the same defaults but the wait, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.controller_pod.act_percent must be between 50 and 90`).
+The block has the five members of `issue_pods`, with the same ranges and the same defaults but the act share, 85 here where an issue pod's is 75, and the wait, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.controller_pod.act_percent must be between 50 and 90`).
 The wait after a kill is 1 second here, where an issue pod's is 5.
 It is the most the guard waits: it decides at each reading once every process it killed at the reading of the kill has exited, one process below the urgent share and at or above it every process that grew or is of the three sets of the stay on the condition "What it ends" above states for them, so the wait holds it back only while one of them has not exited, and the wait bounds how long it reads on with no fall and no growth since the kill before it gives the rise up.
 In the 4 GiB run of the tester's shared-page probe ("What it ends" above), the pod ended 3.4 seconds after a kill that freed nothing, and a wait of 1 second has the guard decide on the next process before such an end, also where a killed process has not exited.
@@ -10412,12 +10684,13 @@ The daemon hands the controller pod's launcher this block alone, on its answer t
 The same answer carries `kernelKills: true`, which a gVisor controller pod's launcher ignores; a microVM controller pod's launcher applies none of this block's settings and reads `kernelKills` alone.
 So a change applies at the launcher's next connection, which every daemon restart gives it, and replaces no pod.
 Before the first answer the guard runs at these defaults, its wait of 1 second included, so the pod is guarded while the daemon is away.
+In the roles-dir form under `writer_audience` it starts instead at an act share of 85 and an issue pod's wait of 5 seconds (`memoryguard.ControllerRolesDirStart`), the start that form had before an issue pod's default moved to 75, until its first answer hands it this block.
 Under `enabled: false` the daemon's answer carries no settings, the same answer a daemon built before this guard gives: the guard turns off with one line, and a later answer that carries settings turns it on again.
 The launcher's own check of the ranges, the `settings` line, and the readings and hourly lines of a guard that is off are as "The settings" above says.
 
 **The lines.**
-The guard writes the lines of "The lines" above, and a line that names a role names `controller` (`role=controller`, `largest_role=controller`); its `stopped for this rise` line names the processes it could not read in `unread_processes`, as there.
-In this container the launcher's three lines about the reports carry no `<role>: ` prefix.
+The guard writes the lines of "The lines" above, its `processes` lines among them, and a line that names a role names `controller` (`role=controller`, `largest_role=controller`, and a `processes` line's `roles` holds `controller` alone); its `stopped for this rise` line names the processes it could not read in `unread_processes`, as there, and no `ended` line of it names `rule=agent` or `rule=since-stop`.
+In this container the launcher's lines about the reports carry no `<role>: ` prefix.
 
 **How a running controller pod takes it.**
 The guard is part of the launcher, which is the image's `legion`, so the controller's pod takes the guard only when it runs on an image of the release that adds it.
@@ -10444,7 +10717,7 @@ A suspend and resume of the controller's claim (`legion claims suspend`, then `l
 ### One session load at a time in an issue pod
 
 An issue pod's roles share one memory limit, and an Oh My Pi process that resumes a long session peaks at about 3.6 to 4.3 GiB for some tens of seconds while it loads, then falls to about 1.2 to 1.5 GiB.
-Two such loads at once can pass an 8 GiB pod's limit, where the memory guard can stop nothing, since every byte is in agents' own processes ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and the kernel stops the whole pod.
+Two such loads at once can pass an 8 GiB pod's limit, where the memory guard finds no command to end, since every byte is in agents' own processes, and can end a loading agent only where it grew by the floor since the stay's base scan, which costs that role its turn ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)); otherwise the kernel stops the whole pod.
 So the daemon starts the roles of one issue pod one at a time (`PodStarts`, `internal/supervise/podstart.go`):
 a role's process starts only when no other role of that pod is loading its session and no role ahead of it waits.
 
@@ -10507,6 +10780,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **a launch replaces the pod**, because it cannot run the launching role as a pod created now would and no worker in it can be asked to push first:
   it runs the layout before one container, or its launchers dial a worker stream a pod created now is not handed and never redial it.
   A pod the launch finds suspended, ended, with a failed init container, or with a role's launcher Secret that no longer binds it is replaced too ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  A live pod built before the launching role, a role the deployment defined since, is the exception: the launch writes nothing and replaces nothing, and only the pod's update round or its release replaces that pod; the launch answers a wait that names the pod (`runtime.AwaitsPodUpdate`), which the supervisor charges nothing for and tries again every minute.
   A Sandbox of another disk shape than the one the launch renders replaces a working pod only at the cutover from the release before the pod-owned disk, where the pod's shape record does not drift ([Cutting over to the pod-owned disk](#cutting-over-to-the-pod-owned-disk)).
   Every other disk-shape difference is drift that drains: a launch into the working pod keeps that pod and its volume until the pod's release, and only the launch that starts the issue's next pod replaces the Sandbox, whose new pod takes the configured shape (the disk-shape end below).
   The account the pod runs as is not one of those, though it is fixed for the pod's life: a round covers every issue pod, so a change of `runtime.kubernetes.pod.service_account` is answered by each pod's own update round, the end below, which asks the issue's roles to push their work, let their subagents and background jobs finish or stop them and push what they made, and replaces the pod once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
@@ -10641,18 +10915,26 @@ The sweep adds one reason of its own that the runtime cannot state, the reposito
 it reads that repository from the pod and compares it with the one the issue's record holds now (`repositoryDrift`, `packages/daemon/internal/daemon/podupdate.go`), which a correction of Dispatch's fact moves.
 Two names that are both there and differ are drift, read as the daemon reads any pair of repository names: without regard to case, and a configured rename's two names as one repository.
 Quantities are compared as amounts, so a disk written `1024Mi` and one written `1Gi` are no drift.
-**A Sandbox whose template carries no such annotation was built before this release and is compared by image alone**, never by its reservation, volumes, mounts or disk:
-nothing recorded what that pod was built from, and a guess would replace pods the operator never changed.
+**A Sandbox whose template carries no such annotation was built before this release and is compared by image and by its roles alone** (the roles its launcher's command names, `builtRoles`, as every pod's roles are read), never by its reservation, volumes, mounts or disk:
+nothing recorded the rest of what that pod was built from, and a guess would replace pods the operator never changed.
+A pod built before a role of the deployment drifts on `roles` only where it is read for a claim of that role or a start of that role waits on it (`rolesDrift`, `waitingStartDrift`): read for the claims of the roles it was built with alone, it drifts on no kind, and it keeps working until its release.
 The template carries one more record, `legion.dev/settings-overlays`, the `PI_CONFIG_FILES` entries the pod's launches are told ([Operator configuration](#operator-configuration), "What a role started in a kept pod is told"), and no reading of drift reads it:
 a pod made before that record existed opens no round for lacking it, and a change of those entries alone is no drift.
 
 Each reason the sweep reads is of one kind, and each kind is declared once, as one that drains or one that breaks, with its reason beside the declaration (`DriftDeclarations`, `packages/daemon/internal/runtime/drift.go`).
-A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays (a role started in the kept pod is told the entries the pod was made with that it holds), the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, and every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`).
-A kind breaks where a role can lose a credential or a store it writes, or cannot work at all: the ServiceAccount, the secrets broker's enrollment, the exchange identity where a launch into the pod is refused until its round replaces it (`exchange_identity`), the session store, the two gh layouts from before contract 152 (a repository directory in the gh volume, and a Secret projection with no pairs file), and the repository the pod was built from where the issue's record has moved to another (`repository`, the one kind the daemon decides itself).
+A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays (a role started in the kept pod is told the entries the pod was made with that it holds), the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`), and the roles the pod was built with where the deployment has defined a role since (`roles`: every role the pod was built with keeps working in it).
+A kind breaks where a role can lose a credential or a store it writes, or cannot work at all: the ServiceAccount, the secrets broker's enrollment, the exchange identity where a launch into the pod is refused until its round replaces it (`exchange_identity`), the session store, the two gh layouts from before contract 152 (a repository directory in the gh volume, and a Secret projection with no pairs file), and the repository the pod was built from where the issue's record has moved to another (`repository`, which the daemon decides itself).
 A recorded shape that cannot be read breaks, and so does a pod below the floor ([Contract discipline](#contract-discipline)); a kind no declaration names breaks too.
-A pod whose drift holds only kinds that drain opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:
+One kind that drains is also declared as one a start waits on (`StartWaits`): `roles`, since a role the pod was built without cannot start in it, and its start waits on its row (`roleWaitsForItsPod`) and a launch of it with no row writes nothing and waits, charged nothing, with the pod named on its claim (`runtime.AwaitsPodUpdate`).
+The daemon adds a reason of that kind for each such start itself, where the runtime still says the issue's pod lacks the role (`waitingStartDrift`), as it adds `repository`.
+A pod whose drift holds only kinds that drain and that no start waits on opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, its idle release above all, and the issue's next pod is built from the configuration then ([Idle release](#idle-release)).
-A pod with a kind that breaks opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
+A pod with a kind that breaks, or that a start waits on, opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
+A round that only a waiting start or claim opens records no reason with the breaking mark, so its read of the workspace keeps a pod that holds work that origin does not hold, as the round the controller asks for does.
+While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait; once it ends the next sweep opens the round again.
+A decline read before every wait on the pod began holds no round back.
+A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
+A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the sweep after that try opens the round again.
 
 What the sweep then opens is one round per issue, since every role of an issue shares its one pod (`reconcilePodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
 The round is recorded on every claim of the issue that has a session and has not retired, since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
@@ -10742,6 +11024,9 @@ The old pod has the old repository's workspace and credentials, so it cannot ser
 A launch into a pod that lacks the exchange identity waits for that pod's round where `dispatch_token_broker` is set and no transition file is named ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)), so a keep of such a pod could leave an issue whose only claim waits on it with nothing that runs.
 Any other drift of the exchange identity is one the pod's roles can keep working under: a token of another lifetime still trades, and where the identity is missing and no launch is refused, a role keeps the credential it had or carries the transition token.
 The refusal and the kind read one condition (`awaitsPodRound`, `packages/daemon/internal/runtime/sandbox/relaunch.go`); the kind reads it of the live pod that the drift read holds.
+A launch also waits when its issue pod uses a different session store.
+After a project resumes, the round can open if only waiting launches need the pod.
+It still follows the workspace checks in [Pausing a project](#pausing-a-project).
 A round over a drift that breaks the pod replaces the pod whatever the read finds, and a keep of the pod holds no such round back; a pod whose disk is a kept volume that the issue's next pod mounts is kept as any other pod is, since a replacement stops the turn that runs at the bound and its subagents although the volume keeps the files.
 Where such a replacement's read found work or failed, the issue's architect is told once what it took (`workspace-taken`): each commit and the working-copy change by name, or that no read could be made, and whether the work is gone or on a kept volume.
 If the next pod uses another repository, the round's `workspace-taken` notice distinguishes the old branch from the new origin.
@@ -10952,9 +11237,10 @@ A pod's lifetime is not a role's, and this paragraph is the one place that says 
 A pod is created by a launch — the issue's first, one that finds no live pod (after a suspension, say, or after an update round ended the pod), or one that must replace the pod (the first end above)
 — and provisions its workspace from the issue's pushed branch (`legion/<KEY>`, or the repository's default branch when none was pushed) with the same init container every new pod runs ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
 it then lives until one of the ends above, and its disk dies with it.
-A role launched while that pod is live and nothing above replaces it starts in that pod and provisions nothing:
+A role launched while that pod is live, built with that role, and nothing above replaces it starts in that pod and provisions nothing:
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;
 `TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt`).
+A role of the deployment that the live pod was built without, or an agent the issue's plan names whose slot the pod was built without, starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a resume, a retry or a delivery) is refused `the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it`, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
 In an issue's ordinary run that is five of its six roles: the first launch creates the pod and the other five start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](#selecting-the-store)).
@@ -11029,7 +11315,7 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 - A launch that replaces the pod, a launch that fails after it set the Sandbox `Running`, and the end of an update round (`ReplacePod`).
 
 - An idle release, and the release of a pod that no claim owns ([Idle release](#idle-release)).
-  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each role of its pod, Legion's six, each role of `roles`, and each role the deployment dropped since the pod was built, which the Sandbox's stored template still names.
+  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each slot of its pod — Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped since the pod was built, a plan agent's slot and the launching claim's own slot among them.
   The Sandbox stays with the same uid, and the next launch writes each Secret again.
   After every delete succeeds, the release records on the Sandbox that it deleted the Secrets: the annotation `legion.dev/secrets-released`, whose value is the Sandbox's uid.
   A release that stops before that record writes no record, and the next release deletes the Secrets again and then writes the record.
@@ -11234,10 +11520,11 @@ Where the Sandbox keeps a volume the issue's next pod mounts, the release delete
 Before any read, the rule reads the decline of the issue's idle release:
 where the last read that could read the workspace found a commit or a change that origin does not hold, and the pod is the one that read was made in, the rule keeps the pod (`unowned_unpushed_work`), since its disk holds that work.
 A start of a claim of the issue, or a turn of one, after that read ends the hold, in whichever pod it ran, since the role can have pushed the work; the release then has the launcher read the disk before it deletes anything, and a read that finds the same work keeps the pod again.
-A start inside the idle period therefore finds the workspace as the stopped roles left it, in the pod that is still there, and a start after the release provisions the workspace afresh from the issue's pushed branch, except on a kept volume, where it finds the workspace as the stopped roles left it.
+A start inside the idle period therefore finds the workspace as the stopped roles left it, in the pod that is still there, unless that pod was built before the starting role (above), and a start after the release provisions the workspace afresh from the issue's pushed branch, except on a kept volume, where it finds the workspace as the stopped roles left it.
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
+A start that waits for its pod holds the pod by none of the five, so such a pod is released after its idle period and the role starts in the next pod, built with every role.
 A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](#pausing-a-project)).
@@ -11257,7 +11544,9 @@ The release learns from the API server that its write is done, and the store lea
 Nothing takes a released issue out of the list the pass decides, because this release changes no claim, so the rule reads every issue whose pod it has taken on every later pass and holds it under that word, once a minute, until a start makes a claim of the issue live, which builds its pod again, or the issue or its tree root leaves the workflow or lingers.
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
-Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there, and stopping it retires the agent and leaves the issue to this rule.
+Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
+Where a start waits for a pod such a suspension keeps, one built before the start's role, the project's controller is told once for each streak of that hold, with who suspended the claim (a `pod-wait-held` notice, `releaseUnownedPod`).
+The notice is queued in the transaction that records the pass's hold, which opens the streak, so a write the store refuses leaves neither, and the next pass writes both again.
 
 The daemon also closes the pod of a child that has left the workflow while its tree runs on, which neither release takes.
 The child's park or close is its one close:
@@ -11296,7 +11585,7 @@ A release is three acts, in this order, and the daemon gives it an id (`issue_re
   A copy on the session's agent subject (a person's answer, comment or message that a Dispatch claim routes there, or the targeted message Dispatch published there) stays in the stream: the listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`, 60 seconds), and then reports the wake, and the woken session reads the copy;
 
 - the issue's Sandbox is set `Suspended`, its pod is waited out, and the Sandbox and the role Secrets it owns are deleted (`ReleaseIssue`, `internal/runtime/sandbox/issue_suspend.go`), as an issue's stop deletes them ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
-  A Sandbox that owns a kept volume is the exception: it stays, `Suspended` and with the same uid, and the release deletes the Secrets it owns, the provisioning Secret and the role Secret of each role of its pod: Legion's six, each role of `roles`, and each role the deployment dropped that the Sandbox's stored template still names ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
+  A Sandbox that owns a kept volume is the exception: it stays, `Suspended` and with the same uid, and the release deletes the Secrets it owns, the provisioning Secret and the role Secret of each slot of its pod: Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped, a plan agent's slot and the launching claim's own slot among them ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
   The release then logs `sandbox runtime: released the issue's pod and kept its Sandbox, which owns the issue's kept volume, Suspended; deleted the Secrets that the next launch writes again`.
   A teardown that finds no Sandbox of the issue to release, one another hand deleted after the release was marked or a kept Sandbox an earlier release already released, takes nothing and says so (`ReleaseIssue` answers false).
   The release of a pod no claim owns then logs `outbox: the release found no Sandbox of the issue to release and released nothing` in place of its release line and records no release; it still ends the pod's hold under a pause, runs the end of the pod and clears the release's mark.
@@ -11543,6 +11832,7 @@ There are four such starts.
 An operator's `legion claims retry` of a failed claim resumes the role's recorded session from the session database, or starts a new one once supervise's `forgetSession` has dropped it.
 The same retry with `--fresh-session` forgets that session first and starts a new one.
 A start the daemon queues for a phase worker itself does as the first does: a phase start, a backward move, a retry after the architect's `retry_or_escalate`, and that same retry made by a `todo` written on a held root, which releases the hold and starts the held phase's worker.
+The claim records which agent its session is (`supervise.Claim.SessionAgent`), so where a start names another agent than the one the claim records, such as a new agent a later version of the plan gave a stopped task's name, the machine leaves that session behind and starts the new agent in a session of its own.
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.
 
@@ -12151,7 +12441,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
   the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
   the termination grace; and the try's client calls at their 30 s timeout
-  — about 6 h 7 min at the defaults; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  — about 6 h 7 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
   Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
   under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
   A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);
@@ -12181,7 +12471,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — one role's process exiting is that role's **dead (gone)** alone, and changes nothing for its siblings.
   The `roles` container terminated (its PID 1 exited, `OOMKilled`, an eviction) ends every role of the issue:
   each is **dead (gone)**, its detail naming the container's reason and exit code and quoting that role's own last 20 `<role>: ` lines of the container's log, then the container's last 20 unprefixed lines (`roleLog`, `observe.go`).
-  The launcher's memory guard ends one process near the limit so that the container does not end `OOMKilled` ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and it never ends a role's `role-init`, shim or agent, so a role whose command it ended stays **alive** by these rules and is told of the kill on its role topic.
+  The launcher's memory guard ends one process near the limit so that the container does not end `OOMKilled` ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and it never ends a role's `role-init` or shim, so a role whose command it ended stays **alive** by these rules and is told of the kill on its role topic, while a role whose grown agent it ended is **dead (gone)** by that generation's exit, is told why, and starts again in its own session.
   No status at all for the container → **unknown**.
   A connected launcher reporting a child of the recorded generation for the role is **alive**, even when Kubernetes still shows the container's previous instance terminated for a moment after a restart:
   that one answer is asked first, and it alone outranks the terminated status.
@@ -12229,7 +12519,7 @@ A stop the runtime refused sends nothing, because that process may still be runn
 Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
-The delete names the ended process's own registration rather than a moment alone, because the claim is relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume:
+The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):
 the listener deletes only while the stored entry carries that client instance id, or none, and was last written at or before that moment, under the same compare-and-swap it deletes at a read revision with, so a stop that lands after the relaunch has registered is refused there — `200 {"deleted":false,"reason":…}`, which the daemon logs as the registration it kept, with the listener's own reason — rather than taking a working session's registration away.
 Each condition is there to make the other's weakness bearable, and the listener keeps the entry whenever either refuses it (dispatch://INFRA-2064).
 A registration's `UpdatedAt` is stamped by the listener's own clock at every write, not by the registering process, so on clocks that agree the dead pane's last heartbeat is stamped before the probe; a stop dated earlier than the probe's own moment reads that heartbeat as a registration written since and refuses the stop that is owed, and carrying the probe's moment undated is what deletes it.
@@ -12420,11 +12710,6 @@ It needs:
 - a cluster-scoped get on `customresourcedefinitions` named `sandboxes.agents.x-k8s.io`, and a get on the `agent-sandbox-controller` Deployment in `agent-sandbox-system`, for the boot refusal when either is missing.
 
 It has no pod create or delete and no PVC verb (LEGION-206 Requirement 8).
-
-### The live proof
-
-`scripts/e2e/stage4b-sandbox-tree.sh` drives three real issue trees through the Go daemon on this runtime, in the production cluster's namespace `legion`, against production Dispatch, the Envoy listener and NATS, with real agents.
-What it holds, and what it touches in production, is in [`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh).
 
 ### Probing a configuration before the daemon boots on it
 
@@ -13141,13 +13426,16 @@ each issue's pod (every role of it alike) and the image probe's.
   token`, or `agent-secrets: the token login failed; retrying` with the class the failure was sorted into, the schedule that class takes and the cause), and `GET /legion/v1/state`'s `agentSecretsLogin` reads its `state`:
   `none` before the first login finishes, `issued` while a credential that has not expired is held (a renewal that failed beside it included), or `failed` (daemon API contract 22).
   Pod enrollment fails closed and retries until a login succeeds.
-  After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes.
+  After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes; after a 503, at least its `Retry-After`, at most a minute.
   Every other transport failure — a refused or reset connection, a timeout, an unreachable network, a resolver that failed for any other reason — is the broker out of reach too, and takes that same short wait.
   After a login the broker refused (any other 4xx), one a fault on the daemon's own side ended (a TLS handshake that failed or a TLS alert, or a host name that does not resolve), or a token file it could not read, it waits 30 s, doubling each time to at most 5 minutes, because no wait of seconds changes any of those: its trust store, its broker URL or its resolver has to change.
   On both schedules it waits whether or not it still holds a credential, and a successful login resets both waits.
   One line is logged per failed login: its class (`broker-unavailable`, `daemon-side-fault`, `broker-refusal` or `login-not-made`), the schedule that class takes (`short` or `long`), the wait before the next login, and the cause.
   Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
   each account holds one credential, so a proof logging in as a running daemon's account would take that daemon's credential.
+
+- A broker that cannot read the key set of the cluster's token issuer answers each route that checks a token against it `503 ISSUER_UNAVAILABLE` with `Retry-After`: the token is not refused, only not checked yet.
+  The daemon then sends nothing to the route that answered so before that wait, read as at most a minute, has passed: its token login, a pod's enrollment or its renewal, a session's registration and a release each keep their own route's wait, and a call whose RPC bound ends before the wait is not sent and is retried as any transient failure is, the pod keeping its key.
 
 - A held enrollment can come long after the shim's hello, which carries the pod's projected token as the shim read it then, and that token lives `token_expiry_seconds` from when the kubelet wrote it;
   the broker refuses an expired one as `POD_TOKEN_EXPIRED`, naming its expiry.
@@ -13370,7 +13658,7 @@ each issue's pod (every role of it alike) and the image probe's.
     It overwrites a registration the daemon's account released, one another registrar wrote and one that names no registrar, whatever generation each holds, but only of a session name bound to the daemon's account, which the name's first registration binds for good: a name bound to another account it refuses `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR` and writes nothing, a refusal the daemon logs and does not write again (below).
     An answer at a later generation than the daemon sent ends that registration's writes, and the daemon logs it at error level, naming the pod, the session and both generations: as a later process's registration when the answered generation is at most the claim's current one, and as a registration this daemon never made when it is above it, since no process of the claim reached that generation (another claim of this daemon registered the session id, or another process logged in as the daemon's account wrote it, such as a pod of that account where `BROKER_POD_REGISTRARS` pairs the account with itself, or another daemon of that account).
 
-  - A write that fails, or that the broker refuses for a reason a retry can change, is logged naming the pod and the session and written again at 15 seconds, doubling to 5 minutes;
+  - A write that fails, or that the broker refuses for a reason a retry can change, is logged naming the pod and the session and written again at 15 seconds, doubling to 5 minutes, or once the wait a `503` asked for with `Retry-After` has passed, at most a minute, where that is later;
     that includes `403 POD_REGISTRAR_NOT_LISTED`, which a broker answers until the deployment lists the daemon's account as a registrar for its pods' account.
 
   - Any other refusal is logged and not written again for that process.
@@ -13654,6 +13942,7 @@ From then on every Dispatch call of the daemon carries `Authorization: DPoP <tok
 Once `whoami` passes, the daemon renews its token in the background, with no restart (`renewDispatchCredential`): it trades again when the boot's token comes due, five minutes before it expires or halfway through the life of a token that lives less than five minutes, and likewise for each token after it.
 It asks a broker that does not answer again from 15 s, doubling to 5 minutes, and meanwhile each Dispatch call presents the token in hand, without waiting on that trade, until 10 s before the token expires (`cipherclient.NewTokenTransport`).
 Only a call that finds no token good for that long trades for one itself.
+After a `503` with `Retry-After`, which the broker answers while it cannot read the key set of the cluster's token issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
 A refusal that no retry cures stops the renewal, logged at Error as `legion daemon's Dispatch credential renewal stopped` with the `session` and the `error`, and each call then trades for itself.
 After a Dispatch answer of `401 BROKER_TOKEN_NOT_ACTIVE` the daemon drops that token, so the next call trades again.
 After the boot, a failed trade is a failed Dispatch call that sent nothing, and the outbox waits it out as it waits out a Dispatch outage.
@@ -13662,7 +13951,7 @@ The boot refuses, in words that name the cause:
 - an identity variable that is missing: `AGENT_SECRETS_MACHINE_IDENTITY` unset, `AGENT_SECRETS_MACHINE_TOKEN_FILE` unset beside it, or `AGENT_SECRETS_URL` unset;
 
 - a trade the broker refuses for good (`cipherclient.RefusedError.Permanent`), in the broker's words.
-  The boot logs any other failed trade and tries it again;
+  The boot logs any other failed trade and tries it again, after a broker's `503` with `Retry-After` no sooner than that wait;
 
 - a `whoami` answer whose session is not `legion-daemon:<PROJECT>`, whose project is not the daemon's, or whose owner is `null`.
   The session refusal names the `403 ACTOR_SESSION_MISMATCH` that Dispatch would answer every write of the daemon's with.
@@ -13810,7 +14099,7 @@ Drain every tree while it is still on tmux, stop the daemon, choose a new `state
 The state file intentionally holds the controller's tmux locator beside root and worker pod locators; the daemon routes them by process kind.
 
 The Go daemon's cutover is the same drain and fresh `state_dir`;
-its [Configuration](#configuration) says where its rules differ, and its [live proof](#the-live-proof) is what to run at the head you deploy.
+its [Configuration](#configuration) says where its rules differ.
 
 ```yaml
 runtime:
@@ -13864,7 +14153,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261201-121057`, read in its source) wait up to 35 s for another process's lease to go or expire.
+The second measured build and the pinned build (`18.18.6-sami.20261203-095017`, read in its source) wait up to 35 s for another process's lease to go or expire.
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).
@@ -13908,9 +14197,8 @@ Containers, in order:
    No argument grows with the prompt; a prompt whose start command would pass the 1 MiB a launcher reads in one frame is refused before anything starts ([Kubernetes runtime: the Go daemon on Agent Sandbox](#kubernetes-runtime-the-go-daemon-on-agent-sandbox), the role's launch credentials).
    The shim dials the daemon, sends its boot token in one `hello` line, and only after the daemon's `hello_ack` spawns OMP.
    Every assignment to this pod -- the first, and a live idle worker re-prompted after another role's pod has touched the shared working copy -- first adopts `@` for the assigned role:
-   the daemon sends the shim an `adopt-working-copy` frame (`jjUser`, `jjEmail`, `timeoutMs`, and from contract entry `20261128211104` an optional `branch` — never a command or a path), the shim runs the same `jj metaedit --update-author` in its own workspace (`LEGION_WORKSPACE`/`LEGION_ROOT_WORKSPACE`) and answers `adopt-working-copy-result`;
+   the daemon sends the shim an `adopt-working-copy` frame (`jjUser`, `jjEmail`, `timeoutMs`, and from contract entry `20261128211104` an optional `branch` — never a command or a path), the shim runs the same `jj metaedit --update-author` in its own workspace (`LEGION_WORKSPACE`/`LEGION_ROOT_WORKSPACE`), or, for a `branch` of a task of the issue's plan, in that task's working copy beside it, a jj workspace of the same clone it first makes when it is not there and checks out when an earlier checkout of it did not finish, and answers `adopt-working-copy-result`;
    a frame with no `branch` is the frame of the release before, and the daemon sends no `branch` while a plan has one task;
-   a frame whose `branch` is the issue's own branch is adopted as one with no `branch` is, and this release's shim refuses a frame that names the branch of a task, or of another issue, with `ok: false` and makes no working copy, since a task's branch is adopted from a later release on;
    `ok: false` fails the delivery exactly as a failed `metaedit` does on tmux.
    The metaedit fills an empty author.
    `jj git push` refuses a commit with an empty author, but the push step of `legion jj` first gives such a commit the author of the role that its `Legion-Role` trailer names, where the step's rules let it (`docs/deployment.md`).
@@ -14030,7 +14318,6 @@ While the registry holds the controller role for nobody, the daemon also logs `c
 liveness: the controller role has no live holder; the controller is gone` at every check.
 Both modes log both lines on the same schedule, and every line names the mode (`mode`;
 the not-registered line also says whether a session holds the record, `registered`), so one log query on either line's text counts either mode.
-Stage 4b's `daemon-controller-liveness` checkpoint shows both lines for a daemon-launched controller whose pod is gone and whose relaunches cannot schedule, and neither while it runs ([`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh)).
 
 ### Daemon-launched controller
 
@@ -14125,7 +14412,8 @@ So the controller's agent finds each directory where it always has, and it reads
 The roles-dir form changes six things for the controller:
 
 - The memory guard knows the controller's processes by the `role-init` above them, as an issue pod's guard knows each role's (`podClassifier`), in place of `controllerClassifier`, and it spares what an issue pod's guard spares in a role.
-  Before the daemon's first answer it runs at an issue pod's defaults, and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings, as in the single-role form (`launcherHelloAck`).
+  Before the daemon's first answer it runs at the controller pod's act share of 85 with an issue pod's wait of 5 seconds (`memoryguard.ControllerRolesDirStart`), and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings, as in the single-role form (`launcherHelloAck`).
+  The launcher tells the pod by its one role, `controller`, so this guard keeps the controller pod's rules, with neither of an issue pod's own ("What it ends where it would give a rise up" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
   In a microVM the launcher is told `--microvm` and the metadata endpoint's flags, with the endpoint's token at `/var/run/legion/roles/workload-identity`, and runs the guest watch over the same classifier, with role-init's drain (`controllerPod.rolesDirContainer`, `serveMemoryGuard`).
 
 - The git lock sweep finds no clone, because the container's working directory is `/legion`, which is no jj workspace, and no start of the controller names a workspace.
