@@ -11,10 +11,11 @@ export type HoldPanel = (panel: HTMLElement) => () => void;
  *  page's own, with the count `usePanelDismiss` answers. Null outside every panel. */
 export const EnclosingPanel = createContext<HoldPanel | null>(null);
 
-/** An open panel's control and the panels opened from inside it, including their open
+/** An open panel's control, focus edges and panels opened from inside it, including their open
  *  descendants (`HoldPanel`): the ownership facts read by focus release and dialog dismissal. */
 interface OpenPanel {
   readonly anchorRef: RefObject<HTMLElement | null>;
+  readonly focusEdges: readonly (HTMLElement | null)[] | undefined;
   readonly inner: ReadonlySet<HTMLElement>;
 }
 
@@ -22,18 +23,27 @@ interface OpenPanel {
  *  `usePanelDismiss`. */
 const openPanels = new Map<HTMLElement, OpenPanel>();
 
+/** Whether `target` is in the panel body or one of its sibling focus edges. */
+function panelContains(panel: HTMLElement, target: Node): boolean {
+  if (panel.contains(target)) return true;
+  const edges = openPanels.get(panel)?.focusEdges;
+  if (edges === undefined) return false;
+  for (const edge of edges) if (edge?.contains(target)) return true;
+  return false;
+}
+
 /**
  * Whether `target` is inside `root` or an open panel owned by it. A panel belongs to the root
- * that holds its anchor, even when its body is portalled elsewhere. Its registered `inner`
- * panels belong there too, including descendants whose anchors stand in another portal.
+ * that holds its anchor, even when its body is portalled elsewhere. Its focus edges and registered
+ * `inner` panels belong there too, including descendants whose anchors stand in another portal.
  */
 export function containsWithPanels(root: HTMLElement, target: EventTarget | null): boolean {
   if (!(target instanceof Node)) return false;
   if (root.contains(target)) return true;
   for (const [panel, { anchorRef, inner }] of openPanels) {
     if (!root.contains(panel) && !root.contains(anchorRef.current)) continue;
-    if (panel.contains(target)) return true;
-    for (const held of inner) if (held.contains(target)) return true;
+    if (panelContains(panel, target)) return true;
+    for (const held of inner) if (panelContains(held, target)) return true;
   }
   return false;
 }
@@ -71,14 +81,18 @@ function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
  * there as it closes, and not to the body, the control that held it having gone with the panel.
  * A closing panel hears no second dialog: one opened in the same commit, around the first, closes
  * nothing more. Answers what stops counting and hearing, which the panel calls as it closes.
+ *
+ * `focusEdges`, when present, are the panel's sibling Tab stops. `containsWithPanels` counts them
+ * as part of the panel for focus ownership.
  */
 export function closeUnderDialogs(
   panel: HTMLElement,
   anchorRef: RefObject<HTMLElement | null>,
   inner: ReadonlySet<HTMLElement>,
-  close: () => void
+  close: () => void,
+  focusEdges?: readonly (HTMLElement | null)[]
 ): () => void {
-  openPanels.set(panel, { anchorRef, inner });
+  openPanels.set(panel, { anchorRef, focusEdges, inner });
   const stop = hearDialogsOpen((dialog) => {
     if (staysOpenUnder(panel, dialog)) return;
     stop();

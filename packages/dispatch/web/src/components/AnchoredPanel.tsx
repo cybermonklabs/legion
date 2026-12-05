@@ -341,10 +341,14 @@ export function AnchoredPanel({
   // reads where the focus is, so the focus handed to the anchor there is the focus it gives back.
   // A layout effect, so a panel that the same commit closes stops hearing before the dialog
   // opens, and its host is told nothing.
+  // Its sibling focus edges belong to it too while open (`containsWithPanels`).
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (panel === null) return;
-    return closeUnderDialogs(panel, anchorRef, inner, () => dismiss.current("dialog"));
+    return closeUnderDialogs(panel, anchorRef, inner, () => dismiss.current("dialog"), [
+      startEdge.current,
+      endEdge.current,
+    ]);
   }, [anchorRef, inner]);
 
   // Placed after every render - the anchor moves when its own row reflows - and on resize and
