@@ -1,10 +1,13 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELIVERY_CAPABILITIES,
+  SHELL_INPUT_CAPABILITY,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { agentMessageRequest, apiErrorMessage } from "../../api/client";
+import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
@@ -33,7 +36,7 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
@@ -247,13 +250,12 @@ function slashHint(hasCommands: boolean): string {
  */
 export function AgentConversationPage({
   front,
+  paneControls,
   sessionId,
 }: {
-  /** Whether this is the view the person is looking at. The shell keeps the view they left
-   *  mounted for the watch window (`MountedLiveViews`, D6), and a view that is not in front
-   *  reads the session as ever while leaving the page in front its title and its read marks
-   *  (D7). */
+  /** A visible pane marks replies read. A mounted view behind it does not. */
   front: boolean;
+  paneControls?: ReactNode;
   /** The session this view shows. It comes from the shell, not from the route: the view outlives
    *  the address that opened it. */
   sessionId: string;
@@ -267,16 +269,23 @@ export function AgentConversationPage({
   // another session starts with nothing seen.
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
-  // The page knows the session id and the registry, not a stamped title: the agent is named by
-  // its registry title, else its short id. Only the view in front names the tab.
+  // The registry gives the composer and pin control the same name as the header.
   const label = useAgentText().sessionText(sessionId, undefined);
-  useDocumentTitle(label, front);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, replays, responding, status } = useAgentStream(sessionId);
+  const { conversation, hasReplayOrCommands, replays, responding, status } =
+    useAgentStream(sessionId);
+  const { turn } = conversation;
+  let stopUnavailable: string | undefined;
+  if (status === "live") {
+    stopUnavailable =
+      turn === undefined && hasReplayOrCommands
+        ? "This session does not report its turns, so Dispatch cannot stop it."
+        : turn?.reason;
+  }
   // What the registry's last list says of the session, read from the kept rows: it holds the
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
@@ -319,6 +328,9 @@ export function AgentConversationPage({
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const supportsShellInput =
+    current && agent?.capabilities?.includes(SHELL_INPUT_CAPABILITY) === true;
+  const shellHint = supportsShellInput && mode !== "btw" ? ", ! for shell" : "";
   // Which panel of the footer row stands open, since both open upwards over the transcript from
   // the same corner: one at a time, as a `MultiSelect`'s host holds its list. The reader opens and
   // closes it; a session that stops reporting its window leaves an open context panel open,
@@ -372,17 +384,98 @@ export function AgentConversationPage({
     target: ({ session }) => `session:${session}`,
     request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
+  // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
+  // press or its outcome. An undefined result is still pending; null means no session answer.
+  const [stopPress, setStopPress] = useState<{
+    turnId: string;
+    ended: boolean;
+    result?: string | null;
+  } | null>(null);
+  if (
+    stopPress !== null &&
+    !stopPress.ended &&
+    stopPress.result == null &&
+    turn !== undefined &&
+    turn.turnId !== stopPress.turnId
+  ) {
+    setStopPress({ ...stopPress, ended: true });
+  }
+  const stopOutcome =
+    stopPress?.result === null
+      ? stopPress.ended
+        ? "The turn has ended."
+        : "The session did not answer. The turn may still stop."
+      : stopPress?.result;
+  const stopping = useRef(false);
+  const stopWrite = useKeyedWrite({
+    inline: true,
+    label: () => "Stop turn",
+    request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
+    target: () => `stop:${sessionId}`,
+  });
+  const onStop = async (turnId: string) => {
+    if (stopping.current) return;
+    stopping.current = true;
+    setStopPress({ ended: false, turnId });
+    let result: string | null;
+    try {
+      const answer = await stopWrite.mutateAsync(turnId);
+      switch (answer?.outcome) {
+        case "stopped":
+          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          result = "The turn stopped.";
+          break;
+        case "nothing_to_stop":
+          result = "There was nothing to stop.";
+          break;
+        case "cannot_stop":
+          result = answer.reason ?? "This session could not stop the turn.";
+          break;
+        default:
+          result = "Dispatch could not confirm whether the turn stopped.";
+      }
+    } catch (error) {
+      result =
+        error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
+          ? null
+          : apiErrorMessage(error, "Could not stop the turn.");
+    } finally {
+      stopping.current = false;
+    }
+    setStopPress((press) => (press === null ? null : { ...press, result }));
+  };
   // Each message is a write of its own in the app's write store, held for its session rather than
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
+  const sendingAgain = useMemo(() => {
+    const turns = new Set<string>();
+    for (const { mutationKey, status } of sends.pending) {
+      const [scope, , action, turn] = mutationKey;
+      if (
+        scope === "agent-live" &&
+        action === "send-again" &&
+        turn !== undefined &&
+        status !== "refused"
+      ) {
+        turns.add(turn);
+      }
+    }
+    return turns;
+  }, [sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
-  const onSend = useCallback(
-    (body: string) => sends.send(["agent-live", sessionId], body, mode),
-    [mode, sends, sessionId]
-  );
+  const onSend = (body: string, again?: string) => {
+    setStopPress((press) => (press?.result === undefined ? press : null));
+    if (again === undefined) {
+      sends.send(["agent-live", sessionId], body, mode);
+    } else {
+      sends.send(["agent-live", sessionId, "send-again", again], body, mode, {
+        singleFlight: true,
+      });
+    }
+  };
   // The switch's status follows the whole keyed write, from the press until Dispatch answers,
   // however many attempts that takes.
   const onPick = useCallback(
@@ -474,6 +567,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
+        {paneControls}
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
@@ -525,13 +619,25 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${slashHint(commands !== undefined)}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           resetKey={sessionId}
+          sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          stored={stored.data ?? []}
+          stop={{
+            control:
+              status === "live" && turn?.running === true && turn.stoppable
+                ? {
+                    busy: stopPress !== null && stopPress.result === undefined,
+                    press: () => void onStop(turn.turnId),
+                  }
+                : undefined,
+            outcome: stopOutcome,
+            unavailable: stopUnavailable,
+          }}
+          stored={stored.data}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
@@ -593,7 +699,14 @@ export function AgentConversationPage({
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
             </span>
           </div>
-          <span className="flex shrink-0 items-center gap-1">
+          {/* The place a dialog gives the focus back to when the ring it was opened from has
+              gone: a ring with no reading is drawn only while its panel is open, and a dialog
+              opening over that panel closes it (`closeUnderDialogs`). */}
+          <span
+            className="flex shrink-0 items-center gap-1"
+            tabIndex={-1}
+            {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+          >
             <ContextRing
               onOpenChange={(next) => setPanel(next ? "context" : null)}
               open={panel === "context"}
@@ -602,6 +715,7 @@ export function AgentConversationPage({
             <MessageBoxHelp
               onOpenChange={(next) => setPanel(next ? "help" : null)}
               open={panel === "help"}
+              supportsShellInput={supportsShellInput}
             />
           </span>
         </div>

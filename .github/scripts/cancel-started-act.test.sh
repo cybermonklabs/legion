@@ -115,20 +115,15 @@ fi
 GH
 chmod +x "$work/bin/gh"
 
-# The repository the removal act reads refs from: a bare repository served through file://, at
-# the path GITHUB_SERVER_URL=file://<work>/server and GITHUB_REPOSITORY=o/r name.
 real_git=$(command -v git)
 server=$work/server
 bare=$server/o/r.git
 git init -q --bare "$bare"
 empty_tree=$(git -C "$bare" mktree < /dev/null)
-# commit <message>: a commit of the bare repository, for a ref or a run's head to name.
 commit() {
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
     git -C "$bare" commit-tree "$empty_tree" -m "$1"
 }
-# set-refs <branch> <sha|-> ...: sets each branch of the bare repository to that commit, or
-# deletes it for `-`. The harness's set_refs and the stand-in pause both run it.
 cat > "$work/bin/set-refs" <<SETREFS
 #!/usr/bin/env bash
 while [ \$# -gt 0 ]; do
@@ -156,7 +151,6 @@ if [ "\$*" = 10 ] && [ -e "$work/pause.refs" ]; then
 fi
 [ ! -e "$work/pause.cancellers.body" ] || mv "$work/pause.cancellers.body" "$work/cancellers.body"
 SLEEP
-# The real git, with every call logged beside gh's.
 cat > "$work/bin/git" <<GIT
 #!/usr/bin/env bash
 echo "git \$*" >> "$work/calls"
@@ -176,9 +170,7 @@ fresh() {
 refuses() { printf '%s\n' "$2" > "$work/$1.refuse"; printf '%s\n' "$3" > "$work/$1.words"; }
 # answers <route> <body>: what that route says when it is not refused.
 answers() { printf '%s\n' "$2" > "$work/$1.body"; }
-# calls <text>: how many gh calls the case made whose words hold that text.
 calls() { grep -c -- "$1" "$work/calls" || true; }
-# reads <route>: how many calls that route took.
 reads() { cat "$work/$1.count" 2> /dev/null || echo 0; }
 
 # What `gh run list` prints for the refusal of run 45467602844, job 138706588845, with this
@@ -248,8 +240,6 @@ main_second=$(commit "main's tip at the second read")
 group_head=$(commit "the removed group's head")
 other_head=$(commit "an earlier group's head under the same branch")
 
-# removal_runs <id> <head> <status> [...]: the merge-group runs of the removed branch, as the
-# act's `gh run list --branch` gives them.
 removal_runs() {
   while [ $# -gt 0 ]; do
     jq -nc --argjson id "$1" --arg branch "$removed_ref" --arg head "$2" --arg status "$3" \
@@ -279,7 +269,6 @@ set_refs main "$main_first"
 answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
 answers compare '{"status": "diverged"}'
 run_removed
-# The log of this act, which the report's cases read as a canceller's job log.
 cp "$work/out" "$work/act.one-cancel"
 check "the act ends green" "$(is "$status" 0)"
 check "it force-cancels that run" "$(is "$(calls "runs/45500000100/force-cancel")" 1)"
@@ -424,14 +413,12 @@ check "no POST reaches GitHub" "$(is "$(calls force-cancel)" 0)"
 # the report reads the canceller's runs to be judged.
 now=$(date -u +%s)
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
-# ago <seconds>: the RFC3339 time that many seconds before now.
 ago() { iso $((now - $1)); }
 since=$(ago 7200)
 # A group the queue still holds, and a second removed group.
 held_ref=gh-readonly-queue/main/pr-5401-$main_tip
 other_ref=gh-readonly-queue/main/pr-5402-$main_tip
 
-# ci_run <id> <branch> <conclusion> <createdAt> <updatedAt>: one run of ci.yaml's merge-group list.
 ci_run() {
   jq -nc --argjson id "$1" --arg branch "$2" --arg conclusion "$3" --arg created "$4" --arg updated "$5" \
     '{databaseId: $id, headBranch: $branch, status: "completed", conclusion: $conclusion, createdAt: $created, updatedAt: $updated}'
@@ -444,7 +431,6 @@ canceller_run() {
     '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created,
       status: (if $conclusion == "" then "queued" else "completed" end)}'
 }
-# list <run>...: a run list.
 list() { printf '%s\n' "$@" | jq -sc '.'; }
 # job_log <act log> [<line>...]: the log GitHub stores for the canceller job that wrote that act
 # log (and those lines after it): a timestamp in front of each line, the runner's `##[error]` and
@@ -464,12 +450,9 @@ job_log() {
 # it cancelled was last updated 7 s after that: acquisition 10, processing 7, latency 17.
 canceller_created=$((now - 3600))
 canceller_job="{\"jobs\": [{\"id\": 141300000100, \"started_at\": \"$(iso $((canceller_created + 10)))\"}]}"
-# removed_run <conclusion> [<processing seconds>]: the ci.yaml run of removed_ref.
 removed_run() { ci_run 45500000100 "$removed_ref" "$1" "$(ago 5400)" "$(iso $((canceller_created + 10 + ${2:-7})))"; }
 held_run=$(ci_run 45500000300 "$held_ref" success "$(ago 5000)" "$(ago 4000)")
 
-# one_cancel [<processing seconds>]: a fresh stand-in where the queue removed removed_ref, whose
-# run the act cancelled, and holds held_ref; the canceller's log is the act's own.
 one_cancel() {
   fresh
   set_refs main "$main_first" "$held_ref" "$group_head"
@@ -647,8 +630,6 @@ check "it ends green" "$(is "$status" 0)"
 check "it prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
 
 echo "case: report: budget under the floor between two cancels"
-# Two cancels, each a jobs read and a log read. The budget allows the first cancel's two reads and
-# the second's jobs read, which answers 4,999: the report stops before the second log read.
 one_cancel
 answers runs "$(list "$(removed_run cancelled)" "$held_run" \
   "$(ci_run 45500000400 "$other_ref" cancelled "$(ago 5400)" "$(iso $((canceller_created + 17)))")")"
@@ -768,8 +749,6 @@ cancellers_line=$(grep -n -m 1 'workflow merge-group-removed.yaml' "$work/calls"
 check "it reads the refs before the canceller's runs" "$(is "$([ "${refs_line:-0}" -gt 0 ] && [ "${refs_line:-0}" -lt "${cancellers_line:-0}" ] && echo yes)" yes)"
 
 echo "case: report: a canceller's error line in colour"
-# The report prints lines of a log gh hands over with its escape sequences allowed: a colour, a
-# terminal link (ESC ] 8 ;; <url> ESC \ <text> ESC ] 8 ;; ESC \) and a terminal reset (ESC c).
 one_cancel
 answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
 printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs \e]8;;https://example.com/run\e\\the run\e]8;;\e\\ \ecend\n' \

@@ -15,6 +15,8 @@ Add a new script or helper document there instead of expanding this index.
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
+## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
+
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
@@ -68,8 +70,6 @@ Add a new script or helper document there instead of expanding this index.
 ## [late-completion.sh](docs/late-completion.md)
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
-
-## [refusal-fallback-omp.sh](docs/refusal-fallback-omp.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 

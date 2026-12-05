@@ -3,7 +3,7 @@
 [`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `refusal-fallback-omp.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -78,8 +78,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
-
-- `REFUSAL_FALLBACK_EVIDENCE_DIR`
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
 
