@@ -176,6 +176,7 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	})
 	r.boot()
 	r.registerArchitects()
+	r.worker(claim.RoleArchitect).turnsAtArrival.Store(true)
 	return r
 }
 
@@ -638,7 +639,9 @@ func (r *tasksRig) attach() {
 
 // agentOf is the agent of spec's launch as its pane reaches the daemon, as workerOf makes a
 // role's: the shim connected with the launch's boot token, the session registered under a name
-// of the claim's agent, and the agent ready at the launch's generation.
+// of the claim's agent, and the agent ready at the launch's generation. Its pane begins the turn of
+// a prompt that arrives while it is in no turn at once (stepClaimant.turnsAtArrival), which the
+// walk then takes (take).
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -649,6 +652,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
 		session: "ses_" + string(name) + "_" + randomSuffix(t)[:6], model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	c.turnsAtArrival.Store(true)
 	c.secret = c.register(spec.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -741,13 +745,18 @@ func (r *tasksRig) observe() {
 	}
 }
 
-// take starts the turn of c on prompt, which tells step, as take does, and keeps the working copy
-// a task's first step names (told) and the needs GitHub refused to join for it then
-// (conflictsAtStart).
+// take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
+// (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
+// take does. It keeps the working copy a task's first step names (told) and the needs GitHub
+// refused to join for it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
-	c.answer()
-	c.startTurn(prompt)
+	if before, begun := c.begunAt(prompt); begun {
+		c.awaitTurn(prompt, before)
+	} else {
+		c.answer()
+		c.startTurn(prompt)
+	}
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = toldCopy{branch: step.branch, dir: step.dir}
@@ -757,11 +766,14 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 }
 
 // passOver is c's agent taking prompt, which tells no step of a task, in a turn that ends at
-// once, as an agent that has nothing to do for it.
+// once, as an agent that has nothing to do for it: the turn the pane began as the prompt arrived,
+// or else one it starts now.
 func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	r.t.Helper()
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	if _, begun := c.begunAt(prompt); !begun {
+		c.answer()
+		c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	}
 	c.waitState(supervise.StateWorking)
 	c.endTurn()
 }

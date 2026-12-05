@@ -1080,6 +1080,17 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// turnsAtArrival, while true, has the pane begin the turn of each prompt it is given while it
+	// is in no turn as the prompt arrives (beginAtArrival), as Oh My Pi starts a turn on a prompt at
+	// once, for a walk that takes a prompt later than the daemon waits for its turn to start
+	// (supervise's Timeouts.RPC), past which the daemon takes the task back and sends it again under
+	// a new delivery, so a later start of the first one's turn is stale (tasksRig, whose walk holds
+	// one agent's prompt while it works another's step).
+	turnsAtArrival atomic.Bool
+	// begun is, by prompt id, each prompt whose turn the pane began as it arrived, with the count of
+	// facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+	// mu guards it.
+	begun map[string]int
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1206,7 +1217,18 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Lock()
 			c.open = append(c.open, f.ID)
+			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
+			if begin {
+				if c.begun == nil {
+					c.begun = map[string]int{}
+				}
+				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
+				c.inTurn = true
+			}
 			c.mu.Unlock()
+			if begin {
+				go c.beginAtArrival(f)
+			}
 			select {
 			case c.prompts <- f:
 			case <-sh.stopping:
@@ -1392,14 +1414,21 @@ func (c *stepClaimant) takeQuietly() shimwire.Prompt {
 }
 
 // startTurn starts the turn that works prompt's delivery. It returns once the daemon holds the
-// claim working and has applied the fact that the agent took that delivery. The claim shows
-// working before that fact applies, on a goroutine of its own (workflowRuntime.taskConfirmed).
-// The fact first reads the calls of its issue's agents. So a read a test holds after take is the
-// read of a later fact, never of this one.
+// claim working and has applied the fact that the agent took that delivery (awaitTurn).
 func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	c.r.t.Helper()
 	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.awaitTurn(prompt, before)
+}
+
+// awaitTurn returns once the daemon holds the claim working and has applied more facts that the
+// agent took prompt's delivery than before, the count read before the turn's start. The claim
+// shows working before that fact applies, on a goroutine of its own
+// (workflowRuntime.taskConfirmed). The fact first reads the calls of its issue's agents. So a read
+// a test holds after take is the read of a later fact, never of this one.
+func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
+	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
@@ -1412,6 +1441,24 @@ func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+// beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn
+// (turnsAtArrival, whose hold of inTurn serve took): the agent's model answers and the turn starts
+// on the prompt's delivery, as take does, on a goroutine of its own, since serve goes on reading
+// the daemon's frames meanwhile.
+func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
+	c.answer()
+	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+}
+
+// begunAt says whether the pane began prompt's turn as it arrived (beginAtArrival), with the count
+// of facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	before, begun := c.begun[prompt.ID]
+	return before, begun
 }
 
 // receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged
