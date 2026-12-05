@@ -4312,7 +4312,21 @@ test("t v, then a wheel that leaves Blocked by partly in view above the focused 
       // What the wheel has to turn to leave Blocked by across the view's top with its last 80 px
       // in it. Under this part's group order `t v` can land the page there already, and a wheel
       // of no pixels is no act of the reader's: it would wait for a scroll that cannot come.
-      const by = Math.round(blocked.y + blocked.height - 80 - view.top);
+      //
+      // Nor is a wheel the page has no room for. `t v` lands the history's heading - the
+      // sidebar's last group under this part's order (the design's 11.2) - at the top of the
+      // view, which leaves the page at its own end: a probe of 2026-12-05 read the page at
+      // 695 px of the 695 it scrolls with 8 px asked of it, and the wheel waited out a scroll
+      // that could never come. Where the room the wheel asks for is not there, the reader
+      // turns it the other way instead, by half the room Blocked by has above the view's top,
+      // which is a real scroll of theirs and keeps the row's premise: Blocked by across that
+      // top, the focused history below it.
+      const room = await historyScrollRange(page);
+      const asked = Math.round(blocked.y + blocked.height - 80 - view.top);
+      const by =
+        asked > room.end - room.top
+          ? -Math.min(room.top, Math.round((view.top - blocked.y) / 2))
+          : asked;
       if (by !== 0) await wheelOverDetails(page, by);
       const left = await boxOf(blockedBy, "Blocked by");
       const viewNow = await historyViewport(page);

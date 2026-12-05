@@ -772,6 +772,18 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       }
       return document.documentElement;
     };
+    /** The bar docked over the page that `element` stands in, or null where it stands in the
+     *  page itself: its nearest `position: fixed` box. At 390 px under touch today's
+     *  Conversation docks its composer in one, over the list. A bar stays where it is while
+     *  the reader scrolls and the page under it moves, so a control of the page and a control
+     *  of a bar hold no one layout: what says whether each can be pressed where it is owed is
+     *  whether the list can bring the page's control clear of the bar, which is read below. */
+    const layerOf = (element: Element): Element | null => {
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        if (getComputedStyle(at).position === "fixed") return at;
+      }
+      return null;
+    };
     const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
       (element) =>
         element.tagName !== "LABEL" &&
@@ -784,7 +796,13 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
     const squares = read
       .map((element) => {
         const owner = ownerOf(element);
-        return { element, owner, scroller: scrollerOf(element), square: squareOf(owner) };
+        return {
+          element,
+          layer: layerOf(element),
+          owner,
+          scroller: scrollerOf(element),
+          square: squareOf(owner),
+        };
       })
       .filter(({ element }) => {
         const box = element.getBoundingClientRect();
@@ -827,11 +845,51 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
           one.owner === other.owner ||
           one.owner.contains(other.owner) ||
           other.owner.contains(one.owner) ||
-          one.scroller !== other.scroller
+          one.scroller !== other.scroller ||
+          // One of the two stands in a bar docked over the page and the other in the page:
+          // the reader's scroll moves one and not the other, so the two hold no one layout and
+          // the pair is read by the rule below instead.
+          (one.layer === null) !== (other.layer === null)
         ) {
           continue;
         }
         if (across >= 1 && down >= 1) findings.push(overlap);
+      }
+    }
+    // Every bar docked over the page, with the room it takes: its own box and the press
+    // squares of the controls in it, since a square may hang past the bar's own edge.
+    const bars = [...new Set(squares.map(({ layer }) => layer))]
+      .filter((layer): layer is Element => layer !== null)
+      .map((layer) => ({
+        box: around([
+          layer.getBoundingClientRect(),
+          ...squares.filter((one) => one.layer === layer).map((one) => one.square),
+        ]),
+        layer,
+      }));
+    // A control of the page that stands under a docked bar is read where the reader can press
+    // it (INFRA-6758's architect, the ruling of 2026-12-05): the list is scrolled until the
+    // control stands clear of the bar, and its press square is read there. It fails where the
+    // list cannot bring it clear - where the list keeps no room at its end for the bar, the
+    // control under it can never be pressed, and no scroll of the reader's gives it back.
+    for (const { element, layer, owner } of squares) {
+      if (layer !== null) continue;
+      for (const bar of bars) {
+        if (bar.layer.contains(element)) continue;
+        const under = () => {
+          const square = squareOf(owner);
+          return (
+            Math.min(square.right, bar.box.right) - Math.max(square.left, bar.box.left) >= 1 &&
+            Math.min(square.bottom, bar.box.bottom) - Math.max(square.top, bar.box.top) >= 1
+          );
+        };
+        if (!under()) continue;
+        element.scrollIntoView({ block: "center", inline: "nearest" });
+        if (under()) {
+          findings.push(
+            `${named(element)}: ${named(bar.layer)} is docked over it and no scroll of the list brings its press square clear of that bar`
+          );
+        }
       }
     }
     for (const element of read) {

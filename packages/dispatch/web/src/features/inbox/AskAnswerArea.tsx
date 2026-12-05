@@ -188,8 +188,15 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           // and "Ctrl/⌘+Enter sends" was drawn across its words
           // (`conversation-1196-today-390x844-whole-2.png`; the triage's item 23; 21.2 rule
           // 10).
+          //
+          // Where it stands under the box, its line stands *in* the room the thread leaves
+          // between the box and the reply beside it, never on top of that room: 4 px under the
+          // box, its own 16 px line, and the 8 px the negative margin leaves of the thread's
+          // 12 px step - one step of the scale, 24 px in all, which is the room row 12 of
+          // `e2e/header-ask-card.e2e.ts` reads there. Without it the line added its 20 px to
+          // the step and the box stood 32 px from the newest reply.
           <span
-            className={`pointer-events-none block text-end text-xs max-md:mt-1 md:absolute md:right-3 md:bottom-2 ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            className={`pointer-events-none block text-end text-xs max-md:mt-1 max-md:-mb-2 md:absolute md:right-3 md:bottom-2 ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             data-send-hint=""
             {...(reasonMark ?? page?.pageChrome)}
           >

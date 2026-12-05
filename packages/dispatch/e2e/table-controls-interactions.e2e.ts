@@ -40,7 +40,7 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
-import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   askCard,
@@ -2074,6 +2074,10 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       await page.keyboard.press("i");
       root = drawer(page);
       await expect(root).toBeVisible();
+      // This part's drawer draws a row closed until a press opens it (`Inbox.tsx`'s
+      // `openInDrawer`; the design's Part 2, 9.1 draws one card at a time), where `main` drew
+      // every row as a card. The press is the reader's own way to the answer box.
+      await openDrawerRow(page, withdrawn);
     }
     const card = root.getByTestId(`ask-${withdrawn}`);
     const answer = card.locator("[data-ask-answer]");
@@ -2089,20 +2093,28 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
     // one the reader stands on, which stays where they last saw it and says the item left
     // (`Inbox.tsx`'s `rowLeft`, `[data-inbox-row-left]`). This part draws a settled ask's state
     // once, in the card's head (`[data-ask-state]`; CR-1 and CR-3, difference 22), where `main`
-    // drew a badge of its own, so the word is read there.
+    // drew a badge of its own. The card as a whole is `[data-ask-card="<id>"]`, which is where
+    // the word is read: a settled ask's test id moves off the card onto the record inside it
+    // (`AskCard`), and the head's word stands above that record. Every card the page draws for
+    // the ask is read, the list's row and the open item's alike, so a card left open anywhere
+    // keeps the answer waiting.
     await expect
       .poll(() =>
         page.evaluate((id) => {
-          const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          if (shown === null) return "gone";
-          const state = shown.querySelector("[data-ask-state]")?.textContent?.trim() ?? "";
-          if (state !== "") return state;
+          const cards = [...document.querySelectorAll(`[data-ask-card="${id}"]`)];
+          if (cards.length === 0) return "gone";
+          const states = cards.map(
+            (card) => card.querySelector("[data-ask-state]")?.textContent?.trim() ?? ""
+          );
+          if (states.every((word) => word !== "")) return states[0] ?? "";
           const left = document.querySelector("[data-inbox-row-left]")?.textContent?.trim() ?? "";
           return left === "" ? "" : "left";
         }, withdrawn)
       )
       .toMatch(/^(gone|Retracted|left)$/);
-    await expect(answer).toHaveCount(0);
+    // No live answer box anywhere in the ask's card: the record a withdrawal draws keeps the
+    // reader's text closed, to copy (INFRA-575's rule).
+    await expect(page.locator(`[data-ask-card="${withdrawn}"] [data-ask-answer]`)).toHaveCount(0);
     // The card's own hand-off runs in the commit, and a component's focus effect after its
     // commit: both are done by now.
     await nextFrames(page);

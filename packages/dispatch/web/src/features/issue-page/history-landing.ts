@@ -71,23 +71,49 @@ function landEntry(
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
+/** How many frames a landing watches the band that stays at the top of the screen for the
+ *  shrink its own scroll makes (`bringToThePort`): the page's `scroll-padding-top` follows that
+ *  band through a scroll listener, a React render and a `ResizeObserver`, which land about two
+ *  frames after the scroll. The watch stops at the frame that reads the shrink, so these are a
+ *  bound and not a number of passes. */
+const BAND_SETTLES_IN = 6;
+
 /**
  * Brings `element` to the top of the band the page places content in, which is under the band
  * that stays at the top of the screen (`placingPort`, `scroll-padding-top` in `styles.css`), so
  * what lands there is read and not covered. Nothing to do where the element has left the page.
  *
- * One pass, and one only. `/activity read cold` (`e2e/issue-page-m.e2e.ts`) leaves the heading
- * 26 px under the band, and two landings have been tried for it: one made again on each frame
- * while the band's height moved, and one correction by the band's own shrink two frames on.
- * Neither moved that 26 px - a run of 2026-12-05 read the page's `scroll-padding-top` at the
- * same number before and after the landing, so the band is not what changes under it - and
- * both held the page against a wheel the reader turns right after the landing, which
- * `issue-page-m.e2e.ts:4298` and `:4452` read. Whatever takes the 26 px back grows above the
- * heading after the landing, and the landing cannot see it from here.
+ * One pass, and then one settling of the band's own shrink. The band is two rows at the page's
+ * top and one row once the page has scrolled past 40 px (`identity-block.ts`'s
+ * `useIdentityBlock`, `CONDENSED_AFTER`), so a landing from the top is measured against the
+ * tall band and the port it lands in is shorter by the time React has drawn the slim one: a
+ * probe of 2026-12-05 read `[data-identity-block]` going from 68 px to 42 px in the frame after
+ * the landing's own scroll, which is the 26 px `/activity read cold` read under the port
+ * (`e2e/issue-page-m.e2e.ts`). So the landing moves again by what the band itself lost, once,
+ * and only while the page stands where its own move left it: it lets go at the first scroll
+ * that is not its own, so it never holds the page against a wheel the reader turns right after
+ * it (`issue-page-m.e2e.ts:4298` and `:4452`, which a landing made again on every frame held).
  */
 function bringToThePort(element: HTMLElement): void {
   if (element.getClientRects().length === 0) return;
-  moveTheBox(null, element.getBoundingClientRect().top - placingPort(null).top);
+  const band = placingPort(null).top;
+  moveTheBox(null, element.getBoundingClientRect().top - band);
+  let frames = BAND_SETTLES_IN;
+  const settle = () => {
+    const now = placingPort(null).top;
+    if (now === band) {
+      frames -= 1;
+      if (frames > 0) requestAnimationFrame(settle);
+      return;
+    }
+    // The band lost height under the landing's own scroll. What the element now stands below
+    // the port is that loss and nothing else where the page is still where the landing left
+    // it; where it is anything else the reader, or the history's own anchor, has moved the
+    // page since, and the landing lets go rather than taking it back from them.
+    const below = element.getBoundingClientRect().top - now;
+    if (Math.abs(below - (band - now)) <= 1) moveTheBox(null, below);
+  };
+  requestAnimationFrame(settle);
 }
 
 /** Brings the heading to the top of the box Details scrolls in, and says it has landed

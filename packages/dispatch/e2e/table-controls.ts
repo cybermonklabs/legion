@@ -622,10 +622,18 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = selectionButton("More selection actions");
   await expect(more, `${where}: the selection bar's own overflow`).toBeVisible();
-  const itemMenu = view.locator("[data-inbox-more-menu]");
-  await more.click();
+  // The item's own controls, which `main` reached through the reading strip's More: this part
+  // carries every one of them in the card head's "⋯" menu (`AskFrameHead`'s `AskMoreMenu`,
+  // `[data-ask-more]` over `[data-ask-more-menu]`; step 9's review, fix 5), so the strip and
+  // the bar draw none of their own for the item. A press opens that menu and a press closes
+  // it again, as it did on the strip's More. The bar's own overflow holds the selection's
+  // actions, read below with the rows marked.
+  const itemMore = card.locator("[data-ask-more]").first();
+  const itemMenu = card.locator("[data-ask-more-menu]").first();
+  await expect(itemMore, `${where}: the card head's "⋯"`).toBeVisible();
+  await itemMore.click();
   await expect(itemMenu).toBeVisible();
-  await more.click();
+  await itemMore.click();
   await expect(itemMenu).toBeHidden();
 
   const answer = view.getByRole("textbox", { name: "Your answer" });
