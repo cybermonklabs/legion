@@ -710,8 +710,8 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
@@ -998,12 +998,10 @@ type Shutdown struct{}
 
 // AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
 // the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
-// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
-// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
-// working copy of a task, whose branch is adopted from a later release on (internal/shim's
-// adoptsBranch). This release's daemon sends no branch.
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -1069,7 +1067,8 @@ type WorkspaceWorkResult struct {
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
+// the adoption makes, and a branch of another issue is no branch of this shim's.
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
@@ -1401,7 +1400,7 @@ func (f Hello) Validate() error {
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
 // (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim decides from it which working copy the adoption is of.
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
