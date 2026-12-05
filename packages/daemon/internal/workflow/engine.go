@@ -3555,19 +3555,20 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if stops {
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
 	}
+	// A move back out of merging into the task's steps, including one that stops the task at a step
+	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
+	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	movedBack := w.MovesBack(row)
+	if issue.Phase == phase.Merging && movedBack {
+		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
 	// move would have ended it. A move to done moves into no step: the last step of a line with no
-	// merge stays the task's place (Row.ToPlace), and nothing starts there. A move back out of
-	// merging that so stops its task while the retro beside the merge of its run is open ends that
-	// retro stopped first, as the move back would have ended it (endRetroAtReturn): the merger sent
-	// the work back, and the task's restart starts at its first step.
+	// merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		if issue.Phase == phase.Merging && w.MovesBack(row) {
-			if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
-				return err
-			}
-		}
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
@@ -3590,9 +3591,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// move back asks for its work to be done again, and the completion of the entry before it
 	// does not answer for that however its commit reads (record.PhaseRow.EntryMovedBack,
 	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
-	// read here and not below because issue.Phase is moved onto row.To a few lines down, which
-	// would leave the start comparing a phase with itself; the start is handed it with the phase
-	// the move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
+	// read above (movedBack), where a move back out of merging also ends the retro beside the
+	// merge, and not below, because issue.Phase is moved onto row.To a few lines down, which would
+	// leave the start comparing a phase with itself; the start is handed it with the phase the
+	// move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
 	// its places for an issue with plan rows, so a task in another order than today's counts its
 	// own moves back, a move from one step that runs as step back to another counts as one, and an
 	// issue with no plan rows counts by today's line.
@@ -3610,7 +3612,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
-	movedBack := w.MovesBack(row)
 	if movedBack {
 		if err := e.recordPass(ctx, tx, s, issue.Phase, row.To, pr, len(open) > 0); err != nil {
 			return err
@@ -3618,14 +3619,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	if trigger == TriggerReviewRejected {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
-			return err
-		}
-	}
-	// Any move of an issue out of merging back into its steps while the retro beside the merge of
-	// its run is open ends that retro stopped (endRetroAtReturn), including a move that enters
-	// awaiting_children for an open Dispatch child.
-	if issue.Phase == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
 			return err
 		}
 	}

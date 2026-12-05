@@ -56,13 +56,14 @@ import (
 //
 // The roles are addressed as every role message of the daemon is (addressRoles), each once, and
 // a pull request that is not open, an issue where no merge forward stands at the place its task
-// stands at on w's line (classify.MergeForwardStands of mergeForwardPlace: the implementer's place
-// or a place after it, read by the place, since every step of a role the deployment defines runs
-// as step), and a tree that lingers (record.TreeLingers, where every role is suspended) are asked
-// nothing.
+// stands at on w's line (classify.MergeForwardStands of the place record.PlacedAt names there,
+// Walk.placeIn: the implementer's place or a place after it, read by the place, since every step
+// of a role the deployment defines runs as step), and a tree that lingers (record.TreeLingers,
+// where every role is suspended) are asked nothing.
 func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy) error {
 	at := record.StandsAt(issue)
-	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(w.Line, w.mergeForwardPlace(issue)) {
+	place, _ := w.placeIn(record.PlacedAt(issue))
+	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(w.Line, place) {
 		return nil
 	}
 	asker := record.MergeForwardAsker(at)
@@ -120,21 +121,6 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	e.logOnCommit(ctx, "workflow: merge forward asked", "issue", issue.Key, "tree", issue.Tree, "phase", at,
 		"pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 	return nil
-}
-
-// mergeForwardPlace is the place w's task stands at while issue stands where it does
-// (record.StandsAt), which classify.MergeForwardStands reads: where the task stands in that phase
-// (Walk.placeIn), and for a parent held for its children, which stands at its retro on every line,
-// its retro's place (Walk.PlaceOf), though on the line of the retro beside the merge its task stands
-// at its merge's (record.PlacedAt). So such a parent reads on that line as the same parent held
-// from retro reads on the line that holds the retro, where its task stands at its retro.
-func (w Walk) mergeForwardPlace(issue record.Issue) record.TaskPlace {
-	at := record.StandsAt(issue)
-	place, _ := w.placeIn(at)
-	if record.HeldForChildren(issue) {
-		place, _ = w.PlaceOf(at)
-	}
-	return place
 }
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition of s's task just
