@@ -23,7 +23,7 @@ type rolePromptKey struct {
 	variant roleVariant
 }
 
-var roleSections = [...]string{"Your job", "What we care about", "Constraints", "Required workflow", "Skills"}
+var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	c.assembled = make(map[rolePromptKey]string, len(compositions)+len(subOwnerRoles)+3)

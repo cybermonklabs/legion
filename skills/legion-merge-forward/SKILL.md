@@ -35,9 +35,8 @@ The pushed merge commit is the record of these steps.
    With neither, use `Merge <base> into <branch>`.
 
    Where the repository documents a forward-merge procedure that applies, such as one across a structural move, follow it.
-   For example, `tools/moves/README.md` of cybermonklabs/legion, "Carry a branch across the moves", gives the procedure for a branch or a base that adds a move map.
    If that procedure cannot make the merge, stop and report its output to your architect.
-   Do not make a plain merge instead.
+   A plain merge would skip what that procedure carries, so make none instead.
 
    Where no documented procedure applies, fill in the issue key, pull request number, repository and message, then run this block whole.
    It fetches the pull request's exact base and makes the merge at `@`.
@@ -81,4 +80,4 @@ The pushed merge commit is the record of these steps.
    Set `legion/<KEY>` to the checked merge (`@-`) and push that bookmark.
 6. **REQUIRED: Ask for the checks of the new head.** A result counts only at the commit that it read. Your role prompt says who records the checks, and whether the merge needs a review.
    A check that the files from the base or the resolution can reach runs again. A check that the merge was made for has no pass to carry.
-   Each other check is recorded again at the new head, with the old head, why the merge cannot reach it, and the earlier pass's `negative_control` from `dispatch results --issue <KEY> --json`.
+   Each other check is recorded again at the new head, with the old head, why the merge cannot reach it, and the earlier pass's negative control.

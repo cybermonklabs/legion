@@ -12,23 +12,23 @@ import (
 // grows only by a change that raises its number here, in the same change, where its review sees
 // the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
 var ceilings = map[string]int{
-	"architect of a root":                   38789,
-	"architect of a child":                  38520,
-	"planner":                               20969,
-	"implementer":                           28138,
-	"tester":                                25936,
-	"reviewer":                              32618,
-	"merger":                                21789,
-	"sub-owner of an architect's task":      37157,
-	"sub-owner of a planner's task":         44836,
-	"sub-owner of an implementer's task":    52021,
-	"sub-owner of a tester's task":          49799,
-	"sub-owner of a reviewer's task":        56489,
-	"controller in the operator's terminal": 20156,
-	"controller launched by the daemon":     20344,
+	"architect of a root":                   40572,
+	"architect of a child":                  39950,
+	"planner":                               22441,
+	"implementer":                           28766,
+	"tester":                                26366,
+	"reviewer":                              34070,
+	"merger":                                23253,
+	"sub-owner of an architect's task":      38573,
+	"sub-owner of a planner's task":         47061,
+	"sub-owner of an implementer's task":    53394,
+	"sub-owner of a tester's task":          50984,
+	"sub-owner of a reviewer's task":        58692,
+	"controller in the operator's terminal": 20764,
+	"controller launched by the daemon":     20905,
 }
 
-const claudeCodePartCeiling = 2506
+const claudeCodePartCeiling = 2821
 
 // Each composed role text holds at most its ceiling. The test reads sizes only.
 func TestEachComposedRoleTextHoldsItsCeiling(t *testing.T) {

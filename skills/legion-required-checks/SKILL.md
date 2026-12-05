@@ -18,7 +18,7 @@ Find why a check that the base requires has no run at the head. Start the run wh
    - The branch protection: `repos/<o>/<r>/branches/<base>`. Take `protection.required_status_checks.checks`.
 
    URL-encode each part of the base name between its slashes. A raw `#` or `%` in the path reads another branch. A `workflows` rule requires a workflow, maybe of another repository, that no status-check list names. A `code_scanning` rule requires an analysis that no status-check list names. Below, a required check is each item of these lists. When GitHub refuses either read, the required set is unknown. Tell the architect, with the refusal.
-2. **REQUIRED: Read what the head has.** Read every page of the head's check runs and commit statuses with `gh api --paginate`. Set `per_page=100` on both reads. The newest run of a name decides. Read the list, not the combined `state`: it reads `pending` for a head with no status at all.
+2. **REQUIRED: Read what the head has.** Read every page of the head's check runs and commit statuses (`gh api --paginate`). The newest run of a name decides. Read the list, not the combined `state`: it reads `pending` for a head with no status at all.
 3. **REQUIRED: Wait for a run that has not concluded:** a check run that is `queued`, `requested`, `waiting`, `pending` or `in_progress`, or a commit status that is `pending`. The daemon tells you when CI settles on the head. A run that waits for the approval of an environment does not settle. Tell the architect.
 4. **REQUIRED: For a required check with no run, take the first row that fits.**
 

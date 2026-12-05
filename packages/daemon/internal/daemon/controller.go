@@ -27,7 +27,7 @@ import (
 // claims.
 const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
 
-const rebuiltControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Required workflow says. Then end the turn."
+const rebuiltControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // ControllerStartForProfile starts the procedure of the selected controller prompt catalog.
 func ControllerStartForProfile(profile config.RoleProfile) string {
