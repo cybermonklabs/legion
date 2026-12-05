@@ -2260,4 +2260,414 @@ set -e
 check "unmodelled context under --all-steps exits 2" "$(is "$status" 2)"
 check "  naming github.actor" "$(contains "$err" 'context github\.actor is outside the modelled contexts')"
 
+# R3 (plan of INFRA-7844, D3, and its Trace rows): a pull_request run's group is its pull request
+# and head, so a second event at that head waits for the first and a newer head's run starts beside
+# the older one, whose run the cancel step of changelog-fragments cancels
+# (ci-pull-request-runs.test.sh holds that script); a run whose scope step found the work done at
+# its head (same_head_run) starts no work job and never runs the reconcile step. The heads are pull
+# request #7307's head and its parent (testdata/ci-pull-request-runs/pull-7307.json and
+# event-synchronize.json); every pull request the model evaluates is number 1.
+prr_fixtures="$script_dir/testdata/ci-pull-request-runs"
+r3_head=a8cd52e24e851015ee8ff157d8ab0912f159fe17
+r3_other=9c5733ac64829e3ada81f92efbfc2856b91b7d05
+r3_closed="$repo/.github/workflows/tests-closed.yaml"
+r3_cancel_step="Cancel the runs of this pull request's older heads"
+r3_warn_step="Warn about added changelog fragments"
+r3_reconcile_step="Set every other ci-ok on this head to this job's conclusion"
+# field_of <what concurrency_of printed> <name>: one of its fields.
+field_of() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
+# r3_all <value>...: true when every value is true; r3_held <on ci.yaml> <on the copy>: the case
+# passes on the workflow as it is and fails on its control's copy.
+r3_all() {
+  local value
+  for value in "$@"; do
+    [ "$value" = true ] || { echo false; return 0; }
+  done
+  echo true
+}
+r3_held() { r3_all "$1" "$([ "$2" = false ] && echo true || echo false)"; }
+r3_at() { date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ; }
+# yq_copy <dir> <file> <yq expression>: a copy of the workflows under <dir>, <file> changed by the
+# expression (reading strenv() from this shell's exported variables); echoes the copy's <file>.
+yq_copy() {
+  mkdir -p "$1/.github/workflows"
+  cp "$repo/.github/workflows/"*.yaml "$1/.github/workflows/"
+  yq -i "$3" "$1/.github/workflows/$2" || return 1
+  echo "$1/.github/workflows/$2"
+}
+# r3_term_dropped <dir> <job> [<step name>]: a copy of the workflows under <dir> whose ci.yaml has
+# the skip term `!needs.changes.outputs.same_head_run` taken out of the `if:` of <job>, or of its
+# step <step name>, with the `&&` beside it; echoes the copy's ci.yaml, or fails naming the `if:`
+# that holds no such term.
+r3_term_dropped() {
+  mkdir -p "$1/.github/workflows"
+  cp "$repo/.github/workflows/"*.yaml "$1/.github/workflows/"
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "${3:-}" <<'PY' || return 1
+import re
+import sys
+
+path, job, step = sys.argv[1:]
+lines = open(path).read().split("\n")
+start = lines.index(f"  {job}:")
+end = next((i for i in range(start + 1, len(lines)) if re.fullmatch(r"  [A-Za-z0-9_-]+:\s*", lines[i])), len(lines))
+if step:
+    named = next(i for i in range(start, end) if lines[i].strip() == f"- name: {step}")
+    after = next((i for i in range(named + 1, end) if re.match(r"\s{6}- ", lines[i])), end)
+    target = next((i for i in range(named + 1, after) if re.match(r"\s+if:", lines[i])), None)
+else:
+    target = next((i for i in range(start + 1, end) if lines[i].startswith("    if: ")), None)
+term = r"!needs\.changes\.outputs\.same_head_run"
+new, n = re.subn(rf"{term}\s*&&\s*|\s*&&\s*{term}", "", lines[target] if target is not None else "", count=1)
+if n != 1:
+    sys.exit(f"r3_term_dropped: the if: of {job}{' step ' + step if step else ''} holds no {term}")
+lines[target] = new
+open(path, "w").write("\n".join(lines))
+PY
+  echo "$1/.github/workflows/ci.yaml"
+}
+# The concurrency block of this branch's base, INFRA-7843's head (9dd541ae and 4c4b5987 hold it
+# alike): a pull request's group is its number alone, and a newer event cancels the run in
+# progress. ci.yaml with this block is the negative control of the group rows.
+r3_base_group=$(cat <<'EXPR'
+${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
+EXPR
+)
+r3_base_cancel=$(cat <<'EXPR'
+${{ !(github.event_name == 'workflow_dispatch' && inputs.job != '') && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
+EXPR
+)
+r3_base_copy=$(export R3_GROUP=$r3_base_group R3_CANCEL=$r3_base_cancel &&
+  yq_copy "$work/r3-base-group" ci.yaml '.concurrency = {"group": strenv(R3_GROUP), "cancel-in-progress": strenv(R3_CANCEL)}') ||
+  r3_base_copy=
+
+echo "case: a pull_request run's group is ci-<number>-<head sha>, it never cancels and queues max; a second event at that head joins that group, another head is another group"
+# Negative control: ci.yaml with the base's concurrency block (ci-<number>, cancel on).
+r3_group_row() {
+  local first second other
+  first=$(concurrency_of "$1" --event pull_request --pull-head "$r3_head" --run-id 47600000001)
+  second=$(concurrency_of "$1" --event pull_request --pull-head "$r3_head" --run-id 47600000002 --draft)
+  other=$(concurrency_of "$1" --event pull_request --pull-head "$r3_other" --run-id 47600000003)
+  r3_all "$(is "$(field_of "$first" group)" "ci-1-$r3_head")" "$(is "$(field_of "$first" cancel-in-progress)" false)" \
+    "$(is "$(field_of "$first" queue)" max)" "$(is "$second" "$first")" "$(is "$(field_of "$other" group)" "ci-1-$r3_other")"
+}
+r3_first=$(concurrency_of "$ci" --event pull_request --pull-head "$r3_head" --run-id 47600000001)
+r3_second=$(concurrency_of "$ci" --event pull_request --pull-head "$r3_head" --run-id 47600000002 --draft)
+r3_two=$(concurrency_of "$ci" --event pull_request --pull-head "$r3_other" --run-id 47600000003)
+check "a pull_request run at H keys on its number and its head: ci-1-<H>" "$(is "$(field_of "$r3_first" group)" "ci-1-$r3_head")"
+check "  and never cancels the run in progress" "$(is "$(field_of "$r3_first" cancel-in-progress)" false)"
+check "  and queues max, so a third event at that head does not replace the one that waits" \
+  "$(is "$(field_of "$r3_first" queue)" max)"
+check "a second pull_request event at the same head, a draft's among them, joins that group with cancel-in-progress false" \
+  "$(r3_all "$(is "$r3_second" "$r3_first")" "$(is "$(field_of "$r3_second" cancel-in-progress)" false)")"
+check "two heads of one pull request have two groups" \
+  "$(r3_all "$(is "$(field_of "$r3_two" group)" "ci-1-$r3_other")" "$([ "$r3_two" != "$r3_first" ] && echo true || echo false)")"
+check "negative control: the base's group (ci-<number>, cancel on) fails this row" \
+  "$(r3_held "$(r3_group_row "$ci")" "$([ -n "$r3_base_copy" ] && r3_group_row "$r3_base_copy" || echo true)")"
+
+echo "case: no event gets queue max with cancel-in-progress true, which GitHub refuses"
+# Every kind of run ci.yaml starts on. Negative control: a copy with queue max on every event,
+# which a dispatch of a branch, whose cancel-in-progress is true, then holds beside it.
+r3_events=(
+  "a pull request|--event pull_request --pull-head $r3_head"
+  "a draft pull request|--event pull_request --draft --pull-head $r3_head"
+  "an approval's call|--event pull_request_review"
+  "a merge group|--event merge_group --sha $old"
+  "a scheduled run|--event schedule --run-id 46000000001"
+  "a dispatch of main|--event workflow_dispatch --ref refs/heads/main --sha $old"
+  "a dispatch of main naming a job|--event workflow_dispatch --ref refs/heads/main --input job=text-checks"
+  "a dispatch of main naming a previous build|--event workflow_dispatch --ref refs/heads/main --input two-builds-previous=$new"
+  "a refused dispatch of a branch|--event workflow_dispatch --ref refs/heads/feature --sha $old"
+  "a request|--event workflow_dispatch --ref refs/heads/feature --input job=test --run-id 47600000004"
+  "the release comparison on a tag|--event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous=$old"
+  "the release comparison on a branch|--event workflow_dispatch --ref refs/heads/feature --input two-builds-previous=$old"
+)
+# r3_max_beside_cancel <workflow>: the events of r3_events whose run gets queue max beside
+# cancel-in-progress true, or that the model cannot evaluate, joined by `; `.
+r3_max_beside_cancel() {
+  local entry got bad=''
+  for entry in "${r3_events[@]}"; do
+    # shellcheck disable=SC2086 # the arguments are words with no space in them
+    got=$(concurrency_of "$1" ${entry#*|})
+    if [[ $got == ERROR* ]]; then
+      bad+="${entry%%|*} (${got% }); "
+    elif [ "$(field_of "$got" queue)" = max ] && [ "$(field_of "$got" cancel-in-progress)" = true ]; then
+      bad+="${entry%%|*}; "
+    fi
+  done
+  printf '%s' "$bad"
+}
+r3_bad=$(r3_max_beside_cancel "$ci")
+check "none of the ${#r3_events[@]} kinds of run${r3_bad:+ (but: $r3_bad)}" "$(is "$r3_bad" "")"
+if r3_copy=$(yq_copy "$work/r3-queue-max" ci.yaml '.concurrency.queue = "max"'); then
+  r3_copy_bad=$(r3_max_beside_cancel "$r3_copy")
+  check "negative control: a copy with queue max on every event fails it, on a refused dispatch of a branch among others" \
+    "$(r3_all "$(r3_held "$(is "$r3_bad" "")" "$(is "$r3_copy_bad" "")")" "$(contains "$r3_copy_bad" "a refused dispatch of a branch")")"
+else
+  check "yq_copy set queue max on every event" false
+fi
+
+echo "case: tests-closed.yaml's group equals ci.yaml's for that pull request and head, with cancel-in-progress true"
+# A close cancels the live run of its head, and each run that waits behind it, and no other head's.
+# Negative control: a tests-closed.yaml copy keyed on the number alone.
+r3_closed_row() {
+  local closed=$1 workflow=$2 head results=() at_head at_other
+  for head in "$r3_head" "$r3_other"; do
+    at_head=$(concurrency_of "$closed" --event pull_request --pull-head "$head")
+    results+=("$(is "$(field_of "$at_head" group)" "$(field_of "$(concurrency_of "$workflow" --event pull_request --pull-head "$head")" group)")"
+      "$(is "$(field_of "$at_head" cancel-in-progress)" true)")
+  done
+  at_head=$(field_of "$(concurrency_of "$closed" --event pull_request --pull-head "$r3_head")" group)
+  at_other=$(field_of "$(concurrency_of "$closed" --event pull_request --pull-head "$r3_other")" group)
+  results+=("$([ -n "$at_head" ] && [ "$at_head" != "$at_other" ] && echo true || echo false)")
+  r3_all "${results[@]}"
+}
+r3_close=$(concurrency_of "$r3_closed" --event pull_request --pull-head "$r3_head")
+check "a close at H joins the group of ci.yaml's run at H" \
+  "$(is "$(field_of "$r3_close" group)" "$(field_of "$r3_first" group)")"
+check "  and cancels in progress" "$(is "$(field_of "$r3_close" cancel-in-progress)" true)"
+check "a close at another head joins that head's group, not H's" \
+  "$(r3_all "$(is "$(field_of "$(concurrency_of "$r3_closed" --event pull_request --pull-head "$r3_other")" group)" \
+    "$(field_of "$r3_two" group)")" "$([ "$(field_of "$r3_close" group)" != "$(field_of "$r3_two" group)" ] && echo true || echo false)")"
+if r3_copy=$(yq_copy "$work/r3-closed-number" tests-closed.yaml '.concurrency.group = "ci-${{ github.event.pull_request.number }}"'); then
+  check "negative control: a tests-closed.yaml copy keyed on the number alone fails this row" \
+    "$(r3_held "$(r3_closed_row "$r3_closed" "$ci")" "$(r3_closed_row "$r3_copy" "$ci")")"
+else
+  check "yq_copy keyed tests-closed.yaml on the number alone" false
+fi
+
+echo "case: a request, and a replacement, keep the group of their own run id"
+# A request that names a pull request at its head is no pull_request run, so it never joins that
+# head's group. The replacement's inputs replaces-run and attempt are R2's (T3): its check reads
+# them where ci.yaml declares them. Negative control: a copy without the request's arm, whose
+# request then keys on its branch and cancels.
+r3_request_row() {
+  local got
+  got=$(concurrency_of "$1" --event workflow_dispatch --ref refs/heads/legion/INFRA-7838 --sha "$r3_head" --run-id 47600000011 \
+    --input job=test --input pull-request=7307 --input head-sha="$r3_head" --input issue=INFRA-7844 --input check=c-test-at-head)
+  r3_all "$(is "$(field_of "$got" group)" ci-request-47600000011)" "$(is "$(field_of "$got" cancel-in-progress)" false)"
+}
+r3_request=$(r3_request_row "$ci")
+check "a request at pull request #7307's head keys on its run id and never cancels" "$r3_request"
+r3_queue_branch=$(jq -r .head_branch "$script_dir/testdata/ci-replacement/run-47251097814.json")
+r3_queue_head=$(jq -r .head_sha "$script_dir/testdata/ci-replacement/run-47251097814.json")
+r3_replacement=$(concurrency_of "$ci" --event workflow_dispatch --ref "refs/heads/$r3_queue_branch" --sha "$r3_queue_head" \
+  --run-id 47600000012 --input job=changes --input replaces-run=47251097814 --input attempt=1)
+check "a replacement (job=changes, replaces-run, attempt) keys on its run id and never cancels" \
+  "$(r3_all "$(is "$(field_of "$r3_replacement" group)" ci-request-47600000012)" "$(is "$(field_of "$r3_replacement" cancel-in-progress)" false)")"
+if r3_copy=$(copy_with "$work/r3-no-request-arm" ci.yaml \
+  "github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || " ""); then
+  check "negative control: a copy without the request's arm fails the request's check" "$(r3_held "$r3_request" "$(r3_request_row "$r3_copy")")"
+else
+  check "copy_with found the request's arm of the group" false
+fi
+
+# r3_runs_at_head <dir> <run>...: a directory of answers for testdata/ci-replacement/gh (its header
+# gives the layout) on pull request 1 at r3_head: the runs at that head, each run's own read, and
+# the pull request's read, created two hours before. Each <run> is `<id>:<status>:<conclusion>:<age
+# in seconds>`, a run of runs-in_progress.json's shape at r3_head; run 47562656293's jobs are
+# jobs-ready.json's, whose work jobs ran, or jobs-cancelled.json's where it ended cancelled.
+r3_runs_at_head() {
+  local dir=$1 spec id status conclusion age
+  shift
+  mkdir -p "$dir"
+  : > "$dir/head.jsonl"
+  for spec in "$@"; do
+    IFS=: read -r id status conclusion age <<<"$spec"
+    jq -c --argjson id "$id" --arg status "$status" --argjson conclusion "$conclusion" --arg created "$(r3_at "-$age")" \
+      --arg head "$r3_head" '.workflow_runs[0] | .id = $id | .status = $status | .conclusion = $conclusion
+        | .head_sha = $head | .head_commit.id = $head | .created_at = $created | .run_started_at = $created
+        | .updated_at = $created | .run_attempt = 1 | .head_branch = "legion/INFRA-7838"
+        | .pull_requests = [.pull_requests[0] | .number = 1 | .head.ref = "legion/INFRA-7838" | .head.sha = $head]' \
+      "$prr_fixtures/runs-in_progress.json" | tee "$dir/run-$id.json" >> "$dir/head.jsonl"
+  done
+  jq -s '{total_count: length, workflow_runs: .}' "$dir/head.jsonl" > "$dir/head.json"
+  rm "$dir/head.jsonl"
+  jq --arg head "$r3_head" --arg created "$(r3_at -7200)" '.number = 1 | .head.sha = $head | .created_at = $created' \
+    "$prr_fixtures/pull-7307.json" > "$dir/pull.json"
+  if [ -e "$dir/run-47562656293.json" ]; then
+    if [ "$(jq -r .conclusion "$dir/run-47562656293.json")" = cancelled ]; then
+      jq 'map(.run_id = 47562656293)' "$prr_fixtures/jobs-cancelled.json" > "$dir/jobs-47562656293.json"
+    else
+      jq 'map(.run_id = 47562656293)' "$prr_fixtures/jobs-ready.json" > "$dir/jobs-47562656293.json"
+    fi
+  fi
+}
+# This run (47600000100, in progress, created five minutes before) and run 47562656293 at its head,
+# created fifteen minutes before, completed failure with its work jobs run: S1's state, under which
+# the scope step writes same_head_run=47562656293.
+r3_runs_at_head "$work/r3-found" 47600000100:in_progress:null:300 '47562656293:completed:"failure":900'
+printf 'same_head_run=47562656293\n' > "$work/r3-skip-scope.out"
+
+echo "case: a run with same_head_run set starts changes, pr-title, changelog-fragments and ci-ok, and no other job of ci.yaml"
+# Over every job of ci.yaml (yq's list), with every filter true and every lane label, so that only
+# the skip holds a job back. Negative control: a copy without the term on lint, which then starts.
+r3_skip_jobs() {
+  jobs_of "$1" --event pull_request --pull-head "$r3_head" "${all_lane_labels[@]}" --step-outputs scope="$work/r3-skip-scope.out"
+}
+# The four, sorted as jobs_of prints the jobs that start.
+r3_four=$(printf '%s\n' changes pr-title changelog-fragments ci-ok | sort | tr '\n' ' ')
+r3_all_jobs=$(yq -r '.jobs | keys | .[]' "$ci" | sort | tr '\n' ' ')
+r3_got=$(r3_skip_jobs "$ci")
+r3_started_else='' r3_missing=''
+for r3_job in $r3_all_jobs; do
+  if [[ " $r3_four" == *" $r3_job "* ]]; then
+    [[ " $r3_got" == *" $r3_job "* ]] || r3_missing+="$r3_job "
+  else
+    [[ " $r3_got" != *" $r3_job "* ]] || r3_started_else+="$r3_job "
+  fi
+done
+check "the four are jobs of ci.yaml" \
+  "$(is "$(for r3_job in $r3_four; do [[ " $r3_all_jobs" == *" $r3_job "* ]] || echo "$r3_job"; done)" "")"
+check "of the $(wc -w <<<"$r3_all_jobs") jobs of ci.yaml it starts the four${r3_missing:+ (missing: $r3_missing)}, and no other${r3_started_else:+ (but: $r3_started_else)}" \
+  "$(is "$r3_got" "$r3_four")"
+check "the same with the scope step run over a run at its head that did the work (S1), which writes same_head_run itself" \
+  "$(is "$(jobs_of "$ci" --event pull_request --pull-head "$r3_head" --run-id 47600000100 "${all_lane_labels[@]}" \
+    --pull-request-runs "$work/r3-found")" "$r3_four")"
+if r3_copy=$(r3_term_dropped "$work/r3-lint-no-skip" lint); then
+  check "negative control: a copy without the term on lint starts lint too" "$(r3_held "$(is "$r3_got" "$r3_four")" "$(is "$(r3_skip_jobs "$r3_copy")" "$r3_four")")"
+else
+  check "r3_term_dropped found the skip term on lint" false
+fi
+
+echo "case: a run whose scope step writes no same_head_run starts its work as a run does today"
+# The scope step runs over the runs at its head: a read GitHub refuses at every attempt (S6), no
+# other run, and a run that ended cancelled (S3). Each starts what a pull request starts today, with
+# every filter true and every lane label. Negative controls: a scope step that writes same_head_run
+# on a refused read (given as its outputs), and one that fails (--fail-step scope).
+r3_runs_at_head "$work/r3-refused" 47600000100:in_progress:null:300
+rm "$work/r3-refused/head.json"
+: > "$work/r3-refused/head.refused"
+r3_runs_at_head "$work/r3-alone" 47600000100:in_progress:null:300
+r3_runs_at_head "$work/r3-cancelled" 47600000100:in_progress:null:300 '47562656293:completed:"cancelled":900'
+r3_today() { jobs_ci --event pull_request --pull-head "$r3_head" --run-id 47600000100 "${all_lane_labels[@]}" "$@"; }
+for r3_answers in refused alone cancelled; do
+  check "the runs at its head $r3_answers: the jobs a pull request starts today" \
+    "$(is "$(r3_today --pull-request-runs "$work/r3-$r3_answers")" "$base_pr_jobs")"
+done
+r3_refused_today=$(is "$(r3_today --pull-request-runs "$work/r3-refused")" "$base_pr_jobs")
+check "negative control: a scope step that writes same_head_run on a refused read starts less" \
+  "$(r3_held "$r3_refused_today" "$(is "$(r3_today --pull-request-runs "$work/r3-refused" --step-outputs scope="$work/r3-skip-scope.out")" "$base_pr_jobs")")"
+check "negative control: a scope step that fails on a refused read starts less" \
+  "$(r3_held "$r3_refused_today" "$(is "$(r3_today --pull-request-runs "$work/r3-refused" --fail-step scope 2>/dev/null)" "$base_pr_jobs")")"
+
+echo "case: the cancel step runs on every pull_request run, a draft's included, before the warning step, and on no other event"
+# Negative control: a copy whose cancel step stands after the warning step.
+r3_steps_in_order() {
+  "$self_model" "$1" --filters "$filters" --steps changelog-fragments "${@:2}" || echo "ERROR(exit $?)"
+}
+# r3_before_warning <--steps output>: the cancel step runs, and its line comes before the warning
+# step's.
+r3_before_warning() {
+  local cancel warn
+  cancel=$({ grep -nFx "$r3_cancel_step=true" <<<"$1" || echo 0:; } | head -1 | cut -d: -f1)
+  warn=$({ grep -nF "$r3_warn_step=" <<<"$1" || echo 0:; } | head -1 | cut -d: -f1)
+  [ "$cancel" -gt 0 ] && [ "$warn" -gt "$cancel" ] && echo true || echo false
+}
+check "changelog-fragments holds the step cancel-older-heads, named as the jobs API and the checks read it" \
+  "$(is "$(yq -r '.jobs["changelog-fragments"].steps[] | select(.id == "cancel-older-heads") | .name' "$ci")" "$r3_cancel_step")"
+check "  and actions: write, which a force-cancel needs" \
+  "$(is "$(yq -r '.jobs["changelog-fragments"].permissions.actions' "$ci")" write)"
+r3_pr_steps=$(r3_steps_in_order "$ci" --event pull_request --pull-head "$r3_head")
+check "a pull_request run: the job runs, and the cancel step runs before the warning step" \
+  "$(r3_all "$(contains "$r3_pr_steps" '^job changelog-fragments=true$')" "$(r3_before_warning "$r3_pr_steps")")"
+check "a draft's pull_request run: the same" \
+  "$(r3_all "$(contains "$(r3_steps_in_order "$ci" --event pull_request --draft)" '^job changelog-fragments=true$')" \
+    "$(r3_before_warning "$(r3_steps_in_order "$ci" --event pull_request --draft)")")"
+for r3_entry in "${r3_events[@]:2}"; do
+  # A dispatch of main that names a previous build fails its scope step (ci-scope.sh exits 1 there),
+  # so its changes job fails there.
+  r3_failing=()
+  [[ $r3_entry != "a dispatch of main naming a previous build|"* ]] || r3_failing=(--fail-step scope)
+  # shellcheck disable=SC2086 # the arguments are words with no space in them
+  r3_other_steps=$(r3_steps_in_order "$ci" ${r3_entry#*|} "${r3_failing[@]}" 2>/dev/null)
+  check "${r3_entry%%|*}: the cancel step does not run" \
+    "$(r3_all "$(contains "$r3_other_steps" '^job changelog-fragments=false$')" \
+      "$([ "$(grep -cFx "$r3_cancel_step=true" <<<"$r3_other_steps" || true)" = 0 ] && echo true || echo false)")"
+done
+if r3_copy=$(yq_copy "$work/r3-cancel-after" ci.yaml \
+  '.jobs["changelog-fragments"].steps |= ([.[] | select(.id != "cancel-older-heads")] + [.[] | select(.id == "cancel-older-heads")])'); then
+  check "negative control: a copy whose cancel step stands after the warning step fails it" \
+    "$(r3_held "$(r3_before_warning "$r3_pr_steps")" "$(r3_before_warning "$(r3_steps_in_order "$r3_copy" --event pull_request)")")"
+else
+  check "yq_copy moved the cancel step" false
+fi
+
+echo "case: the warning step runs in the courses pass and fail, and not in cancel"
+# The fail course is a cancel step that failed: the warning still runs. Negative control: a copy
+# without the warning step's !cancelled(), whose warning step runs in the pass course alone.
+r3_warning_courses() {
+  local got
+  got=$("$self_model" "$1" --filters "$filters" --verdicts true --all-steps changelog-fragments --event pull_request) || got=ERROR
+  r3_all "$(contains "$got" "^changelog-fragments/$r3_warn_step\[pass\]=true\$")" \
+    "$(contains "$got" "^changelog-fragments/$r3_warn_step\[fail\]=true\$")" \
+    "$(contains "$got" "^changelog-fragments/$r3_warn_step\[cancel\]=false\$")" \
+    "$(contains "$got" "^changelog-fragments/$r3_cancel_step\[pass\]=true\$")"
+}
+r3_courses=$(r3_warning_courses "$ci")
+check "the cancel step runs in pass; the warning step in pass and fail, not in cancel" "$r3_courses"
+if r3_copy=$(export R3_WARN=$r3_warn_step &&
+  yq_copy "$work/r3-warn-no-cancelled" ci.yaml 'del(.jobs["changelog-fragments"].steps[] | select(.name == strenv(R3_WARN)) | .if)'); then
+  check "negative control: a copy without the warning step's !cancelled() fails it" \
+    "$(r3_held "$r3_courses" "$(r3_warning_courses "$r3_copy")")"
+else
+  check "yq_copy took the warning step's if: out" false
+fi
+
+echo "case: the reconcile step does not run on a run with same_head_run set"
+# So a skip run never sets the first run's ci-ok; it runs on a pull_request run as today otherwise.
+# Negative control: a copy without the skip term on that step.
+r3_reconcile() {
+  "$self_model" "$1" --filters "$filters" --steps ci-ok --event pull_request --pull-head "$r3_head" "${@:2}" || echo "ERROR(exit $?)"
+}
+r3_reconcile_held=$(contains "$(r3_reconcile "$ci" --step-outputs scope="$work/r3-skip-scope.out")" "^$r3_reconcile_step=false\$")
+check "with same_head_run set the reconcile step does not run" "$r3_reconcile_held"
+check "without it, it runs, as today" "$(contains "$(r3_reconcile "$ci")" "^$r3_reconcile_step=true\$")"
+if r3_copy=$(r3_term_dropped "$work/r3-reconcile-no-skip" ci-ok "$r3_reconcile_step"); then
+  check "negative control: a copy without the term on the reconcile step runs it" \
+    "$(r3_held "$r3_reconcile_held" "$(contains "$(r3_reconcile "$r3_copy" --step-outputs scope="$work/r3-skip-scope.out")" "^$r3_reconcile_step=false\$")")"
+else
+  check "r3_term_dropped found the skip term on the reconcile step" false
+fi
+
+echo "case: the group the scope step prints equals the group ci.yaml evaluates for a pull_request run at that head"
+# The scope step (id scope) runs as the runner runs it: its env: as the model evaluates it, its run:
+# by bash -e from a root holding this repository's .github, on a synchronize of pull request 1 at
+# r3_head, over the runs at its head of S1, whose run it also names. Negative control: ci.yaml with
+# the base's group (ci-1), which the step's line does not name.
+r3_scope_says() {
+  local answers=$1 root name run env_json
+  root=$(mktemp -d "$work/r3-scope.XXXXXX")
+  name=$(yq -r '.jobs.changes.steps[] | select(.id == "scope") | .name' "$ci")
+  run=$(yq -r '.jobs.changes.steps[] | select(.id == "scope") | .run' "$ci")
+  env_json=$("$self_model" "$ci" --filters "$filters" --event pull_request --pull-head "$r3_head" --run-id 47600000100 \
+    --pull-request-runs "$answers" --step-env "$name") || { echo "ERROR: --step-env $name"; return 0; }
+  mkdir -p "$root/bin" "$root/state" "$root/tmp"
+  ln -s "$repo/.github" "$root/.github"
+  ln -s "$script_dir/testdata/ci-replacement/gh" "$root/bin/gh"
+  jq --arg head "$r3_head" --arg created "$(r3_at -7200)" '.number = 1 | .pull_request.number = 1 | .after = $head
+    | .pull_request.head.sha = $head | .pull_request.created_at = $created' "$prr_fixtures/event-synchronize.json" > "$root/event.json"
+  local -a env_args=()
+  mapfile -t env_args < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$env_json")
+  (cd "$root" && env "${env_args[@]}" PATH="$root/bin:$PATH" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$root/event.json" \
+    GITHUB_REF=refs/pull/1/merge GITHUB_SHA="$old" GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REPOSITORY_OWNER=cybermonklabs \
+    GITHUB_RUN_ID=47600000100 GITHUB_RUN_ATTEMPT=1 GITHUB_OUTPUT="$root/output" GITHUB_STEP_SUMMARY="$root/summary" \
+    RUNNER_TEMP="$root/tmp" GH_RETRY_SECONDS=0 CI_RUNS_GH_PULL_REQUEST_RUNS="$answers" CI_RUNS_GH_STATE="$root/state" \
+    bash -e -c "$run" 2>&1) || true
+}
+# r3_names_group <log> <group>: a line of the log names the group, whole, after the word group.
+r3_names_group() {
+  [ -n "$2" ] && grep -Eq -- "group.*(^|[^[:alnum:]_./-])${2//./\\.}([^[:alnum:]_./-]|\$)" <<<"$1" && echo true || echo false
+}
+r3_says=$(r3_scope_says "$work/r3-found")
+r3_group=$(field_of "$r3_first" group)
+r3_says_group=$(r3_names_group "$r3_says" "$r3_group")
+check "the scope step's log names the group ci.yaml evaluates, $r3_group" "$r3_says_group"
+check "  and the run whose work it found, 47562656293" "$(contains "$r3_says" '\b47562656293\b')"
+if [ -n "$r3_base_copy" ]; then
+  check "negative control: ci.yaml with the base's group fails it" \
+    "$(r3_held "$r3_says_group" "$(r3_names_group "$r3_says" "$(field_of "$(concurrency_of "$r3_base_copy" --event pull_request --pull-head "$r3_head")" group)")")"
+else
+  check "yq_copy gave ci.yaml the base's concurrency" false
+fi
+
 summary "ci.yaml's router outputs, jobs, run-name, concurrency, statement step, filter generation and step gates"

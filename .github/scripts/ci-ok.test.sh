@@ -41,7 +41,10 @@ trap 'rm -rf "$work"' EXIT
 
 # The stand-in GitHub: the check runs on the head this run's jobs are on, and the annotations of
 # one of them, each answered as `gh api --jq` would print it. A missing check-runs file is the
-# route refusing the read.
+# route refusing the read. The reads of a run and its jobs (`repos/<o>/<r>/actions/runs/...`), which
+# a skip run's verdict makes of the run same_head_run names, go to testdata/ci-replacement/gh, which
+# serves them from $work/same-head (run-<id>.json, jobs-<id>.json, or a .refused file for a read
+# refused at every attempt; its header gives the layout).
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
@@ -62,6 +65,9 @@ case "\$*" in
     if [ -e "$work/annotations.\$id" ]; then
       jq -r 'select(.annotation_level == "failure") | .message' "$work/annotations.\$id"
     fi ;;
+  *"/actions/runs/"*)
+    CI_RUNS_GH_PULL_REQUEST_RUNS="$work/same-head" CI_RUNS_GH_STATE="$work/same-head-state" \
+      exec "$script_dir/testdata/ci-replacement/gh" "\$@" ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 GH
@@ -993,5 +999,106 @@ check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 check "warns that it could not tell a shutdown from a failure" \
   "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+
+# A skip run (plan of INFRA-7844, D3 "What a skip starts", and the Trace row "R3: the head keeps one
+# verdict"): its scope step wrote same_head_run, the id of another pull_request run at its head
+# that does or did the work, so it starts only changes, pr-title, changelog-fragments and ci-ok, and
+# lint, priority-conflicts and every work job are skipped. Its ci-ok concludes with the ci-ok job of
+# that run, read through the jobs API (that run's latest attempt), and fails naming that run where
+# its ci-ok has not completed or the read is refused at every attempt. Judged over the real
+# ci.yaml's classes, on pull_request. That run's jobs are run 47555246836's, whose ci-ok succeeded
+# (testdata/ci-pull-request-runs/jobs-ready.json), its ci-ok changed where a case says so.
+check_runs changes lint
+same_head_id=47562656293
+# same_head_jobs <ci-ok status> <ci-ok conclusion>: the jobs read of run same_head_id answers its
+# jobs with its ci-ok at that status and conclusion (a JSON value); `same_head_jobs refused`
+# refuses the read at every attempt.
+same_head_jobs() {
+  rm -rf "$work/same-head" "$work/same-head-state"
+  mkdir -p "$work/same-head" "$work/same-head-state"
+  if [ "$1" = refused ]; then
+    : > "$work/same-head/jobs-$same_head_id.refused"
+    return 0
+  fi
+  jq --argjson id "$same_head_id" --arg status "$1" --argjson conclusion "$2" \
+    'map(.run_id = $id | if .name == "ci-ok" then .status = $status | .conclusion = $conclusion
+       | (if $status == "completed" then . else .completed_at = null end) else . end)' \
+    "$script_dir/testdata/ci-pull-request-runs/jobs-ready.json" > "$work/same-head/jobs-$same_head_id.json"
+}
+# A skip run's NEEDS: changes succeeded and wrote same_head_run, and every job ci-ok needs skipped.
+skip_run_needs=$(dispatch_needs success "{\"same_head_run\": \"$same_head_id\"}")
+# run_skip_run <needs>: sets out, status and step_summary, as run_ci_ok does, for a pull_request
+# run judged beside the real ci.yaml's classes.
+run_skip_run() {
+  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
+  selected_by=$(jq -c .selected_by <<<"$real_classes")
+  pull_request_only=$(jq -c .pull_request_only <<<"$real_classes")
+  run_ci_ok "$1" pull_request "$(jq -c .always_run <<<"$real_classes")"
+  selected_by=$saved_selected_by
+  pull_request_only=$saved_pull_request_only
+}
+# same_head_error <ERE>: an ::error:: line names run same_head_id and matches the ERE.
+same_head_error() {
+  { grep '^::error::' <<<"$out" || true; } | grep -E -- "\\b$same_head_id\\b" | grep -Eqi -- "$1" && echo true || echo false
+}
+# The control of the failing rows: a ci-ok.sh that passes a skip run whatever that run's ci-ok
+# says, the real one with its exit taken away.
+mkdir -p "$work/skip-run-passes"
+printf '#!/usr/bin/env bash\n%q "$@"\nexit 0\n' "$script_dir/ci-ok.sh" > "$work/skip-run-passes/ci-ok.sh"
+chmod +x "$work/skip-run-passes/ci-ok.sh"
+
+echo "case: same_head_run names a run whose ci-ok succeeded: pass"
+# Negative control: the same skip run judged by a ci-ok.sh that does not read same_head_run (its
+# NEEDS without it), which fails it on lint's skip.
+same_head_jobs completed '"success"'
+run_skip_run "$skip_run_needs"
+skip_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
+check "passes" "$skip_passes"
+check "names that run, whose verdict it takes" "$(contains "$out" "\\b$same_head_id\\b")"
+check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
+run_skip_run "$(dispatch_needs success '{}')"
+check "negative control: a verdict that does not read same_head_run fails the skip run" \
+  "$( [ "$skip_passes" = true ] && [ "$status" -ne 0 ] && echo true || echo false)"
+
+echo "case: same_head_run names a run whose ci-ok failed: fail"
+# Negative control: a ci-ok.sh that passes a skip run whatever that run's ci-ok says.
+same_head_jobs completed '"failure"'
+run_skip_run "$skip_run_needs"
+skip_failed=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'failure')" = true ] && echo true || echo false)
+check "fails" "$(is "$status" 1)"
+check "names that run and its ci-ok's failure" "$(same_head_error 'failure')"
+ci_ok=$work/skip-run-passes/ci-ok.sh
+run_skip_run "$skip_run_needs"
+ci_ok=$script_dir/ci-ok.sh
+check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
+  "$( [ "$skip_failed" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: same_head_run names a run whose ci-ok has not completed: fail naming it"
+# Negative control: a ci-ok.sh that passes a skip run whatever that run's ci-ok says.
+same_head_jobs in_progress null
+run_skip_run "$skip_run_needs"
+skip_incomplete=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'not completed|in_progress')" = true ] && echo true || echo false)
+check "fails" "$(is "$status" 1)"
+check "names that run, and that its ci-ok has not completed" "$(same_head_error 'not completed|in_progress')"
+ci_ok=$work/skip-run-passes/ci-ok.sh
+run_skip_run "$skip_run_needs"
+ci_ok=$script_dir/ci-ok.sh
+check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
+  "$( [ "$skip_incomplete" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: the read of the run same_head_run names is refused at every attempt: fail"
+# A verdict that fell back to the classes would fail too, on lint's skip, so the error must name the
+# run and the refused read. Negative control: a ci-ok.sh that passes a skip run whatever that run's
+# ci-ok says.
+same_head_jobs refused
+run_skip_run "$skip_run_needs"
+skip_refused=$( [ "$status" -eq 1 ] && [ "$(same_head_error 'refused')" = true ] && echo true || echo false)
+check "fails" "$(is "$status" 1)"
+check "names that run and the refused read" "$(same_head_error 'refused')"
+ci_ok=$work/skip-run-passes/ci-ok.sh
+run_skip_run "$skip_run_needs"
+ci_ok=$script_dir/ci-ok.sh
+check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
+  "$( [ "$skip_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
 summary "ci-ok.sh fails unless every job changes selected succeeded"

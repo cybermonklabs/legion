@@ -7973,6 +7973,43 @@ check "filter_verdicts without the scope step's term fails" "$(is "$status" 1)"
 check "  naming the value it must have" \
   "$(has "$out" "the changes job's output filter_verdicts is \${{ toJSON(steps.filter.outputs) }}, and it must be exactly $verdicts_value")"
 
+# same_head_output <root> [<value>|none]: the fixture's changes job with the output same_head_run,
+# its value the scope step's (or <value>), in place of any same_head_run output it holds; `none`
+# leaves it without one.
+same_head_value="\${{ steps.scope.outputs.same_head_run }}"
+same_head_output() {
+  python3 - "$1/.github/workflows/ci.yaml" "${2:-$same_head_value}" <<'PY'
+import re
+import sys
+
+path, value = sys.argv[1:]
+lines = [line for line in open(path).read().split("\n") if not re.match(r"\s{6}same_head_run:", line)]
+if value != "none":
+    lines.insert(lines.index("    outputs:") + 1, f"      same_head_run: {value}")
+open(path, "w").write("\n".join(lines))
+PY
+}
+echo "case: same_head_run is the scope step's value alone, and the changes job hands it on"
+# Plan of INFRA-7844, D2 "Rule 19, rules 2 and 3, and the classes": same_head_run joins the scope
+# step's request outputs, each held to its one value. Negative control: the rule without
+# same_head_run among them, which refuses its one value as an output that opens with no flag.
+root=$(fixture output-same-head-run)
+same_head_output "$root"
+run_check "$root"
+check "same_head_run with its one value passes" "$(is "$status" 0)"
+root=$(fixture output-same-head-run-other)
+same_head_output "$root" "\${{ steps.scope.outputs.same_head_run || 'none' }}"
+run_check "$root"
+check "same_head_run with a value of its own beside the step's fails" "$(is "$status" 1)"
+check "  naming the value it must have" \
+  "$(has "$out" "the changes job's output same_head_run is \${{ steps.scope.outputs.same_head_run || 'none' }}, and it must be exactly $same_head_value")"
+root=$(fixture output-no-same-head-run)
+same_head_output "$root" none
+run_check "$root"
+check "a changes job without same_head_run fails" "$(is "$status" 1)"
+check "  naming the output and its value" \
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::the changes job has no output same_head_run: give it \`same_head_run: $same_head_value\`")"
+
 # fallback_tree <root>: a filter tool_fallback, declared by hand, its output in its one value, and
 # the schedule step that value reads, between the ref step and the scope step.
 fallback_value="\${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}"
@@ -8544,6 +8581,19 @@ check "passes" "$(is "$status" 0)"
 check "  and names neither as a filter" \
   "$(is "$(contains "$out" "gated on filter \(requested_jobs\|refusal\)")" false)"
 
+echo "case: a job testing the scope step's same_head_run is gated on no filter"
+# Rules 2 and 3 read same_head_run, one of the scope step's request outputs (plan of INFRA-7844, D2
+# "Rule 19, rules 2 and 3, and the classes"), as no filter's verdict: lint here carries the skip
+# term, as ci.yaml's lint does. Negative control: the rules without same_head_run among those
+# outputs, which name it as a filter the gates do not declare.
+root=$(fixture same-head-run-no-filter)
+same_head_output "$root"
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ (github.event_name != 'merge_group'" \
+  "    if: \${{ !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group'"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  and names same_head_run as no filter" "$(is "$(contains "$out" "gated on filter same_head_run")" false)"
+
 # Rules 28 and 29 read ci.yaml, the workflows its jobs call and the producers file, and run the job
 # graph the scope step's selector runs (ci-job-graph.jq). Their cases run the two rules alone, as
 # the check's main() runs them, over a tree that holds a copy of ci.yaml with one change, links to
@@ -8803,6 +8853,74 @@ echo '{"after-no-dispatch": ["no-dispatch"]}' > "$root/.github/wait-in-place-pro
 refused_by "$root" producer-only \
   "job after-no-dispatch is refused on a request only through .github/wait-in-place-producers.yaml: its closure holds no-dispatch"
 check "producer-only: and rule 28 passes its wait step and entry" "$(is "$(has "$out" "waits in place for")" false)"
+
+# The skip term (plan of INFRA-7844, D3 "What a skip starts"): `!needs.changes.outputs.same_head_run`
+# on lint and priority-conflicts, which run on every non-draft run, keeps a skip run from starting
+# them. skip_term_on <root> <job>...: the root's ci.yaml with that term opening the `if:` of each
+# job that lacks it, and the changes job's output same_head_run (its one value) where it has none.
+skip_term_on() {
+  python3 - "$1/.github/workflows/ci.yaml" "${@:2}" <<'PY'
+import re
+import sys
+
+path, jobs = sys.argv[1], sys.argv[2:]
+lines = open(path).read().split("\n")
+term = "!needs.changes.outputs.same_head_run"
+for job in jobs:
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.fullmatch(r"  [A-Za-z0-9_-]+:\s*", lines[i])), len(lines))
+    at = next(i for i in range(start + 1, end) if lines[i].startswith("    if: "))
+    if term not in lines[at]:
+        lines[at] = lines[at].replace("${{ ", "${{ " + term + " && ", 1)
+if not any(re.match(r"\s{6}same_head_run:", line) for line in lines):
+    lines.insert(lines.index("    outputs:") + 1, "      same_head_run: ${{ steps.scope.outputs.same_head_run }}")
+open(path, "w").write("\n".join(lines))
+PY
+}
+# conjunct_on <root> <job> <conjunct>: the root's ci.yaml with <conjunct> added to the `if:` of <job>.
+conjunct_on() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" <<'PY'
+import re
+import sys
+
+path, job, conjunct = sys.argv[1:]
+lines = open(path).read().split("\n")
+start = lines.index(f"  {job}:")
+at = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("    if: "))
+head, _, tail = lines[at].rpartition(" }}")
+lines[at] = f"{head} && {conjunct} }}}}{tail}"
+open(path, "w").write("\n".join(lines))
+PY
+}
+
+echo "case: rule 29 accepts the skip term on lint and priority-conflicts"
+# Negative controls: the rule as it stands at the base, which refuses the term as no form of its
+# list; and the term on a job that does not need changes, which the next case holds refused.
+root=$(rules_root skip-term)
+skip_term_on "$root" lint priority-conflicts
+request_rules "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 29 refuses the skip term on a job that does not need changes"
+# skip-no-changes needs ci-images alone, so needs.changes reads nothing there. Negative control: a
+# rule that accepts the term on any job, which passes it.
+root=$(rules_root skip-no-changes)
+with_jobs "$root" "$(job_block skip-no-changes ci-images "\${{ needs.changes.outputs.skip_no_changes == 'true' && !needs.changes.outputs.same_head_run && $rerun }}")" \
+  "$outputs_text" "$outputs_text$(flag_output skip_no_changes)"$'\n'
+skip_term_on "$root"
+refused_by "$root" skip-no-changes "job skip-no-changes's \`if:\`" "\`!needs.changes.outputs.same_head_run\`" \
+  "does not need changes"
+
+echo "case: rule 29 refuses another test of same_head_run on lint, one a skip run passes"
+# needs.changes.outputs.same_head_run != 'true' holds on a skip run, whose same_head_run is a run id,
+# so lint would start there. Negative control: a rule that accepts any conjunct naming
+# same_head_run, which passes it.
+root=$(rules_root same-head-not-true)
+skip_term_on "$root"
+conjunct_on "$root" lint "needs.changes.outputs.same_head_run != 'true'"
+refused_by "$root" same-head-not-true \
+  "job lint's \`if:\` holds the conjunct \`needs.changes.outputs.same_head_run != 'true'\`" "$rule29_list"
 
 # Rule 28: the producers file names, for each job, the producers its wait steps name. waits_for
 # <root> <producers> gives priority-conflicts' step, in ci.yaml's own text, the env that names them.

@@ -592,6 +592,63 @@ else
   check "classes_copy found the text it changes" false
 fi
 
+echo "case: same_head_run, which a skip run's scope step writes, is in no class"
+# Plan of INFRA-7844, D2 "Rule 19, rules 2 and 3, and the classes" and the Trace row "R3: the head
+# keeps one verdict": lint and priority-conflicts carry `!needs.changes.outputs.same_head_run`
+# (every-change below has the shape of ci.yaml's lint with that term), and ci-ok's reconcile step
+# too; like requested_jobs, the output selects no job, so the term leaves lint running on every
+# change and a job its own output selects selected by that output alone. Negative control: a copy
+# of ci-ok-classes.jq whose unclassed outputs leave same_head_run out, which moves every-change out
+# of always_run.
+cat > "$work/same-head-classes.yaml" <<'YAML'
+jobs:
+  every-change:
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"every-change"'))) }}
+  own-output:
+    if: needs.changes.outputs.fallback == 'true' && !needs.changes.outputs.same_head_run
+YAML
+# same_head_classed <ci-ok-classes.sh>: whether that program reads every-change as running on every
+# change and own-output as selected by fallback alone, with no job in no class.
+same_head_classed() {
+  local classes
+  classes=$("$1" "$work/same-head-classes.yaml") || { echo false; return 0; }
+  [ "$(jq -c .always_run <<<"$classes")" = '["every-change"]' ] &&
+    [ "$(jq -c .selected_by <<<"$classes")" = '{"own-output":"fallback"}' ] &&
+    [ "$(jq -c .unclassified <<<"$classes")" = '{}' ] && echo true || echo false
+}
+classes=$("$script_dir/ci-ok-classes.sh" "$work/same-head-classes.yaml")
+check "a job whose if: tests same_head_run alone runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" '["every-change"]')"
+check "a job its own output selects is selected by that output alone" \
+  "$(is "$(jq -c .selected_by <<<"$classes")" '{"own-output":"fallback"}')"
+check "and no job is in no class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+same_head_holds=$(same_head_classed "$script_dir/ci-ok-classes.sh")
+# unclassed_without_same_head <dir>: a copy of ci-ok-classes.sh and ci-ok-classes.jq under <dir>
+# whose unclassed outputs leave same_head_run out; echoes the copy's ci-ok-classes.sh, or fails
+# when the program's unclassed holds no same_head_run to take out.
+unclassed_without_same_head() {
+  mkdir -p "$1"
+  cp "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$1/"
+  python3 - "$1/ci-ok-classes.jq" <<'PY' || return 1
+import re
+import sys
+
+path = sys.argv[1]
+body = open(path).read()
+line = re.search(r"^def unclassed: .*$", body, re.M)
+cut, n = re.subn(r',\s*"same_head_run"|"same_head_run"\s*,\s*', "", line.group(0)) if line else ("", 0)
+if n != 1:
+    sys.exit(f"unclassed_without_same_head: {path}'s def unclassed holds no \"same_head_run\" to take out")
+open(path, "w").write(body.replace(line.group(0), cut))
+PY
+  echo "$1/ci-ok-classes.sh"
+}
+if copy=$(unclassed_without_same_head "$work/counts-same-head"); then
+  check "negative control: a copy whose unclassed outputs leave same_head_run out fails that case" \
+    "$( [ "$same_head_holds" = true ] && [ "$(same_head_classed "$copy")" = false ] && echo true || echo false)"
+else
+  check "unclassed_without_same_head found same_head_run in unclassed" false
+fi
+
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
