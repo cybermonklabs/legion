@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -82,6 +83,9 @@ type KeptToken struct {
 // Cache.
 type Cache struct {
 	clock clock.Clock
+	// log is where join writes a panic it recovers in a read and a read past its bound (logger);
+	// nil is the default logger at the moment of the record, which Dispatch sets to its own.
+	log *slog.Logger
 
 	mu sync.Mutex
 	// order holds every entry (*cacheEntry), the most recently used at the front.
@@ -152,6 +156,15 @@ func (c *Cache) startRead() Read {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return Read{at: c.clock.Now(), drops: c.drops}
+}
+
+// logger is the logger join writes its records to: c.log, or the default logger as it is now
+// when c.log is nil, so a cache built before the default was set writes where slog.Error would.
+func (c *Cache) logger() *slog.Logger {
+	if c.log == nil {
+		return slog.Default()
+	}
+	return c.log
 }
 
 // Session is the session generation the entry of login's cookie holds, and false when no entry
@@ -282,8 +295,12 @@ func (c *Cache) ForgetToken(id string) {
 // so a caller that comes after a drop joins no read that began before it.
 //
 // A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
-// goroutine of its own, which no request's recovery reaches. On a nil cache read runs on the
-// caller's context, joined with nothing.
+// goroutine of its own, which no request's recovery reaches. Each error join makes, that one and
+// a read past identityReadTimeout, is logged once there, at error through the cache's logger: the
+// panic with its value and its stack, the bound with the read's own error. The read runs once
+// however many callers share it, and a caller may answer the error with no record of its own, as
+// a socket that closes on it does. Neither record names the credential. On a nil cache read runs
+// on the caller's context, joined with nothing.
 func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error)) (any, error) {
 	if c == nil {
 		return read(ctx, Read{})
@@ -292,13 +309,18 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (answer any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, debug.Stack())
+				stack := debug.Stack()
+				c.logger().Error("identity: a joined identity read panicked",
+					"panic", fmt.Sprint(recovered), "stack", string(stack))
+				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
 			}
 		}()
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
 		defer cancel()
 		answer, err = read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			c.logger().Error("identity: a joined identity read ran past its bound",
+				"bound", identityReadTimeout, "error", err)
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}
 		return answer, err

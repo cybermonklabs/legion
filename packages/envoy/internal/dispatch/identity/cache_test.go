@@ -5,13 +5,17 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -442,6 +446,120 @@ func TestARequestAfterADropJoinsNoReadThatBeganBeforeIt(t *testing.T) {
 		}
 		if reads := len(sessions.readsEnded()); reads != 2 {
 			t.Fatalf("the generation was read %d times across the three requests, want twice: the second read kept", reads)
+		}
+	})
+}
+
+// readPanicLogged is the message of the record join writes when it recovers a panic in a read,
+// and readPastBoundLogged the one it writes for a read past identityReadTimeout.
+const (
+	readPanicLogged     = "identity: a joined identity read panicked"
+	readPastBoundLogged = "identity: a joined identity read ran past its bound"
+)
+
+// sessionPanic is what panickingSessionStore panics with.
+const sessionPanic = "the session store stand-in panicked"
+
+// panickingSessionStore is heldSessionStore with each read of a generation panicking with
+// sessionPanic once the test lets it go.
+type panickingSessionStore struct {
+	*heldSessionStore
+}
+
+func (s panickingSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	s.heldSessionStore.CurrentSessionGeneration(ctx, login)
+	panic(sessionPanic)
+}
+
+// loggedCookies is a cookie identity over sessions, with a cache of its own on a clock that stands,
+// which writes its log to logs as JSON lines.
+func loggedCookies(sessions auth.SessionStore, logs *logtest.Buffer) CookieIdentity {
+	cache := NewCache(clocktest.New(cacheStart))
+	cache.log = slog.New(slog.NewJSONHandler(logs, nil))
+	return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache}
+}
+
+// joinRecord is the one record logs holds, which must be an ERROR record whose message is event
+// and which does not name login; anything else fails t. A joined read writes its record before it
+// answers, so a caller reads it once every request sharing the read has been answered.
+func joinRecord(t testing.TB, logs *logtest.Buffer, event, login string) map[string]any {
+	t.Helper()
+	logged := logs.String()
+	lines := logtest.JSONLines(t, logged)
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["msg"] != event {
+		t.Fatalf("the cache logged:\n%s\nwant one ERROR record %q", logged, event)
+	}
+	if strings.Contains(logged, login) {
+		t.Fatalf("the cache's record %s names the login %s, want no part of the credential", logged, login)
+	}
+	return lines[0]
+}
+
+// A panic in a joined read is logged once, where join makes it the read's error: a cookie's read,
+// which the store holds, is shared by a second request that comes while it is held
+// (synctest.Wait), and then panics. Both requests are answered the panic's error, and the cache's
+// log holds one ERROR record of it, carrying the panic's value and its stack.
+func TestAJoinedReadThatPanicsIsLoggedOnce(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{email: 1})
+		logs := &logtest.Buffer{}
+		cookies := loggedCookies(panickingSessionStore{sessions}, logs)
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		synctest.Wait()
+		close(sessions.release)
+		for n, answer := range answers {
+			got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
+			if got.err == nil || !strings.Contains(got.err.Error(), "identity read panicked: "+sessionPanic) {
+				t.Fatalf("request %d, whose read panicked, answered %q, %v, want the panic's error", n+1, got.login, got.err)
+			}
+		}
+		if reads := len(sessions.readsEnded()); reads != 1 {
+			t.Fatalf("the two requests read the generation %d times, want once between them", reads)
+		}
+		record := joinRecord(t, logs, readPanicLogged, email)
+		if record["panic"] != sessionPanic {
+			t.Fatalf("the panic's record carries the panic %v, want %q", record["panic"], sessionPanic)
+		}
+		if stack, _ := record["stack"].(string); !strings.Contains(stack, "panickingSessionStore.CurrentSessionGeneration") {
+			t.Fatalf("the panic's record carries the stack %q, want one naming panickingSessionStore.CurrentSessionGeneration", stack)
+		}
+	})
+}
+
+// A joined read past identityReadTimeout is logged once, where join makes its error: a cookie's
+// read, which the store holds until its context ends, is shared by a second request that comes
+// while it is held (synctest.Wait). The bound passes on the bubble's clock once every goroutine
+// blocks, so both requests are answered the error of a read past its bound, and the cache's log
+// holds one ERROR record of it, carrying the bound and the read's own error.
+func TestAJoinedReadPastItsBoundIsLoggedOnce(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{email: 1})
+		logs := &logtest.Buffer{}
+		cookies := loggedCookies(sessions, logs)
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		synctest.Wait()
+		pastBound := fmt.Sprintf("identity read past its %s bound", identityReadTimeout)
+		for n, answer := range answers {
+			got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
+			if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), pastBound) {
+				t.Fatalf("request %d, whose read the store held past its bound, answered %q, %v, want %q", n+1, got.login, got.err, pastBound)
+			}
+		}
+		if ended := sessions.readsEnded(); len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
+			t.Fatalf("the generation's reads returned with their contexts ended at %v, want one read, past its deadline", ended)
+		}
+		record := joinRecord(t, logs, readPastBoundLogged, email)
+		if record["bound"] != float64(identityReadTimeout) || record["error"] != context.DeadlineExceeded.Error() {
+			t.Fatalf("the bound's record carries the bound %v and the error %v, want %d and %q",
+				record["bound"], record["error"], identityReadTimeout, context.DeadlineExceeded.Error())
 		}
 	})
 }
