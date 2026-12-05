@@ -77,6 +77,7 @@ export function SpecToolbar({
         value={shown}
       />
       <button
+        aria-haspopup="dialog"
         aria-label="Name version"
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}

@@ -11,6 +11,7 @@
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
+import { evaluateWithBoxClip } from "./box-clip";
 
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
@@ -128,6 +129,12 @@ function readHeader(
   node: Element,
   { drawn, widths }: { drawn: Drawn; widths: ReadWidths | null }
 ): Reading[] {
+  const boxClip = window.__dispatchBoxClip;
+  if (boxClip === undefined) {
+    throw new Error(
+      "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
+    );
+  }
   const root = node as HTMLElement;
   /** The box a sweep sizes: the header, or the ancestor whose width its layout reads
    *  (`Drawn.sized`). */
@@ -160,30 +167,12 @@ function readHeader(
       ? element.parentElement === null || shown(element.parentElement)
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
-  // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
-  // its border box (`box`), or null where it has none. The header's clips are written as
-  // `inset()` in px (`CLIPPED_START` in `AskHeader.tsx`) or in percent of the box (the
-  // `sr-only` of a status only a screen reader reads, `inset(50%)`, which draws nothing); any
-  // other clip is refused, so a clip the reader cannot read fails the row rather than passing
-  // for no clip.
-  const insetOf = (clip: string, box: Box): readonly [number, number, number, number] | null => {
-    if (clip === "none") return null;
-    const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
-    if (lengths === undefined || !lengths.every((length) => /^-?[\d.]+(px|%)?$/.test(length))) {
-      throw new Error(`the reader reads a clip-path of inset() in px or % alone, not ${clip}`);
-    }
-    const along = (length: string, size: number) =>
-      length.endsWith("%") ? (Number.parseFloat(length) / 100) * size : Number.parseFloat(length);
-    const [top = "0", right = top, bottom = top, left = right] = lengths;
-    const height = box.bottom - box.top;
-    const width = box.right - box.left;
-    return [along(top, height), along(right, width), along(bottom, height), along(left, width)];
-  };
   // What of `rect` is drawn: every box between it and the header that clips its overflow cuts
   // it to its own edges, as `truncate` does a name, and every box that clips what it draws to
-  // an inset cuts it to that inset: a separator pulled out of the start of its line.
+  // an inset cuts it to that inset through `window.__dispatchBoxClip` (`e2e/box-clip.ts`): a
+  // separator pulled out of the start of its line.
   const clippedBox = (rect: Box, from: Element | null): Box => {
-    const kept = boxOf(rect);
+    let kept: Box = boxOf(rect);
     for (let at = from; at !== null && at !== root; at = at.parentElement) {
       const style = getComputedStyle(at);
       const box = at.getBoundingClientRect();
@@ -195,13 +184,8 @@ function readHeader(
         kept.top = Math.max(kept.top, box.top);
         kept.bottom = Math.min(kept.bottom, box.bottom);
       }
-      const inset = insetOf(style.clipPath, box);
-      if (inset !== null) {
-        kept.top = Math.max(kept.top, box.top + inset[0]);
-        kept.right = Math.min(kept.right, box.right - inset[1]);
-        kept.bottom = Math.min(kept.bottom, box.bottom - inset[2]);
-        kept.left = Math.max(kept.left, box.left + inset[3]);
-      }
+      const cut = boxClip.cutByInset(kept, style.clipPath, box);
+      kept = { top: cut.top, right: cut.right, bottom: cut.bottom, left: cut.left };
     }
     return kept;
   };
@@ -599,7 +583,7 @@ function readHeader(
 export async function readAtHostWidth(header: Locator, drawn: Drawn): Promise<Reading> {
   // With no widths `readHeader` returns the one reading at the host's width, so this is never
   // undefined and the check below only narrows the type.
-  const [reading] = await header.evaluate(readHeader, { drawn, widths: null });
+  const [reading] = await evaluateWithBoxClip(header, readHeader, { drawn, widths: null });
   if (reading === undefined) throw new Error("the header was read at no width");
   return reading;
 }
@@ -665,7 +649,7 @@ export async function holds(
   from = NARROWEST
 ): Promise<void> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, {
+  const readings = await evaluateWithBoxClip(header, readHeader, {
     drawn,
     widths: { from, step: STEP, widest: WIDEST },
   });
@@ -696,7 +680,7 @@ export async function holdsAt(
   what: string
 ): Promise<readonly Reading[]> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, { drawn, widths: { at: widths } });
+  const readings = await evaluateWithBoxClip(header, readHeader, { drawn, widths: { at: widths } });
   readAtEach(readings, widths.length, what);
   expect.soft(byWidth(failuresOf(readings)), what).toEqual([]);
   return readings;

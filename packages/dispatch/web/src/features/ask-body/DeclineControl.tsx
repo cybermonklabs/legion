@@ -371,6 +371,7 @@ function DeclineButton({
     <div className="mt-3">
       {question.reads}
       <button
+        aria-haspopup="dialog"
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
         {...heldPress(write.isPending, () => setOpen(true))}
         type="button"

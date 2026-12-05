@@ -22,12 +22,17 @@ import { useDialog } from "../shell/useDialog";
  * browser may suppress `window.prompt` outright, and the prompt took the page with it.
  */
 export function EpicNameDialog({
+  "aria-haspopup": ariaHaspopup,
   title,
   initial = "",
   submitLabel,
   onCancel,
   onSubmit,
 }: {
+  /** Set where the submit can open a dialog of its own: the create call's "Create epic" asks
+   *  first where a selected issue is in work and the new epic is not (`IssuesTable`), so it says
+   *  so, as WAI-ARIA asks of such a button. The rename call's submit opens nothing. */
+  "aria-haspopup"?: "dialog";
   /** The dialog's own heading and accessible name. */
   title: string;
   initial?: string;
@@ -86,6 +91,7 @@ export function EpicNameDialog({
               Cancel
             </button>
             <button
+              aria-haspopup={ariaHaspopup}
               className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
               disabled={trimmed === ""}
               type="submit"

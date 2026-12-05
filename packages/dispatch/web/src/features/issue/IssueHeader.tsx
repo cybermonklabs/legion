@@ -603,6 +603,7 @@ export function IssueHeader({
         >
           <span>This issue is closed.</span>
           <button
+            aria-haspopup="dialog"
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
             // Held, not disabled, while a write of the header's fields or the rule's question is
@@ -861,6 +862,7 @@ export function IssueHeader({
           isClosed ? null : (
             <div className={headerGroup} data-testid="issue-actions">
               <button
+                aria-haspopup="dialog"
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
                 // Held, not disabled, while a write of the header's fields or the rule's question

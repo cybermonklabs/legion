@@ -21,15 +21,16 @@
  *  frames apart.
  *
  *  Four kinds of row read it. The rows by route group open every reviewed route of
- *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`) at three desktop
- *  sizes with both floats shown, then close both and read the end room they leave: only room
- *  the reader stands in, and none once every scroller is back at its start. The rows of the
- *  fixed surface open eight pages, one row each, three for the issues table (the selection bar
- *  hidden; shown with the update banner; shown with the banner dismissed) and two for the live
- *  view (its four smaller sizes; its three desktop sizes), seeded so each page's scrollers reach
- *  the foot, and read every combination of the floats at seven sizes from a phone's up. Two
- *  rows hold three steps of their own: a float over a sticky column, a box
- *  that scrolls only sideways under a float, and a float that shows for a moment at the end of a
+ *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), each after the data
+ *  its entry's `prepare` writes through the scan's own `reviewWrites` (`e2e/review-state-open.ts`),
+ *  at three desktop sizes with both floats shown, then close both and read the end room they
+ *  leave: only room the reader stands in, and none once every scroller is back at its start. The
+ *  rows of the fixed surface open eight pages, one row each, three for the issues table (the
+ *  selection bar hidden; shown with the update banner; shown with the banner dismissed) and two
+ *  for the live view (its four smaller sizes; its three desktop sizes), seeded so each page's
+ *  scrollers reach the foot, and read every combination of the floats at seven sizes from a
+ *  phone's up. Two rows hold three steps of their own: a float over a sticky column, a box that
+ *  scrolls only sideways under a float, and a float that shows for a moment at the end of a
  *  scroll. And one row reads a page it writes itself: Pending changes, whose own list of refused
  *  changes scrolls in its box.
  *
@@ -53,6 +54,7 @@ import {
   listIssues,
   seedAgentStreamConversations,
 } from "./api";
+import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
 import {
   discardPending,
@@ -89,6 +91,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { reviewWrites } from "./review-state-open";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -158,7 +161,7 @@ async function expectStuckInPlace(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          await page.evaluate(readFootEnds, FOOT_NAMES);
+          await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           problems = await page.evaluate(() => {
             const stuck = [
               ...(document.getElementById("main-content")?.querySelectorAll("*") ?? []),
@@ -276,6 +279,7 @@ for (const routes of routeRows()) {
       const page = await context.newPage();
       await routeFloats(page, refused.key);
       for (const route of routes) {
+        await route.prepare?.(reviewWrites, seed);
         await page.setViewportSize(ROUTE_SIZES[0]);
         await openWithFloats(page, refused.key, route.path(seed));
         for (const size of ROUTE_SIZES) {
@@ -813,7 +817,7 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          const ends = await page.evaluate(readFootEnds, FOOT_NAMES);
+          const ends = await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           const read = await page.evaluate(async ({ clearance, mark }) => {
             const once = () => {
               const column = document.querySelector<HTMLElement>(
@@ -897,7 +901,11 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
 /** Reads the code block of `CODE_SPEC` on `page` through the probe (`readSidewaysBox`). Where
  *  `toBanner`, scrolls the document first so the block's middle stands at the banner's. */
 function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
-  return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
+  return evaluateWithBoxClip(page, readSidewaysBox, {
+    after: AFTER_CODE,
+    code: CODE_LINES[0],
+    toBanner,
+  });
 }
 
 // Two steps, each read as a settled state.
@@ -947,7 +955,8 @@ test("a float over a sticky column leaves body without end room and the Navigati
             await readSideways(page, true);
             // At rest: the foot's layers, the document's height, the scroll and every mark hold
             // one state for half a second, and the block is read after that.
-            rest = (await page.evaluate(sampleFootRest, { ms: 500, names: FOOT_NAMES })).length;
+            rest = (await evaluateWithBoxClip(page, sampleFootRest, { ms: 500, names: FOOT_NAMES }))
+              .length;
             shown = await readSideways(page, false);
             return { ...shown, rest };
           },
@@ -1434,7 +1443,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
     }
   }, PENDING_CHANGES);
   await expect
-    .poll(async () => (await page.evaluate(readFootElements)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootElements)).problems, {
       message: `pending-list ${at}: each control a fixed box lies over is covered, and no other`,
     })
     .toEqual([
@@ -1446,7 +1455,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
   // The second control: a tall `main`, read at the end of the document's scroll.
   await page.setContent(ownScrollerPage(true));
   await expect
-    .poll(async () => (await page.evaluate(readFootEnds, FOOT_NAMES)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)).problems, {
       message: `pending-list ${at}: the last paragraph of a tall main is the one cover`,
     })
     .toEqual({

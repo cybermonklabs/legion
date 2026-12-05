@@ -141,6 +141,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
           <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
           {versions.length > namedVersions.length ? (
             <button
+              aria-expanded={showAllVersions}
               className={`min-h-11 text-sm font-medium ${linkText}`}
               onClick={() => setShowAllVersions((current) => !current)}
               type="button"

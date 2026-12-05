@@ -15,6 +15,7 @@ export interface WalkRoute {
 export const walkRoutes = [
   { page: "InboxPage", path: "/" },
   { page: "AnswersPage", path: "/answers" },
+  { page: "Navigate", path: "/replies" },
   { page: "AgentsPage", path: "/agents" },
   { page: "LiveViewRoute", path: "/agents/workspace" },
   { page: "BroadcastsPage", path: "/agents/broadcasts" },
