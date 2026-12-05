@@ -13,9 +13,10 @@ name: CI job dispatch-ui
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
-# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck and its
-# e2e/__tests__ lane. The caller's result is the result of both.
+# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
+# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
+# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
+# caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -54,14 +55,19 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-ui
-      # The proof editor's typecheck and tests; the dashboard's web lanes, the second and the third
-      # commands of packages/dispatch's `test` script (the third runs web/src/app-sign-out.test.tsx
-      # alone under a guard of its own, and the second runs the rest of web/src), each of which
-      # holds the script to its four commands first (its BUILD file's _SAME_TEST_SCRIPT), in random
-      # order (bunfig.toml; each lane prints its own ` --seed=<n>`, and docs/testing.md, "A
-      # Dispatch unit test runs in random order", says how a red row is reproduced); and the
-      # dashboard's build with its chunk, class and asset-size checks (scripts/build-checks.sh), on
-      # Bazel's own Bun and install.
+      # The proof editor's typecheck, its copies' check (`bun run check:copies`) and its tests; the
+      # dashboard's web lanes, the second and the third commands of packages/dispatch's `test`
+      # script (the third runs web/src/app-sign-out.test.tsx alone under a guard of its own, and the
+      # second runs the rest of web/src), each of which holds the script to its four commands first
+      # (its BUILD file's _SAME_TEST_SCRIPT), in random order (bunfig.toml; each lane prints its own
+      # ` --seed=<n>`, and docs/testing.md, "A Dispatch unit test runs in random order", says how a
+      # red row is reproduced); the dashboard's build with its chunk, class and asset-size checks
+      # (scripts/build-checks.sh); the census groups guidance and scripts (`bun run
+      # census:structure --group guidance --group scripts`), which read files and git's output
+      # only, and the header of each group file (packages/dispatch/web/scripts/census/groups) gives
+      # what it fails on; and the clone gate (`bun run check:clones`), which runs and reports beside
+      # a failure of any other target, as every target of one `bazel test` does; on Bazel's own Bun
+      # and install.
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -128,8 +134,17 @@ jobs:
       # in its copy first (the script's first command, `bun run build:contracts`), since
       # e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
       # contracts' built dist/ (packages/dispatch/BUILD.bazel says which entries and why), and runs
-      # in random order, printing its own seed; the typecheck is contracts' gen-api.ts, then tsc over
-      # web/ and e2e/. Both run on Bazel's own Bun and install.
+      # in random order, printing its own seed; the typecheck is contracts' gen-api.ts, then
+      # `tsc -b` over the dashboard's four programs (packages/dispatch/tsconfig.json's references:
+      # web/tsconfig.app.json, web/tsconfig.test.json, web/tsconfig.scripts.json and
+      # e2e/tsconfig.json). The census of the programs CI typechecks
+      # (packages/dispatch/scripts/check-programs.ts, `bun run check:programs`) holds every tracked
+      # TypeScript file of packages/dispatch and packages/proof-editor to be a root file of exactly
+      # one of those four programs or the proof editor's, no two tracked files to differ only in
+      # their extension, and the programs the typecheck targets compile to be exactly those
+      # programs. The typecheck compiles only the files some program holds, so a file that none
+      # holds would pass it unread. The census reads TypeScript's parse of each project file and
+      # compiles nothing, so it takes seconds. All three run on Bazel's own Bun and install.
       - name: Run the reached dispatch-ui-harness targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
