@@ -60,6 +60,8 @@
 #   the scratch boot   c6a/database-cost/none-44491.jsonl, the span file of C6a's test run outside
 #                      the wrapper, with go test events written here around its lines as one
 #                      daemon-go job's (M5am).
+#   the stock          c3a/database-cost/none-12954.jsonl, the span file of C3a's test run outside
+#                      the wrapper, written into a run the same way (M5al).
 #   synthetic runs     jobs, events, rows and span lines written here by tools.py from a spec,
 #                      for the rules no capture holds whole: M5e's lifetimes and shared
 #                      checkpoints, M5i's nested spans, M5ac's 200 ms OpenFrom callback (the
@@ -507,11 +509,11 @@ def reading_delta(args):
     print(readings["after"] - readings["before"])
 
 
-def c6a(args):
-    """c6a <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
-    test of a span file outside the wrapper (Appendix B item 11): the file as its database-cost/
-    holds it, and the go test events of its package written around the file's lines, each test
-    and subtest from just before its first span to just after its last."""
+def span_run(args):
+    """span-run <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
+    test of a span file outside the wrapper (Appendix B items 10 and 11): the file as its
+    database-cost/ holds it, and the go test events of its package written around the file's
+    lines, each test and subtest from just before its first span to just after its last."""
     into, source, seconds = Path(args[0]), Path(args[1]), float(args[2])
     spans = [json.loads(line) for line in source.read_text().split("\n") if line.strip()]
     package = spans[0]["package"]
@@ -533,7 +535,7 @@ def c6a(args):
     stream.sort(key=lambda e: epoch(e["Time"]))
     artifact = into / "go-test-events-81"
     (artifact / "database-cost").mkdir(parents=True, exist_ok=True)
-    write_events(artifact / "daemon-c6a.jsonl", stream)
+    write_events(artifact / ("events-" + source.name), stream)
     (artifact / "database-cost" / source.name).write_text(source.read_text())
     start = int(first) - 60
     job = {"id": 81, "run_id": 9000000020, "run_attempt": 1, "name": "daemon-go / daemon-go-race (leg 3)",
@@ -542,6 +544,33 @@ def c6a(args):
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
     (into / "run.json").write_text(json.dumps({"id": 9000000020, "event": "pull_request", "head_sha": "0" * 40,
                                                "run_attempt": 1}))
+
+
+def stock_figures(args):
+    """stock-figures <span file>: what a template's stock wrote, from the span lines alone (Appendix
+    B item 10): the inline clones (a create of database=test that names its test), the clones made
+    ahead (background=true, no test), the takes, how many databases made ahead a take took and how
+    many none did (the spares), how many creates there were beyond one for each database made
+    ahead, the seconds of the inline creates and the takes (the tests' path) and of the creates
+    made ahead (off it), each summed in line order to two decimals, and the checkpoints requested:
+    two for each create that did not fail and one for each drop that did not."""
+    spans = [json.loads(line) for line in Path(args[0]).read_text().split("\n") if line.strip()]
+
+    def inline(span):
+        return span["kind"] == "create" and span.get("attrs", {}).get("database") == "test" and span["test"] != ""
+
+    def ahead(span):
+        return span["kind"] == "create" and span.get("attrs", {}).get("background") is True and span["test"] == ""
+
+    made = [span["attrs"]["db"] for span in spans if ahead(span)]
+    taken = {span["attrs"]["db"] for span in spans if span["kind"] == "take"}
+    on = sum(span["seconds"] for span in spans if inline(span) or span["kind"] == "take")
+    off = sum(span["seconds"] for span in spans if ahead(span))
+    creates = sum(1 for span in spans if span["kind"] == "create" and not span["error"])
+    drops = sum(1 for span in spans if span["kind"] == "drop" and not span["error"])
+    print(sum(1 for span in spans if inline(span)), len(made), sum(1 for span in spans if span["kind"] == "take"),
+          len(taken & set(made)), len(set(made) - taken), len(made) - len(set(made)), f"{on:.2f}", f"{off:.2f}",
+          2 * creates + drops)
 
 
 def drop_job(args):
@@ -572,7 +601,8 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-gap": seed_gap, "cell": cell, "set-cell": set_cell, "swap": swap, "keys": keys,
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
-            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "section": section}
+            "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
+            "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -1544,7 +1574,7 @@ fails_naming "with $leg3race taken out of the second attempt, check names it as 
 
 echo "M5am: a scratch Dispatch's first start is a boot of its own in internal/daemon's row, no migration and no seed (Appendix B item 11)"
 c6a_spans="$fixtures/c6a/database-cost/none-44491.jsonl"
-tools c6a "$work/m5am" "$c6a_spans" 485
+tools span-run "$work/m5am" "$c6a_spans" 485
 printf 'packages/daemon/internal/daemon\tboth\n' >"$work/users-daemon.txt"
 REPORT_RUN=9000000020 report_of "$work/m5am" "$work/users-daemon.txt" "$work/m5am.md"
 daemon_row=(packages/daemon/internal/daemon daemon-go)
@@ -1574,6 +1604,36 @@ tools set-cell "$work/m5am-seed.md" "Database cost by package and job" "seed s" 
 check_of "$work/m5am-seed.md" "$work/users-daemon.txt" "$work/m5am"
 fails_naming "with the build's gap counted as seed time, check names the seed figure" \
   "row packages/daemon/internal/daemon / daemon-go: seed s is '$gap' in the document and '0.00'"
+
+echo "M5al: a clone a template's stock made ahead is one background clone, off the path, and the test's take of it is clone seconds on the path and no create (Appendix B item 10)"
+c3a_spans="$fixtures/c3a/database-cost/none-12954.jsonl"
+tools span-run "$work/m5al" "$c3a_spans" 485
+printf 'packages/daemon/internal/testpg/testdb\tboth\n' >"$work/users-testdb.txt"
+REPORT_RUN=9000000020 report_of "$work/m5al" "$work/users-testdb.txt" "$work/m5al.md"
+testdb_row=(packages/daemon/internal/testpg/testdb daemon-go)
+testdb_cell() { tools cell "$work/m5al.md" "Database cost by package and job" "$1" "${testdb_row[@]}"; }
+costs_on="Database costs on daemon-go / daemon-go-race (leg 3)"
+read -r inline ahead takes taken spares again on off requested <<<"$(tools stock-figures "$c3a_spans")"
+check "the capture holds $ahead databases made ahead, one create each: $taken that tests took and $spares spares that none did" \
+  "$(is "$taken $spares $again $((taken + spares))" "2 2 0 $ahead")"
+check "testdb's row counts its $inline inline creates as clones from template, and each database made ahead once, as a background clone" \
+  "$(is "$(testdb_cell "clones from template") $(testdb_cell "background clones")" "$inline $ahead")"
+check "... the $takes takes as no create, their seconds with the inline creates' on the tests' path: $on s in clone s and in the job's clones cost" \
+  "$(is "$(testdb_cell "clone s") $(tools cell "$work/m5al.md" "$costs_on" seconds packages/daemon/internal/testpg/testdb clones "test database")" "$on $on")"
+check "... and the creates made ahead off it: their $off s in background clone s, and in no cost of the job" \
+  "$(is "$(testdb_cell "background clone s") $(tools col "$work/m5al.md" "$costs_on" cost | grep -c '^background clones$')" "$off 0")"
+check "each database counts one create and its two checkpoint requests, and one for the drop that ends its lifetime, in the row and in the total: $requested" \
+  "$(is "$(testdb_cell "checkpoints requested") $(tools cell "$work/m5al.md" "Database cost by package and job" "checkpoints requested" total)" "$requested $requested")"
+check_of "$work/m5al.md" "$work/users-testdb.txt" "$work/m5al"
+check "check passes the report" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp "$work/m5al.md" "$work/m5al-take.md"
+tools set-cell "$work/m5al-take.md" "Database cost by package and job" "clones from template" "$((inline + takes))" "${testdb_row[@]}"
+tools set-cell "$work/m5al-take.md" "Database cost by package and job" "checkpoints requested" "$((requested + 2 * takes))" "${testdb_row[@]}"
+check_of "$work/m5al-take.md" "$work/users-testdb.txt" "$work/m5al"
+fails_naming "with the takes counted as creates, check names both figures" \
+  "row packages/daemon/internal/testpg/testdb / daemon-go: clones from template is '$((inline + takes))' in the document and '$inline'" \
+  "row packages/daemon/internal/testpg/testdb / daemon-go: checkpoints requested is '$((requested + 2 * takes))' in the document and '$requested'"
 
 # ----------------------------------------------------------------------------------- the cuts
 

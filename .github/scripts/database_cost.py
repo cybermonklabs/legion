@@ -71,7 +71,11 @@ execution of its own when its events hold one; one whose events hold none (a sta
 no start) is report-only. A package that did not build is a failed execution, not a zero.
 
 What counts as what, from the span kinds:
-  clone        a `create` of database=test, from=template or from=empty
+  clone        a `create` of database=test, from=template or from=empty; background=true ones with
+               no test (a clone a template's stock made before a test asked for it,
+               packages/daemon/internal/testpg/testdb) apart, off every test's path, as background
+               drops are; and the seconds of a `take` (a test's wait for such a clone, on its
+               path), which is no create
   template     a `create` of database=template (made; one with reused=true waited for another
                binary's and is no template made, its seconds still template seconds), the
                `prepare` span of storetest.OpenFrom's callback, and a `rename`
@@ -91,24 +95,25 @@ What counts as what, from the span kinds:
 A span inside another span of the same process, and of the same test and key or of the same
 database, counts in its own kind and is taken out of the outer one (so a store run inside a
 helper's migrate span counts once, and a store run inside a prepare span moves from the
-template's seconds to migrations). A store run names no test: it is the test's whose create
-made its database. A row that a test, or a helper of its own package, writes is that test's own
-time. A migration that a Dispatch or daemon process started by a test runs is that process's,
-and is in the test's time only.
+template's seconds to migrations); a clone made ahead, which runs beside the other work of its
+process, holds and lies inside only spans of its own database. A store run names no test: it is
+the test's whose create made its database, or whose take took it. A row that a test, or a helper
+of its own package, writes is that test's own time. A migration that a Dispatch or daemon process
+started by a test runs is that process's, and is in the test's time only.
 
 Checkpoints requested: two for each create that copies a database (every create of the helpers
-is strategy file_copy; one with reused=true or that failed copies none), and one for each
-database lifetime's drop that succeeds. A lifetime runs from a create of a name to the next
-drop of it that succeeds, kept per server across every binary of the job, a rename carrying it
-to its new name; PostgreSQL requests no checkpoint for a drop that fails or for `drop database
-if exists` of a database already gone. A span's server is its own `server` attribute (a server
-the test started itself, own:<instance id>), else, for a span of a test that read an own
-server's counters, that server where the span starts inside its two readings, else the server
-of the row's postgres entry. The server checkpoints during a binary are the deltas of its row's
-readings (num_done, num_requested, write and sync milliseconds) and of the readings each own
-server's test took (testdbcost.ServerReading), beside the number of other binaries of the job
-on the same server whose windows overlap its own; binaries that overlap share those deltas, so
-no total sums them, while totals do sum the checkpoints requested.
+is strategy file_copy; one with reused=true or that failed copies none, and a take is no
+create), and one for each database lifetime's drop that succeeds. A lifetime runs from a create
+of a name to the next drop of it that succeeds, kept per server across every binary of the job,
+a rename carrying it to its new name; PostgreSQL requests no checkpoint for a drop that fails or
+for `drop database if exists` of a database already gone. A span's server is its own `server`
+attribute (a server the test started itself, own:<instance id>), else, for a span of a test that
+read an own server's counters, that server where the span starts inside its two readings, else
+the server of the row's postgres entry. The server checkpoints during a binary are the deltas of
+its row's readings (num_done, num_requested, write and sync milliseconds) and of the readings
+each own server's test took (testdbcost.ServerReading), beside the number of other binaries of
+the job on the same server whose windows overlap its own; binaries that overlap share those
+deltas, so no total sums them, while totals do sum the checkpoints requested.
 
 The wall share of an execution's database work: its serial tests' database seconds (a test
 with no pause event, and work no test owns), plus its parallel tests' database seconds times its
@@ -314,7 +319,7 @@ RIG_BATCHES = (
 
 COLUMNS = (
     "tests passed", "tests failed", "tests skipped", "subtests",
-    "clones from template", "clones from empty", "clone s",
+    "clones from template", "clones from empty", "clone s", "background clones", "background clone s",
     "templates made", "template s", "largest template bytes",
     "seed s", "migration s", "scratch boot s", "tests that migrated their own database",
     "drops on a test's path", "drop s", "background drops", "background drop s",
@@ -323,10 +328,10 @@ COLUMNS = (
     "elapsed s", "database wall s",
 )
 COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "clones from template",
-                 "clones from empty", "templates made", "tests that migrated their own database",
+                 "clones from empty", "background clones", "templates made", "tests that migrated their own database",
                  "drops on a test's path", "background drops", "checkpoints requested"}
-SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "templates made", "template s",
-                "largest template bytes", "seed s", "migration s", "scratch boot s",
+SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "background clones", "background clone s",
+                "templates made", "template s", "largest template bytes", "seed s", "migration s", "scratch boot s",
                 "tests that migrated their own database",
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
@@ -1347,9 +1352,38 @@ def span_end(span: dict) -> float:
     return span["start"] + (span.get("seconds") or 0)
 
 
+def made_ahead(span: dict) -> bool:
+    """A create of a clone a template's stock made before a test asked for it: background=true
+    and no test. The test that takes it records a take."""
+    return span.get("kind") == "create" and bool((span.get("attrs") or {}).get("background")) and not span.get("test")
+
+
+def database_owners(spans: list[dict]) -> tuple[dict[str, str], dict[str, float]]:
+    """Each test database's test, and the moment that test came to hold it: those of its create,
+    or, for a clone made ahead, of the take that took it, whatever the order of their lines."""
+    owner: dict[str, str] = {}
+    held: dict[str, float] = {}
+    takes = []
+    for span in spans:
+        attrs = span.get("attrs") or {}
+        if not attrs.get("db"):
+            continue
+        if span.get("kind") == "create" and attrs.get("database") == "test":
+            owner[attrs["db"]] = top_test(span.get("test") or "")
+            held[attrs["db"]] = span_end(span)
+        elif span.get("kind") == "take":
+            takes.append(span)
+    for span in takes:
+        owner[span["attrs"]["db"]] = top_test(span.get("test") or "")
+        held[span["attrs"]["db"]] = span_end(span)
+    return owner, held
+
+
 def self_seconds(spans: list[dict]) -> dict[int, float]:
     """Rule 4: each span's seconds less the union of the spans inside it of the same process
-    and of the same test and key or of the same database."""
+    and of the same test and key or of the same database; a clone made ahead runs beside the
+    tests' and the template's other work, so it holds and lies inside only spans of its own
+    database."""
     timed = [span for span in spans if span.get("kind") not in ("open", "child", "server_reading")]
     by_pid: dict[object, list[dict]] = defaultdict(list)
     for span in timed:
@@ -1361,6 +1395,7 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
         for outer in group:
             a, b = outer["start"], span_end(outer)
             database = (outer.get("attrs") or {}).get("db")
+            ahead = made_ahead(outer)
             inner = []
             # The group is sorted by start, so only the spans from the first that starts at a to
             # the last that starts by b can lie inside the outer span.
@@ -1371,8 +1406,9 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
                     continue
                 if (other.get("seconds") or 0) == (outer.get("seconds") or 0) and other["_index"] < outer["_index"]:
                     continue
-                same = (other.get("test") == outer.get("test") and other.get("key") == outer.get("key")) or (
-                    database and (other.get("attrs") or {}).get("db") == database)
+                same = (database and (other.get("attrs") or {}).get("db") == database) or (
+                    not (ahead or made_ahead(other))
+                    and other.get("test") == outer.get("test") and other.get("key") == outer.get("key"))
                 if same:
                     inner.append((other["start"], span_end(other)))
             out[outer["_index"]] = max(0.0, (outer.get("seconds") or 0) - union_length(inner))
@@ -1484,13 +1520,7 @@ def span_figures(execution: Execution) -> None:
     selfs = self_seconds(spans)
     for column in SPAN_COLUMNS:
         figures[column] = 0
-    creator: dict[str, str] = {}
-    create_end: dict[str, float] = {}
-    for span in spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
-            creator[attrs["db"]] = top_test(span.get("test") or "")
-            create_end[attrs["db"]] = span_end(span)
+    creator, create_end = database_owners(spans)
     first_migration: dict[str, float] = {}
     migrated: dict[str, dict] = {}
     test_db: dict[str, float] = defaultdict(float)
@@ -1533,6 +1563,9 @@ def span_figures(execution: Execution) -> None:
                     if number(attrs.get("bytes")):
                         largest = max(largest, int(attrs["bytes"]))
                 add("templates", "template s", span, seconds)
+            elif made_ahead(span):
+                figures["background clones"] += 1
+                add("background clones", "background clone s", span, seconds, on_path=False)
             else:
                 if attrs.get("from") == "empty":
                     figures["clones from empty"] += 1
@@ -1541,6 +1574,8 @@ def span_figures(execution: Execution) -> None:
                 add("clones", "clone s", span, seconds)
             if not attrs.get("reused") and not span.get("error"):
                 figures["checkpoints requested"] += 2
+        elif kind == "take":
+            add("clones", "clone s", span, seconds)
         elif kind in ("prepare", "rename"):
             add("templates", "template s", span, seconds)
         elif kind == "seed":
@@ -2226,8 +2261,9 @@ class Document:
         self.lines += [
             "Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test "
             "binary, with the Postgres checkpoint counters it read before and after the binary; the span lines "
-            "`packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation and "
-            "rename a test helper makes, and for each migration a store or pgmigrate applies; and the readings a "
+            "`packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation, "
+            "rename and take of a ready clone a test helper makes, and for each migration a store or pgmigrate "
+            "applies; and the readings a "
             "test takes of a server it starts itself. A reading is of a test binary's execution: the go test run "
             "of a package's binary with every copy of itself it starts.",
             "",
@@ -2238,6 +2274,12 @@ class Document:
             "time, so the seed column of a package such as packages/daemon/internal/admit holds only its shared "
             "fixtures. A migration is every migration a test binary applies, whoever calls it; one that a Dispatch "
             "or daemon process started by a test runs is that process's, and is in the test's time only.",
+            "",
+            "A background clone (the columns background clones and background clone s) is a clone a template's "
+            "stock made before a test asked for it (packages/daemon/internal/testpg/testdb): a create with no test, "
+            "off every test's path, as a background drop is. The test that takes it waits a take, whose seconds are "
+            "in its clone seconds and which is no create, so each database counts one create and its two "
+            "checkpoint requests.",
             "",
             "A scratch Dispatch's boot (the column scratch boot s, and the cost scratch Dispatch boots) is the span "
             "of key `daemon scratch dispatch` that scratchDispatch.start in packages/daemon/internal/daemon writes "
@@ -2544,11 +2586,7 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
             out["tests skipped"] += 1
     out["subtests"] = sum(1 for name, entry in ex.tests.items() if "/" in name and top_test(name) in tests and entry["result"])
     selfs = self_seconds(ex.spans)
-    creator = {}
-    for span in ex.spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
-            creator[attrs["db"]] = top_test(span.get("test") or "")
+    creator, _ = database_owners(ex.spans)
     for span in ex.spans:
         attrs = span.get("attrs") or {}
         test = top_test(span.get("test") or "") or creator.get(attrs.get("db") or "", "")
@@ -2565,11 +2603,16 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
                     out["templates made"] += 1
                     if number(attrs.get("bytes")):
                         out["largest template bytes"] = max(out["largest template bytes"], int(attrs["bytes"]))
+            elif made_ahead(span):
+                out["background clones"] += 1
+                out["background clone s"] += seconds
             else:
                 out["clones from empty" if attrs.get("from") == "empty" else "clones from template"] += 1
                 out["clone s"] += seconds
             if not attrs.get("reused") and not span.get("error"):
                 out["checkpoints requested"] += 2
+        elif kind == "take":
+            out["clone s"] += seconds
         elif kind in ("prepare", "rename"):
             out["template s"] += seconds
         elif kind == "seed":

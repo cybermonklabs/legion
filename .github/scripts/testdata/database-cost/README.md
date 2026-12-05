@@ -1,6 +1,6 @@
 # The fixtures of database_cost.py and test_assertions.go
 
-These files are the inputs of the harness rows M5 of the db-cost plan of INFRA-7830 (its Appendix B, items 1 to 9 and 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
+These files are the inputs of the harness rows M5 of the db-cost plan of INFRA-7830 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
 They were captured, or cut from captures, on 2026-12-05.
 Each section below names a directory, where its files came from, the exact command that made them, and what was cut or changed.
 The last section lists every file.
@@ -272,6 +272,10 @@ for spec in sys.argv[6:]:
 print(f"escapes: {escapes}")
 ```
 
+## c3a
+
+The span file of a template's stock (Appendix B item 10), which row M5al reads: database-cost/none-12954.jsonl, as `DATABASE_COST_DIR=<an empty directory> go test -count=1 -run '^TestATemplateHandsItsSecondCloneMadeBeforeItWasAskedFor$' ./internal/testpg/testdb/`, run in packages/daemon on 2026-12-05 on the pod's PostgreSQL server, with RUNNER_TEMP and GO_CPU_PARENT unset, wrote it, copied whole. It holds the test process's open line; the template's create, with its migrate span; for each of the test's two prefixes, the inline create of its first clone, the producer's create of a clone before a test asked for it (`background=true`, no test), the take of that clone by the subtest that asked second, and the producer's create of a spare no test took; and the drop of each clone, the spares' at the template's Main, and of the template. The producer made the first prefix's spare while the background drop of the clone taken before it ran, inside that create's span. The run kept no go test events, so database_cost.test.sh writes them around the file's lines, as it does for c6a.
+
 ## c6a
 
 The span file of a scratch Dispatch's first start (Appendix B item 11), which row M5am reads: database-cost/none-44491.jsonl, as `go test -count=1 -run '^TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone$' ./internal/daemon/`, run in packages/daemon on 2026-12-05 on the pod's PostgreSQL server with DATABASE_COST_DIR set, wrote it, copied whole. It holds the test process's open line, and for each of the test's two subtests the create of the scratch Dispatch's database, the `migrate` span of key `daemon scratch dispatch` (process=child) around the child's first start, and the drop; the span of the first start that fails holds its error. Between the first subtest's create and its child's launch lie 9 s in which the test builds the Dispatch binary. The run kept no go test events, so database_cost.test.sh writes them around the file's lines, each test and subtest from just before its first span to just after its last.
@@ -292,9 +296,10 @@ The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which c
 
 The size of each file in bytes.
 
+- c3a/database-cost/none-12954.jsonl (6030)
 - c6a/database-cost/none-44491.jsonl (2574)
 - golden/database-cost-m5ak.md (53212)
-- golden/database-cost.md (58049)
+- golden/database-cost.md (59311)
 - pod-b3/pg16.2-bgwriter.tsv (60)
 - pod-b3/pg16.2-pg-counters.jsonl (378)
 - pod-b3/pg16.2-start.tsv (41)
