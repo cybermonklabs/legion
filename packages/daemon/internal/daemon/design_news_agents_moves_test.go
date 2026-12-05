@@ -20,10 +20,9 @@ import (
 )
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
-// again or is started again. The engine cannot walk a plan of two tasks in this release
-// (record.StoredPlan.Task refuses one), so a case of two tasks writes each step's place and each
-// agent's entry itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and
-// reads what a start carries as the start's executor reads it (outbox.newsForStart).
+// again or is started again. A case of two tasks writes each step's place and each agent's entry
+// itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and reads what a
+// start carries as the start's executor reads it (outbox.newsForStart).
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {

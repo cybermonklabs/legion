@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -170,10 +171,10 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 		if err != nil {
 			return err
 		}
-		running, err := stored.Task()
-		if err != nil {
-			return err
+		if stored == nil || len(stored.Tasks) != 1 {
+			return fmt.Errorf("read the route's row of %s: want a plan of one task, have %v", key, stored)
 		}
+		running := stored.Tasks[0]
 		merging, ok := stored.MergingTask()
 		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
 		return nil

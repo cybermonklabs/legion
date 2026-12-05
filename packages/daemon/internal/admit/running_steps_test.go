@@ -105,8 +105,8 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 }
 
 // oneTaskPlans is a record store whose read of a run's plan answers its first task alone, the one
-// task a walk reads (record.StoredPlan.Task refuses a plan of several), while the plan rows an
-// issue's running steps are read from (pods.RunningColumn) keep each task.
+// task a walk reads, while the plan rows an issue's running steps are read from
+// (pods.RunningColumn) keep each task.
 type oneTaskPlans struct{ record.Store }
 
 func (s oneTaskPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {

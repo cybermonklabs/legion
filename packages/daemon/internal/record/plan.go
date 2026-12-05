@@ -371,16 +371,6 @@ type StoredPlan struct {
 	Steps   map[string][]PlanStep
 }
 
-// Task is the plan's one task, the task its run is on whatever that task's state, for a reader of
-// a plan of one task; a reader of a plan of several reads each of its Tasks. A plan that holds
-// none, or more than one, is an error.
-func (p *StoredPlan) Task() (PlanTask, error) {
-	if len(p.Tasks) != 1 {
-		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, not one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
-	}
-	return p.Tasks[0], nil
-}
-
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
 func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
