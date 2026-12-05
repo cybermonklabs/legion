@@ -1409,3 +1409,49 @@ test("a recovery pass while a Send's accept is in flight keeps its reservation a
     await write
   }
 })
+
+test("a Send whose accept never reached Dispatch before the process died still reaches the resumed session", async () => {
+  // acceptUserTurn persists the handled marker and the receipt reservation before its accept
+  // POST. A process that dies in between (or an accept that fails before reaching Dispatch)
+  // leaves a reservation Dispatch never accepted. The listener redelivers the frame after the
+  // resume, and Dispatch answers its recover with 409 ACCEPT_ALREADY_ACCEPTED ("this session has
+  // no accepted reservation to recover", message_delivery.go) on every try. R2: a Send the session
+  // did not take before the stop still reaches it after the resume, once (a turn or a card), and
+  // is never deferred without end.
+  const requests: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const client = {
+    acceptMessageDelivery: async () => {
+      requests.push("accept")
+      return { ...accepted("words never accepted"), write_receipt: "pending" }
+    },
+    recoverMessageDelivery: async () => {
+      requests.push("recover")
+      throw new DispatchServiceError(
+        "ACCEPT_ALREADY_ACCEPTED",
+        409,
+        "this session has no accepted reservation to recover",
+      )
+    },
+    confirmMessageDeliveryWritten: async () => {
+      requests.push("written")
+      return { ...accepted("words never accepted"), write_receipt: "written" }
+    },
+  } as unknown as DispatchClient
+  const input = { directory: receiptDirectories(), link: mod.link, dispatch: async () => client }
+  const died = await harness(input)
+  // What acceptUserTurn persists before its first POST; the process ends before that POST.
+  await died.state.handle(`${MESSAGE}#1`)
+  const resumed = await harness(input)
+  await resumed.recover()
+  let deferred: unknown
+  const reached = await resumed.router
+    .route(frame(personSends("words never accepted")))
+    .catch((error: unknown) => {
+      deferred = error
+      return undefined
+    })
+  expect(deferred).toBeUndefined()
+  // A native turn (true) or a card (false): either way the Send reached the session once.
+  expect(reached === true ? mod.madeOf("session.message").length : reached === false ? 1 : 0).toBe(1)
+})
