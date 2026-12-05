@@ -665,7 +665,8 @@ _BOUND_COMMANDS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # ci-ok-hold.sh's pause between reads where its step's env sets no CI_OK_HOLD_POLL_SECONDS, and its last read:
 # gh_read's window of new attempts and the last one, which `timeout 30` bounds.
 HOLD_POLL, HOLD_READ = 30, RETRY_WINDOW + 30
-# gh-read.sh's GH_WAIT_MARGIN: gh_read starts no attempt, and cuts any, past the step's limit less this.
+# gh-read.sh's GH_WAIT_MARGIN: gh_read starts no second attempt, and cuts any, past the step's limit less this; a
+# call whose first attempt starts past it makes that one attempt alone, bounded at this many seconds.
 GH_WAIT_MARGIN = 30
 
 
