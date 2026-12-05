@@ -77,25 +77,26 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 		return w.objectChange(action, indexObject, table)
 	case typeObject(n.Objtype):
 		return w.changeListed(action, n.Objtype, table, false)
-	case viewObject(n.Objtype):
-		return w.changeListed(action, n.Objtype, table, false)
-	case tableObject(n.Objtype):
-		var err error
-		if w.isView(table) {
-			return w.changeListed(action, pg.ObjectType_OBJECT_VIEW, table, false)
-		}
-		if rowSecurity {
-			err = w.tableChange(action, "table", table, table)
-		} else {
-			err = w.write(n.Relation)
-		}
-		if err == nil && recurse && n.Relation.GetInh() {
+	case tableObject(n.Objtype), n.Objtype == sequenceObject && changesOwnerOnly(n.Cmds):
+		owner := w.relationOwner(table, w.headSet.Records)
+		err := w.checkRelation(action, objectKind(n.Objtype), table, table, owner)
+		if err == nil && recurse && owner.kind == pg.ObjectType_OBJECT_TABLE && n.Relation.GetInh() {
 			err = w.checkChildren("alter", "table", table, table, false)
 		}
 		return err
 	default:
 		return noObjectRule(action, n.Objtype)
 	}
+}
+
+// changesOwnerOnly reports whether each ALTER TABLE subcommand is OWNER TO.
+func changesOwnerOnly(cmds []*pg.Node) bool {
+	for _, node := range cmds {
+		if node.GetAlterTableCmd().GetSubtype() != pg.AlterTableType_AT_ChangeOwner {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *writeReader) publication(name string, all bool, objects []*pg.Node) error {
@@ -145,13 +146,6 @@ func typeObject(kind pg.ObjectType) bool {
 	return kind == pg.ObjectType_OBJECT_TYPE || kind == pg.ObjectType_OBJECT_DOMAIN
 }
 
-func typeName(kind pg.ObjectType) string {
-	if kind == pg.ObjectType_OBJECT_DOMAIN {
-		return "domain"
-	}
-	return "type"
-}
-
 func nameTarget(target *pg.Node) relation {
 	if name := target.GetString_().GetSval(); name != "" {
 		return relation{schema: "public", name: name}
@@ -173,7 +167,7 @@ func (w *writeReader) alterObject(action string, kind pg.ObjectType, target *pg.
 		case kind == indexObject || kind == sequenceObject:
 			return w.objectChange(action, kind, name)
 		case tableObject(kind):
-			return w.tableChange(action, "table", name, name)
+			return w.tableChange(action, objectKind(kind), name, name)
 		}
 	}
 	return w.namedChange(action, kind, object)
@@ -187,13 +181,10 @@ func (w *writeReader) namedChange(action string, kind pg.ObjectType, target *pg.
 		return w.functionChange(action, target.GetObjectWithArgs())
 	case tableObject(kind):
 		name := objectRelation(target, false)
-		return w.tableChange(action, "table", name, name)
-	case kind == pg.ObjectType_OBJECT_POLICY:
-		table, policy := memberTarget(target)
-		return w.tableChange(action, "policy", policy, table)
+		return w.tableChange(action, objectKind(kind), name, name)
 	case tableMember(kind):
-		table := objectRelation(target, true)
-		return w.tableChange(action, "table", table, table)
+		table, member := memberTarget(target)
+		return w.tableChange(action, objectKind(kind), member, table)
 	case typeObject(kind):
 		return w.changeListed(action, kind, nameTarget(target), false)
 	case platformObject(kind):
@@ -350,7 +341,8 @@ func (w *writeReader) alterSequence(n *pg.AlterSeqStmt) error {
 func (w *writeReader) createFunction(n *pg.CreateFunctionStmt) error {
 	name := qualifiedName(n.Funcname)
 	owner := w.functionOwner(name)
-	if owner == "" {
+	// A catalog-qualified name can be another name of an existing function, so it names no new one.
+	if owner == "" && name.catalog == "" {
 		if w.createdFunctions == nil {
 			w.createdFunctions = make(map[relation]bool)
 		}
@@ -376,6 +368,14 @@ func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
 		}
 	}
 	return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname), w.headSet.Records)
+}
+
+func (w *writeReader) createRule(n *pg.RuleStmt) error {
+	action := "create"
+	if n.Replace {
+		action = "create or replace"
+	}
+	return w.tableChange(action, "rule", relation{name: n.Rulename}, relationOf(n.Relation))
 }
 
 func (w *writeReader) createStatistics(n *pg.CreateStatsStmt) error {
@@ -408,94 +408,74 @@ func (w *writeReader) cluster(n *pg.ClusterStmt) error {
 }
 
 func (w *writeReader) rename(n *pg.RenameStmt) error {
-	if n.RenameType == indexObject || n.RenameType == sequenceObject {
-		from := relationOf(n.Relation)
-		if err := w.objectChange("rename", n.RenameType, from); err != nil {
-			return err
-		}
-		if n.RenameType == sequenceObject && w.isFreeSequence(from) {
-			return w.finishListedMove("rename", sequenceObject, from, inSchema(from, n.Newname))
-		}
-		return nil
-	}
-	if n.RenameType == pg.ObjectType_OBJECT_SCHEMA {
+	from := relationOf(n.Relation)
+	switch {
+	case n.RenameType == indexObject || n.RenameType == sequenceObject:
+		return w.moveIndexOrSequence("rename", n.RenameType, from, inSchema(from, n.Newname))
+	case n.RenameType == pg.ObjectType_OBJECT_SCHEMA:
 		return w.platformChange("rename", "schema", n.Subname)
-	}
-	if typeObject(n.RenameType) {
-		from := nameTarget(n.Object)
-		return w.moveListed("rename", n.RenameType, from, inSchema(from, n.Newname))
-	}
-	if n.RelationType == pg.ObjectType_OBJECT_TYPE {
-		return w.changeListed("rename attribute of", pg.ObjectType_OBJECT_TYPE, relationOf(n.Relation), false)
-	}
-	if functionObject(n.RenameType) {
-		return w.namedChange("rename", n.RenameType, n.Object)
-	}
-	if n.RenameType == pg.ObjectType_OBJECT_POLICY {
-		return w.tableChange("rename", "policy", relation{name: n.Subname}, relationOf(n.Relation))
-	}
-	if viewObject(n.RenameType) {
-		from := relationOf(n.Relation)
-		return w.moveListed("rename", n.RenameType, from, inSchema(from, n.Newname))
-	}
-	if tableObject(n.RenameType) && n.Relation != nil {
-		from := relationOf(n.Relation)
-		if w.isView(from) {
-			return w.moveListed("rename", pg.ObjectType_OBJECT_VIEW, from, inSchema(from, n.Newname))
-		}
-	}
-	if viewObject(n.RelationType) || n.Relation != nil && w.isView(relationOf(n.Relation)) {
-		return w.changeListed("rename member of", pg.ObjectType_OBJECT_VIEW, relationOf(n.Relation), false)
-	}
-	if n.Relation != nil && n.RelationType != pg.ObjectType_OBJECT_TYPE {
-		if tableObject(n.RenameType) {
-			rel := relationOf(n.Relation)
-			if err := w.check(rel, w.baseSet.Records, false); err != nil {
-				return err
-			}
-			rel.name = n.Newname
-			return w.check(rel, w.headSet.Records, true)
-		}
-		return w.write(n.Relation)
+	case typeObject(n.RenameType):
+		name := nameTarget(n.Object)
+		return w.moveListed("rename", n.RenameType, name, inSchema(name, n.Newname))
+	case n.RelationType == pg.ObjectType_OBJECT_TYPE:
+		return w.changeListed("rename attribute of", pg.ObjectType_OBJECT_TYPE, from, false)
+	case tableObject(n.RenameType) && n.Relation != nil:
+		return w.moveRelation("rename", n.RenameType, from, inSchema(from, n.Newname))
+	case tableMember(n.RenameType) && n.Relation != nil:
+		return w.tableChange("rename", objectKind(n.RenameType), relation{name: n.Subname}, from)
 	}
 	return w.namedChange("rename", n.RenameType, n.Object)
 }
 
 func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
+	from := relationOf(n.Relation)
 	if typeObject(n.ObjectType) {
-		from := nameTarget(n.Object)
-		to := from
-		to.schema = n.Newschema
+		from = nameTarget(n.Object)
+	}
+	to := from
+	to.schema = n.Newschema
+	switch {
+	case typeObject(n.ObjectType):
 		return w.moveListed("set schema of", n.ObjectType, from, to)
-	}
-	if viewObject(n.ObjectType) {
-		from := relationOf(n.Relation)
-		to := from
-		to.schema = n.Newschema
-		return w.moveListed("set schema of", n.ObjectType, from, to)
-	}
-	if n.ObjectType == sequenceObject {
-		from := relationOf(n.Relation)
-		if w.isFreeSequence(from) {
-			to := from
-			to.schema = n.Newschema
-			return w.moveListed("set schema of", n.ObjectType, from, to)
-		}
-	}
-	if tableObject(n.ObjectType) {
-		rel := relationOf(n.Relation)
-		if w.isView(rel) {
-			to := rel
-			to.schema = n.Newschema
-			return w.moveListed("set schema of", pg.ObjectType_OBJECT_VIEW, rel, to)
-		}
-		if err := w.check(rel, w.baseSet.Records, false); err != nil {
-			return err
-		}
-		rel.schema = n.Newschema
-		return w.check(rel, w.headSet.Records, true)
+	case n.ObjectType == sequenceObject:
+		return w.moveIndexOrSequence("set schema of", sequenceObject, from, to)
+	case tableObject(n.ObjectType):
+		return w.moveRelation("set schema of", n.ObjectType, from, to)
 	}
 	return w.alterObject("set schema of", n.ObjectType, n.Relation, n.Object)
+}
+
+// moveRelation checks a rename or a schema change of the relation from, which the statement names as
+// kind. A view or a free sequence moves in its owner list; a table is checked against the records on
+// each side.
+func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from, to relation) error {
+	owner := w.relationOwner(from, w.baseSet.Records)
+	listed := owner.kind
+	if listed == 0 && viewObject(kind) {
+		listed = kind // The refusal names the view that the statement names.
+	}
+	if !viewObject(listed) && listed != sequenceObject {
+		if err := w.check(from, w.baseSet.Records, false); err != nil {
+			return err
+		}
+		return w.check(to, w.headSet.Records, true)
+	}
+	if err := w.checkRelation(action, objectKind(listed), from, from, owner); err != nil {
+		return err
+	}
+	return w.finishListedMove(action, listed, from, to)
+}
+
+// moveIndexOrSequence checks a rename or a schema change of an index or sequence. A free sequence's
+// owner list follows it to the new name.
+func (w *writeReader) moveIndexOrSequence(action string, kind pg.ObjectType, from, to relation) error {
+	if err := w.objectChange(action, kind, from); err != nil {
+		return err
+	}
+	if kind == sequenceObject && w.isFreeSequence(from) {
+		return w.finishListedMove(action, sequenceObject, from, to)
+	}
+	return nil
 }
 
 func (w *writeReader) alterExtensionContents(n *pg.AlterExtensionContentsStmt) error {

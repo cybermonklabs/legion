@@ -33,7 +33,7 @@ type objectBinding struct {
 type historyTable struct {
 	name, publicName relation
 	known            bool
-	view             bool
+	view             pg.ObjectType // OBJECT_VIEW or OBJECT_MATVIEW for a view, zero for a table.
 }
 
 type tableEdge struct {
@@ -196,14 +196,18 @@ func (h *objectHistory) apply(stmt *pg.Node, routine string, definition *routine
 	case *pg.Node_CreateTableAsStmt:
 		n := stmt.CreateTableAsStmt
 		id := h.table(relationOf(n.Into.GetRel()))
-		h.tables[id].known, h.tables[id].view = true, n.Objtype == pg.ObjectType_OBJECT_MATVIEW
+		view := pg.ObjectType_OBJECT_TYPE_UNDEFINED
+		if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
+			view = n.Objtype
+		}
+		h.tables[id].known, h.tables[id].view = true, view
 	case *pg.Node_SelectStmt:
 		if into := stmt.SelectStmt.IntoClause; into != nil {
 			h.tables[h.table(relationOf(into.Rel))].known = true
 		}
 	case *pg.Node_ViewStmt:
 		id := h.table(relationOf(stmt.ViewStmt.View))
-		h.tables[id].known, h.tables[id].view = true, true
+		h.tables[id].known, h.tables[id].view = true, pg.ObjectType_OBJECT_VIEW
 	case *pg.Node_CreateEnumStmt:
 		h.addType(qualifiedName(stmt.CreateEnumStmt.TypeName))
 	case *pg.Node_CreateRangeStmt:

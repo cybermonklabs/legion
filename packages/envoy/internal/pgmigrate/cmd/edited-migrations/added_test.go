@@ -276,6 +276,15 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"change new domain", `create domain scratch as text; alter domain scratch set default 'a'; drop domain scratch;`, ""},
 		{"change existing type without an owner", `alter type vector set (storage = extended);`, `cannot attribute alter type "vector" to one owner`},
 		{"change existing domain without an owner", `alter domain scratch drop default;`, `cannot attribute alter domain "scratch" to one owner`},
+		{"create a catalog-qualified view", `create or replace view dispatch.public.graph_edges as select 1 as x;`, `cannot attribute create or replace view "dispatch.public.graph_edges" to one owner`},
+		{"create a trigger on a catalog-qualified view", `create trigger scratch instead of insert on dispatch.public.graph_edges for each row execute function issues_search();`, `cannot attribute create trigger "scratch" to one owner (on table "dispatch.public.graph_edges")`},
+		{"create a catalog-qualified function", `create or replace function dispatch.public.ask_search_suffix() returns text language sql as $$ select '' $$;`, `cannot attribute create or replace function "dispatch.public.ask_search_suffix" to one owner`},
+		{"create a catalog-qualified sequence", `create sequence dispatch.public.merge_window_queue_requests;`, `cannot attribute create sequence "dispatch.public.merge_window_queue_requests" to one owner (sequence has no OWNED BY column)`},
+		{"create a catalog-qualified type", `create type dispatch.public.scratch_kind as enum ('a');`, `cannot attribute create type "dispatch.public.scratch_kind" to one owner`},
+		{"create and write a catalog-qualified table", `create table if not exists dispatch.public.events (id int); insert into dispatch.public.events values (1);`, `cannot attribute write or alter table "dispatch.public.events" to one owner`},
+		{"SELECT INTO a view's name", `select 1 into graph_edges;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"CREATE TABLE AS a view's name", `create table graph_edges as select 1;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"change the owner of a column-owned sequence", `alter sequence events_id_seq owner to current_user;`, `cannot attribute alter sequence "events_id_seq" to one owner`},
 		{"session settings", `set local lock_timeout = '2s'; reset lock_timeout;`, ""},
 	}
 	// Check all the added files together so the command parses the history once.
@@ -388,9 +397,13 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"rename graph_edges and comment on the new name", "graph", `alter view graph_edges rename to renamed_edges; comment on view renamed_edges is 'renamed';`, `rename view "graph_edges"`, ""},
 		{"rename graph_edges with alter table", "graph", `alter table graph_edges rename to renamed_edges; comment on view renamed_edges is 'renamed';`, `rename view "graph_edges"`, ""},
 		{"move graph_edges with alter table", "graph", `alter table graph_edges set schema scratch; comment on view scratch.graph_edges is 'moved';`, `set schema of view "graph_edges"`, ""},
-		{"create trigger on graph_edges", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_priority_members_recompute();`, `create trigger on view "graph_edges"`, ""},
-		{"create trigger on graph_edges with an issues function", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, `create trigger on view "graph_edges"`, ""},
-		{"drop trigger on graph_edges", "graph", `drop trigger scratch on graph_edges;`, `drop trigger on view "graph_edges"`, ""},
+		{"create trigger on graph_edges", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_priority_members_recompute();`, `create trigger "scratch"`, ` (on view "graph_edges")`},
+		{"create trigger on graph_edges with an issues function", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, `create trigger "scratch"`, ` (on view "graph_edges")`},
+		{"drop trigger on graph_edges", "graph", `drop trigger scratch on graph_edges;`, `drop trigger "scratch"`, ` (on view "graph_edges")`},
+		{"create rule on graph_edges", "graph", `create rule scratch as on insert to graph_edges do instead nothing;`, `create rule "scratch"`, ` (on view "graph_edges")`},
+		{"drop rule on graph_edges", "graph", `drop rule if exists scratch on graph_edges;`, `drop rule "scratch"`, ` (on view "graph_edges")`},
+		{"enable rule on graph_edges", "graph", `alter table graph_edges enable rule scratch;`, `alter view "graph_edges"`, ""},
+		{"create index on graph_rollup", "graph", `create index scratch on graph_rollup (key);`, `create index "scratch"`, ` (on materialized view "graph_rollup")`},
 		{"set view option", "graph", `alter view graph_edges set (security_invoker = true);`, `alter view "graph_edges"`, ""},
 		{"reset view option", "graph", `alter view graph_edges reset (security_invoker);`, `alter view "graph_edges"`, ""},
 		{"comment on view", "graph", `comment on view graph_edges is 'edges';`, `comment on view "graph_edges"`, ""},
@@ -404,6 +417,10 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"call a function reaching a free sequence through a helper", "deploys", `select request_through_helper();`, `nextval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column) (through function request_through_helper)`},
 		{"alter free sequence", "deploys", `alter sequence merge_window_queue_requests restart with 1;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"rename free sequence and use the new name", "deploys", `alter sequence merge_window_queue_requests rename to renamed_seq; select nextval('renamed_seq');`, `rename sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"rename free sequence with alter table and use the new name", "deploys", `alter table merge_window_queue_requests rename to renamed_seq; select nextval('renamed_seq');`, `rename sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"move free sequence with alter table and use the new name", "deploys", `alter table merge_window_queue_requests set schema scratch; select nextval('scratch.merge_window_queue_requests');`, `set schema of sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"change free sequence owner with alter table", "deploys", `alter table merge_window_queue_requests owner to current_user;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"change free sequence owner", "deploys", `alter sequence merge_window_queue_requests owner to current_user;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"drop free sequence", "deploys", `drop sequence merge_window_queue_requests;`, `drop sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"grant on free sequence", "deploys", `grant usage on sequence merge_window_queue_requests to public;`, `grant on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"comment on free sequence", "deploys", `comment on sequence merge_window_queue_requests is 'requests';`, `comment on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
@@ -440,6 +457,20 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 			select own_bump();`, ""},
 		{"registered function without a readable definition", `-- owner: deploys
 			select missing_definition();`, "cannot read sequence effects of function missing_definition: no definition in the migration history"},
+		{"insert into a view", `-- owner: graph
+			insert into graph_edges values ('x');`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"update a view", `-- owner: graph
+			update graph_edges set name = 'x';`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"delete from a view", `-- owner: graph
+			delete from graph_edges;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"truncate a view", `-- owner: graph
+			truncate graph_edges;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"merge into a view", `-- owner: graph
+			merge into graph_edges using issues on false when not matched then do nothing;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"copy into a view", `-- owner: graph
+			copy graph_edges from stdin;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
+		{"insert into a materialized view", `-- owner: graph
+			insert into graph_rollup values ('x');`, `cannot attribute write or alter materialized view "graph_rollup" to one owner: it is not a table`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &fixture, row.sql, row.refusal)
@@ -539,6 +570,45 @@ func TestStoredBodyCallsUseRoutineDefinitionsInMigrationOrder(t *testing.T) {
 			t.Fatalf("admitted = %v, paths = %v, refusals = %v, want the second file accepted", result.admitted, result.paths, result.refusals)
 		}
 	})
+}
+
+// File A of a pull request creates a free sequence that the head's owner file lists, and file B
+// changes it. The history holds no added file, so file B reads the sequence's owner from the list.
+func TestALaterAddedFileChangesAFreeSequenceAnEarlierOneCreates(t *testing.T) {
+	t.Parallel()
+	base := loadTestRecords(t)
+	head := *base
+	head.SequenceOwners = maps.Clone(base.SequenceOwners)
+	head.SequenceOwners["new_free_seq"] = "deploys"
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL})
+	const second = "20000000000002_second.up.sql"
+	for _, row := range []struct{ name, owner, sql, refusal string }{
+		{"setval under the listed owner", "deploys", `select setval('new_free_seq', 1);`, ""},
+		{"restart under the listed owner", "deploys", `alter sequence new_free_seq restart;`, ""},
+		{"setval under another owner", "issues", `select setval('new_free_seq', 1);`,
+			`owner "issues" cannot setval on sequence "new_free_seq", owned by "deploys"`},
+		{"restart under another owner", "issues", `alter sequence new_free_seq restart;`,
+			`owner "issues" cannot alter sequence "new_free_seq", owned by "deploys"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			migrations := loadTestMigrations(t, map[string]string{
+				testFile: "-- owner: deploys\ncreate sequence new_free_seq;",
+				second:   "-- owner: " + row.owner + "\n" + row.sql,
+			})
+			headHistory := append(append([]pgmigrate.Migration(nil), history...), migrations...)
+			result := checkAddedMigrations(testDir, history, headHistory, migrations, base, &head, nil)
+			if row.refusal == "" {
+				if len(result.paths) != 2 || len(result.refusals) != 0 {
+					t.Fatalf("paths = %v, refusals = %v, want both files accepted", result.paths, result.refusals)
+				}
+				return
+			}
+			if len(result.paths) != 1 || len(result.refusals) != 1 ||
+				!strings.HasPrefix(result.refusals[0].Error(), testDir+"/"+second+": ") || !strings.Contains(result.refusals[0].Error(), row.refusal) {
+				t.Fatalf("paths = %v, refusals = %v, want one refusal of %s saying %q", result.paths, result.refusals, second, row.refusal)
+			}
+		})
+	}
 }
 
 func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {

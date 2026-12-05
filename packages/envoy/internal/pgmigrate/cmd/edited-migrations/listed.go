@@ -22,16 +22,6 @@ func registryKind(kind pg.ObjectType) pg.ObjectType {
 	}
 }
 
-func listedKindName(kind pg.ObjectType) string {
-	if kind == pg.ObjectType_OBJECT_VIEW {
-		return "view"
-	}
-	if typeObject(kind) {
-		return typeName(kind)
-	}
-	return objectKind(kind)
-}
-
 func declaredOwner(set *tables.Set, kind pg.ObjectType, name relation) string {
 	if set == nil || name.catalog != "" || name.schema != "public" {
 		return ""
@@ -48,28 +38,58 @@ func declaredOwner(set *tables.Set, kind pg.ObjectType, name relation) string {
 	}
 }
 
-// A single declaration can register a previously unlisted object or survive a
-// removal from the head. Two declarations must agree, not transfer ownership.
 func (w *ownership) listedOwners(kind pg.ObjectType, name relation) (base, head string) {
 	return declaredOwner(w.baseSet, kind, name), declaredOwner(w.headSet, kind, name)
 }
 
-func (w *ownership) isView(name relation) bool {
-	if w.localObjects[tableObjectName{pg.ObjectType_OBJECT_VIEW, name}] {
-		return true
+// listedOwner returns the owner that the base and head owner lists name for a view, free sequence,
+// type or domain, or the migration's owner for an object of no list that this migration created.
+// A single declaration can register a previously unlisted object or survive a removal from the
+// head. Two declarations must agree, not transfer ownership: the error names both.
+func (w *ownership) listedOwner(kind pg.ObjectType, name relation) (string, error) {
+	base, head := w.listedOwners(kind, name)
+	switch {
+	case base != "" && head != "" && base != head:
+		return "", fmt.Errorf("base names %q, head names %q", base, head)
+	case base != "":
+		return base, nil
+	case head != "":
+		return head, nil
+	case w.localObjects[tableObjectName{registryKind(kind), name}]:
+		return w.owner, nil
 	}
-	base, head := w.listedOwners(pg.ObjectType_OBJECT_VIEW, name)
-	return base != "" || head != "" || w.history.base.hasView(name) || w.history.head.hasView(name)
+	return "", nil
 }
 
-func (h *objectHistory) hasView(name relation) bool {
-	return h != nil && h.tables[h.names[name]].view
+// viewKind returns OBJECT_VIEW or OBJECT_MATVIEW if the history holds a view of that name.
+func (h *objectHistory) viewKind(name relation) pg.ObjectType {
+	if h == nil {
+		return pg.ObjectType_OBJECT_TYPE_UNDEFINED
+	}
+	return h.tables[h.names[name]].view
+}
+
+// sequenceFree reports whether the base and the head history each hold the sequence free of an
+// OWNED BY column. A history holds it free when it binds it to no column, or when an owner list
+// names it, or this migration made it free, and the history binds it to no live column: an added
+// file's sequences are in no history.
+func (w *ownership) sequenceFree(name relation) (base, head bool) {
+	before, after := w.listedOwners(sequenceObject, name)
+	listed := before != "" || after != "" || w.localObjects[tableObjectName{sequenceObject, name}]
+	return w.history.base.freeSequence(name, listed), w.history.head.freeSequence(name, listed)
+}
+
+func (h *objectHistory) freeSequence(name relation, listed bool) bool {
+	if h == nil {
+		return false
+	}
+	binding := h.objects[tableObjectName{sequenceObject, name}]
+	return binding.free || listed && !(binding.live && binding.table != 0)
 }
 
 func (w *ownership) isFreeSequence(name relation) bool {
-	key := tableObjectName{sequenceObject, name}
-	return w.history.base != nil && w.history.head != nil &&
-		w.history.base.objects[key].free && w.history.head.objects[key].free
+	base, head := w.sequenceFree(name)
+	return base && head
 }
 
 func (h *objectHistory) hasListedObject(kind pg.ObjectType, name relation) bool {
@@ -78,7 +98,7 @@ func (h *objectHistory) hasListedObject(kind pg.ObjectType, name relation) bool 
 	}
 	switch registryKind(kind) {
 	case pg.ObjectType_OBJECT_VIEW:
-		return h.hasView(name)
+		return h.viewKind(name) != 0
 	case pg.ObjectType_OBJECT_TYPE:
 		return h.types[name]
 	case sequenceObject:
@@ -89,35 +109,32 @@ func (h *objectHistory) hasListedObject(kind pg.ObjectType, name relation) bool 
 }
 
 func (w migrationJudge) checkListed(action string, kind pg.ObjectType, name relation, unlistedOK bool) error {
-	before, after := w.listedOwners(kind, name)
-	label := listedKindName(kind)
-	if before != "" && after != "" && before != after {
-		err := fmt.Errorf("cannot attribute %s %s %q to one owner: base names %q, head names %q", action, label, name, before, after)
-		return listedDiagnostic(err, action, kind)
-	}
-	owner := before
-	if owner == "" {
-		owner = after
-	}
-	if owner == "" && (unlistedOK || w.localObjects[tableObjectName{registryKind(kind), name}]) {
+	owner, conflict := w.listedOwner(kind, name)
+	if owner == "" && conflict == nil && unlistedOK {
 		owner = w.owner
 	}
-	return listedDiagnostic(w.checkOwner(action, label, name, owner), action, kind)
+	return listedDiagnostic(withConflict(w.checkOwner(action, objectKind(kind), name, owner), conflict), kind)
 }
 
-func listedDiagnostic(err error, action string, kind pg.ObjectType) error {
-	switch {
-	case err != nil && kind == sequenceObject:
-		return fmt.Errorf("%w (sequence has no OWNED BY column)", err)
-	case err != nil && viewObject(kind) && action == "create or replace":
-		return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
-	default:
-		return err
+// withConflict adds to a refusal the two owners that the base and head lists name.
+func withConflict(err, conflict error) error {
+	if err != nil && conflict != nil {
+		return fmt.Errorf("%w: %v", err, conflict)
 	}
+	return err
+}
+
+func listedDiagnostic(err error, kind pg.ObjectType) error {
+	if err != nil && kind == sequenceObject {
+		return fmt.Errorf("%w (sequence has no OWNED BY column)", err)
+	}
+	return err
 }
 
 func (w *writeReader) changeListed(action string, kind pg.ObjectType, name relation, create bool) error {
-	newObject := create && !w.history.base.hasListedObject(kind, name) && !w.history.head.hasListedObject(kind, name)
+	// A catalog-qualified name can be another name of an existing object, so it names no new one.
+	newObject := create && name.catalog == "" &&
+		!w.history.base.hasListedObject(kind, name) && !w.history.head.hasListedObject(kind, name)
 	if err := w.checkListed(action, kind, name, newObject); err != nil {
 		return err
 	}
@@ -152,13 +169,17 @@ func (w *writeReader) finishListedMove(action string, kind pg.ObjectType, from, 
 }
 
 func (w *writeReader) createView(n *pg.ViewStmt) error {
-	action := "create"
-	if n.Replace {
-		action = "create or replace"
+	name := relationOf(n.View)
+	if !n.Replace {
+		return w.changeListed("create", pg.ObjectType_OBJECT_VIEW, name, true)
 	}
-	return w.changeListed(action, pg.ObjectType_OBJECT_VIEW, relationOf(n.View), true)
+	if err := w.changeListed("create or replace", pg.ObjectType_OBJECT_VIEW, name, true); err != nil {
+		return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
+	}
+	return nil
 }
 
+// The walk skips the IntoClause of a materialized view, whose name this rule checks.
 func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	name := relationOf(n.Into.GetRel())
 	if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
@@ -167,12 +188,9 @@ func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	return w.check(name, w.headSet.Records, true)
 }
 
+// createInto checks the table that SELECT INTO or CREATE TABLE AS creates.
 func (w *writeReader) createInto(n *pg.IntoClause) error {
-	name := relationOf(n.Rel)
-	if w.isView(name) {
-		return nil // The CreateTableAsStmt rule checks a materialized view.
-	}
-	return w.check(name, w.headSet.Records, true)
+	return w.check(relationOf(n.Rel), w.headSet.Records, true)
 }
 
 func sequenceColumnChange(err error) error {
