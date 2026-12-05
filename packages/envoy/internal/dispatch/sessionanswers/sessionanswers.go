@@ -255,6 +255,7 @@ func itemSources(answerEvents string) string {
 		  and e.created_at >= $2 - interval '1 hour'
 		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'
 	)`
+}
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
 // by message ID before treating it as a direct Send; a broadcast thread is not a direct Send.
@@ -269,7 +270,6 @@ const directCommandThread = `exists (
 		select from ancestors
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
-}
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (nodeAnswer). At a cut the asks shadow names no node, so nodeAnswer reads the
