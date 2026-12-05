@@ -1,13 +1,21 @@
 package delivery_test
 
 import (
+	"context"
+	"errors"
+	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -36,6 +44,97 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 	if !local.Rank.Known || local.Rank.IssueKey != "ACME-2" || local.Rank.Priority == nil || *local.Rank.Priority != 1 {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
+	}
+}
+
+// relationRefused is a refs.Queryer over another that refuses the read of the merge order
+// relation, the one statement that names issue_links' kind merge_after, as a read that failed.
+type relationRefused struct {
+	refs.Queryer
+	refused int
+}
+
+func (q *relationRefused) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "merge_after") {
+		q.refused++
+		return nil, errors.New("the relation read was refused")
+	}
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+// TestLoadWindowSnapshotCarriesTheMergeOrder: the snapshot carries the merge order of the issue of
+// each pull request and of every issue the relation reaches from them, a predecessor and a
+// dependent with no pull request here included, and the completion of each predecessor. A failed
+// read of the relation sets OrderUnread, leaves both maps empty and still loads the window.
+// Negative control: a LoadWindowSnapshot that reads no merge order carries neither map, and one
+// that fails on a failed relation read loads no window.
+func TestLoadWindowSnapshotCarriesTheMergeOrder(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	ctx := t.Context()
+	for _, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4"} {
+		h.Issue(key, "ACME", 2, key)
+	}
+	base := h.Origin.SHA("main")
+	for _, n := range []int{1, 4} {
+		h.Open(n, "ACME-"+strconv.Itoa(n), base, "branch-"+strconv.Itoa(n), "main")
+		h.Approve(n, base)
+		h.Settle(n, base)
+	}
+	// ACME-1 waits for ACME-2, whose work merged and which is done, and ACME-3, which has no pull
+	// request, waits for ACME-1.
+	for _, link := range [][2]string{{"ACME-1", "ACME-2"}, {"ACME-3", "ACME-1"}} {
+		if _, err := h.Store.Pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'merge_after', $2)`, link[0], link[1]); err != nil {
+			t.Fatalf("link %s merge_after %s: %v", link[0], link[1], err)
+		}
+	}
+	if _, err := h.Store.Pool.Exec(ctx, `update issues set status = 'done' where key = 'ACME-2'`); err != nil {
+		t.Fatal(err)
+	}
+	issue := "ACME-2"
+	if err := delivery.UpsertPullRequestHead(ctx, h.Store.Pool, nil, delivery.PullRequestHead{
+		Repo: mergewindowtest.Repo, Number: 20, HeadSHA: strings.Repeat("2", 40), HeadRef: "two", BaseRef: "main",
+		State: "merged", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true, Title: "ACME-2: the work",
+	}); err != nil {
+		t.Fatalf("store ACME-2's merged pull request: %v", err)
+	}
+
+	snapshot, err := delivery.LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.PullRequests) != 2 {
+		t.Fatalf("the snapshot holds %+v, want #1 and #4", snapshot.PullRequests)
+	}
+	wantOrders := map[string]mergewindow.MergeOrder{
+		"ACME-1": {Known: true, After: []string{"ACME-2"}, Project: "ACME"},
+		"ACME-2": {Known: true, Project: "ACME"},
+		"ACME-3": {Known: true, After: []string{"ACME-1"}, Project: "ACME"},
+		"ACME-4": {Known: true, Project: "ACME"},
+	}
+	wantCompletions := map[string]mergewindow.MergeCompletion{
+		"ACME-1": {Known: true, Reason: mergewindow.CompletionNotMerged},
+		"ACME-2": {Known: true, Complete: true},
+	}
+	if !reflect.DeepEqual(snapshot.MergeOrders, wantOrders) || !reflect.DeepEqual(snapshot.MergeCompletions, wantCompletions) || snapshot.OrderUnread != "" {
+		t.Fatalf("the snapshot's merge order is %+v, completions %+v, unread %q; want %+v, %+v and none",
+			snapshot.MergeOrders, snapshot.MergeCompletions, snapshot.OrderUnread, wantOrders, wantCompletions)
+	}
+	if snapshot.Coverage != (mergewindow.Coverage{}) || snapshot.Peers != nil {
+		t.Fatalf("the snapshot carries coverage %+v and peers %+v, want neither: the evaluator fills them", snapshot.Coverage, snapshot.Peers)
+	}
+
+	refused := &relationRefused{Queryer: h.Store.Pool}
+	snapshot, err = delivery.LoadWindowSnapshot(ctx, refused, mergewindowtest.Repo, h.Clock.Now())
+	if err != nil {
+		t.Fatalf("a refused relation read failed the load: %v", err)
+	}
+	if refused.refused == 0 {
+		t.Fatal("the load read no merge order relation, so none was refused")
+	}
+	if len(snapshot.PullRequests) != 2 || snapshot.OrderUnread != mergewindow.MergeOrderNotRead || snapshot.MergeOrders != nil || snapshot.MergeCompletions != nil {
+		t.Fatalf("after a refused relation read the snapshot holds %d pull requests, unread %q, orders %+v and completions %+v; want 2, %q and neither map",
+			len(snapshot.PullRequests), snapshot.OrderUnread, snapshot.MergeOrders, snapshot.MergeCompletions, mergewindow.MergeOrderNotRead)
 	}
 }
 

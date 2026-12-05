@@ -14,13 +14,37 @@ import (
 // trusted as a whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no
 // complete read (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way
 // (GivesWay), and before it, every subject that needs a GitHub fact is Not judged.
+//
+// The fields after GiveWay are the merge order's inputs. LoadWindowSnapshot fills MergeOrders,
+// MergeCompletions and OrderUnread, the evaluator's pass fills Peers, and every other writer of a
+// Snapshot leaves them zero, which is no order.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
-	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
+	Unread                       string // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
 	GiveWay                      bool
+	// MergeOrders is the merge order of the issue of each pull request and of every issue the
+	// merge_after relation connects to them, a predecessor or a dependent, keyed by issue key.
+	// nil, its zero value, is no order.
+	MergeOrders map[string]MergeOrder
+	// MergeCompletions is the completion of each predecessor MergeOrders names, keyed by its
+	// issue key. nil, its zero value, is no order.
+	MergeCompletions map[string]MergeCompletion
+	// OrderUnread is MergeOrderNotRead where the read of the merge order failed, which leaves
+	// MergeOrders and MergeCompletions nil. "", its zero value, is an order read, or no order.
+	OrderUnread string
+	// Coverage is whether GitHub enforces the window on this repository (CoverageOf of its rules
+	// observation at the pass's now): the judgement and never the observation, whose time moves
+	// at every rules read and would make every pass a new input (fingerprintOf). Its zero value,
+	// not enforced with no reason, judges nothing where no order applies; no writer fills it yet.
+	Coverage Coverage
+	// Peers is the snapshot of each other repository named to the window that holds an open
+	// pull request of an issue on an order path into this snapshot's issues (Evaluator.peers),
+	// with its approval carry prepared: it lends rank only, and the pass posts nothing for it.
+	// nil, its zero value, is no peer.
+	Peers []Snapshot
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed

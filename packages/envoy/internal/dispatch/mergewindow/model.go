@@ -89,3 +89,41 @@ type Readiness struct {
 	Ready         bool
 	Basis, Unread string
 }
+
+// MergeOrder is one issue's merge order as Dispatch read it (delivery.LoadMergeOrderInputs): the
+// issues its merge waits for (its issue_links of kind merge_after), sorted, the issue's project,
+// and whether Dispatch marks that project private, so a check run, whose text is public, can name
+// the issue by its key only where that is no leak. Known false is an order no read answered: the
+// zero value, which a key that has no entry reads as, is an order not read, and a known empty
+// After is no order.
+type MergeOrder struct {
+	Known   bool
+	After   []string
+	Project string
+	Private bool
+}
+
+// MergeCompletion is whether one predecessor has completed its merge, as Dispatch read it
+// (delivery.LoadMergeOrderInputs): Complete once it has a merged pull request and no merge work
+// left, else pending for Reason, one of the Completion constants. Known false is a completion no
+// read answered: the zero value, which a key that has no entry reads as.
+type MergeCompletion struct {
+	Known, Complete bool
+	Reason          string
+}
+
+// The reasons a known predecessor is not complete (MergeCompletion.Reason).
+const (
+	// CompletionStillMerging: its merge work goes on, in the phase merging or awaiting_merge, or,
+	// where Dispatch reads no phase of it, merged and not done.
+	CompletionStillMerging = "still_merging"
+	// CompletionNotMerged: no merged pull request, or merged and moved back to an earlier phase.
+	CompletionNotMerged = "not_merged"
+	// CompletionClosedUnmerged: done with no merged pull request, a fold among them.
+	CompletionClosedUnmerged = "closed_unmerged"
+	// CompletionParked: in backlog or icebox.
+	CompletionParked = "parked"
+)
+
+// MergeOrderNotRead is Snapshot.OrderUnread where the read of the merge order failed.
+const MergeOrderNotRead = "merge order not read"

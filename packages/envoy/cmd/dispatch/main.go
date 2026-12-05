@@ -1276,9 +1276,12 @@ func main() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts and on events, which carry priority,
-		// board rank or issue link changes.
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		// The evaluator wakes on writes of window facts; on events, which carry priority, board
+		// rank or issue link changes; and on each record of a Legion daemon's state
+		// (legion.StateChannel), which carries a predecessor's move out of merging, so a merge
+		// order's release is judged at the next pass rather than at the PassInterval backstop.
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel),
+			listenerHub.Wake(legion.StateChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a

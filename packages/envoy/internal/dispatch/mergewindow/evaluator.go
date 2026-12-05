@@ -41,18 +41,22 @@ const (
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
 	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready, CompareRank,
-	// BuildSnapshot and the check run's copy. Raise it on any change to them. A stamped build is a
-	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
-	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 2
+	// BuildSnapshot, the merge order's inputs of a snapshot (MergeOrders, MergeCompletions,
+	// OrderUnread, Coverage, Peers) and the check run's copy. Raise it on any change to them. A
+	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
+	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
+	// to tell it apart.
+	verdictRules = 3
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
 // Evaluator is the merge window's evaluator: each pass loads each repository's snapshot (Load,
-// delivery.LoadWindowSnapshot in the server), asks the conflict worker the questions the
-// verdicts need, and posts the merge-window check run to each head whose verdict changed.
+// delivery.LoadWindowSnapshot in the server) and, through the same Load, the snapshot of each
+// peer that lends it rank along a merge order (Snapshot.Peers), asks the conflict worker the
+// questions the verdicts need, and posts the merge-window check run to each head whose verdict
+// changed.
 type Evaluator struct {
 	Pool   *store.Pool
 	Load   func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
@@ -170,7 +174,9 @@ type passCost struct {
 }
 
 // repository is one repository's pass at now. It answers when a verdict the post bound left
-// waits for room, or the zero time.
+// waits for room, or the zero time. It loads the repository's peers (peers) before its completed
+// input is read, so a peer's change is a new input, and prepares each peer's approval carry
+// (carryPeer) beside its own, before any readiness is read.
 func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time, reads *publicationReadBudget) (due time.Time) {
 	log := e.log().With("repository", repo)
 	s, err := e.Load(ctx, repo, now)
@@ -178,6 +184,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return time.Time{}
 	}
+	s.Peers = e.peers(ctx, log, s, now)
 	watched, err := e.watched(ctx, lease, repo, now)
 	if err != nil {
 		log.Error("dispatch: merge window: read when the window began reading the repository", "error", err)
@@ -268,6 +275,9 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		}
 	}
 	carried := e.carry(workerCtx, repo, fetch, &s, &cost)
+	for i := range s.Peers {
+		carried = e.carryPeer(workerCtx, log, &s.Peers[i], &cost) && carried
+	}
 	w := newWindow(s)
 	answers, asked := e.ask(workerCtx, repo, fetch, w, &cost)
 	cancel()
@@ -277,6 +287,97 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, queueStays(s), now, &cost, reads)
 	complete = carried && asked && posted
 	return due
+}
+
+// peerNotRead is the Unread of a peer whose snapshot Load could not read (Evaluator.peers).
+const peerNotRead = "Dispatch's facts of the repository not read"
+
+// peers is s's Snapshot.Peers at now: through Load, the snapshot of each other repository of
+// e.Repos that holds an open pull request of an issue on an order path into s's issues
+// (dependents), or of a rank not read, since that pull request may be of one; and, of each
+// repository whose load failed, a snapshot of its Repo with Unread peerNotRead, since it may hold
+// one. It loads no other repository where each such issue has an open pull request of s, so a
+// repository whose orders stay inside it, or that holds none, costs no load beyond its own.
+func (e *Evaluator) peers(ctx context.Context, log *slog.Logger, s Snapshot, now time.Time) []Snapshot {
+	lenders := dependents(s)
+	own := map[string]bool{}
+	for _, p := range s.PullRequests {
+		own[p.Rank.IssueKey] = true
+	}
+	outside := false
+	for key := range lenders {
+		outside = outside || !own[key]
+	}
+	if !outside {
+		return nil
+	}
+	var peers []Snapshot
+	for _, repo := range e.Repos {
+		if strings.EqualFold(repo, s.Repo) {
+			continue
+		}
+		peer, err := e.Load(ctx, repo, now)
+		if err != nil {
+			log.Warn("dispatch: merge window: read a peer's window", "peer", repo, "error", err)
+			peers = append(peers, Snapshot{Repo: repo, Unread: peerNotRead})
+			continue
+		}
+		if slices.ContainsFunc(peer.PullRequests, func(p PullRequest) bool { return !p.Rank.Known || lenders[p.Rank.IssueKey] }) {
+			peers = append(peers, peer)
+		}
+	}
+	return peers
+}
+
+// dependents is every issue on an order path into s's issues: each issue from which following
+// s.MergeOrders one link or more reaches the issue of a pull request of s.
+func dependents(s Snapshot) map[string]bool {
+	waiting := map[string][]string{}
+	for key, order := range s.MergeOrders {
+		for _, predecessor := range order.After {
+			waiting[predecessor] = append(waiting[predecessor], key)
+		}
+	}
+	found := map[string]bool{}
+	var next []string
+	for _, p := range s.PullRequests {
+		if p.Rank.IssueKey != "" {
+			next = append(next, p.Rank.IssueKey)
+		}
+	}
+	for len(next) > 0 {
+		key := next[len(next)-1]
+		next = next[:len(next)-1]
+		for _, dependent := range waiting[key] {
+			if !found[dependent] {
+				found[dependent] = true
+				next = append(next, dependent)
+			}
+		}
+	}
+	return found
+}
+
+// carryPeer prepares peer's approval carry as the pass prepares its own (carry), with a fetch
+// token scoped to the peer's repository, so the peer's readiness is read as its own pass reads
+// it. The worker's questions it asks count in cost. A peer with no pull request, one whose load
+// failed among them, asks nothing and leaves the peer's own memo of the worker's answers as it is.
+func (e *Evaluator) carryPeer(ctx context.Context, log *slog.Logger, peer *Snapshot, cost *passCost) bool {
+	if len(peer.PullRequests) == 0 {
+		return true
+	}
+	fetch := ""
+	if owner, name, ok := strings.Cut(peer.Repo, "/"); ok && e.Worker != nil && peer.BaseSHA != "" {
+		var err error
+		if fetch, err = e.repoToken(ctx, owner, name, peer.Repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken); err != nil {
+			log.Warn("dispatch: merge window: mint a peer's contents-read token", "peer", peer.Repo, "error", err)
+		}
+	}
+	var asked passCost
+	carried := e.carry(ctx, peer.Repo, fetch, peer, &asked)
+	cost.carries += asked.carries
+	cost.carryFailed += asked.carryFailed
+	return carried
 }
 
 // fingerprintOf is the hex SHA-256 of s and of what judges it: build, the rules it judges by
