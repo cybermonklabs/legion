@@ -94,7 +94,8 @@ type mnwRig struct {
 
 // newMNWRig is the rig over client, the daemon's Dispatch, and the GitHub at githubAPI. The engine
 // and admission take the rig's clock, as the daemon gives both its one clock, and the handlers are
-// the daemon's three in its order (openWorkflow), with seen after them.
+// the daemon's three in its order (openWorkflow), with seen after them. The outbox holds the rig's
+// engine as attach gives the daemon's its own, so a merge read judges a candidate's base by it.
 func newMNWRig(t *testing.T, client dispatch.Client, githubAPI string) *mnwRig {
 	t.Helper()
 	r := &mnwRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(), seen: &outboxFactHandler{},
@@ -105,7 +106,8 @@ func newMNWRig(t *testing.T, client dispatch.Client, githubAPI string) *mnwRig {
 	r.admission.UseClock(r.clock)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, mnwProject), r.engine, r.admission, r.seen}
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: client, notices: r.notices, handlers: r.handlers,
-		tokens: outboxTokens{}, githubAPI: githubAPI, dispatchProject: mnwProject, project: mnwToken, stateDir: t.TempDir(), now: r.clock}
+		tokens: outboxTokens{}, githubAPI: githubAPI, dispatchProject: mnwProject, project: mnwToken, stateDir: t.TempDir(), now: r.clock,
+		engine: r.engine}
 	r.w = &workflowRuntime{pool: r.pool, records: r.records, handlers: r.handlers, dispatch: client, dispatchProject: mnwProject,
 		bootID: "mnw-boot", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
 	return r

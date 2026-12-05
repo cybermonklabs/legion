@@ -1124,8 +1124,9 @@ func (r *doneByChecksRig) mergeReads(issue string) int {
 // controllerRequest is the controller's request for new work on issue, a closed issue whose work
 // merged, as D17's procedure has the controller make it. The rig's registered controller
 // (registerController) mints its grant, comments `Reopened after an early close:` on the issue from
-// its session, and asks todo with that grant (set_status). It answers how many requests the GitHub
-// stand-in had taken before the ask, from which the test reads the daemon's requests.
+// its session, reads the issue's sequence after its comment, as set_status requires the sequence of
+// the caller's reading, and asks todo with that grant at that sequence. It answers how many requests
+// the GitHub stand-in had taken before the ask, from which the test reads the daemon's requests.
 func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()
@@ -1144,8 +1145,17 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	}); code != http.StatusCreated {
 		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
 	}
+	code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
+	if code != http.StatusOK {
+		t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
+	}
+	var reading createdIssue
+	if err := json.Unmarshal(read, &reading); err != nil {
+		t.Fatalf("decode %s as Dispatch reads it %s: %v", issue, read, err)
+	}
 	_, from := r.standIn.requestsSince(0)
-	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status", api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo"}, false)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
+		api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, status, body)
 	}
@@ -1200,7 +1210,8 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 
 // changeStarted is the change's start: the branch moves to main's head before the first task, the
 // pull request's read fills the snapshot's base and final head, and the working copy starts at the
-// branch before that task.
+// branch before that task, told the final head the earlier change merged (runtime.StartAt.MergedHead),
+// as every start at a branch is.
 func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
@@ -1212,9 +1223,11 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 		t.Fatalf("the writes of %s on GitHub at the change's first task are %+v, want the daemon's move to main's head %s", branch, moves, doneByChecksMergeCommit)
 	}
 	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main"}
+		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token &&
+			call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
 	}) {
-		t.Fatalf("the fake runtime holds no start of %s's working copy at %s before its first task", planner.token, branch)
+		t.Fatalf("the fake runtime holds no start of %s's working copy at %s with the merged head %s before its first task", planner.token, branch,
+			stepRecordsHead)
 	}
 	after, _ := r.standIn.requestsSince(sent)
 	read := fmt.Sprintf("daemon GET /repos/%s/pulls/%d", liveRepo, doneByChecksPull)
