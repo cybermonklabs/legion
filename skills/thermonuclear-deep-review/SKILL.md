@@ -19,7 +19,7 @@ Trace each finding end to end before you rate it. Minor changes no behavior, hid
 
 ## Scope
 
-Audit the range your brief names, or the checked-out branch against its base when it names none. Report issues in code the pull request (the checked-out branch against its base) adds or modifies, in the unchanged consumers check 2 finds, and in the PR body's claims (check 6), because the author fixes only the pull request's diff and that diff never shows them. A range limits what you must read, never what you report: a defect you see in code the pull request changed before the range starts is a finding.
+Audit the range your brief names, or the checked-out branch against its base when it names none. Report a defect the pull request (the checked-out branch against its base) makes, in code it adds or modifies, in an unchanged consumer it breaks (check 2), or in the PR body's claims (check 6); rate any other finding Minor, even one that changes behavior. A range limits what you must read, never what you report: a defect you see in code the pull request changed before the range starts is a finding.
 
 ## Checks
 
