@@ -42,7 +42,7 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentIsRefusedAsAPlan(t *te
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", tc.first...))))
-			move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 			}
@@ -98,7 +98,7 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester:k", "reviewer:k"))))
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "tester"}) {
 		t.Fatalf("the agents of version 1 = %q, want key k named tester", got)
 	}
@@ -225,7 +225,7 @@ func TestADefaultStepStoredWithNoNameKeepsItsWorkersNewsOnTheRecordOfItsRole(t *
 		t.Fatalf("premise: the issue's own record before the implementer's entry is %+v, want none", own)
 	}
 
-	move(t, pool, engine, key, TriggerPlannerCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 	issue := issueOf(t, pool, engine, key)
 	if issue.Phase != phase.Implementing {
 		t.Fatalf("premise: %s after the planner's completion stands in %s, want implementing", key, issue.Phase)

@@ -197,8 +197,8 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 		t.Fatalf("premise: the agents of the plan are named %q, want key a named implementer at steps 1 and 2", got)
 	}
 
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 
 	records := holderRecords(t, pool, key, key)
@@ -258,7 +258,7 @@ func TestAnEntryOnAClaimWhoseSessionIsAnotherAgentsWritesItsRecordFresh(t *testi
 				t.Fatalf("premise: the agents of the plan are named %q, want key %s named implementer at step 1", got, tc.key)
 			}
 
-			move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 
 			records := holderRecords(t, pool, key, key)

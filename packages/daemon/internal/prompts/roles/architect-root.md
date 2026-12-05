@@ -221,7 +221,7 @@ daemon follows this for a child it has not released, but a released child stays 
 tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
 mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
-tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child.
+tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child.
 When it is in a repository this tree's token does not reach, it goes to the controller of the
 project that repository maps to, or to your own project's
 controller when Dispatch maps it to none, to file. A defect that needs a person's
@@ -293,7 +293,7 @@ name that gap in your acceptance comment and decide there how each delivered ite
 this head; none may stay unmet. Checks you write close the `criteria` step where it is gated.
 A tester completion that rejects the implementer's results goes back to the implementer, or to
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
-in its own small pull request from `main`, under the issue, and in a child only when the surface
+in its own small pull request from the default branch, under the issue, and in a child only when the surface
 needs another repository, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once the surface's pull request

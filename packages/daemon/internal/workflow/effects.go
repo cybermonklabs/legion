@@ -1064,7 +1064,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // Admission must look up this claim before it starts the worker, but re-admission cleared the
 // phase row's step.
 func PromotedWorkerClaim(s TaskScope, role claim.Role) (claim.Token, error) {
-	place, _ := s.walk.PlaceOf(record.StandsAt(s.issue))
+	place, _ := s.walk.placeIn(record.StandsAt(s.issue))
 	return stepToken(s.issue, s.walk, place, role)
 }
 
@@ -1529,7 +1529,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	w := s.walk
 	agent := claim.Agent(role)
 	var id plan.AgentID
-	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
 		agent, id = agentOf(w, place), agentIDOf(w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, id, token); err != nil {
