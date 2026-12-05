@@ -41,9 +41,9 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
 import { BOUND_CLAUSE } from "./run-files";
-import { SCORED_SCENARIOS } from "./run-names";
 import { modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
+import { SCORED_SCENARIOS } from "./scored-scenarios";
 import {
   JUDGE_IMAGE,
   JUDGE_IMAGE_ENVIRONMENT,
@@ -2502,11 +2502,11 @@ describe("services_up", () => {
 // each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
-   * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
+   * links to run-names.ts and the files it imports, which run_name reads each run's name with. */
   function batchHere(name: string): string {
     const here = freshDir(name);
     writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
-    for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
+    for (const file of ["run-names.ts", "scored-runs-contracts.ts", "scored-scenarios.ts"])
       symlinkSync(path.join(import.meta.dir, file), path.join(here, file));
     return here;
   }
@@ -4695,8 +4695,10 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
-    // The scenarios' table the rig reads each scored scenario's facts from (scored_scenario).
-    symlinkSync(path.join(scenarios, "run-names.ts"), path.join(here, "run-names.ts"));
+    // The scenarios' table the rig reads each scored scenario's facts from (scored_scenario), and
+    // the grammar it reads a run's scenario with (run_scenario).
+    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+      symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
   /** batch_scored_cell's cell of COUNT runs of root-B-claude under head, in WORK, launched through
@@ -6047,9 +6049,9 @@ controller_session "$3" "$R/fixed"
           defs("map_run", "scored_rig_error", "scored_attempt"),
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
-          // The launcher is a planted rig.sh beside no run-names.ts: controller-p0's row of the
-          // scenarios' table (run-names.ts SCORED).
-          "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY by_arm=no; }",
+          // The launcher is a planted rig.sh beside no scored-scenarios.ts: controller-p0's row of
+          // the scenarios' table (scored-scenarios.ts SCORED).
+          "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY gateway_429=no; }",
           'scored_attempt controller-p0 head claude "$3"',
         ].join("\n"),
         [work, launcher, String(n + 1)],
@@ -7748,9 +7750,10 @@ describe("the reach lines", () => {
         .split("\n")
         .filter((line) => line.startsWith("row "))
     ).toHaveLength(2);
-    // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
+    // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in;
+    // the scored scenarios' table (scored-scenarios.ts) is read as it is.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "scored_scenario", "cmd_score")}\nscore_scored_run() { :; }\nbun() { case $1 in */run-names.ts) command bun "$@" ;; esac; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "cmd_rows", "scored_scenario", "cmd_score")}\nscore_scored_run() { :; }\nbun() { case $1 in */scored-scenarios.ts) command bun "$@" ;; esac; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -7807,7 +7810,7 @@ esac
       String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
-*"/run-names.ts scored") exec '${process.execPath}' '${path.join(scenarios, "run-names.ts")}' scored "$3" ;;
+*"/scored-scenarios.ts "*) shift && exec '${process.execPath}' '${path.join(scenarios, "scored-scenarios.ts")}' "$@" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
 *"/controller-p0.ts cases")
   if [ -n "$CONTROLLER_CASES" ]; then printf '%s\n' "$CONTROLLER_CASES"; else printf 'claude 5\ngpt 5\n'; fi

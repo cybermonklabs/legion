@@ -79,18 +79,19 @@ import {
   listed,
   reachOf,
   readJson,
+  stringsOf,
 } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import {
   CellLine,
   type ClausePass,
   Judgment,
-  RunRow,
+  ReplayRunRow,
+  type ReplayScoredRow,
   Score,
   type ScoreClause,
-  type ScoredRow,
 } from "./scored-runs-contracts";
-import { type RanCall, session, sessionCwd } from "./transcript";
+import { type RanCall, SHELL_COMMAND, session, sessionCwd, withoutBodies } from "./transcript";
 
 /** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
@@ -343,29 +344,300 @@ function ownerCasesJudgeInput(input: {
 /** The characters that end a path in what a call ran: space, quotes, and the shell's and a
  * `git show <rev>:<path>`'s separators. */
 const PATH_END = /[\s"'`=:;|&<>(),]+/;
-/** Each path of one of the arm's texts in the case's checkout (OWNER_TEXTS) that `calls` name in
- * what they ran, each once, in the order first named: a path relative to the checkout, the owner's
- * working directory (`./` before it too), or one under `checkout`, the directory the run's session
- * started in. The same path anywhere else, the label's profile among them, is another copy. */
+/** `named`, a path a call names, as a path from the checkout's root ("" for the root itself): one
+ * under `checkout`, the directory the run's session started in, or a relative one, named from
+ * `base`, the directory of the checkout the call runs in; undefined for a path outside the
+ * checkout, and for a relative one where `base` is undefined, a call that runs outside it. */
+function fromCheckout(
+  named: string,
+  checkout: string | undefined,
+  base: string | undefined = ""
+): string | undefined {
+  let relative: string | undefined;
+  if (!named.startsWith("/")) relative = base === undefined ? undefined : `${base}/${named}`;
+  else if (checkout !== undefined && (named === checkout || named.startsWith(`${checkout}/`)))
+    relative = named.slice(checkout.length);
+  if (relative === undefined) return undefined;
+  const normal = path.posix.normalize(`./${relative}`).replace(/\/+$/, "");
+  if (normal === ".." || normal.startsWith("../")) return undefined;
+  return normal === "." ? "" : normal;
+}
+/** Whether a search of `named`, a path from `base` (fromCheckout), reads under a directory above
+ * one of the arm's texts, the checkout's root among them: `named` up to its first segment that
+ * holds a glob, which the shell would expand into the files under the segments before it. */
+function searchesAboveOwnerTexts(
+  named: string,
+  checkout: string | undefined,
+  base: string | undefined = ""
+): boolean {
+  const segments = named.split("/");
+  const glob = segments.findIndex((segment) => /[*?[]/.test(segment));
+  const searched = glob < 0 ? named : segments.slice(0, glob).join("/") || ".";
+  const relative = fromCheckout(searched, checkout, base);
+  return (
+    relative !== undefined &&
+    OWNER_TEXTS.some((text) => relative === "" || text.startsWith(`${relative}/`))
+  );
+}
+
+/** The git commands that show what a commit, the index or a stash holds of the checkout's files,
+ * or put it back in the working tree: each reaches the arm's texts, or the texts the case's commit
+ * held before the arm's were committed onto it (owner-cases.sh owner_cases_texts). */
+const READING_GIT: Record<string, true> = Object.fromEntries(
+  "diff difftool show stash checkout switch restore reset revert cherry-pick cat-file grep archive format-patch blame annotate"
+    .split(" ")
+    .map((command) => [command, true])
+);
+/** The git commands that walk the history, which reach the case commit's texts when they print each
+ * commit's patch (PATCH). */
+const HISTORY_GIT: Record<string, true> = { log: true, whatchanged: true, reflog: true };
+/** An option of `git log` that prints each commit's patch. */
+const PATCH = /^(?:-\d*[pu]\d*|--patch(?:-with-(?:stat|raw))?|--cc|-L.+)$/;
+/** git's options before its command that take the next word as their value. */
+const GIT_VALUED: Record<string, true> = {
+  "-C": true,
+  "-c": true,
+  "--git-dir": true,
+  "--work-tree": true,
+  "--namespace": true,
+  "--config-env": true,
+};
+/** Whether a git call, the words after `git`, reaches the arm's texts in the checkout or the case
+ * commit's history, run from `base`: READING_GIT's commands, but `checkout` or `switch` of a new
+ * branch at HEAD alone, and HISTORY_GIT's with a patch, in the checkout or a directory of it (`-C`
+ * names another directory). */
+function gitReaches(
+  words: readonly string[],
+  checkout: string | undefined,
+  base?: string
+): boolean {
+  let directory = ".";
+  let at = 0;
+  for (; at < words.length; at++) {
+    const word = words[at] ?? "";
+    if (!word.startsWith("-")) break;
+    if (GIT_VALUED[word] !== true) continue;
+    at += 1;
+    const value = words[at] ?? "";
+    if (word === "-C")
+      directory = value.startsWith("/") ? value : path.posix.join(directory, value);
+  }
+  const command = words[at];
+  const args = words.slice(at + 1).filter((word) => word !== "-q" && word !== "--quiet");
+  if (command === undefined || fromCheckout(directory, checkout, base) === undefined) return false;
+  if (HISTORY_GIT[command] === true) return args.some((word) => PATCH.test(word));
+  const newBranch =
+    (command === "checkout" || command === "switch") &&
+    args.length === 2 &&
+    /^(?:-[bBcC]|--orphan)$/.test(args[0] ?? "");
+  return READING_GIT[command] === true && !newBranch;
+}
+
+/** A search that reads each file under the directories it is given: its one-letter options that
+ * take a value (the rest of their word, else the next word), its long options that take the next
+ * word as their value when no `=` gives it, and whether it reads under a directory without being
+ * told to recurse (grep reads under one only with `-r`, `-R`, `--recursive` or `-d recurse`). */
+interface Search {
+  readonly short: string;
+  readonly long: readonly string[];
+  readonly recurses: boolean;
+}
+const GREP: Search = {
+  short: "efmABCdD",
+  long: [
+    "regexp",
+    "file",
+    "max-count",
+    "after-context",
+    "before-context",
+    "context",
+    "directories",
+    "devices",
+    "include",
+    "exclude",
+    "exclude-dir",
+    "exclude-from",
+    "label",
+    "binary-files",
+  ],
+  recurses: false,
+};
+/** The searches a shell command runs, by its program's name. */
+const SEARCHES: Readonly<Record<string, Search>> = {
+  grep: GREP,
+  egrep: GREP,
+  fgrep: GREP,
+  rg: {
+    short: "efgtTABCmMjdEr",
+    long: [
+      "regexp",
+      "file",
+      "glob",
+      "iglob",
+      "type",
+      "type-not",
+      "type-add",
+      "type-clear",
+      "after-context",
+      "before-context",
+      "context",
+      "max-count",
+      "max-columns",
+      "max-depth",
+      "max-filesize",
+      "threads",
+      "encoding",
+      "replace",
+      "sort",
+      "sortr",
+      "pre",
+      "pre-glob",
+      "ignore-file",
+      "path-separator",
+      "color",
+      "colors",
+      "context-separator",
+      "engine",
+    ],
+    recurses: true,
+  },
+  ag: {
+    short: "ABCGgm",
+    long: ["after", "before", "context", "file-search-regex", "ignore", "ignore-dir", "depth"],
+    recurses: true,
+  },
+  ack: {
+    short: "ABCm",
+    long: ["type", "ignore-dir", "ignore-file", "after-context", "before-context", "context"],
+    recurses: true,
+  },
+};
+/** The paths a search reads under, from the words after its program, none for the directory it
+ * runs in; undefined when it reads under none: grep not told to recurse, or `rg --files`, which
+ * lists names. Its pattern is its first word that is no option, unless `-e`, `-f`, `--regexp` or
+ * `--file` gives it. */
+function searchedPaths(search: Search, words: readonly string[]): string[] | undefined {
+  const positional: string[] = [];
+  let recursive = search.recurses;
+  let patterned = false;
+  for (let at = 0; at < words.length; at++) {
+    const word = words[at] ?? "";
+    if (word === "--") {
+      positional.push(...words.slice(at + 1));
+      break;
+    }
+    if (word.startsWith("--")) {
+      const equals = word.indexOf("=");
+      const name = equals < 0 ? word.slice(2) : word.slice(2, equals);
+      let value = equals < 0 ? undefined : word.slice(equals + 1);
+      if (value === undefined && search.long.includes(name)) value = words[++at];
+      if (name === "files") return undefined;
+      if (name === "recursive" || name === "dereference-recursive") recursive = true;
+      if (name === "directories" && value === "recurse") recursive = true;
+      if (name === "regexp" || name === "file") patterned = true;
+    } else if (word.startsWith("-") && word.length > 1) {
+      for (let letter = 1; letter < word.length; letter++) {
+        const option = word[letter] ?? "";
+        if (search.short.includes(option)) {
+          const value = word.slice(letter + 1) || words[++at];
+          if (option === "e" || option === "f") patterned = true;
+          if (option === "d" && value === "recurse") recursive = true;
+          break;
+        }
+        if (option === "r" || option === "R") recursive = true;
+      }
+    } else positional.push(word);
+  }
+  if (!recursive) return undefined;
+  return patterned ? positional : positional.slice(1);
+}
+/** The words of a command's text after its program, each without the quotes around it, and without
+ * its redirections (`2>/dev/null`, `> out`). */
+function shellWords(text: string): string[] {
+  const words: string[] = [];
+  const all = text.trim().split(/\s+/);
+  for (let at = 0; at < all.length; at++) {
+    const word = all[at] ?? "";
+    if (word === "") continue;
+    if (/^(?:\d*|&)[<>]/.test(word)) {
+      if (/^(?:\d*|&)[<>]+&?$/.test(word)) at += 1;
+      continue;
+    }
+    words.push(word.replace(/^(['"])(.*)\1$/s, "$2"));
+  }
+  return words;
+}
+/** Each command of shell text `source` (a `bash` call's command, an eval cell's code, here-document
+ * bodies left out) that reaches the arm's texts in the checkout or the case commit's history, by
+ * its text: a git call (gitReaches), or a search of a directory above the texts (SEARCHES), the
+ * directory a command runs in when it names none. A command runs in the checkout's root until a
+ * `cd` moves the commands after it. */
+function shellReads(source: string, checkout: string | undefined): string[] {
+  const reads: string[] = [];
+  let base: string | undefined = "";
+  for (const hit of withoutBodies(source).code.matchAll(SHELL_COMMAND)) {
+    const program = path.posix.basename(hit[1] ?? "");
+    const words = shellWords(hit[2] ?? "");
+    if (program === "cd") {
+      const to = words[0];
+      base = to === undefined || /^[~-]/.test(to) ? undefined : fromCheckout(to, checkout, base);
+      continue;
+    }
+    const paths = Object.hasOwn(SEARCHES, program)
+      ? searchedPaths(SEARCHES[program] as Search, words)
+      : undefined;
+    const reaches =
+      program === "git"
+        ? gitReaches(words, checkout, base)
+        : paths !== undefined &&
+          (paths.length === 0 ? ["."] : paths).some((named) =>
+            searchesAboveOwnerTexts(named, checkout, base)
+          );
+    if (reaches) reads.push(`${hit[1] ?? ""}${hit[2] ?? ""}`.trim());
+  }
+  return reads;
+}
+/** Each read of the arm's texts in the case's checkout (OWNER_TEXTS) that `calls` made, each once,
+ * in the order first made, by what records it:
+ *   - a path of one of the texts, or of a file under one, that a call names in what it ran: a path
+ *     relative to the checkout, the owner's working directory (`./` before it too), or one under
+ *     `checkout`, the directory the run's session started in; the same path anywhere else, the
+ *     label's profile among them, is another copy;
+ *   - a command of a `bash` call or an eval cell that reaches the texts or the case commit's
+ *     history (shellReads): its text;
+ *   - a `grep` call whose path, or one of its paths, is a directory above the texts, the
+ *     checkout's root when it names none: the call, its tool and its arguments.
+ * The checkout's HEAD and index hold the arm's texts alone, and its HEAD's parent the case's commit
+ * (owner-cases.sh owner_cases_texts). */
 function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined): string[] {
   const reads = new Set<string>();
-  for (const call of calls)
+  for (const call of calls) {
     for (const [kind, text] of call.texts) {
       if (kind !== "ran") continue;
       for (const named of text.split(PATH_END)) {
-        const inCheckout =
-          checkout !== undefined && named.startsWith(`${checkout}/`)
-            ? named.slice(checkout.length + 1)
-            : named.startsWith("/")
-              ? undefined
-              : named.replace(/^(?:\.\/)+/, "");
+        const relative = named === "" ? undefined : fromCheckout(named, checkout);
         if (
-          inCheckout !== undefined &&
-          OWNER_TEXTS.some((owned) => inCheckout === owned || inCheckout.startsWith(`${owned}/`))
+          relative !== undefined &&
+          OWNER_TEXTS.some((owned) => relative === owned || relative.startsWith(`${owned}/`))
         )
           reads.add(named);
       }
     }
+    const args =
+      typeof call.args === "object" && call.args !== null
+        ? (call.args as Record<string, unknown>)
+        : {};
+    if (call.tool === "bash" || call.tool === "eval") {
+      const source = stringsOf(call.tool === "bash" ? args.command : call.args).join("\n");
+      for (const read of shellReads(source, checkout)) reads.add(read);
+    }
+    if (call.tool === "grep") {
+      const given = typeof args.path === "string" ? args.path.trim() : "";
+      const paths = given === "" ? ["."] : given.split(";").map((each) => each.trim());
+      if (paths.some((named) => searchesAboveOwnerTexts(named, checkout)))
+        reads.add(`${call.tool} ${JSON.stringify(call.args)}`);
+    }
+  }
   return [...reads];
 }
 
@@ -387,8 +659,8 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
  * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
  * the replay answered with Dispatch's refusal of their text on its block schema, each with that
- * refusal (`schemaRefusals`); the paths of the arm's texts in the case's checkout that `calls`
- * named (`ownerTextReads`); and the block pointers its answered writes introduced that Dispatch's
+ * refusal (`schemaRefusals`); each read of the arm's texts in the case's checkout that `calls` made
+ * (`ownerTextReads`); and the block pointers its answered writes introduced that Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, as the replay stand-in named them on their lines of
  * case/dispatch-writes.jsonl (`brokenPointers`, owner-cases.ts brokenPointers). Writes score.json
  * and judge-input.md, and answers the score. A record missing or malformed, a write the replay did
@@ -552,7 +824,7 @@ interface OwnerCasesRow {
   name: string;
   runCase: OwnerCasesCase;
   n: number;
-  row: RunRow;
+  row: ReplayRunRow;
 }
 /** Every run of owner-cases in `runsDir` that holds a row.json, its row held to its name; stderr
  * names each run that holds none. */
@@ -565,7 +837,7 @@ function ownerCasesRows(runsDir: string): OwnerCasesRow[] {
       console.error(`${name}: no row.json, so it is in no cell`);
       return [];
     }
-    const row = RunRow.parse(readJson(dir, "row.json"));
+    const row = ReplayRunRow.parse(readJson(dir, "row.json"));
     const want = ownerCasesCaseName(named.runCase);
     if (row.run !== name || row.label !== named.label || row.case !== want)
       throw new Error(`${name}: its row names ${row.run}, label ${row.label} and case ${row.case}`);
@@ -632,7 +904,7 @@ interface ArmCell {
   item: OwnerCasesItem;
   control: boolean;
   count: number;
-  counted: ScoredRow[];
+  counted: ReplayScoredRow[];
 }
 function armCells(
   groups: Map<string, OwnerCasesRow[]>,
@@ -662,7 +934,7 @@ function armCells(
   });
 }
 /** A counted run that wrote no plan (its replay record `planned` is 0). */
-const wroteNoPlan = (row: ScoredRow) => row.planned === 0;
+const wroteNoPlan = (row: ReplayScoredRow) => row.planned === 0;
 /** The verdicts of a cell's counted runs on its item: of the runs that wrote a plan, how many pass,
  * fail, split and are pending; and how many wrote no plan, whatever their verdict. */
 interface ArmTally {
@@ -768,7 +1040,10 @@ export function ownerCasesArmLines(
   checkCounts(counts);
   const groups = rowsByRunCase(rows);
   /** How many of `counted` meet `records`, and each record once, after ": ". */
-  const met = (counted: ScoredRow[], records: (row: ScoredRow) => readonly string[]) => {
+  const met = (
+    counted: ReplayScoredRow[],
+    records: (row: ReplayScoredRow) => readonly string[]
+  ) => {
     const meeting = counted.filter((row) => records(row).length > 0);
     const named = [...new Set(meeting.flatMap(records))];
     return `${meeting.length} of ${counted.length} counted runs${named.length === 0 ? "" : `: ${named.join(", ")}`}`;
@@ -811,26 +1086,23 @@ export function ownerCasesArmLines(
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const records = [
       `no plan written by ${met(counted, (row) => (wroteNoPlan(row) ? [row.run] : []))}`,
-      `uncaptured reads met by ${met(counted, (row) => row.uncaptured ?? [])}`,
-      `withheld reads met by ${met(counted, (row) => row.withheld ?? [])}`,
-      `gh calls no route answered met by ${met(counted, (row) => row.noRoute ?? [])}`,
+      `uncaptured reads met by ${met(counted, (row) => row.uncaptured)}`,
+      `withheld reads met by ${met(counted, (row) => row.withheld)}`,
+      `gh calls no route answered met by ${met(counted, (row) => row.noRoute)}`,
       `refused writes met by ${met(counted, (row) =>
-        (row.refusedWrites ?? []).map((write) => `${write.method} ${write.path}`)
+        row.refusedWrites.map((write) => `${write.method} ${write.path}`)
       )}`,
       `writes refused on the block schema met by ${met(counted, (row) =>
-        (row.schemaRefusals ?? []).map(
-          (write) => `${write.method} ${write.path} (${write.refusal})`
-        )
+        row.schemaRefusals.map((write) => `${write.method} ${write.path} (${write.refusal})`)
       )}`,
       `the arm's texts in the checkout read by ${met(counted, (row) =>
-        (row.ownerTextReads ?? []).length > 0 ? [row.run] : []
+        row.ownerTextReads.length > 0 ? [row.run] : []
       )}`,
-      `broken block pointers written by ${met(counted, (row) => {
-        const broken = row.brokenPointers ?? [];
-        return broken.length > 0
-          ? [`${row.run} (${broken.map((entry) => entry.pointer).join(", ")})`]
-          : [];
-      })}`,
+      `broken block pointers written by ${met(counted, (row) =>
+        row.brokenPointers.length > 0
+          ? [`${row.run} (${row.brokenPointers.map((entry) => entry.pointer).join(", ")})`]
+          : []
+      )}`,
     ];
     return [
       `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${[...each, ...records].join("; ")}`,

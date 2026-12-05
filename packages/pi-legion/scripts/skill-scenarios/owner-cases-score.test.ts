@@ -1,5 +1,3 @@
-// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
-import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -16,7 +14,13 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { capturedAnswer, plansPath } from "./dispatch-fixtures";
 import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
-import type { CapturedRead, OwnerCasesArm } from "./owner-cases-contracts";
+import {
+  type CapturedRead,
+  type OwnerCase,
+  OwnerCases,
+  type OwnerCasesArm,
+} from "./owner-cases-contracts";
+import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import {
   ownerCases,
   ownerCasesArmLines,
@@ -77,6 +81,8 @@ type Event =
 
 interface Planted {
   case?: string;
+  /** The case's entry of a case list, in place of its entry of OWNER_CASES. */
+  entry?: OwnerCase;
   arm?: OwnerCasesArm;
   family?: "claude" | "gpt";
   label?: string;
@@ -163,7 +169,8 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     symlinkSync(own, dir);
   }
   const arm = planted.arm ?? "h";
-  const kase = OWNER_CASES.find((each) => each.case === (planted.case ?? "infra5690"));
+  const kase =
+    planted.entry ?? OWNER_CASES.find((each) => each.case === (planted.case ?? "infra5690"));
   if (kase === undefined) throw new Error(`no case ${planted.case}`);
   mkdirSync(path.join(dir, "case"), { recursive: true });
   mkdirSync(path.join(dir, "sessions"), { recursive: true });
@@ -613,6 +620,13 @@ describe("ownerCases' program items", () => {
 });
 
 describe("the arm's texts in the checkout", () => {
+  /** A `bash` call of the run that ran COMMAND, as score.ts reads one (runCalls). */
+  const bash = (command: string): RanCall => ({
+    tool: "bash",
+    args: { command },
+    texts: [["ran", command]],
+  });
+
   // Catches: a read of the arm's texts in the owner's checkout left off the row, so an arm-(D)
   // owner that reads the architect's plan reference there is neither recorded nor named; or a
   // copy elsewhere (the label's profile) or a text the owner only wrote taken for such a read.
@@ -620,22 +634,98 @@ describe("the arm's texts in the checkout", () => {
     const runs = mapRuns();
     const run = plant(runs, { events: readThenPlan(planOf("implementer reviewer", "On Claude.")) });
     const checkout = checkoutOf(run.name);
-    const ran = (text: string): RanCall => ({ texts: [["ran", text]] });
     const score = ownerCases(run.dir, run.name, "head", [
-      ran("skills/legion-architect/references/plan.md"),
-      ran(`sed -n 1,40p ${checkout}/packages/daemon/internal/prompts/go/architect-common.md`),
-      ran("cat ./skills/legion-architect/SKILL.md"),
-      ran("git show HEAD:skills/legion-architect/references/plan.md"),
-      ran("/work/profiles/head/plugins/skills/legion-architect/SKILL.md"),
-      ran("cat skills/legion-architect-notes.md packages/daemon/internal/prompts/go/merger.md"),
-      { texts: [["wrote", "skills/legion-architect/references/plan.md"]] },
+      bash("skills/legion-architect/references/plan.md"),
+      bash(`sed -n 1,40p ${checkout}/packages/daemon/internal/prompts/go/architect-common.md`),
+      bash("cat ./skills/legion-architect/SKILL.md"),
+      bash("git show HEAD:skills/legion-architect/references/plan.md"),
+      bash("/work/profiles/head/plugins/skills/legion-architect/SKILL.md"),
+      bash("cat skills/legion-architect-notes.md packages/daemon/internal/prompts/go/merger.md"),
+      {
+        tool: "write",
+        args: { path: "notes.md", content: "skills/legion-architect/references/plan.md" },
+        texts: [["wrote", "skills/legion-architect/references/plan.md"]],
+      },
     ]);
     expect(score.ownerTextReads).toEqual([
       "skills/legion-architect/references/plan.md",
       `${checkout}/packages/daemon/internal/prompts/go/architect-common.md`,
       "./skills/legion-architect/SKILL.md",
+      "git show HEAD:skills/legion-architect/references/plan.md",
     ]);
     expect(scored(run).ownerTextReads).toEqual([]);
+  });
+
+  // Catches: a read of the arm's texts that names none of their paths left off the row and the arm
+  // line: a git call that reaches what the case's commit, HEAD's parent, held under the arm's texts
+  // (git log -p, git diff, git show, git stash, git checkout or reset of a path or a commit), or a
+  // search of a directory above the texts (grep -r, rg, the grep tool, a search with no path from
+  // the checkout's root); or a call that reaches neither taken for one: git's own state, a new
+  // branch, a log with no patch, a search that does not recurse or lists names, a search or a git
+  // call of another directory.
+  test("a git call that reaches the case commit's texts and a search of a directory above the arm's texts are recorded and named on the arm line, and no other call", () => {
+    const runs = mapRuns();
+    const run = plant(runs, { events: readThenPlan(planOf("implementer reviewer", "On Claude.")) });
+    const checkout = checkoutOf(run.name);
+    const grep = (args: Record<string, string>): RanCall => ({
+      tool: "grep",
+      args,
+      texts: [["ran", Object.values(args).join("\n")]],
+    });
+    const reads = [
+      "git log -p",
+      "git diff",
+      "git --no-pager show HEAD~1 --stat",
+      "git stash",
+      "git checkout -- .",
+      `git -C ${checkout} reset --hard HEAD~1`,
+      "grep -rn 'dispatch plans' skills",
+      "rg -l plans packages/daemon/internal/prompts",
+      "rg plans",
+      `grep -R --include='*.md' plans ${checkout}/packages`,
+    ];
+    const others = [
+      "git status",
+      "git log --oneline",
+      "git checkout -b plan/infra-5690",
+      "git rev-parse HEAD",
+      "grep plans skills",
+      "grep -rn plans docs",
+      "rg plans packages/pi-legion",
+      "rg --files skills",
+      "grep -rn plans /etc",
+      "git -C /work/profiles/head diff",
+      "cd /tmp && rg plans && git diff",
+    ];
+    const score = ownerCases(run.dir, run.name, "head", [
+      ...[...reads, ...others].map(bash),
+      grep({ pattern: "plans", path: "skills" }),
+      grep({ pattern: "plans" }),
+      grep({ pattern: "plans", path: "docs" }),
+    ]);
+    expect(score.ownerTextReads).toEqual([
+      ...reads,
+      'grep {"pattern":"plans","path":"skills"}',
+      'grep {"pattern":"plans"}',
+    ]);
+    // The run's row, as score.ts writes it, names the run on its arm's line.
+    const { run: _run, reported: _reported, ...kept } = score;
+    const row = RunRow.parse({
+      outcome: "scored",
+      run: run.name,
+      scenario: "owner-cases",
+      label: "head",
+      case: "infra5690-h-claude",
+      pass: runPass(score.clauses),
+      ...kept,
+    });
+    writeFileSync(path.join(run.dir, "row.json"), `${JSON.stringify(row)}\n`);
+    const line = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 }).find((each) =>
+      each.startsWith("arm h,")
+    );
+    expect(line).toContain(
+      `the arm's texts in the checkout read by 1 of 1 counted runs: ${run.name}`
+    );
   });
 
   // Catches: the case's checkout left out of the places a run of a replayed case may read a skill
@@ -666,6 +756,43 @@ describe("the arm's texts in the checkout", () => {
       outcome: "scored",
       ownerTextReads: ["skills/legion-architect/references/plan.md"],
     });
+  });
+});
+
+describe("the tests' case list", () => {
+  // Catches: a scorer a test starts with no environment of its own that reads the scenario's own
+  // case list in place of the tests' (packages/pi-legion/.env.test), so a case the tests' list
+  // alone holds is no case of it and a change of the scenario's list changes the test; or a
+  // test's own process that reads the scenario's list.
+  test("a scorer a test starts with no environment of its own reads the tests' case list, as the test's own process does", () => {
+    // infra6680 is a case of the tests' list, and of no draw of the scenario's.
+    const entry = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_FIXTURE, "utf8"))).find(
+      (each) => each.case === "infra6680"
+    );
+    if (entry === undefined) throw new Error("the tests' case list holds no infra6680");
+    const runs = mapRuns();
+    const run = plant(runs, {
+      case: "infra6680",
+      entry,
+      events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
+    });
+    const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+      process.execPath,
+      path.join(import.meta.dir, "score.ts"),
+      "runs",
+      runs,
+      "--run",
+      run.name,
+    ]);
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8"))).toMatchObject({
+      outcome: "scored",
+      case: "infra6680-h-claude",
+    });
+    expect(OWNER_CASES.map((each) => each.case)).toContain("infra6680");
   });
 });
 

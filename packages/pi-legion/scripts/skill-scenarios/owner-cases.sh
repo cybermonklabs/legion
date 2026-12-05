@@ -14,7 +14,9 @@ owner_cases_branch=main
 
 # owner_cases_case prints the run case SKILL_SCENARIOS_OWNER_CASES_CASE names,
 # <case>-<arm>-<family>, and fails, naming every run case owner-cases.ts gives, when it is unset or
-# names none of them: an arm that takes no run of its case's set (d on a case of b2) is none.
+# names none of them: an arm that takes no run of its case's set (d on a case of b2) is none. It
+# fails too, naming what is missing, when a run of it lacks an input (owner_cases_inputs), so
+# batch-scored refuses the case before any service starts.
 owner_cases_case() {
   local cases value=${SKILL_SCENARIOS_OWNER_CASES_CASE:-}
   cases=$(bun "$here/owner-cases.ts" cases | cut -d' ' -f1) || fail "owner-cases.ts cases failed"
@@ -22,6 +24,7 @@ owner_cases_case() {
     fail "SKILL_SCENARIOS_OWNER_CASES_CASE is unset: an owner-cases run takes one run case, <case>-<arm>-<family>, of $(paste -sd' ' <<<"$cases")"
   grep -qxF -- "$value" <<<"$cases" ||
     fail "SKILL_SCENARIOS_OWNER_CASES_CASE is '$value', none of owner-cases' run cases: $(paste -sd' ' <<<"$cases")"
+  owner_cases_inputs "$value"
   printf '%s\n' "$value"
 }
 
@@ -47,8 +50,9 @@ owner_cases_arm() {
 # owner_cases_inputs RUN_CASE fails, naming what is missing, unless a run of RUN_CASE
 # (<case>-<arm>-<family>) has what it takes from outside the rig: its case's staged bundle,
 # $SKILL_SCENARIOS_OWNER_CASES_BUNDLES/<case>.json, and, for an arm given the guidance
-# (owner_cases_arm), the plan guidance file SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names.
-# batch-scored reads it before any service starts, and each run again.
+# (owner_cases_arm), the plan guidance file SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names. The case
+# reader owner_cases_case reads it, so batch-scored refuses a case before any service starts and
+# rig.sh run before the run's directory; run_owner_cases reads it again for the arm's facts.
 owner_cases_inputs() {
   local kase arm bundles=${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-} guidance=${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}
   IFS=- read -r kase arm _ <<<"$1"
@@ -114,17 +118,41 @@ cmd_owner_cases_session() {
 # paths `owner-cases.ts texts` prints (OWNER_TEXTS: the owner's prompt parts and
 # skills/legion-architect), with the label's own copy, its checkout's ($co), and removes one the
 # label holds none of: the arms differ in those texts, so a text the arm leaves out is not in the
-# owner's working directory either. Every other file stays the case's commit.
+# owner's working directory either. Every other file stays the case's commit. It then commits the
+# arm's texts onto the case's commit, where they differ from it, so the checkout's HEAD and index
+# hold them alone: `git diff`, `git show HEAD:<path>` or `git checkout -- .` gives no text the arm
+# leaves out back, and a read that reaches the case's commit, HEAD's parent, is recorded on the
+# run's row (owner-cases-score.ts ownerTextReads). The commit is the rig's own (rig, as rig.sh's
+# other commits), made in the case checkout's git environment (case-patch.ts gitEnvironment: no
+# system or global configuration, no prompt), running no hook and signing nothing.
 owner_cases_texts() {
-  local texts text
-  texts=$(bun "$here/owner-cases.ts" texts) || fail "owner-cases.ts texts failed"
-  while IFS= read -r text; do
-    [ -n "$text" ] || continue
+  local texts=() text present=()
+  mapfile -t texts < <(bun "$here/owner-cases.ts" texts) && [ ${#texts[@]} -gt 0 ] ||
+    fail "owner-cases.ts texts failed"
+  for text in "${texts[@]}"; do
     rm -rf -- "${1:?}/$text"
     [ -e "$co/$text" ] || continue
     mkdir -p -- "$(dirname -- "$1/$text")"
     cp -R -- "$co/$text" "$1/$text"
-  done <<<"$texts"
+    present+=("$text")
+  done
+  {
+    owner_cases_git "$1" rm -r -q --cached --ignore-unmatch -- "${texts[@]}" &&
+      { [ ${#present[@]} = 0 ] || owner_cases_git "$1" add -f -- "${present[@]}"; } &&
+      { owner_cases_git "$1" diff --cached --quiet ||
+        owner_cases_git "$1" commit -q --no-verify --no-gpg-sign -m "The owner's texts"; }
+  } || fail "could not commit the label's owner texts onto the case's checkout $1"
+}
+
+# owner_cases_git CHECKOUT ARG... runs git in the case's checkout CHECKOUT as the rig: in the case
+# checkout's git environment, no system or global configuration and no prompt, with no hook and no
+# signature, as the user rig.
+owner_cases_git() {
+  local checkout=$1
+  shift
+  env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+    git -C "$checkout" -c core.hooksPath=/dev/null -c commit.gpgSign=false \
+    -c user.name=rig -c user.email=rig@example.invalid "$@"
 }
 
 # owner_cases_session NAME RUN_CASE runs the owner of RUN_CASE's case, as scored_session runs
@@ -201,7 +229,7 @@ owner_cases_cell() {
     launches=$((launches + 1))
   done
   counted=$(scored_count owner-cases "$1" "$2")
-  limited=$(gateway_429_count "$1" "$2")
+  limited=$(gateway_429_count owner-cases "$1" "$2")
   verdict="verdict counted, in arm $arm's cells (score.ts arms)"
   [ "$counted" -ge "$3" ] || verdict="verdict UNKNOWN: $counted scored runs of $3"
   printf 'cell owner-cases %s %s: %s launches, %s of them ended on a gateway 429; %s scored, %s rig errors, count %s; %s\n' \

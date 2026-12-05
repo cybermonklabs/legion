@@ -148,11 +148,10 @@ const RefusedReplayWrite = z.strictObject({
  * one it refused. An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
- * brokenPointers); a line written before the stand-in named them holds none. An answered write the
- * stand-in answered with Dispatch's refusal of its text on the block schema (a 400) names that
- * refusal in `schemaRefusal` (SCHEMA_REFUSALS, markdown-blocks.ts textRefusal); a line written
- * before the stand-in made those refusals holds none. Any other case's rows carry none of these,
- * each write answered 403. */
+ * brokenPointers). An answered write the stand-in answered with Dispatch's refusal of its text on
+ * the block schema (a 400) names that refusal in `schemaRefusal` (SCHEMA_REFUSALS,
+ * markdown-blocks.ts textRefusal). Any other case's rows carry none of these, each write answered
+ * 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,

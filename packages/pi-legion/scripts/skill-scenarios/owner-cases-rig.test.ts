@@ -4,8 +4,6 @@
 // score.ts scores it. Each row runs rig.sh's own functions, owner-cases-run.ts, score.ts, the
 // dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
 // RPC session alone, or, in the whole run, a script in place of the owner's session.
-// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
-import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -394,9 +392,14 @@ describe("owner_cases_session", () => {
       services,
       `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:4222\nENVOY_TOKEN_FILE=${work}/envoy-token\n`
     );
-    // The replay's values, as owner-cases-run.ts hands them over.
+    // The replay's values, as owner-cases-run.ts hands them over: its checkout a repository of the
+    // case's commit.
     const replay = realpathSync(fresh("replay"));
     for (const dir of ["bin", "run", "checkout"]) mkdirSync(path.join(replay, dir));
+    writeFileSync(path.join(replay, "checkout/README.md"), "the case's commit\n");
+    git(path.join(replay, "checkout"), "init", "-q");
+    git(path.join(replay, "checkout"), "add", "-A");
+    git(path.join(replay, "checkout"), "commit", "-qm", "the case's commit");
     writeFileSync(path.join(replay, "bin/gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(path.join(replay, "task.txt"), TASK);
     const env = {
@@ -427,6 +430,7 @@ describe("owner_cases_session", () => {
         "owner_cases_entry",
         "route_scored_model",
         "owner_cases_texts",
+        "owner_cases_git",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
@@ -530,29 +534,41 @@ describe("owner_cases_session", () => {
   });
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
-  // as arm D's plans-read lines in the architect's plan reference, so the control is no control;
-  // or a replacement that reaches past the owner's texts to the case's other files.
-  test("owner_cases_texts gives the case's checkout the label's own owner texts, so an arm-(D) checkout holds no plans-read text", () => {
+  // as arm D's plans-read lines in the architect's plan reference, so the control is no control:
+  // in its working tree, or in git's HEAD and index, which `git diff`, `git show HEAD:<path>` or
+  // `git checkout -- .` give back; a replacement that reaches past the owner's texts to the case's
+  // other files; or a commit of the texts that runs the checkout's hooks, signs, or is not the
+  // rig's.
+  test("owner_cases_texts gives the case's checkout the label's own owner texts and commits them, so an arm-(D) checkout holds no plans-read text, in git either", () => {
     const plansRead = "`dispatch plans --project <KEY>` lists the finished issues.\n";
     const reference = "skills/legion-architect/references/plan.md";
     const part = "packages/daemon/internal/prompts/go/architect-common.md";
-    const checkout = fresh("checkout");
     const label = fresh("label");
     const write = (dir: string, file: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       writeFileSync(path.join(dir, file), text);
     };
     // The case's commit: the reference with the plans read, a file of the skill the label lacks,
-    // a prompt part the label lacks, and a file of the case's that is no owner's text.
-    write(checkout, reference, `# Plan\n\n${plansRead}`);
-    write(checkout, "skills/legion-architect/references/old.md", "an older reference\n");
-    write(checkout, part, "the case's part\n");
-    write(checkout, "README.md", "the case's readme\n");
+    // a prompt part the label lacks, and a file of the case's that is no owner's text; a hook that
+    // marks it ran, and a configuration that would sign.
+    const { dir: checkout, commit } = repository({
+      [reference]: `# Plan\n\n${plansRead}`,
+      "skills/legion-architect/references/old.md": "an older reference\n",
+      [part]: "the case's part\n",
+      "README.md": "the case's readme\n",
+    });
+    const ran = path.join(fresh("hook"), "ran");
+    mkdirSync(path.join(checkout, ".git/hooks"), { recursive: true });
+    for (const hook of ["pre-commit", "post-commit"])
+      writeFileSync(path.join(checkout, ".git/hooks", hook), `#!/bin/sh\necho ${hook} >>${ran}\n`, {
+        mode: 0o755,
+      });
+    git(checkout, "config", "commit.gpgsign", "true");
     // Arm D's label: the reference with the plans read taken out.
     write(label, reference, "# Plan\n\n");
     write(label, "skills/legion-architect/SKILL.md", "the label's skill\n");
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "owner_cases_texts")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
+      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
       [scenarios, label, checkout]
     );
     expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
@@ -565,6 +581,20 @@ describe("owner_cases_session", () => {
     );
     expect(existsSync(path.join(checkout, part))).toBe(false);
     expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("the case's readme\n");
+    // git's HEAD and index hold the label's texts alone: the working tree differs from neither, and
+    // HEAD holds no plans-read line and none of the texts the label lacks.
+    expect(git(checkout, "status", "--porcelain")).toBe("");
+    expect(git(checkout, "diff")).not.toContain("dispatch plans");
+    expect(git(checkout, "diff", "HEAD")).toBe("");
+    expect(git(checkout, "show", `HEAD:${reference}`)).toBe("# Plan\n\n");
+    expect(git(checkout, "ls-tree", "-r", "--name-only", "HEAD").split("\n").sort()).toEqual(
+      ["", "README.md", reference, "skills/legion-architect/SKILL.md"].sort()
+    );
+    // One commit of the rig's onto the case's, unsigned, its hooks unrun.
+    expect(git(checkout, "log", "-1", "--format=%P %an <%ae> %G?").trim()).toBe(
+      `${commit} rig <rig@example.invalid> N`
+    );
+    expect(existsSync(ran)).toBe(false);
   });
 });
 
@@ -799,7 +829,7 @@ case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-cases.ts cases") printf '%s\n' ${cases.join(" ")} | paste -d' ' - - ;;
 *"/owner-cases.ts arm") exec '${process.execPath}' '${path.join(scenarios, "owner-cases.ts")}' arm "$3" ;;
-*"/run-names.ts scored") exec '${process.execPath}' '${path.join(scenarios, "run-names.ts")}' scored "$3" ;;
+*"/scored-scenarios.ts "*) shift && exec '${process.execPath}' '${path.join(scenarios, "scored-scenarios.ts")}' "$@" ;;
 *"/score.ts cells") printf '%s\n' "$5" >>"$SKILL_SCENARIOS_WORK/score-counts"; echo 'the cells' ;;
 *"/score.ts arms") printf '%s\n' "$4" >>"$SKILL_SCENARIOS_WORK/score-counts"; echo 'the arms' ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;

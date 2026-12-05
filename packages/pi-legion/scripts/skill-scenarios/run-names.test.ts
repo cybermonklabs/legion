@@ -1,15 +1,8 @@
-// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
-import "./owner-cases-fixture";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import {
-  rowScenario,
-  runFields,
-  SCORED_SCENARIOS,
-  scoredRunScenario,
-  scoredScenario,
-} from "./run-names";
+import { rowScenario, runFields, scoredRunScenario } from "./run-names";
+import { SCORED_SCENARIOS } from "./scored-scenarios";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI row runs run-names.ts as a bun process of its own, a start a loaded machine stretches:
@@ -120,18 +113,23 @@ test("`run-names.ts fields <name>` prints the name's fields as JSON, a case that
     '{"scenario":"tester-proof","case":"","label":"ablate-head","n":12}\n'
   );
   expect(cli("fields", "frobnicate-head-1")).toEqual({ code: 0, stdout: "null\n", stderr: "" });
-  for (const args of [[], ["fields"], ["names", "askgate-on-1"], ["fields", "a-1", "b-2"]])
+  for (const args of [
+    [],
+    ["fields"],
+    ["names", "askgate-on-1"],
+    ["fields", "a-1", "b-2"],
+    ["scored", "owner-cases"],
+  ])
     expect(cli(...args)).toEqual({
       code: 2,
       stdout: "",
-      stderr: "usage: run-names.ts fields <name> | scenario <name> | scored [<scenario>]\n",
+      stderr: "usage: run-names.ts fields <name> | scenario <name>\n",
     });
 });
 
 // Catches: a scored run whose scenario is read by a branch that takes owner-walk for a name it does
-// not know, so a third scenario's run, or a batch scenario's, is written and scored as owner-walk's;
-// and a table of the scored scenarios that rig.sh and scored-job.sh read otherwise than score.ts.
-test("one helper names a scored run's scenario and refuses any other name, and one table gives each scored scenario's facts", () => {
+// not know, so a third scenario's run, or a batch scenario's, is written and scored as owner-walk's.
+test("one helper names a scored run's scenario and refuses any other name", () => {
   expect(scoredRunScenario("owner-walk-root-B-claude-head-1")).toBe("owner-walk");
   expect(scoredRunScenario("owner-cases-infra5690-h-claude-head-2")).toBe("owner-cases");
   expect(scoredRunScenario("controller-p0-gpt-base-step3-1")).toBe("controller-p0");
@@ -144,34 +142,12 @@ test("one helper names a scored run's scenario and refuses any other name, and o
     expect(() => scoredRunScenario(name)).toThrow(
       `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of owner-walk, owner-cases, controller-p0`
     );
-  expect(() => scoredScenario("owner-planning")).toThrow(
-    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, controller-p0"
-  );
-
-  expect(cli("scored")).toEqual({
-    code: 0,
-    stdout: "owner-walk\nowner-cases\ncontroller-p0\n",
-    stderr: "",
-  });
-  expect(cli("scored", "owner-cases")).toEqual({
-    code: 0,
-    stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts owner_cases_cell yes\n",
-    stderr: "",
-  });
-  expect(cli("scored", "controller-p0").stdout).toBe(
-    "SKILL_SCENARIOS_FAMILY controller-p0.ts controller_p0_cell no\n"
-  );
   expect(cli("scenario", "owner-cases-infra5690-h-claude-head-2")).toEqual({
     code: 0,
     stdout: "owner-cases\n",
     stderr: "",
   });
-  for (const args of [
-    ["scored", "owner-planning"],
-    ["scenario", "owner-planning-infra5690-h-claude-head-1"],
-  ]) {
-    const refused = cli(...args);
-    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
-    expect(refused.stderr).toStartWith("run-names.ts: owner-planning");
-  }
+  const refused = cli("scenario", "owner-planning-infra5690-h-claude-head-1");
+  expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
+  expect(refused.stderr).toStartWith("run-names.ts: owner-planning");
 });

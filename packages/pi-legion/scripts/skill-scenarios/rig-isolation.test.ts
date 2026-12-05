@@ -82,8 +82,14 @@ stagings.push(() => {
     path.join(import.meta.dir, "owner-cases.sh"),
     path.join(path.dirname(rig), "owner-cases.sh")
   );
-  // Links, so bun resolves run-names.ts's imports, zod among them, from this repository.
-  for (const file of ["run-names.ts", "owner-cases-contracts.ts", "scored-runs-contracts.ts"])
+  // Links, so bun resolves run-names.ts's imports, zod among them, from this repository, and the
+  // rig reads the scored scenarios' table.
+  for (const file of [
+    "run-names.ts",
+    "owner-cases-contracts.ts",
+    "scored-runs-contracts.ts",
+    "scored-scenarios.ts",
+  ])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
     "rig.sh",

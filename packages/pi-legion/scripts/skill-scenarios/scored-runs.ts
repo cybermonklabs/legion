@@ -6,9 +6,11 @@
  *
  *   score.ts runs <runs dir> --run <name>   unscored's rules, then the scenario's scorer (ownerWalk
  *                                           or scoreControllerP0Run), then row.json
- *   score.ts cells <runs dir> <scenario> [<counts json>]  cells, one CellLine of JSON a line
+ *   score.ts cells <runs dir> <scenario> [<counts json>]  ownerWalkCells or controllerP0Cells, one
+ *                                           CellLine of JSON a line
  *   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
- *                                           caseCell, the line of one case's cell (`rig.sh cell`)
+ *                                           ownerWalkCaseCell or controllerP0CaseCell, the line of
+ *                                           one case's cell (`rig.sh cell`)
  *   score.ts quota <runs dir> [<label> <case>]  uncapped counts for controller-p0
  *
  * What ownerWalk(dir, run, label) reads in the run's directory `dir`:
@@ -31,8 +33,9 @@
  * pod-calls.jsonl, envoy-sent.jsonl and judgment.json. From score.ts it gets the transcript calls
  * and parsed calls.jsonl. It writes the same score.json and judge-input.md when there is an item
  * to judge.
- * cells() reads row.json, and world.json for owner-walk. caseCell() prints one label and case,
- * or one label and form for an owner-walk control.
+ * ownerWalkCells() reads row.json and world.json, controllerP0Cells() row.json alone.
+ * ownerWalkCaseCell() prints one label and case, or one label and form for an owner-walk control;
+ * controllerP0CaseCell() one label and family.
  */
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -81,7 +84,7 @@ import {
   textOf,
   transcriptFiles,
 } from "./run-files";
-import { runFields, scoredScenario } from "./run-names";
+import { runFields } from "./run-names";
 import {
   Captured,
   CellLine,
@@ -666,7 +669,12 @@ export function controllerQuota(
   });
 }
 
-function controllerCaseCell(
+/** The line `rig.sh cell` prints for controller-p0's cell of `family` under `label`, at its stage
+ * (CONTROLLER_P0_STAGE) and `count`: its runs, scored runs and rig errors, each clause's passes and
+ * its verdict, cellLine's; the control label's cell leaves out the runs held to their bound. A
+ * family with no run that holds a row.json prints `cell controller-p0 <label> <family>: no run
+ * holds a row.json, so the cell is UNKNOWN`. */
+export function controllerP0CaseCell(
   runsDir: string,
   stage: string,
   label: string,
@@ -695,35 +703,21 @@ function controllerCaseCell(
   return `${head}: ${group.rows.length} runs, ${line.scored} scored, ${errors} rig errors${bound}, count ${count}; each clause: ${clauseTallies(scored)}; ${rule}; verdict ${line.verdict}`;
 }
 
-/** The scored scenario `scenario` names whose cells this module counts, owner-walk or
- * controller-p0, or a refusal: a name of no scored scenario is refused naming the scored
- * scenarios, and owner-cases, which counts its cells by arm (owner-cases-score.ts
- * ownerCasesCells), by its name. A scored scenario added to run-names.ts SCORED is none of the
- * two this answers, so it takes neither one's cells. */
-function cellScenario(scenario: string): "owner-walk" | "controller-p0" {
-  const scored = scoredScenario(scenario);
-  if (scored === "owner-cases")
-    throw new Error(
-      "owner-cases counts its cells by arm, not by case: owner-cases-score.ts counts them (score.ts cells, score.ts arms)"
-    );
-  return scored;
+/** The cells of controller-p0's runs in `runsDir` (C7), a cell per family and label, sorted by
+ * label and cell, each with its verdict (cellLine). `counts`, when given, holds the count its
+ * batch ran each cell to, keyed `<label>\t<family>`; both labels take their own. */
+export function controllerP0Cells(runsDir: string, counts?: Record<string, number>): CellLine[] {
+  return controllerCells(runsDir, counts).map((group) => cellLine("controller-p0", group));
 }
 
 /**
- * The cells of a scenario's runs in `runsDir` (C7), sorted by label and cell, each with its
+ * The cells of owner-walk's runs in `runsDir` (C7), sorted by label and cell, each with its
  * verdict (cellLine). `counts`, when given, holds the count its batch ran each case's cell to,
- * keyed `<label>\t<case>`. Controller-p0 uses a cell per family and label; both labels take their
- * own override. Owner-walk's cells also need world.json. Its control forms use one cell over
- * every owner and keep their own counts; the case forms take the override. A default head Job
- * runs A three times, B three times and C once.
+ * keyed `<label>\t<case>`. A cell needs each run's world.json too. Its control forms use one cell
+ * over every owner and keep their own counts; the case forms take the override. A default head
+ * Job runs A three times, B three times and C once.
  */
-export function cells(
-  runsDir: string,
-  scenario: string,
-  counts?: Record<string, number>
-): CellLine[] {
-  if (cellScenario(scenario) === "controller-p0")
-    return controllerCells(runsDir, counts).map((group) => cellLine(scenario, group));
+export function ownerWalkCells(runsDir: string, counts?: Record<string, number>): CellLine[] {
   const groups = new Map<string, CellGroup>();
   for (const name of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const named = ownerWalkRun(name);
@@ -760,37 +754,35 @@ export function cells(
   }
   return [...groups.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([, group]) => cellLine(scenario, group));
+    .map(([, group]) => cellLine("owner-walk", group));
 }
 
 /**
- * The line `rig.sh cell` prints for the case `caseText` under `label`, in `stageName`: the cell's
- * runs, its scored runs and its rig errors, counted from the run directories that hold a
+ * The line `rig.sh cell` prints for owner-walk's case `caseText` under `label`, in `stageName`: the
+ * cell's runs, its scored runs and its rig errors, counted from the run directories that hold a
  * row.json, and its verdict, cellLine's.
  *   - A case form's cell is the case's runs at `count`, the count its batch ran to:
- *     `cell <scenario> <label> <case>: <n> runs, <s> scored, <e> rig errors, count <count>; each
+ *     `cell owner-walk <label> <case>: <n> runs, <s> scored, <e> rig errors, count <count>; each
  *     clause: <id> <passes> of <s>[ (<p> pending)], …; runs passed <passes> of <s>; verdict <v>`.
- *   - A control form's cell is the control's own, the cell cells() keys: every owner's runs of the
- *     form under the label, at the control's count, whatever `count` is: `cell <scenario> <label>
- *     <case>: the control <stage>/<form> over every owner: <n> runs, <s> scored, <e> rig errors[,
- *     <h> held to their bound and not counted], count <c>, <k> of each case; <clause id> <passes>
- *     of <s>[ (<p> pending)]; it passes when fewer than <bound> pass <clause id>; verdict <v>`.
- * A case with no run that holds a row.json prints `cell <scenario> <label> <case>: no run holds a
+ *   - A control form's cell is the control's own, the cell ownerWalkCells() keys: every owner's
+ *     runs of the form under the label, at the control's count, whatever `count` is: `cell
+ *     owner-walk <label> <case>: the control <stage>/<form> over every owner: <n> runs, <s>
+ *     scored, <e> rig errors[, <h> held to their bound and not counted], count <c>, <k> of each
+ *     case; <clause id> <passes> of <s>[ (<p> pending)]; it passes when fewer than <bound> pass
+ *     <clause id>; verdict <v>`.
+ * A case with no run that holds a row.json prints `cell owner-walk <label> <case>: no run holds a
  * row.json, so the cell is UNKNOWN`.
  */
-export function caseCell(
+export function ownerWalkCaseCell(
   runsDir: string,
-  scenario: string,
   stageName: string,
   label: string,
   caseText: string,
   count: number
 ): string {
-  if (cellScenario(scenario) === "controller-p0")
-    return controllerCaseCell(runsDir, stageName, label, caseText, count);
   const stage = stageOf(stageName);
   const want = parseOwnerWalkCase(caseText);
-  const head = `cell ${scenario} ${label} ${caseName(want)}`;
+  const head = `cell owner-walk ${label} ${caseName(want)}`;
   const group = cellOf(label, stageName, stage, want);
   for (const name of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const named = ownerWalkRun(name);
@@ -806,7 +798,7 @@ export function caseCell(
   const errors = group.rows.filter(({ row }) => row.outcome === "rig-error").length;
   if (group.control !== undefined) {
     const { id, fewerThan } = group.control;
-    const cell = cellLine(scenario, group);
+    const cell = cellLine("owner-walk", group);
     const pending = cell.pending > 0 ? ` (${cell.pending} pending)` : "";
     const held = group.rows.filter(
       ({ row }) => row.outcome === "scored" && heldToBound(row)
@@ -817,7 +809,7 @@ export function caseCell(
   if (group.rows.length === 0) return `${head}: no run holds a row.json, so the cell is UNKNOWN`;
   const counted = { ...group, count };
   const scored = scoredOf(counted);
-  const line = cellLine(scenario, counted);
+  const line = cellLine("owner-walk", counted);
   return `${head}: ${group.rows.length} runs, ${scored.length} scored, ${errors} rig errors, count ${count}; each clause: ${clauseTallies(scored)}; runs passed ${line.passes} of ${scored.length}; verdict ${line.verdict}`;
 }
 

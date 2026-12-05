@@ -18,6 +18,7 @@ import path from "node:path";
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
+import { scoredFacts } from "./scored-scenarios";
 
 export const nonEmpty = z.string().min(1);
 export const absolutePath = z.string().startsWith("/");
@@ -132,13 +133,11 @@ export const PodCallLine = z.discriminatedUnion("tool", [
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
 /** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet, and
- * `"split"` a judged clause the two panels of a scenario of PANEL_SCENARIOS gave two verdicts, which
- * an arm's cell counts against the side it proves (owner-cases.ts shownRuns). */
+ * `"split"` a judged clause the two panels of a scenario whose row has `panels` (scored-scenarios.ts
+ * SCORED) gave two verdicts, which an arm's cell counts against the side it proves (owner-cases.ts
+ * shownRuns). */
 export const ClausePass = z.union([z.boolean(), z.literal("pending"), z.literal("split")]);
 export type ClausePass = z.infer<typeof ClausePass>;
-
-/** The scored scenarios whose judged clauses two blind panels judge, so a clause can be split. */
-export const PANEL_SCENARIOS: readonly string[] = ["owner-cases"];
 
 /** A clause of a run: its id (the stage clause's id, or the bound's), the check's sentence, its
  * verdict, the evidence for it, and the counts it read, each by name. A reader names a clause by
@@ -240,35 +239,34 @@ export type SchemaRefusedWrite = z.infer<typeof SchemaRefusedWrite>;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
  * `case/dispatch-writes.jsonl`), in log order; `schemaRefusals`, each write the stand-in answered
  * with Dispatch's refusal on its block schema (the rows of `case/dispatch-writes.jsonl` that name a
- * `schemaRefusal`, SchemaRefusedWrite), in log order; `ownerTextReads`, each path of one of the
- * arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run
- * named, each once in the order first named; `brokenPointers`, each block pointer the answered rows
- * of `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
+ * `schemaRefusal`, SchemaRefusedWrite), in log order; `ownerTextReads`, each read of the arm's
+ * texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run made, each
+ * once in the order first made: a path of one of them that it named, or the command of a git call
+ * that reaches them or the history of the case's commit, or of a search of a directory above them
+ * (owner-cases-score.ts ownerTextReads); `brokenPointers`, each block pointer the answered rows of
+ * `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
  * once with the path of the write that first names it. */
-const replayRecords = {
-  planned: count.optional(),
-  uncaptured: z.array(nonEmpty).optional(),
-  withheld: z.array(nonEmpty).optional(),
-  noRoute: z.array(nonEmpty).optional(),
-  refusedWrites: z.array(RefusedWrite).optional(),
-  schemaRefusals: z.array(SchemaRefusedWrite).optional(),
-  ownerTextReads: z.array(nonEmpty).optional(),
-  brokenPointers: z.array(BrokenPointer).optional(),
-};
+const ReplayRecords = z.strictObject({
+  planned: count,
+  uncaptured: z.array(nonEmpty),
+  withheld: z.array(nonEmpty),
+  noRoute: z.array(nonEmpty),
+  refusedWrites: z.array(RefusedWrite),
+  schemaRefusals: z.array(SchemaRefusedWrite),
+  ownerTextReads: z.array(nonEmpty),
+  brokenPointers: z.array(BrokenPointer),
+});
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
- * replayed case, also its replay records (replayRecords). */
+ * replayed case, also its replay records (ReplayRecords), which its row holds to its scenario. */
 export const Score = z.strictObject({
   run: nonEmpty,
   clauses: ScoreClauses,
   reported: z.array(Reported),
   reach: z.array(Reach),
-  ...replayRecords,
+  ...ReplayRecords.partial().shape,
 });
 export type Score = z.infer<typeof Score>;
-
-/** The scored scenarios whose runs replay a rebuilt case, and so carry its replay records. */
-export const REPLAY_SCENARIOS: readonly string[] = ["owner-cases"];
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, `"split"` when no clause fails or waits and the panels
@@ -280,48 +278,62 @@ export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. A run
- * of a scenario of REPLAY_SCENARIOS carries each replay record (replayRecords), and a run of any
- * other scenario none. Only a run of a scenario of PANEL_SCENARIOS has a split clause. */
-export const ScoredRow = z
-  .strictObject({
-    outcome: z.literal("scored"),
-    run: nonEmpty,
-    scenario: nonEmpty,
-    label: nonEmpty,
-    case: nonEmpty,
-    pass: ClausePass,
-    clauses: ScoreClauses,
-    reach: z.array(Reach),
-    ...replayRecords,
-  })
-  .superRefine((row, context) => {
-    const pass = runPass(row.clauses);
-    if (row.pass !== pass) {
+/** The fields of every `row.json` of a scored run: its clauses, its verdict over them (`runPass`),
+ * and its reach. */
+const scoredRow = {
+  outcome: z.literal("scored"),
+  run: nonEmpty,
+  label: nonEmpty,
+  case: nonEmpty,
+  pass: ClausePass,
+  clauses: ScoreClauses,
+  reach: z.array(Reach),
+};
+/** The rules of every scored row: its pass is its clauses' (runPass), and only a run of a scenario
+ * whose row has `panels` (scored-scenarios.ts SCORED) has a split clause. */
+function scoredRowRules(
+  row: { scenario: string; pass: ClausePass; clauses: readonly ScoreClause[] },
+  context: z.RefinementCtx
+): void {
+  const pass = runPass(row.clauses);
+  if (row.pass !== pass)
+    context.addIssue({
+      code: "custom",
+      path: ["pass"],
+      message: `the row says ${row.pass}, and its clauses say ${pass}`,
+    });
+  if (scoredFacts(row.scenario)?.panels !== true)
+    for (const clause of row.clauses.filter((each) => each.pass === "split"))
       context.addIssue({
         code: "custom",
-        path: ["pass"],
-        message: `the row says ${row.pass}, and its clauses say ${pass}`,
+        path: ["clauses"],
+        message: `a run of ${row.scenario} has one judge, so its clause ${clause.id} cannot be split`,
       });
-    }
-    if (!PANEL_SCENARIOS.includes(row.scenario))
-      for (const clause of row.clauses.filter((each) => each.pass === "split"))
-        context.addIssue({
-          code: "custom",
-          path: ["clauses"],
-          message: `a run of ${row.scenario} has one judge, so its clause ${clause.id} cannot be split`,
-        });
-    const replay = REPLAY_SCENARIOS.includes(row.scenario);
-    for (const field of Object.keys(replayRecords) as (keyof typeof replayRecords)[])
-      if (replay !== (row[field] !== undefined))
-        context.addIssue({
-          code: "custom",
-          path: [field],
-          message: replay
-            ? `a run of ${row.scenario} carries its ${field} record`
-            : `a run of ${row.scenario} replays no case, so it has no ${field} record`,
-        });
-  });
+}
+/** `row.json` of a scored run of a scenario whose runs replay a rebuilt case (scored-scenarios.ts
+ * SCORED's `replay`: owner-cases): every scored row's fields, and each replay record. */
+export const ReplayScoredRow = z
+  .strictObject({
+    ...scoredRow,
+    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay === true, {
+      message: "a row with the replay's records is of a scenario whose runs replay a case",
+    }),
+    ...ReplayRecords.shape,
+  })
+  .superRefine(scoredRowRules);
+export type ReplayScoredRow = z.infer<typeof ReplayScoredRow>;
+/** `row.json` of a scored run of any other scenario: every scored row's fields, and no replay
+ * record. */
+const PlainScoredRow = z
+  .strictObject({
+    ...scoredRow,
+    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay !== true, {
+      message: "a run of a scenario whose runs replay a case carries each replay record",
+    }),
+  })
+  .superRefine(scoredRowRules);
+/** `row.json` of a scored run: a replayed case's run's, or any other's. */
+export const ScoredRow = z.union([ReplayScoredRow, PlainScoredRow]);
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
 /** `row.json` of a run that the rig could not score, with the reason. */
@@ -336,8 +348,11 @@ export const RigErrorRow = z.strictObject({
 export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
 /** `row.json`: the run's row, or its rig error. */
-export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RigErrorRow]);
+export const RunRow = z.union([ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
+/** `row.json` of a run of a scenario whose runs replay a case: its replay row, or its rig error. */
+export const ReplayRunRow = z.union([ReplayScoredRow, RigErrorRow]);
+export type ReplayRunRow = z.infer<typeof ReplayRunRow>;
 
 // C2. The entry's files.
 
@@ -806,11 +821,11 @@ export type Judgment = z.infer<typeof Judgment>;
 // C7. A scored cell.
 
 /** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count; for
- * a cell of a scenario of PANEL_SCENARIOS its split runs (`splits`), and for one of
- * REPLAY_SCENARIOS its runs that wrote no plan (`noPlan`), which a cell of any other scenario has
- * none of. Its passes, splits and pending runs are of the runs that wrote a plan. A cell with fewer
- * scored runs than its count is `UNKNOWN`; else a cell with a pending run is `PENDING`; else it is
- * `pass` or `fail`. Neither of the first two is ever a pass. */
+ * a cell of a scenario whose row has `panels` (scored-scenarios.ts SCORED) its split runs
+ * (`splits`), and for one whose row has `replay` its runs that wrote no plan (`noPlan`), which a
+ * cell of any other scenario has none of. Its passes, splits and pending runs are of the runs that
+ * wrote a plan. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a
+ * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
@@ -825,19 +840,22 @@ export const CellLine = z
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
   })
   .superRefine((cell, context) => {
-    if (PANEL_SCENARIOS.includes(cell.scenario) !== (cell.splits !== undefined))
+    const facts = scoredFacts(cell.scenario);
+    const panels = facts?.panels === true;
+    if (panels !== (cell.splits !== undefined))
       context.addIssue({
         code: "custom",
         path: ["splits"],
-        message: PANEL_SCENARIOS.includes(cell.scenario)
+        message: panels
           ? `a cell of ${cell.scenario} counts its split runs`
           : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
       });
-    if (REPLAY_SCENARIOS.includes(cell.scenario) !== (cell.noPlan !== undefined))
+    const replay = facts?.replay === true;
+    if (replay !== (cell.noPlan !== undefined))
       context.addIssue({
         code: "custom",
         path: ["noPlan"],
-        message: REPLAY_SCENARIOS.includes(cell.scenario)
+        message: replay
           ? `a cell of ${cell.scenario} counts its runs that wrote no plan`
           : `a cell of ${cell.scenario} replays no case, so it counts no run that wrote no plan`,
       });

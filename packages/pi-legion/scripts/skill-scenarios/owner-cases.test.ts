@@ -1,5 +1,3 @@
-// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
-import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -34,7 +32,7 @@ setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "owner-cases.ts" }));
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
 /** The scenario's own case list, worlds/owner-cases/cases.json: every other row takes the tests'
- * list (owner-cases-fixture.ts) through OWNER_CASES. */
+ * list (owner-cases-fixture.ts, packages/pi-legion/.env.test) through OWNER_CASES. */
 const SCENARIO_CASES = OwnerCases.parse(
   JSON.parse(readFileSync(path.join(import.meta.dir, "worlds/owner-cases/cases.json"), "utf8"))
 );
@@ -46,65 +44,22 @@ const run = (...args: string[]) =>
   );
 
 describe("the cases", () => {
-  // Catches: a case taken from a replaced draw's table, a case missing or doubled, an owner read
-  // from the planned issue rather than from the session's title, a group's plans cut to one, or a
-  // B2 case put in the twelve.
-  test("cases.json holds the twelve owners' planning turns and the five B2 cases", () => {
-    const by = (name: string) => SCENARIO_CASES.find((kase) => kase.case === name);
-    expect(SCENARIO_CASES.map((kase) => kase.case)).toEqual([
-      "infra5690",
-      "infra4570",
-      "infra5908",
-      "infra6065",
-      "infra5996",
-      "infra6883",
-      "infra6960",
-      "infra5518",
-      "infra5573",
-      "infra3109",
-      "infra6895",
-      "infra6226",
-      "infra6161",
-      "infra6197",
-      "infra6313",
-      "infra6806",
-      "infra7142",
-    ]);
+  // Catches: a case list that does not parse, a case missing from or doubled in a set, a B2 case
+  // put in the twelve, a case whose plans leave out its own issue, or two cases of one name. Which
+  // cases the list holds is the draw's, so a new draw changes no row.
+  test("cases.json holds the twelve owners' planning turns, six roots and six children, and five B2 cases", () => {
     const twelve = SCENARIO_CASES.filter((kase) => kase.set === "twelve");
+    expect(twelve).toHaveLength(12);
     expect(twelve.filter((kase) => kase.kind === "root")).toHaveLength(6);
     expect(twelve.filter((kase) => kase.kind === "child")).toHaveLength(6);
-    expect(SCENARIO_CASES.filter((kase) => kase.set === "b2").map((kase) => kase.kind)).toEqual([
-      "child",
-      "child",
-      "child",
-      "child",
-      "root",
-    ]);
-    expect(by("infra5690")).toEqual({
-      case: "infra5690",
-      issue: "INFRA-5690",
-      owner: "INFRA-1115",
-      tree: "INFRA-1115",
-      plans: ["INFRA-5690"],
-      kind: "root",
-      set: "twelve",
-    });
-    expect(by("infra5908")).toMatchObject({
-      owner: "INFRA-5768",
-      plans: ["INFRA-5908", "INFRA-5909"],
-    });
-    expect(by("infra6226")).toMatchObject({
-      owner: "INFRA-3940",
-      tree: "INFRA-1196",
-      plans: ["INFRA-6226", "INFRA-6229", "INFRA-6230", "INFRA-6235"],
-    });
-    expect(by("infra6960")).toMatchObject({ owner: "INFRA-4873", tree: "INFRA-3118" });
-    expect(by("infra6895")).toMatchObject({ owner: "INFRA-6452", tree: "INFRA-3570" });
-    expect(by("infra6161")).toMatchObject({ set: "b2", kind: "child" });
-    expect(by("infra6197")).toMatchObject({ owner: "INFRA-5704", set: "b2", kind: "child" });
-    expect(by("infra6313")).toMatchObject({ set: "b2", kind: "child" });
-    expect(by("infra6806")).toMatchObject({ owner: "INFRA-6319", set: "b2", kind: "child" });
-    expect(by("infra7142")).toMatchObject({ owner: "INFRA-4896", set: "b2", kind: "root" });
+    expect(SCENARIO_CASES.filter((kase) => kase.set === "b2")).toHaveLength(5);
+    for (const kase of SCENARIO_CASES)
+      expect({ case: kase.case, plansItsIssue: kase.plans.includes(kase.issue) }).toEqual({
+        case: kase.case,
+        plansItsIssue: true,
+      });
+    const names = SCENARIO_CASES.map((kase) => kase.case);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   // Catches: a root owner whose tree is another issue, which would give the launcher's claim the

@@ -5,7 +5,7 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
-import { cells, ownerWalk } from "./scored-runs";
+import { ownerWalk, ownerWalkCells } from "./scored-runs";
 import {
   type OwnerWalkWorld,
   RunRow,
@@ -590,7 +590,7 @@ describe("cells", () => {
     plantControl(runs, "D", "ctl-D", (owner) => [0, 1, 3, 6, 9].includes(owner));
     // Six of twelve: the control does not pass.
     plantControl(runs, "D", "ctl-D-strict", (owner) => [0, 1, 3, 6, 9, 10].includes(owner));
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -625,7 +625,7 @@ describe("cells", () => {
       for (const each of row.clauses) each.clause = `an older sentence of ${each.id}`;
       writeFileSync(file, `${JSON.stringify(row)}\n`);
     }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -652,7 +652,7 @@ describe("cells", () => {
         n,
         clauses: [clause("read", false)],
       });
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -696,7 +696,7 @@ describe("cells", () => {
           });
           owner += 1;
         }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -731,7 +731,7 @@ describe("cells", () => {
           });
           owner += 1;
         }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -754,7 +754,7 @@ describe("cells", () => {
         n,
         clauses: [clause("read", true), clause("choices", n === 2 ? "pending" : true)],
       });
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "head",
@@ -778,7 +778,7 @@ describe("cells", () => {
       plantRow(runs, { form: "A", n, clauses: [clause("read", true), clause("choices", true)] });
     plantRow(runs, { form: "C", n: 1, clauses: [clause("read", true), clause("cites", true)] });
     const at = (counts?: Record<string, number>) =>
-      cells(runs, "owner-walk", counts).map(({ cell, count, scored, verdict }) => [
+      ownerWalkCells(runs, counts).map(({ cell, count, scored, verdict }) => [
         cell,
         count,
         scored,
@@ -821,7 +821,7 @@ describe("cells", () => {
       "ctl-D\tchild-D-gpt": 3,
     };
     expect(
-      cells(runs, "owner-walk", named).map(({ cell, count, scored, verdict }) => [
+      ownerWalkCells(runs, named).map(({ cell, count, scored, verdict }) => [
         cell,
         count,
         scored,
