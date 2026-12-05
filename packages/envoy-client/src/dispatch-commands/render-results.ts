@@ -71,19 +71,12 @@ function branchName(basis: CheckBasis): string {
   return basis.repo === undefined ? branch : `${branch} of ${basis.repo}`;
 }
 
-/** One thing a check compared its results with, as the head line names it. A merged pull request's
- *  head is named as its final head (basisPlace) so a reader tells it apart from an open pull
- *  request's head. */
+/** One thing a check compared its results with, as the head line names it. A pull request's head
+ *  is named as basisPlace names it, at its commit. */
 function basisText(basis: CheckBasis): string {
   const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
   if (basis.kind === "pull_request") {
-    const commit = basis.commit ?? "an unnamed commit";
-    if (basis.merged === true) return `${basisPlace(basis)} at ${commit}${learned}`;
-    const pullRequest =
-      basis.pull_request === undefined
-        ? "pull request "
-        : `${pullRequestName(basis, basis.pull_request)} `;
-    return `the head of ${pullRequest}at ${commit}${learned}`;
+    return `${basisPlace(basis)} at ${basis.commit ?? "an unnamed commit"}${learned}`;
   }
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
