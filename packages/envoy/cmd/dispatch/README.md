@@ -1001,7 +1001,8 @@ The ordinary Dispatch client continues to mint only read tokens.
 The production App needs Checks write and, for merge-group deliveries, Merge queues read and the `merge_group` event.
 The deployment and GitHub ruleset stay unchanged until those changes are approved for the App and installations that will run the window.
 GitHub holds each merge-group commit to every required check for 180 minutes (the ruleset's `check_response_timeout_minutes`), so once the check is required a Dispatch down that long fails every merge group; a merge group's success needs no read and no worker.
-Until a ruleset requires `merge-window`, the window runs in shadow: its runs show on every approved pull request and hold nothing.
+Until a ruleset requires `merge-window`, GitHub shows the check on approved pull requests but does not block a merge on its result.
+In this shadow mode, a Legion merger still waits before adding a pull request to the merge queue if the window holds it.
 
 ## CI reconcile
 
@@ -6127,6 +6128,32 @@ Each item below names a field of the line, then what it holds.
   The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
+
+- `upload_source`
+
+  `file-picker` on a signed-in person's successful `201` from `POST /api/v1/agents/{session_id}/artifacts`.
+  The multipart body must contain exactly one `upload_source` value equal to `file-picker`.
+  No other upload route logs this source.
+  A replay logs it only if Dispatch kept the upload metadata and writes the kept response without error.
+
+- `artifact_id`
+
+  The committed artifact's ID, present with `upload_source`.
+
+- `artifact_version`
+
+  The number of the committed version, present with `upload_source`.
+  A replay names the original version, even if a newer version exists.
+
+- `dispatch_message_id`
+
+  The stored message ID on a signed-in person's successful `201` from a direct session send on v1 or v2.
+  A replay names the same message ID.
+
+- `message_source`
+
+  `live-view` on a direct send's line if the request carries exactly one `Dispatch-Message-Source` value equal to `live-view`.
+  A replay logs it only if both the original request and the retry carry that value.
 
 - `aborted`
 

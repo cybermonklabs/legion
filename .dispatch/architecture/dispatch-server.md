@@ -2,7 +2,7 @@
 title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes]
+paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/accesslog]
 ---
 `cmd/dispatch` reads boot configuration and assembles Dispatch.
 Most of the subsystems it assembles have child notes below.
