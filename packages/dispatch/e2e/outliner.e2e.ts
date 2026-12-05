@@ -648,7 +648,7 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
 }) => {
   const { editor } = await openOutliner(page, "Para text\n\n## Heading text\n\nBody\n", "Body");
   const heading = editor.locator("h2", { hasText: "Heading text" });
-  await blockControl(page, heading, "Move block");
+  await blockControl(page, heading);
   const column = await settledValue("page column geometry", () =>
     page.getByRole("main").boundingBox()
   );

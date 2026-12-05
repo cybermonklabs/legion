@@ -45,15 +45,17 @@ Each move is one undo step.
 Mod+Z undoes your own document edits without undoing another reader's changes.
 Mod+Shift+Z redoes them.
 Undo and Redo also work while the document's remaining blocks load.
+In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
 
 One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
 Click its arrow to fold or unfold a block.
 Drag the same control to move it.
 Blocks that cannot fold show a Move block handle instead.
-With a fine pointer, the control follows the pointed-at or caret block.
-With a coarse pointer, it follows only the caret block and is 44 px tall.
+A mouse or trackpad shows the control for the block under it, also on a device with a touch screen.
+Touch input shows the control only for the caret's block.
+On a device with a coarse pointer the control is 44 px tall.
 Its center aligns with the block's first rendered line, even when the text wraps.
-An empty text block leaves the margin free for the insert menu.
+An empty text block shows no control.
 Read-only documents allow local folding, but the control cannot be dragged.
 
 A move cuts and pastes the moved unit in the shared document.
@@ -66,6 +68,9 @@ Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
 `Mod` means Cmd on macOS and Ctrl elsewhere.
 A heading folds its section up to, but not including, the next heading of equal or higher level.
 Its fold moves with it.
+A fold hides only the blocks its section held when you folded it, so a block moved or dropped there later stays visible.
+A drop after a folded heading lands below the blocks it hides.
+Moving a block up past a folded heading puts it above that heading.
 A list item folds the blocks after its first paragraph.
 Folds affect only your view, not the shared document or undo history.
 Browser Find can reveal folded text.
