@@ -311,7 +311,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
-				seedRetroAfterClose(t, h, "LEGION-208", agent)
+				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
 			session := newLiveClaim(t, h, "LEGION-208", tc.role)
 			req := tc.req

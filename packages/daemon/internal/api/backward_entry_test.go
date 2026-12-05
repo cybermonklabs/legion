@@ -54,8 +54,12 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 }
 
 // A tester claim keyed to a reviewer's step moves that step back as the reviewer, at its own
-// served entry 2, even after retiring both that task and tester entry 4. The real workflow takes
-// the move at reviewer entry 2 and refuses it once that row advances to 3, changing no task.
+// served entry 2, even after retiring both that task and tester entry 4. The route applies that
+// move in both rows, and the real workflow takes it at reviewer entry 2 and refuses it once that
+// row advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
+// tasks and the reviewer's phases row stand as they stood before the move. The harness's recorder
+// is a handler run after the workflow whatever it answered (intake.ApplyHandlers), so it holds the
+// refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 	const key = "LEGION-212"
 	for _, tc := range []struct {
@@ -116,25 +120,30 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 			refused(t, h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{
 				GrantID: other.grant(t), To: request.To, Reason: request.Reason, Task: "b"}, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
 			request.GrantID, request.Task = keyed.grant(t), ""
+			phaseBefore, reviewerBefore := recordedPhase(t, h, key), phaseRowOf(t, h, key, claim.RoleReviewer)
+			if reviewerBefore == nil || reviewerBefore.Entry != tc.entry {
+				t.Fatalf("the reviewer's row before the move = %+v, want it on entry %d", reviewerBefore, tc.entry)
+			}
 			answer := h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil)
 			wantPlace := 1
 			if tc.entry > 2 {
 				refusedSaying(t, answer, http.StatusConflict, "BACKWARD_REFUSED",
 					key+" handed the reviewer phase reviewing again: this move back is of entry 2, which is 1 behind the entry 3 the phase is on, so it changed nothing. "+
 						"End this turn without moving the issue. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself: judge that task's work at the head it names, and move the issue back in its turn if that work calls for it")
-				if got := facts.recorded(); len(got) != 0 {
-					t.Fatalf("the refused moves applied %#v, want no fact", got)
+				if got := recordedPhase(t, h, key); got != phaseBefore {
+					t.Fatalf("%s after the refused move stands in %s, want %s, where it stood", key, got, phaseBefore)
+				}
+				if got := phaseRowOf(t, h, key, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerBefore) {
+					t.Fatalf("the reviewer's row after the refused move = %+v, want it as it stood, %+v", got, reviewerBefore)
 				}
 				wantPlace = 2
-			} else {
-				if answer.Code != http.StatusOK {
-					t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
-				}
-				want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
-					Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b"}}
-				if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-					t.Fatalf("facts = %#v, want %#v", got, want)
-				}
+			} else if answer.Code != http.StatusOK {
+				t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
+			}
+			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
+				Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b"}}
+			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("facts = %#v, want %#v", got, want)
 			}
 			standing := planTasksOf(t, h, key)
 			for task, place := range map[string]int{"a": 1, "b": wantPlace} {

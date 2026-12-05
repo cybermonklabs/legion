@@ -155,6 +155,11 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The retro's role for the issue's own architect at a retro its owner does, read at retro
 	// alone; at admitted it answers the architect's own role, which the workflow refuses.
 	{file: "internal/api/handoff_position.go", fn: "completionPosition.stepRole"}: {calls: 1, test: "TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep"},
+	// The retro's role, whose served entry a completion of the retro's own turn that the close kept
+	// is matched by, against the entry the run's record names (record.RunRetro.Entry), read at retro
+	// alone; that retro is never admitted's and the call admits nothing, so the architect is
+	// unchanged.
+	{file: "internal/api/handoff.go", fn: "servedRetroRun"}: {calls: 1, test: "TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
