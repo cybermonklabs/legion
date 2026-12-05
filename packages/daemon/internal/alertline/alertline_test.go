@@ -107,11 +107,11 @@ func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic 
 	return route
 }
 
-// A route with a topic writes the alert line and publishes the alert to the topic once, as
-// Legion's alert notification: origin legion, the daemon as the program, the key under the
-// project, state firing, the kind, issue and role as the summary, and the whole text as the
-// instructions, which an alert sink reads as a program's own notification and posts once for each
-// key and day. An alert of no role names none.
+// A route with a topic writes the alert line and publishes the alert to the topic once, in the
+// shape agent-infra's alert sink reads from a program (origin agent-infra, level notification, a
+// subject and a link, which the sink needs before it posts a line), with the daemon as the program,
+// the key under the project, state firing, the kind, issue and role as the summary, and the whole
+// text as the instructions. An alert of no role names none.
 func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{}
@@ -133,9 +133,11 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
 	for i, want := range []map[string]string{
-		{"origin": "legion", "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
+		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION",
+			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
 			"state": "firing", "summary": "workflow-run-failed on LEGION", "instructions": text},
-		{"origin": "legion", "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
+		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
+			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
 	} {
 		var got map[string]string

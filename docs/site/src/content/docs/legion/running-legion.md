@@ -2134,12 +2134,15 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 
 That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
 Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification, the message an alert sink posts to Slack once for
-each key and UTC day. The message is a JSON object of six strings (`programNotification`,
-`packages/daemon/internal/alertline/alertline.go`): `origin`, the sink's fixed origin for a
-program's own notification; `program`, `Legion daemon of <KEY>`; `key`,
-`legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then
-`, role <role>` where the alert names a role; and `instructions`, the whole text.
+alert to that topic as a program notification, the message an alert sink posts to Slack as one
+line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
+`packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
+sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
+line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the line's link, this part of this
+page; `program`, `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`;
+`summary`, `<kind> on <issue>`, then `, role <role>` where the alert names a role; and
+`instructions`, the whole text. The line names the alert's subject and this page, so read its
+whole text in the alert line of the daemon's log.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value

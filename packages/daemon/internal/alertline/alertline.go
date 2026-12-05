@@ -2,10 +2,10 @@
 // The controller receives daemon wakes, requests from people, and escalations, not alerts.
 //
 // An alert is always written to the daemon's log as one alert line. Where the deployment names an
-// alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as Legion's alert
-// notification (programNotification), a JSON object an alert sink reads as a program's own
-// notification and posts once for each key and day. A publish that fails is the caller's error, so
-// the caller tries the alert again rather than lose it.
+// alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as a program's
+// notification (programNotification), the JSON object agent-infra's alert sink reads from a program
+// that publishes to an alert route itself, and posts as one line for each key and day. A publish
+// that fails is the caller's error, so the caller tries the alert again rather than lose it.
 package alertline
 
 import (
@@ -115,18 +115,31 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 	return nil
 }
 
-// programNotification is alert as Legion's alert notification: origin legion; the program, this
-// project's daemon; the key, the alert's key under the daemon's project, which a sink may claim
-// with the day, so a publish repeated within the day posts once; state firing, since an alert of
-// the daemon never clears; the kind, the issue and the role as the summary line; and the whole
-// text as the instructions, kept on lines of their own.
+// alertsPage is the link of each alert's line: the Alerts part of Legion's published page on
+// running it, which names each kind of alert and its key. The line carries one link, and the
+// daemon knows no address of Dispatch that a person opens: its dispatch_url is a service address.
+const alertsPage = "https://cybermonklabs.github.io/legion/legion/running-legion/#alerts"
+
+// programNotification is alert in the shape agent-infra's alert sink reads from a program that
+// publishes to an alert route itself (its envoy-cluster/alertsink.go, programNotice): origin
+// agent-infra, the one origin besides Cloud Monitoring and Datadog that the sink reads; level
+// notification, which the sink posts as a line in the route's channel; the kind, the issue and the
+// role as the line's subject, and alertsPage as its link; the program, this project's daemon;
+// the key, the alert's key under the daemon's project, which the sink claims with the day, so a
+// publish repeated within the day posts once; and state firing, since an alert of the daemon never
+// clears. The summary and the whole text as the instructions ride beside them for a reader that
+// takes them, such as the sink's older path to an Envoy role; the line names neither, so the text
+// stays whole in the daemon's alert line.
 func (r *Route) programNotification(alert Alert) map[string]string {
 	summary := alert.Kind + " on " + alert.Issue
 	if alert.Role != "" {
 		summary += ", role " + alert.Role
 	}
 	return map[string]string{
-		"origin":       "legion",
+		"origin":       "agent-infra",
+		"level":        "notification",
+		"subject":      "Legion daemon of " + r.project + ": " + summary,
+		"url":          alertsPage,
 		"program":      "Legion daemon of " + r.project,
 		"key":          "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/"),
 		"state":        "firing",
