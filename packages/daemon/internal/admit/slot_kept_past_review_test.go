@@ -287,6 +287,29 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		claimableFor(t, pool, released, claim.RoleImplementer, "the retro of work accepted while it held no slot is not stopped")
 		heldWithNoSlot(t, pool, control)
 	})
+
+	// A plan whose task has no acceptance step moves from its review's approval straight to its
+	// retro, so the transition that writes the approval's binding also writes the retro's start,
+	// which reads the binding from the task's scope. The start is marked for the slot only where the
+	// approval writes the binding on the scope itself (workflow's transition, oweSlot on s.issue),
+	// not on a copy of the scope's issue.
+	t.Run("an approval straight to the retro starts the retro on the slot the approval kept", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := pwAdmission(t, 1)
+		const work = "LEGION-260"
+		kept := []record.Slot{reviewedRoot(t, pool, work, 0)}
+		seedKeptSlotPlan(t, pool, work, 2, "implementer", "reviewer")
+		competing(t, pool, competitor)
+
+		pwApplied(t, pool, admission, "github", "approval-"+work, pwReview("APPROVED", "the change is right"))
+		standsIn(t, pool, work, phase.Retro, "a task with no acceptance step goes from its review to its retro")
+		if got := issue(t, pool, work).SlotBinding; got == nil || got.Task != "a" {
+			t.Fatalf("binding after the approval = %+v, want one of task a", got)
+		}
+		assertSlots(t, pool, kept)
+		onItsSlot(t, pool, work, claim.RoleImplementer, "the retro the approval started runs on the slot the approval kept")
+		heldWithNoSlot(t, pool, competitor)
+	})
 }
 
 // TestASendBackFromRetroOrMergingKeepsItsSlot applies a real approval and then sends the same
