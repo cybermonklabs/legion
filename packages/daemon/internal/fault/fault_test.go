@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -67,16 +68,64 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		boundary  fault.Boundary
 		recipient fault.Recipient
 	}{
-		fault.StoreOpen:          {fault.PostgresBoundary, fault.Log},
-		fault.Transact:           {fault.PostgresBoundary, fault.Controller},
-		fault.ClaimWrite:         {fault.PostgresBoundary, fault.Architect},
-		fault.SchemaProbe:        {fault.PostgresBoundary, fault.Controller},
-		fault.SessionStoreRepair: {fault.PostgresBoundary, fault.Controller},
-		fault.ProcRead:           {fault.ProcBoundary, fault.Log},
-		fault.ProcScan:           {fault.ProcBoundary, fault.Log},
-		fault.ProcAlive:          {fault.ProcBoundary, fault.Log},
-		fault.ProcSignal:         {fault.ProcBoundary, fault.Log},
-		fault.Turn:               {fault.ProviderBoundary, fault.Architect},
+		fault.StoreOpen:                   {fault.PostgresBoundary, fault.Log},
+		fault.Transact:                    {fault.PostgresBoundary, fault.Controller},
+		fault.ClaimWrite:                  {fault.PostgresBoundary, fault.Architect},
+		fault.SchemaProbe:                 {fault.PostgresBoundary, fault.Controller},
+		fault.SessionStoreRepair:          {fault.PostgresBoundary, fault.Controller},
+		fault.ProcRead:                    {fault.ProcBoundary, fault.Log},
+		fault.ProcScan:                    {fault.ProcBoundary, fault.Log},
+		fault.ProcAlive:                   {fault.ProcBoundary, fault.Log},
+		fault.ProcSignal:                  {fault.ProcBoundary, fault.Log},
+		fault.Turn:                        {fault.ProviderBoundary, fault.Architect},
+		fault.KubeSandboxCreate:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSandboxGet:              {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSandboxList:             {fault.KubernetesBoundary, fault.Controller},
+		fault.KubeSandboxUpdate:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSandboxDelete:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSandboxPatch:            {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePodCreate:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePodGet:                  {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePodList:                 {fault.KubernetesBoundary, fault.Controller},
+		fault.KubePodUpdate:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePodDelete:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSecretCreate:            {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSecretGet:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSecretUpdate:            {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSecretDelete:            {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeSecretUpsert:            {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeServiceCreate:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeServiceGet:              {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeServiceList:             {fault.KubernetesBoundary, fault.Controller},
+		fault.KubeServiceUpdate:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeServiceDelete:           {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePVCCreate:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePVCGet:                  {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePVCUpdate:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubePVCDelete:               {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeWatch:                   {fault.KubernetesBoundary, fault.Controller},
+		fault.KubeResend:                  {fault.KubernetesBoundary, fault.Architect},
+		fault.KubeGetCRD:                  {fault.KubernetesBoundary, fault.Log},
+		fault.KubeGetControllerDeployment: {fault.KubernetesBoundary, fault.Log},
+		fault.KubeProbeCreate:             {fault.KubernetesBoundary, fault.Log},
+		fault.KubeProbeGet:                {fault.KubernetesBoundary, fault.Log},
+		fault.KubeProbeDelete:             {fault.KubernetesBoundary, fault.Log},
+		fault.KubeProbePodLog:             {fault.KubernetesBoundary, fault.Log},
+		fault.NATSConnect:                 {fault.NATSBoundary, fault.Log},
+		fault.NATSServiceAuth:             {fault.NATSBoundary, fault.Log},
+		fault.NATSAsync:                   {fault.NATSBoundary, fault.Log},
+		fault.NATSStreamGet:               {fault.NATSBoundary, fault.Controller},
+		fault.NATSConsumerGet:             {fault.NATSBoundary, fault.Controller},
+		fault.NATSConsumerDelete:          {fault.NATSBoundary, fault.Controller},
+		fault.NATSMessageGet:              {fault.NATSBoundary, fault.Controller},
+		fault.NATSAckProgress:             {fault.NATSBoundary, fault.Controller},
+		fault.EnvoyPublish:                {fault.EnvoyBoundary, fault.Architect},
+		fault.EnvoyPublishKept:            {fault.EnvoyBoundary, fault.Architect},
+		fault.EnvoyStatePublish:           {fault.EnvoyBoundary, fault.Controller},
+		fault.EnvoyRegistrationGet:        {fault.EnvoyBoundary, fault.Architect},
+		fault.EnvoyRegistrationDelete:     {fault.EnvoyBoundary, fault.Architect},
+		fault.EnvoyRoleLookup:             {fault.EnvoyBoundary, fault.Architect},
+		fault.EnvoyControllerProbe:        {fault.EnvoyBoundary, fault.Controller},
 	}
 	for _, operation := range fault.Operations() {
 		expected, ok := want[operation.Op]
@@ -97,6 +146,30 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 				t.Errorf("operation %s has an invalid or repeated error row: %+v", operation.Op, row)
 			}
 			seen[row.Input] = true
+		}
+		if operation.Op == fault.KubeResend {
+			rows := []fault.KnownError{
+				{Input: "admission_denied", Class: fault.Permanent},
+				{Input: "408, 429 or 500 and above without a reason", Class: fault.Transient},
+				{Input: "TooManyRequests", Class: fault.Transient},
+				{Input: "InternalError", Class: fault.Transient},
+				{Input: "ServerTimeout", Class: fault.Transient},
+				{Input: "Timeout", Class: fault.Transient},
+				{Input: "ServiceUnavailable", Class: fault.Transient},
+				{Input: "403 Forbidden", Class: fault.Permanent},
+				{Input: "404 NotFound", Class: fault.Gone},
+				{Input: "409 Conflict", Class: fault.Permanent},
+				{Input: "AlreadyExists", Class: fault.Permanent},
+				{Input: "422 Invalid", Class: fault.CallerFault},
+			}
+			if len(operation.Known) != len(rows) {
+				t.Errorf("operation %s lists %d errors, want %d", operation.Op, len(operation.Known), len(rows))
+			}
+			for _, row := range rows {
+				if !slices.Contains(operation.Known, row) {
+					t.Errorf("operation %s does not list %s as %s", operation.Op, row.Input, row.Class)
+				}
+			}
 		}
 	}
 	for op := range want {
