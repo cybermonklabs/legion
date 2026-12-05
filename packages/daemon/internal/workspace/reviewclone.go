@@ -236,11 +236,12 @@ const oldReviewStagingPrefix = ".review-"
 // request.Origin is to fetch it (errHeadOnlyAtOrigin), is made again beside it and replaces it once
 // whole (makeReviewClone), so that fetch, which carries a credential, reads only a configuration
 // this provision has just made, and a head that still cannot be had leaves the clone there as it
-// was. One whose .git/info/exclude the refresh cannot write `.codegraph/` into
-// (errExcludeUnwritable), such as a symlink or a fifo the reviewer left there, is made again beside
-// it the same way rather than refused at every start of the reviewer after, since a new clone's
-// exclude file is git's own. Refreshed or made again, the clone's HEAD is then read, and a clone
-// that stands anywhere but the head is refused, naming both commits (requireReviewHead).
+// was. One whose .git/info/exclude the refresh cannot write `.codegraph/` into, whatever the
+// error (errExcludeUnwritable), such as a symlink or a fifo the reviewer left there, is made again
+// beside it the same way rather than refused at every start of the reviewer after, since a new
+// clone's exclude file is git's own; what the reviewer wrote in the old clone goes with it.
+// Refreshed or made again, the clone's HEAD is then read, and a clone that stands anywhere but the
+// head is refused, naming both commits (requireReviewHead).
 //
 // The review clone's own .git/info/exclude holds `.codegraph/`, as the shared clone's does
 // (excludeCodegraphDirectory), written into a new clone before its `jj git init` and into one
@@ -488,8 +489,8 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 }
 
 // errExcludeUnwritable is a refresh's answer where it cannot write `.codegraph/` into the review
-// clone's .git/info/exclude (excludeCodegraphDirectory), wrapping that refusal, which names the
-// file: the clone already there is made again (ProvisionReviewClone), and the new one's exclude
+// clone's .git/info/exclude (excludeCodegraphDirectory), wrapping that function's error, whatever
+// it is: the clone already there is made again (ProvisionReviewClone), and the new one's exclude
 // file is git's own.
 var errExcludeUnwritable = errors.New("its .git/info/exclude cannot be written")
 
