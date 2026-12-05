@@ -944,9 +944,7 @@ phase worker is api's `retryStart` to decide (through the issue's phase by `rest
 where that phase is the worker's). Every other state is refused and named: a queued claim is
 spawned rather than
 retried, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry,
-which the refusal says, unless it is held for `cyber_policy`, which its keeper retries no more. A
-claim held for `cyber_policy` has its agent launched in a new session, with or without
-`--fresh-session` (above). A retry that leaves the issue held, as a lingering tree's does, is
+which the refusal says. A retry that leaves the issue held, as a lingering tree's does, is
 refused naming the issue.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
@@ -973,9 +971,8 @@ transcript the provider is asked to read gets shorter.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
 suspended, failed or retired claim naming what starts it again: `--fresh-session` for a workflow
 role, and the daemon's controller keeper for the project's own controller claim, which only
-`--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
-`cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
-`cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.
+`--claim` can name and which `--fresh-session` refuses in every state, a keeper whose resume an
+operator's own suspension holds.
 It also refuses a claim a suspension is held over, a claim whose launch is in flight, a claim
 whose agent has registered and is not ready yet, which `--fresh-session` reaches, a claim left
 working under a relaunch the wake pacing parked, and a claim whose role runs on Claude Code,
@@ -1791,9 +1788,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   every retry that keeps the session resumes the stopped claim's session, which is told what the
   stop ended. That is `legion claims retry` without `--fresh-session`, the daemon's own retry of
   a retired controller it keeps, the daemon's start of a retired worker's phase, and a child's next
-  first phase start, which starts that child's own architect when an operator stopped it. None of
-  them resumes a claim held for `cyber_policy`: the daemon's own are refused, and `legion claims
-  retry` starts its agent in a new session ([An issue is held](#an-issue-is-held)).
+  first phase start, which starts that child's own architect when an operator stopped it.
   A suspension that lands over a process the daemon had already found gone, as a fresh session
   over a dead role does, records the death in the runtime's words, not the suspension. The claim
   records it (the `ended_work` column of its row), and the first prompt the next process is sent
