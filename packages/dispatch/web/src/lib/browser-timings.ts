@@ -53,7 +53,6 @@ export type BrowserScreen = keyof typeof FIRST_SCREEN_TARGETS;
 interface RouteVisit {
   readonly path: string;
   readonly pattern: string;
-  readonly liveSession: string | null;
   readonly issueKey: string | undefined;
   readonly screen: BrowserScreen | undefined;
 }
@@ -73,7 +72,15 @@ const draws = new BrowserDraws();
 const recentPresses: EventPaint[] = [];
 const liveTimings = createLiveTimings(draws, (sessionId) => {
   const route = visit;
-  if (route?.liveSession === sessionId && stillHere(route)) return route;
+  if (
+    route?.screen === "live" &&
+    stillHere(route) &&
+    document.querySelector(
+      `#main-content ${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"]`
+    ) !== null
+  ) {
+    return route;
+  }
 });
 export const { recordSendPress, trackLiveDisplay } = liveTimings;
 
@@ -163,8 +170,7 @@ export function startBrowserVisit(
   path: string,
   pattern: string,
   screen: BrowserScreen | undefined,
-  issueKey: string | undefined,
-  liveSession: string | null
+  issueKey: string | undefined
 ): void {
   if (!rumTracking() || visit?.path === path) return;
   const start =
@@ -179,7 +185,7 @@ export function startBrowserVisit(
   cancelFirstScreen?.();
   clearNamedPresses("view");
   liveTimings.cancelLiveDraws();
-  const route = { issueKey, liveSession, path, pattern, screen };
+  const route = { issueKey, path, pattern, screen };
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
@@ -244,7 +250,7 @@ export function beginNamedPress(
   if (name === TIMING_MARK.inboxOpen) {
     if (route.screen !== "inbox") return;
   } else if (name === TIMING_MARK.liveSend) {
-    if (route.screen !== "live" || route.liveSession === null) return;
+    if (route.screen !== "live") return;
   } else if (route.issueKey === undefined || route.issueKey !== issueKey) {
     return;
   }
@@ -449,10 +455,11 @@ interface SavedRowTarget {
 function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget | undefined {
   switch (press.name) {
     case TIMING_MARK.liveSend: {
-      const root = main.querySelector(LIVE_FRONT);
-      if (root === null) return;
-      const session = root.getAttribute("data-session-id");
-      if (session !== null && session !== press.visit.liveSession) return;
+      const root =
+        press.target instanceof Element
+          ? press.target.closest(`${LIVE_FRONT}[data-session-id]`)
+          : null;
+      if (root === null || !main.contains(root)) return;
       return {
         current: () => root.matches(LIVE_FRONT),
         exclude: { root: main, rows: SAVED_TURN },

@@ -57,7 +57,7 @@ test("a named comment whose saved row a live update drew before the POST answere
   };
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
 
     // The answer comes first, then its own draw: the mark the press gives today.
     const first = "00000000-0000-4000-8000-0000000000c1";

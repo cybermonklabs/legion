@@ -9,12 +9,14 @@
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
+import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { matchPath } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import {
-  // biome-ignore lint/style/noRestrictedImports: This module matches the live route, never builds its links.
+  // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   CREDENTIALS_PATH,
   INBOX_PATH,
   MACHINE_LOGIN_PATH,
@@ -469,6 +471,39 @@ export function buildPersonPath(login: string): string {
   return `/people/${encodeURIComponent(login)}`;
 }
 
+export interface AgentLiveRoute {
+  left: string | null;
+  right: string | null;
+}
+
+/** A bare live link opens one session. Workspace addresses also name the right pane. */
+export function buildAgentLivePath({ left, right }: AgentLiveRoute): string {
+  if (left === null) return AGENT_WORKSPACE_PATH;
+  const path = AGENT_LIVE_PATH.replace(":sessionId", () => encodeURIComponent(left));
+  return right === null || right === left || !isSessionId(right)
+    ? path
+    : `${path}?${new URLSearchParams({ beside: right })}`;
+}
+
+export function parseAgentLivePath(
+  pathname: string,
+  search = ""
+): AgentLiveRoute | { invalid: string; left: null; right: null } | undefined {
+  if (matchPath(AGENT_WORKSPACE_PATH, pathname) !== null) return { left: null, right: null };
+  const segment = matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
+  if (segment === undefined) return undefined;
+  const left = decodedSegment(segment);
+  // The existing live page receives the raw route segment when no valid session can be opened.
+  if (left === undefined || !isSessionId(left))
+    return { invalid: segment, left: null, right: null };
+  const values = new URLSearchParams(search).getAll("beside");
+  const beside = values.length === 1 ? values[0] : undefined;
+  return {
+    left,
+    right: beside !== undefined && beside !== left && isSessionId(beside) ? beside : null,
+  };
+}
+
 /**
  * Whether this route's page owns its scroller whatever the viewport, and so gets exactly the
  * viewport from the shell: the live agent view, whose thread scrolls while its header and
@@ -477,11 +512,8 @@ export function buildPersonPath(login: string): string {
  * the sticky composers depend on.
  */
 export function routeFillsViewport(pathname: string): boolean {
-  return matchPath(AGENT_LIVE_PATH, pathname) !== null;
-}
-
-/** The session whose live view `pathname` names, and `undefined` on every other address.
- *  `SessionName` builds the links to that view. */
-export function liveViewSessionOf(pathname: string): string | undefined {
-  return matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
+  return (
+    matchPath(AGENT_LIVE_PATH, pathname) !== null ||
+    matchPath(AGENT_WORKSPACE_PATH, pathname) !== null
+  );
 }

@@ -116,7 +116,7 @@ export function createLiveTimings(
         if (main === null) return;
         // If someone is reading earlier turns, don't accumulate observers for unseen new output.
         if (liveDraws.size === LIVE_DRAW_LIMIT) liveDraws.values().next().value?.cancel();
-        const selector = `${LIVE_FRONT} [data-agent-turn=assistant][data-message-id="${CSS.escape(id)}"] ${LIVE_TURN_CONTENT}`;
+        const selector = `${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"] [data-agent-turn=assistant][data-message-id="${CSS.escape(id)}"] ${LIVE_TURN_CONTENT}`;
         const output: LiveOutput = {
           publishedAt: frame.publishedAt,
           receivedAt,

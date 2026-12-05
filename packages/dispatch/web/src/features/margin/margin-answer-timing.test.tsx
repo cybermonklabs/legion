@@ -99,7 +99,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
   const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(answerFetch);
   const path = buildIssuePath({ key: issue.key, kind: tab });
   history.replaceState(null, "", path);
-  startBrowserVisit(path, "/issues/:key/*", "issue", issue.key, null);
+  startBrowserVisit(path, "/issues/:key/*", "issue", issue.key);
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>

@@ -4,6 +4,7 @@ export const CREDENTIALS_PATH = "/credentials/*";
 export const MACHINE_LOGIN_PATH = "/credentials/machine";
 export const ISSUE_PATH = "/issues/:key/*";
 export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
+export const AGENT_WORKSPACE_PATH = "/agents/workspace";
 
 /** The page of an agent's artifact (`AgentArtifactPage`). */
 export const AGENT_ARTIFACT_PATH = "/agents/:sessionId/artifacts/:slug";

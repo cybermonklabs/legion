@@ -129,14 +129,16 @@ test("only a new valid reply in the front live view gives a display mark", async
   main.append(front);
   document.body.append(main);
   const open = (session: string | null) => {
+    front.dataset.front = String(session !== null);
+    if (session === null) delete front.dataset.sessionId;
+    else front.dataset.sessionId = session;
     const path = session === null ? INBOX_PATH : `/agents/${session}/live`;
     history.replaceState(null, "", path);
     browserTimings.startBrowserVisit(
       path,
       session === null ? INBOX_PATH : AGENT_LIVE_PATH,
-      undefined,
-      undefined,
-      session
+      session === null ? undefined : "live",
+      undefined
     );
   };
   const draw = (id: string) => {

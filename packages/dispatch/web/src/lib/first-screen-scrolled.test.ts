@@ -31,8 +31,7 @@ test.each(["after the frame bound", "before the frame bound"] as const)(
         "/issues/EXAMPLE-1/conversation",
         "/issues/:key/*",
         "issue",
-        "EXAMPLE-1",
-        null
+        "EXAMPLE-1"
       );
       screen.runFrame(16);
       if (when === "after the frame bound") screen.runFrame(32);

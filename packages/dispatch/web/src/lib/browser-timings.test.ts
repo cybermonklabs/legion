@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_TIMING_HEADER,
@@ -18,6 +19,7 @@ import {
   registerNamedWrite,
   startBrowserVisit,
   timeNamedWrite,
+  trackLiveDisplay,
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
@@ -134,10 +136,17 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
   const session = "live-session";
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("div");
+  front.dataset.sessionId = session;
+  main.append(front);
+  document.body.append(main);
   const live = "/agents/:sessionId/live";
   const open = (path: string, pattern: string, liveSession: string | null) => {
+    front.dataset.front = String(liveSession !== null);
     history.replaceState(null, "", path);
-    startBrowserVisit(path, pattern, undefined, undefined, liveSession);
+    startBrowserVisit(path, pattern, liveSession === null ? undefined : "live", undefined);
   };
   const id = "00000000-0000-4000-8000-000000000001";
   const body = { body: "Fixture", delivery: "steer" } as const;
@@ -198,6 +207,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
     });
   } finally {
     identifyBrowserUser(undefined);
+    main.remove();
     history.replaceState(null, "", url);
     if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
     else Object.defineProperty(document, "hidden", hidden);
@@ -223,6 +233,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   main.append(front);
   document.body.append(main);
   const session = "timing-fixture";
+  front.dataset.sessionId = session;
   const path = `/agents/${session}/live`;
   const body = { body: "Not telemetry", delivery: "steer" } as const;
   const id = "00000000-0000-4000-8000-000000000001";
@@ -260,7 +271,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   };
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
     const answer = Promise.withResolvers<Response>();
     const pending = send("fresh", answer.promise);
     draw("pending:fresh", "held");
@@ -325,7 +336,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     for (let frame = 0; frame < 4; frame++) await nextFrame();
     expect(mark).toHaveBeenCalledTimes(1);
     history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", undefined, undefined, null);
+    startBrowserVisit("/", "/", undefined, undefined);
     front.replaceChildren();
     drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID_HEADER]: confirmedTimingId }));
     await confirming;
@@ -344,11 +355,11 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     expect(measured.duration_ms).toBeLessThan(measured.press_to_mark_ms);
 
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
     const left = Promise.withResolvers<Response>();
     const sending = send("left", left.promise);
     history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", undefined, undefined, null);
+    startBrowserVisit("/", "/", undefined, undefined);
     const afterLeaving = "00000000-0000-4000-8000-000000000011";
     left.resolve(saved(afterLeaving));
     await sending;
@@ -358,17 +369,23 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     expect(mark).toHaveBeenCalledTimes(2);
 
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
-    front.dataset.sessionId = "another-session";
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
+    front.dataset.front = "false";
+    const otherFront = document.createElement("div");
+    otherFront.dataset.front = "true";
+    otherFront.dataset.sessionId = "another-session";
+    main.append(otherFront);
     const wrongSession = "00000000-0000-4000-8000-000000000013";
     await send("wrong-front-session", Promise.resolve(saved(wrongSession)));
     draw(`dispatch:${wrongSession}`);
     for (let frame = 0; frame < 4; frame++) await nextFrame();
     expect(mark).toHaveBeenCalledTimes(2);
 
-    front.dataset.sessionId = session;
+    otherFront.remove();
+    front.dataset.front = "true";
     const otherView = document.createElement("div");
     otherView.dataset.front = "false";
+    otherView.dataset.sessionId = "background-session";
     main.append(otherView);
     const old = "00000000-0000-4000-8000-000000000014";
     draw(`dispatch:${old}`, "assistant", otherView);
@@ -429,7 +446,7 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
   );
   try {
     history.replaceState(null, "", "/");
-    startBrowserVisit("/", "/", "inbox", undefined, null);
+    startBrowserVisit("/", "/", "inbox", undefined);
     expect((await client.getAsk("fixture")).ask.id).toBe(answer.ask.id);
     const fresh = press();
     expect((await client.getAsk("fixture", fresh)).ask.id).toBe(answer.ask.id);
@@ -497,7 +514,7 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
       history.replaceState(null, "", path);
       timings.observeBrowserTimings();
-      timings.startBrowserVisit(path, "/issues/:key/*", undefined, issueKey, null);
+      timings.startBrowserVisit(path, "/issues/:key/*", undefined, issueKey);
       const started = Math.floor(performance.now()) - 20;
       const press = timings.beginNamedPress(
         "dispatch.issue.comment",
@@ -527,7 +544,7 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
       if (outcome === "ambiguous") records.push({ ...entry });
       for (const nextPath of ["/", "/projects"]) {
         history.replaceState(null, "", nextPath);
-        timings.startBrowserVisit(nextPath, nextPath, undefined, undefined, null);
+        timings.startBrowserVisit(nextPath, nextPath, undefined, undefined);
       }
       if (outcome === "identity change") timings.identifyBrowserUser(undefined);
       const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
@@ -604,7 +621,7 @@ test("only an issue Conversation answer marks its own visible completion", async
   };
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
     expect(pressIn(margin)).toBeUndefined();
     expect(pressIn(spec)).toBeUndefined();
     const press = pressIn(conversation);
@@ -702,7 +719,7 @@ test.each([
   });
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
     registerNamedWrite(
       "answer",
       beginNamedPress(
@@ -772,7 +789,7 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
     const { mark, now } = screen;
     try {
       screen.observe("/", timings.observeBrowserTimings);
-      timings.startBrowserVisit("/", "/", "inbox", undefined, null);
+      timings.startBrowserVisit("/", "/", "inbox", undefined);
       screen.runFrame(16);
       if (outcome !== "hidden early") screen.runFrame(32);
       expect(mark).not.toHaveBeenCalled();
@@ -795,7 +812,7 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
         expect(screen.pendingFrame).toBeUndefined();
       } else if (outcome === "navigation") {
         history.replaceState(null, "", "/settings");
-        timings.startBrowserVisit("/settings", "/settings", undefined, undefined, null);
+        timings.startBrowserVisit("/settings", "/settings", undefined, undefined);
       } else {
         timings.identifyBrowserUser(undefined);
       }
@@ -816,6 +833,169 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
     } finally {
       timings.identifyBrowserUser(undefined);
       screen.restore();
+    }
+  }
+);
+
+test.each(["left", "right", "background"] as const)(
+  "the %s pane's Send and same-id reply are timed only in their own visible session",
+  async (pane) => {
+    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const originalURL = location.href;
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const sessions = { left: "left-session", right: "omp:right+session", background: "sleeping" };
+    const livePane = (session: string, front: boolean) => {
+      const root = document.createElement("section");
+      root.dataset.front = String(front);
+      root.dataset.sessionId = session;
+      if (!front) root.setAttribute("aria-hidden", "true");
+      main.append(root);
+      return root;
+    };
+    const panes = {
+      left: livePane(sessions.left, true),
+      right: livePane(sessions.right, true),
+      background: livePane(sessions.background, false),
+    };
+    const root = panes[pane];
+    const other = pane === "left" ? panes.right : panes.left;
+    const button = document.createElement("button");
+    root.append(button);
+    document.body.append(main);
+    const draw = (host: Element, id: string, role: "assistant" | "user") => {
+      const row = document.createElement("div");
+      row.dataset.agentTurn = role;
+      row.dataset.messageId = id;
+      const text = document.createElement("p");
+      text.setAttribute("elementtiming", "agent-live-content");
+      text.textContent = "Result";
+      text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+      row.append(text);
+      host.append(row);
+    };
+    const frames = async () => {
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+    };
+    const shown = pane !== "background";
+    const session = sessions[pane];
+    const pattern = "/agents/:sessionId/live";
+    const path = `/agents/${sessions.left}/live`;
+    const messageId = "00000000-0000-4000-8000-000000000041";
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const tracker = trackLiveDisplay(session);
+    try {
+      history.replaceState(null, "", path);
+      startBrowserVisit(path, pattern, "live", undefined);
+      const press = {
+        isTrusted: true,
+        target: button,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      };
+      recordSendPress(session, "pane-send", press.timeStamp);
+      registerNamedWrite("pane-send", beginNamedPress("dispatch.agent-live.send", press));
+      await createApiClient(async () =>
+        Response.json(
+          { id: messageId },
+          { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 }
+        )
+      ).createAgentMessage(
+        session,
+        { body: "Not telemetry", delivery: "steer" },
+        { key: "pane-send" }
+      );
+      expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
+      if (shown) {
+        expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
+          duration_ms: expect.any(Number),
+          message_id: messageId,
+          request_attempts: 1,
+          send_view: pattern,
+        });
+      }
+      draw(other, `dispatch:${messageId}`, "user");
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
+      draw(root, `dispatch:${messageId}`, "user");
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(shown ? 2 : 0);
+      if (shown) {
+        expect(mark).toHaveBeenLastCalledWith(
+          "dispatch.agent-live.send",
+          expect.objectContaining({
+            request_id: timingId,
+            request_route: "/api/v1/agents/{session_id}/messages",
+          })
+        );
+      }
+
+      mark.mockClear();
+      if (tracker === undefined) throw new Error("Expected live display tracking");
+      const reply: AgentStreamFrame = {
+        kind: "message",
+        message: {
+          at: 1,
+          id: "shared:reply",
+          parts: [{ text: "Reply", type: "text" }],
+          role: "assistant",
+          streaming: false,
+        },
+        publishedAt: stamp.publishedAt,
+        relayedAt: stamp.relayedAt,
+        seq: 1,
+        v: 1,
+      };
+      // Native message IDs are local to a session. The other visible pane already shows this ID.
+      draw(other, reply.message.id, "assistant");
+      tracker.observe(reply, performance.now() - 1, 2);
+      await frames();
+      expect(mark).not.toHaveBeenCalled();
+      draw(root, reply.message.id, "assistant");
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
+      if (shown) {
+        expect(mark).toHaveBeenLastCalledWith(
+          "dispatch.display",
+          expect.objectContaining({
+            arrival_to_draw_ms: expect.any(Number),
+            duration_ms: expect.any(Number),
+            published_at_ms: stamp.publishedAt,
+            relayed_at_ms: stamp.relayedAt,
+            render_source: "frame_bound",
+            round_trip_ms: 2,
+          })
+        );
+      }
+
+      const pending = { ...reply, message: { ...reply.message, id: "pending:reply" }, seq: 2 };
+      tracker.observe(pending, performance.now() - 1, 2);
+      root.dataset.front = "false";
+      root.setAttribute("aria-hidden", "true");
+      draw(root, pending.message.id, "assistant");
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
+      root.dataset.front = "true";
+      root.removeAttribute("aria-hidden");
+      tracker.observe(pending, performance.now() - 1, 2);
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
+    } finally {
+      tracker?.cancelDraws();
+      identifyBrowserUser(undefined);
+      main.remove();
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      startView.mockRestore();
+      reset.mockRestore();
+      mark.mockRestore();
+      tracking.mockRestore();
     }
   }
 );

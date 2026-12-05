@@ -40,7 +40,7 @@ test("a named answer whose completion the page scrolls away after it draws keeps
   const at = "2026-09-10T00:01:00Z";
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
     const form = document.createElement("form");
     form.dataset.askAnswerForm = id;
     conversation.append(form);
@@ -116,7 +116,7 @@ test("a named answer whose completion never draws on screen gives no mark", asyn
   const at = "2026-09-10T00:01:00Z";
   try {
     history.replaceState(null, "", path);
-    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
     const form = document.createElement("form");
     form.dataset.askAnswerForm = id;
     conversation.append(form);
