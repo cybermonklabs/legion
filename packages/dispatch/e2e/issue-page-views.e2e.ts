@@ -752,6 +752,91 @@ async function outlineScope(page: Page, size: ViewSize): Promise<{ head: string;
   return { head: CONTROL_LABELS.close, scope: outlineSheet(page) };
 }
 
+// SLOW(>=2s): the views seed, then at four sizes by touch Conversation loaded, its pane read or
+// its sheet opened, and each control inside a Contents entry that holds others brought on screen
+// and measured. A1 reads no control inside a line of a list (`LIST_LINES`), so it never reads the
+// fold control a Contents entry that holds others draws inside its line. Part 4 gives a line of
+// a list one target, the line, with no second target in its height, and a row's fold control a
+// 36 px box with a 44 px hit area centred on it, by touch: the row passes where such an entry
+// draws no control of its own, or where each control it draws has its own 44 px square. The
+// tester read, on the preview's copy of INFRA-481 at ca42139b, a fold control 16 by 36 px with no
+// hit area inside each such 44 px entry, in the sheet at 390 and 900 px and in the pane at
+// 1024 px, whose 44 px square met nothing at its left corners and the entry's own words at its
+// right ones.
+test("A1 by touch, a Contents entry that holds others draws no second target in its line, or one at most 36 px tall whose 44 px square is its own, in the sheet and the pane @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of TOUCH_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await openView(page, seed, "conversation");
+      const { scope } = await outlineScope(page, size);
+      const read = await scope.evaluate(async (root) => {
+        const out: { entry: string; height: number; missed: string[] }[] = [];
+        const holders = [
+          ...root.querySelectorAll<HTMLElement>("[data-contents-entry][aria-expanded]"),
+        ].filter((entry) => entry.checkVisibility({ visibilityProperty: true }));
+        const folds = holders.flatMap((entry) =>
+          [...entry.querySelectorAll<HTMLElement>("button, a[href], input")].filter(
+            (control) => control.closest("[data-contents-entry]") === entry
+          )
+        );
+        for (const fold of folds) {
+          if (!fold.checkVisibility({ visibilityProperty: true })) continue;
+          fold.scrollIntoView({ block: "center", inline: "nearest" });
+          for (let frame = 0; frame < 2; frame += 1) {
+            const drawn = Promise.withResolvers<void>();
+            requestAnimationFrame(() => drawn.resolve());
+            await drawn.promise;
+          }
+          const box = fold.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const missed: string[] = [];
+          for (const [corner, cx, cy] of [
+            ["top left", x - 21, y - 21],
+            ["top right", x + 21, y - 21],
+            ["bottom left", x - 21, y + 21],
+            ["bottom right", x + 21, y + 21],
+          ] as const) {
+            const hit = document.elementFromPoint(cx, cy);
+            if (hit !== null && (hit === fold || fold.contains(hit))) continue;
+            missed.push(
+              `${corner} (${hit === null ? "nothing" : `${hit.tagName.toLowerCase()} "${(hit.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30)}"`})`
+            );
+          }
+          const entry = fold.closest<HTMLElement>("[data-contents-entry]");
+          out.push({
+            entry: `${fold.getAttribute("aria-label") ?? "a control"} of "${(entry?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}"`,
+            height: Math.round(box.height * 10) / 10,
+            missed,
+          });
+        }
+        return { controls: out, holders: holders.length };
+      });
+      if (read.holders === 0)
+        failures.push(
+          `${sizeName(size)}: the Contents list draws no entry that holds others, so nothing was read`
+        );
+      for (const one of read.controls) {
+        if (one.height > 36)
+          failures.push(`${sizeName(size)}: the ${one.entry} is ${one.height} px tall`);
+        if (one.missed.length > 0)
+          failures.push(
+            `${sizeName(size)}: the ${one.entry} has no hit area at its ${one.missed.join(", ")}`
+          );
+      }
+    });
+  }
+  expect(
+    failures,
+    `Contents fold controls over 36 px tall or without their 44 px hit area:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
 /** A3's sizes, each with the entries its pane or sheet shows at least under one section heading
  *  (A3's number for the size). */
 const A3_SIZES: readonly (readonly [ViewSize, number])[] = [
