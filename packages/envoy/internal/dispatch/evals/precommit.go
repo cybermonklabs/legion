@@ -283,8 +283,8 @@ func (p *commitPaints) stagingFor(ctx context.Context, tx pgx.Tx) (int64, error)
 // as op `u`, and each one to delete as op `d`, each with the stored row it was staged against
 // (w.was): held, and the stored row's fold key, figures and oldest updated_at or rows stamp
 // (was_*), where a stored row holds its key; two COPYs. A read lays a staged row over the stored
-// one, and the merge writes it, only where the stored row still stands as it was staged against
-// (stagedStands). It answers how many rows it staged.
+// one, and the merge writes it, only where the shared rule says a write of it writes it now
+// (stagedKind.applies). It answers how many rows it staged.
 func stageWrites(ctx context.Context, tx pgx.Tx, staged int64, project string, w figureWrites) (int, error) {
 	ranges := make([][]any, 0, len(w.ranges)+len(w.goneRanges))
 	wasRange := func(key rangeFigureKey) []any {
@@ -552,72 +552,23 @@ func mergeStagedPaint(ctx context.Context, pool *store.Pool, staging int64) erro
 	return nil
 }
 
-// paintMergeStatements is mergeStagedPaint's writes of the stored figures, each set-based over the
-// rows the staging $1 staged of the cuts $2 and $3 name pairwise (project, repository), and
-// sending nothing else, as a batch of a flip's apply writes its staged rows (stagedRangeApplies,
-// stagedDayApplies): of the range rows, an update only where the stored row stands as it was
-// staged against (was_*) and the staged row moves it, an insert only where none stood and none
-// stands (on conflict do nothing), in the byte order of their keys, a staged row of a project
-// deleted since left, and a delete only where the stored row stands as it was staged against;
-// then the day rows the same way. A stored row a write folded since the staging's fold stands as
-// that write left it: the overlay of the staging laid none over it (commitStaging), so a read
-// after the merge reads what a read before it read.
-var paintMergeStatements = []struct{ what, sql string }{
-	{"range figures written", `
-		update eval_range_figures f
-		set fold_key = s.fold_key, figures = s.figures, oldest_updated_at = s.oldest_updated_at, built_by = b.built_by
-		from unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_range_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		join eval_rebuilds b on b.id = s.rebuild_id
-		where s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days and f.end_day = s.end_day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)
-			and (f.fold_key, f.figures, f.oldest_updated_at) is distinct from (s.fold_key, s.figures, s.oldest_updated_at)`},
-	{"range figures made", `
-		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
-		select s.project_key, s.repo, s.days, s.end_day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.oldest_updated_at, b.built_by
-		from unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_range_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		join eval_rebuilds b on b.id = s.rebuild_id
-		join projects p on p.key = s.project_key
-		where s.op = 'u' and not s.held
-		order by s.project_key collate "C", s.repo collate "C", s.days, s.end_day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, days, end_day, eval_id, deploy_repo) do nothing`},
-	{"range figures deleted", `
-		delete from eval_range_figures f
-		using unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_range_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		where s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days and f.end_day = s.end_day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)`},
-	{"day figures written", `
-		update eval_day_figures f
-		set fold_key = s.fold_key, figures = s.figures, rows_stamp = s.rows_stamp, built_by = b.built_by
-		from unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_day_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		join eval_rebuilds b on b.id = s.rebuild_id
-		where s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)
-			and (f.fold_key, f.figures, f.rows_stamp) is distinct from (s.fold_key, s.figures, s.rows_stamp)`},
-	{"day figures made", `
-		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
-		select s.project_key, s.repo, s.day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.rows_stamp, b.built_by
-		from unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_day_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		join eval_rebuilds b on b.id = s.rebuild_id
-		join projects p on p.key = s.project_key
-		where s.op = 'u' and not s.held
-		order by s.project_key collate "C", s.repo collate "C", s.day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, day, eval_id, deploy_repo) do nothing`},
-	{"day figures deleted", `
-		delete from eval_day_figures f
-		using unnest($2::text[], $3::text[]) as cut(project_key, repo)
-		join eval_rebuild_day_figures s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo
-		where s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)`},
+// mergedRows selects the staged figures of staging $1 for the cuts $2 and $3 name pairwise
+// (project_key, repo), with no moved-day check (a commit's staging holds no moved-day table),
+// ordering inserts by project_key and repo before the rest of each kind's primary key.
+var mergedRows = stagedRows{
+	from: `unnest($2::text[], $3::text[]) as cut(project_key, repo)
+		join %s s on s.rebuild_id = $1 and s.project_key = cut.project_key and s.repo = cut.repo`,
+	orderPrefix: `s.project_key collate "C", s.repo collate "C", `,
 }
+
+// paintMergeStatements is mergeStagedPaint's writes of the stored figures, built from the shared
+// staged-figure rule (stagedWrites) over mergedRows: range rows first, then day rows. A stored row
+// a write folded since the staging's fold stands as that write left it: the overlay of the staging
+// laid none over it (commitStaging), so a read after the merge reads what a read before it read.
+var paintMergeStatements = slices.Concat(
+	stagedWrites(stagedRanges, mergedRows),
+	stagedWrites(stagedDays, mergedRows),
+)
 
 // mergedMark is the mark markStaleCuts writes of a cut whose mark stood as standing (held: a mark
 // held it) when it marks it naming adds: the next generation, naming the evals of both, or every

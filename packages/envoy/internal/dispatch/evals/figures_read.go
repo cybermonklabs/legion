@@ -303,59 +303,35 @@ const flipLaid = `(s.generation = s.staged_generation or s.ready_through is null
 
 // commitStaging is the layer of the first paints a publishing transaction folded and staged
 // (precommit.go), until the merge after its commit writes them into the stored figures
-// (mergeStagedPaint): each lies over the stored row of its key where the stored row still stands
-// as the fold staged it against (rangesStand, daysStand), as the merge writes it. A stored figure a
-// write folded since the staging's fold, a readings write of the eval a register write staged or a
-// batch of the cut's refold, stands as that write left it, the fold of the rows that stand.
-var commitStaging = stagedLayer{what: "first paints", of: func(cut builtCut) *int64 { return cut.staged }, rangesLaid: rangesStand, daysLaid: daysStand}
+// (mergeStagedPaint): each lies over the stored row of its key wherever the merge would write it
+// now (stagedLaid, stagedKind.applies). A stored figure a write folded since the staging's fold, a
+// readings write of the eval a register write staged or a batch of the cut's refold, stands as
+// that write left it, the fold of the rows that stand.
+var commitStaging = stagedLayer{
+	what:       "first paints",
+	of:         func(cut builtCut) *int64 { return cut.staged },
+	rangesLaid: stagedLaid(stagedRanges, nil),
+	daysLaid:   stagedLaid(stagedDays, nil),
+}
 
-// flipMoved is the condition that no day a staged figure s of a batched flip folds holds a day row
-// a statement moved since its rebuild began building, under any key its project reads (owners, the
-// statement's materialized read of eval_project_owners for the projects read), each probe one
-// range of eval_rebuild_moved's primary key that stops at its first row, as the apply's movedProbe
-// probes it. %s is the first day and %s the end, exclusive.
-const flipMoved = `
-			and not exists (select 1 from owners o cross join lateral (
-				select 1 from eval_rebuild_moved m where m.rebuild_id = s.rebuild_id and m.project_key = o.owner
-					and m.eval_id = o.owner || substr(s.eval_id, length(s.project_key) + 1) and m.day >= %s and m.day < %s
-				limit 1) moved where o.project_key = s.project_key)`
-
-// stagedStands is the condition that the stored figure of a staged figure s stands as a write of s
-// would find it to write it (a batch of a flip's apply, stagedRangeApplies and stagedDayApplies, or
-// a merge of a commit's first paints, paintMergeStatements): none where s is to make (op `u`, held
-// false), and one as s was staged against (was_*) where s is to update or delete. %s is the stored
-// figures' table, the condition on the rest of their key and the columns s was compared by, then
-// the staged ones.
-const stagedStands = `
-			and case when s.op = 'u' and not s.held
-				then not exists (select 1 from %[1]s f where f.project_key = s.project_key and f.repo = s.repo %[2]s
-					and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo)
-				else exists (select 1 from %[1]s f where f.project_key = s.project_key and f.repo = s.repo %[2]s
-					and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo and (%[3]s) = (%[4]s)) end`
-
-// rangesStand and daysStand are stagedStands of a staged range figure and of a staged day figure.
-var (
-	rangesStand = fmt.Sprintf(stagedStands, "eval_range_figures", "and f.days = s.days and f.end_day = s.end_day",
-		"f.fold_key, f.figures, f.oldest_updated_at", "s.was_fold_key, s.was_figures, s.was_oldest_updated_at")
-	daysStand = fmt.Sprintf(stagedStands, "eval_day_figures", "and f.day = s.day",
-		"f.fold_key, f.figures, f.rows_stamp", "s.was_fold_key, s.was_figures, s.was_rows_stamp")
-)
+// flipMoved is the moved-day lookup a read of a batched flip's staged figures runs against owners
+// (eval_project_owners for the projects read): each staged figure s names its own rebuild_id and
+// project_key.
+var flipMoved = movedDays{rebuild: "s.rebuild_id", ownerWhere: " where o.project_key = s.project_key"}
 
 // flipStaging is the layer of a batched flip's staged figures of a cut whose mark names it
-// (flipLaid): each lies over the stored row of its key where the batch that applies it would write
-// it now (stagedStands): a figure to update or delete where the stored one stands as the rebuild
-// staged it against (was_*), one to make where no stored one stands, and none that folds a day a
-// statement moved since the rebuild began building (flipMoved). A stored figure that a write moved
-// since it was staged, or made, stands as that write left it, and so does one of a day a write
-// moved, whose figures the figures' read of the write's change folds from the rows that stand
-// (leaveToRefolds leaves them to no apply).
+// (flipLaid): each lies over the stored row of its key wherever the batch that applies it would
+// write it now (stagedLaid, stagedKind.applies, flipMoved), and nowhere else. A stored figure that
+// a write moved since it was staged, or made, stands as that write left it, and so does one of a
+// day a write moved, whose figures the figures' read of the write's change folds from the rows
+// that stand (leaveToRefolds leaves them to no apply).
 var flipStaging = stagedLayer{
 	what: "flipped figures",
 	of:   func(cut builtCut) *int64 { return cut.flip },
 	with: `with owners as materialized (select o.project_key, o.owner from eval_project_owners o where o.project_key = any($1::text[]))
 		`,
-	rangesLaid: rangesStand + fmt.Sprintf(flipMoved, "s.end_day - s.days", "s.end_day"),
-	daysLaid:   daysStand + fmt.Sprintf(flipMoved, "s.day", "s.day + 1"),
+	rangesLaid: stagedLaid(stagedRanges, &flipMoved),
+	daysLaid:   stagedLaid(stagedDays, &flipMoved),
 }
 
 // readStagedPaints reads, in q, layer's stagedPaints of the served evals evalIDs, the day rows of
