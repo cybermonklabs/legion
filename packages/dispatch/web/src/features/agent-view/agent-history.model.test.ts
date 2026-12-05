@@ -329,6 +329,77 @@ interface Run {
   readonly fail: (reason: string) => never;
 }
 
+function provesPath(first: number, last: number, hasEdge: (edge: number) => boolean): boolean {
+  for (let edge = first + 1; edge <= last; edge += 1) {
+    if (!hasEdge(edge)) return false;
+  }
+  return true;
+}
+
+const hasError = (control: Controls["top"] | Controls["gaps"][number]) =>
+  (control?.kind === "page" || control?.kind === "gap") && control.error;
+
+function checkGapPage(
+  previous: Controls,
+  after: Controls,
+  requested: string,
+  earlier: string | undefined,
+  closed: boolean,
+  run: Run
+) {
+  const advanced = earlier !== undefined && earlier !== requested;
+  const visible = [after.top, ...after.gaps];
+  if (!advanced && !closed) {
+    if (
+      !visible.some(
+        (control) =>
+          (control?.kind === "page" || control?.kind === "gap") &&
+          control.error &&
+          control.read.cursor.before === requested
+      )
+    ) {
+      run.fail(
+        `gap page at ${requested} neither proved closure nor showed an error for a dead cursor`
+      );
+    }
+    return;
+  }
+
+  const keptOtherError = (control: Controls["top"] | Controls["gaps"][number], before: string) =>
+    before !== requested &&
+    (control?.kind === "page" || control?.kind === "gap") &&
+    control.error &&
+    control.read.cursor.before === before;
+  if (
+    after.top?.kind === "page" &&
+    after.top.error &&
+    !keptOtherError(previous.top, after.top.read.cursor.before)
+  ) {
+    run.fail(`gap page at ${requested} introduced a top error`);
+  }
+  for (const gap of after.gaps) {
+    if (
+      gap.kind === "gap" &&
+      gap.error &&
+      !keptOtherError(select(previous, gap.id), gap.read.cursor.before)
+    ) {
+      run.fail(`gap page at ${requested} left an error before ${gap.id}`);
+    }
+  }
+  if (
+    !closed &&
+    !visible.some(
+      (control) =>
+        (control?.kind === "page" || control?.kind === "gap") &&
+        !control.disabled &&
+        !control.error &&
+        control.read.cursor.before === earlier
+    )
+  ) {
+    run.fail(`gap page at ${requested} left no usable continuation at ${earlier}`);
+  }
+}
+
 function receiveFrame(actual: Transcript, frame: AgentStreamFrame): Transcript {
   const conversation = applyFrame(actual.conversation, frame);
   const history =
@@ -575,18 +646,37 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
             : "duplicate";
       run.coverage.add(`${source} ${target === "top" ? "top" : "inline"} ${outcome}`);
       if (provedEmpty && outcome === "duplicate") run.coverage.add(`${source} proved adjacency`);
-      const after = select(controls(mount), target);
-      if (
-        delivered === mount.delivered &&
-        !provedEmpty &&
-        !(after && "error" in after && after.error)
-      ) {
-        run.fail(
-          `${outcome} at ${target} neither added turns, proved the interval empty, nor showed an error`
-        );
+      const afterView = controls(mount);
+      const after = select(afterView, target);
+      if (read.kind !== "top" && response.kind === "page") {
+        // The visible anchor selects the interval. The host ledger, not the cursor's
+        // metadata, tells whether every edge back to the preceding retained turn is proved.
+        const upper = read.kind === "gap" ? Number(read.cursor.newer.id.slice(1)) : host.count;
+        let lower = read.kind === "gap" ? upper - 1 : upper;
+        while (lower > 0 && !has(delivered, lower)) lower -= 1;
+        const closed =
+          lower > 0 &&
+          has(mount.delivered, upper) &&
+          (lower === upper
+            ? response.start < lower && lower <= response.end
+            : provesPath(lower, upper, (edge) => has(mount.proof, edge)));
+        checkGapPage(view, afterView, read.cursor.before, response.earlier, closed, run);
+      } else if (delivered === mount.delivered && !provedEmpty) {
+        if (!hasError(after)) run.fail(`${outcome} at ${target} showed no retry error`);
+        if (response.kind === "page") {
+          if (
+            after?.kind !== "page" ||
+            after.read.kind !== "top" ||
+            after.read.cursor.before !== (response.earlier ?? read.cursor.before)
+          ) {
+            run.fail(`duplicate direct top page at ${read.cursor.before} lost its retry cursor`);
+          }
+          run.coverage.add("duplicate direct top kept its retry");
+        }
       }
       if (response.kind === "expired") {
         if (read.kind === "top") {
+          run.coverage.add("expired direct top");
           // The client cannot read the epoch from an opaque token. Try a different candidate
           // once; without a new replay, a second expired answer must request one.
           const triedReplacement = mount.expired.includes("top");
@@ -762,9 +852,10 @@ const witnesses = [
   },
   {
     events: "write,connect none,write,restart empty,drop +0,connect tail,press top",
-    name: "a duplicate pending tail keeps its continuation and a visible error",
+    name: "a duplicate pending tail gives the top a continuation without an error",
     outcome: "press top duplicate",
     pageSize: 1,
+    pendingTopEnd: 3,
   },
   {
     events: "connect tail,write,drop +0,connect tail,restart empty,press top,press top",
@@ -818,12 +909,12 @@ function inspect(state: State, run: Run): Controls | undefined {
 type ToolResult = Extract<AgentStreamFrame, { kind: "tool-result" }>;
 type JournalRecord = Turn | ToolResult;
 
-function toolJournal(nextId: "a60" | "a100"): readonly JournalRecord[] {
+function toolJournal(nextId: "a60" | "a100", resultCount = 60): readonly JournalRecord[] {
   const user = turnFrame("u10", 10_000);
   const caller = turnFrame("a20", 20_000);
   const next = turnFrame(nextId, Number(nextId.slice(1)) * 1_000);
   const results = Array.from(
-    { length: 60 },
+    { length: resultCount },
     (_, index): ToolResult => ({
       kind: "tool-result",
       result: {
@@ -961,8 +1052,10 @@ function journalWalk(records: readonly JournalRecord[], pageBreaks: readonly str
       streamedEnd = end;
       inspectJournal();
     },
+
     read(target: string, whileInFlight?: () => void) {
-      const control = select(view(), target);
+      const beforeView = view();
+      const control = select(beforeView, target);
       if ((control?.kind !== "page" && control?.kind !== "gap") || control.disabled) {
         return run.fail(`no enabled control at ${target}`);
       }
@@ -972,20 +1065,31 @@ function journalWalk(records: readonly JournalRecord[], pageBreaks: readonly str
       const upper = beforeIndex.get(before);
       const stop = before === "tail" ? end : (upper ?? run.fail(`unknown cursor ${before}`));
       const start = pageStarts.reduce((previous, cut) => (cut < stop ? cut : previous), 0);
+      const anchor = read.kind === "gap" ? indexOf(read.cursor.newer.id) : undefined;
+      let lower = (anchor ?? records.length) - 1;
+      while (lower >= 0 && (records[lower].kind !== "message" || !delivered.has(lower))) {
+        lower -= 1;
+      }
       actual = startRead({ actual, link: "live" }, read, run);
       // A page can be selected before the live frame that positions the pending gap.
       whileInFlight?.();
+      const previous = whileInFlight === undefined ? beforeView : view();
+      const earlier = start === 0 ? undefined : token(start);
       trace.push(`page [${ids[start]}, ${ids[stop] ?? "end"})`);
-      actual = acceptHistoryPage(
-        actual,
-        read,
-        records.slice(start, stop),
-        start === 0 ? undefined : token(start),
-        replays
-      );
+      actual = acceptHistoryPage(actual, read, records.slice(start, stop), earlier, replays);
       deliver(start, stop);
       if (upper !== undefined && start < stop) edges.add(upper);
       inspectJournal();
+      if (read.kind !== "top") {
+        const last = anchor ?? end - 1;
+        const closed =
+          lower >= 0 &&
+          delivered.has(last) &&
+          (lower === last
+            ? start <= lower && lower < stop
+            : provesPath(lower, last, (edge) => edges.has(edge)));
+        checkGapPage(previous, view(), before, earlier, closed, run);
+      }
     },
     get conversation() {
       return actual.conversation;
@@ -1080,6 +1184,23 @@ test("a page of results the view already holds closes the gap it proves, without
   expect(walk.view().gaps).toEqual([]);
 });
 
+test("a result from a disconnected replay advances the gap without proving continuity", () => {
+  const walk = journalWalk(toolJournal("a60", 2), ["r1"]);
+  walk.replay("u10", "a20");
+  walk.replay("r1", "r2"); // This replay did not carry the missing a20.
+  walk.replay("r2");
+  walk.read("a60"); // The page gives only the already-held r1.
+  expect(select(walk.view(), "a60")).toMatchObject({
+    disabled: false,
+    error: false,
+    kind: "gap",
+    read: { cursor: { before: "before:r1" } },
+  });
+  walk.read("a60");
+  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a60"]);
+  expect(walk.view().gaps).toEqual([]);
+});
+
 for (const witness of witnesses) {
   test(witness.name, () => {
     const trace: string[] = [];
@@ -1101,6 +1222,9 @@ for (const witness of witnesses) {
         });
         expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(false);
       }
+      if ("pendingTopEnd" in witness && index === events.length - 1) {
+        expect(view?.top).toMatchObject({ read: { kind: "pending" } });
+      }
       state = step(state, action, view, run);
       view = inspect(state, run);
       if (
@@ -1112,6 +1236,14 @@ for (const witness of witnesses) {
       }
     }
     if ("waitingTop" in witness) expect(view?.top).toEqual({ disabled: true, kind: "waiting" });
+    if ("pendingTopEnd" in witness) {
+      expect(view?.top).toMatchObject({
+        disabled: false,
+        error: false,
+        kind: "page",
+        read: { cursor: { before: cursor(state.host, witness.pendingTopEnd) }, kind: "top" },
+      });
+    }
     if ("provedBefore" in witness) {
       expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(true);
     }
@@ -1248,6 +1380,8 @@ for (const [pageable, pageSize, count] of [
       expect(coverage).toContain("restart restored");
       expect(coverage).toContain("restart empty");
       expect(coverage).toContain("expired request answered by fresh host");
+      expect(coverage).toContain("duplicate direct top kept its retry");
+      expect(coverage).toContain("expired direct top");
       for (const control of ["top", "inline"]) {
         for (const outcome of ["page", "duplicate", "transient", "expired"]) {
           expect(coverage).toContain(`press ${control} ${outcome}`);

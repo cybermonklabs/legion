@@ -782,7 +782,8 @@ function fillGaps(
           edge,
           cursor,
           replayBefore,
-          sameUnrequestedEdge ? gap.kind === "gap" && gap.error : next === undefined
+          next === undefined ||
+            (sameUnrequestedEdge && gap.kind === "gap" && next.before === gap.before && gap.error)
         ),
       ];
     }
@@ -866,8 +867,9 @@ export function acceptHistoryPage(
   if (reachesFirst && exhausted) {
     top = { kind: "start" };
   } else if (read.kind === "top" || direct?.before === before) {
+    const continued = next !== undefined && (addedTurns || read.kind !== "top");
     top =
-      addedTurns && (next !== undefined || (exhausted && firstHeld === undefined))
+      continued || (addedTurns && exhausted && firstHeld === undefined)
         ? topAt("page", next ?? null, replay)
         : topAt("error", next ?? cursor, replay);
   } else if (next !== undefined && direct === undefined && top.kind !== "start") {

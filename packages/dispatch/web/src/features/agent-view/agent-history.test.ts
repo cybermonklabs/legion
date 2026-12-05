@@ -398,7 +398,7 @@ test("an empty replay restarts an expired inline walk without moving a working o
   if (next?.kind !== "gap") throw new Error("expected a gap after the duplicate-only page");
   expect(next).toMatchObject({
     before: "before t7 on the restarted host",
-    error: true,
+    error: false,
     newer: { id: "t7" },
   });
   const filled = acceptHistoryPage(
