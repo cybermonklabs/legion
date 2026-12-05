@@ -68,3 +68,17 @@ The first F-w capture used a plain shell call to the pool wait instead of produc
 Both jobs were in the wait step when `gh api --method POST repos/cybermonklabs/legion/actions/runs/47560694560/cancel` ran at 2026-12-05T20:02:13Z.
 Neither log contains a stopped-harness report or the early failed-count line.
 Both annotation lists identify a whole-run cancellation, so these raw jobs are CL4 witnesses, not CL7 positives.
+
+The corrected F-w capture uses `exec .github/scripts/harness-pool.sh wait --allow-none`, as production does.
+Run `47563557141` was cancelled at `2026-12-05T20:19:47Z` while both legs waited.
+Job `145810107177` had no failed harness, and job `145810107466` had one.
+Both logs print the early failed count before the first report group and before the cancellation error.
+The step `After the wait` was skipped in both jobs.
+The raw annotations still identify a whole-run cancellation; the CL7 cases remove that annotation as a stated mutation, not as captured data.
+
+| Fixture | Files | Command |
+| --- | --- | --- |
+| F-w, corrected production wait | `f-w-run-47563557141.json` | `gh api repos/cybermonklabs/legion/actions/runs/47563557141` |
+| | `f-w-job-145810107177.json`, `f-w-job-145810107466.json` | `gh api repos/cybermonklabs/legion/actions/jobs/<job id>` for each job |
+| | `f-w-annotations-145810107177.json`, `f-w-annotations-145810107466.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/<job id>/annotations` for each job |
+| | `f-w-job-145810107177.log`, `f-w-job-145810107466.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job id>/logs` for each job |
