@@ -47,7 +47,8 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * The row hands its counts over in one frame (design part 5, "A count that comes after the first
  * paint"), at the page's first frame (`useFirstFrame`, `first-frame.tsx`), which `ProvidersSlot`
  * computes once for the page (`FirstFrameGate`): once the tree's reads, the reader's login and
- * the names have answered or failed, under any filter, and the page's typeface has arrived. Each
+ * the names have answered or failed, under any filter, and the page's typeface has arrived or 2 s
+ * have passed since the navigation's start (`first-frame.tsx`'s bound). Each
  * view's own slot reads the same value before it draws a row (`view-spec.tsx`, `view-plan.tsx`,
  * `view-verification.tsx`, `view-decisions.tsx`, `body.tsx`), so under Conversation and the four
  * filters the row draws its controls, with their counts, in the frame in which the view's rows

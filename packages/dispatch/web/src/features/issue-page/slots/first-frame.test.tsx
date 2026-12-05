@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,6 +6,7 @@ import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
+import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock } from "../../../api/types";
@@ -20,6 +21,7 @@ import { PLACE_LINE } from "../IssueContents";
 import * as issueTree from "../issue-tree";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
+import { resetTypefaceWait } from "./first-frame";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
 import { AppProviders, stubReads } from "./stage-fixtures";
@@ -605,3 +607,138 @@ test.each(["conversation", "spec"] as const)(
     }
   }
 );
+
+// The page's typeface holds its first frame only until 2 s after the navigation's start (the
+// architect's ruling, dispatch://INFRA-6968/comment/bb279c52-6355-471d-9c3b-2e3e26af0822): a face
+// that has not arrived by then leaves the frame to the fallback face and replaces it when it
+// arrives. The unit DOM has no font set, and so no face to wait for: each case gives the document
+// one whose face is still loading, and draws the page on the fake clock, which `performance.now()`
+// reads as the time since the page was drawn, so the drawing is the navigation's start. Every
+// read answers at once, so by the bound the typeface is all the gate can be waiting for.
+
+/** The page's typeface, still loading in a font set the document holds until `restore`: `asked`
+ *  holds each font the page asked the set to load, and `arrive` lets the face arrive. */
+function faceLoading() {
+  const face = Promise.withResolvers<FontFace[]>();
+  const asked: string[] = [];
+  const fonts = Object.assign(new EventTarget(), {
+    load: (font: string) => {
+      asked.push(font);
+      return face.promise;
+    },
+  });
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return {
+    arrive: () =>
+      act(async () => {
+        face.resolve([]);
+        await settle();
+      }),
+    asked,
+    restore: () => Reflect.deleteProperty(document, "fonts"),
+  };
+}
+
+/** Draws Conversation at 1440 px on the fake clock, at 0 ms, with every read answering at once
+ *  and the page's typeface still loading (`faceLoading`). The file's `afterEach` puts the clock,
+ *  the font set and the reads back. */
+function drawWithFaceLoading() {
+  resetTypefaceWait();
+  const face = faceLoading();
+  jest.useFakeTimers();
+  const start = Date.now();
+  const now = spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+  const reads = stubReads();
+  reads.push(spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never));
+  const widthBefore = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
+  restore = () => {
+    testWindow.happyDOM.setViewport({ width: widthBefore });
+    for (const read of reads) read.mockRestore();
+    realClock();
+    now.mockRestore();
+    face.restore();
+    resetTypefaceWait();
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/conversation`]}>
+      <AppProviders client={client}>
+        <Page />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  return { client, face, view };
+}
+
+test("with the typeface still loading, the page's first frame waits for it at 1,999 ms after the navigation's start and opens at 2,000 ms, in the fallback face", async () => {
+  const { client, face, view } = drawWithFaceLoading();
+  try {
+    // `tick` leaves the clock 1 ms past the span it is given.
+    await tick(1_998, 10);
+    expect(performance.now(), "the clock the gate reads").toBe(1_999);
+    expect(face.asked, "the fonts the page asked the font set for").toEqual([
+      '1em "Dispatch Inter"',
+    ]);
+    expect(client.isFetching(), "a read was still out at 1,999 ms").toBe(0);
+    expect(held(view), "the page drew a row or a control at 1,999 ms").toEqual({
+      controls: 0,
+      rows: 0,
+    });
+
+    await tick(0);
+    expect(performance.now(), "the clock the gate reads").toBe(2_000);
+    expect(held(view).controls, "the row drew no control at 2,000 ms").toBeGreaterThan(0);
+    expect(held(view).rows, "the view drew no row at 2,000 ms").toBeGreaterThan(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("with the typeface arriving before the bound, the page's first frame opens as it arrives", async () => {
+  const { client, face, view } = drawWithFaceLoading();
+  try {
+    await tick(999, 10);
+    expect(client.isFetching(), "a read was still out at 1,000 ms").toBe(0);
+    expect(held(view), "the page drew a row or a control before the typeface arrived").toEqual({
+      controls: 0,
+      rows: 0,
+    });
+
+    await face.arrive();
+    expect(performance.now(), "the clock moved as the typeface arrived").toBe(1_000);
+    expect(held(view).controls, "the row drew no control as the typeface arrived").toBeGreaterThan(
+      0
+    );
+    expect(held(view).rows, "the view drew no row as the typeface arrived").toBeGreaterThan(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a first frame opened in the fallback face at the bound stays open when the typeface arrives", async () => {
+  const { face, view } = drawWithFaceLoading();
+  try {
+    await tick(1_999, 10);
+    expect(held(view).controls, "the row drew no control at the bound").toBeGreaterThan(0);
+    expect(held(view).rows, "the view drew no row at the bound").toBeGreaterThan(0);
+
+    const frames: Held[] = [];
+    const observer = new MutationObserver(() => frames.push(held(view)));
+    observer.observe(view.container, { characterData: true, childList: true, subtree: true });
+    try {
+      await face.arrive();
+      await tick(100, 10);
+    } finally {
+      observer.disconnect();
+    }
+    expect(
+      frames.filter(({ controls, rows }) => controls === 0 || rows === 0),
+      "a frame put the row's controls or the view's rows away once the typeface arrived"
+    ).toEqual([]);
+    expect(held(view).controls, "the row's controls once the typeface arrived").toBeGreaterThan(0);
+    expect(held(view).rows, "the view's rows once the typeface arrived").toBeGreaterThan(0);
+  } finally {
+    view.unmount();
+  }
+});
