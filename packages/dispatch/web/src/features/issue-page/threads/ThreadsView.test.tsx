@@ -8,6 +8,7 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { userPreferenceStorageKey } from "../../shell/userPreference";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
@@ -205,6 +206,29 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       expect(divider()).toHaveAttribute("aria-valuenow", String(Math.round(WIDEST / 3)));
     } finally {
       drawn.done();
+    }
+  });
+
+  test("a double-click puts the divider back at the column's default and keeps no width, so the list follows a wider column to a third of it", async () => {
+    const user = userEvent.setup();
+    const drawn = drawIn(SPLIT, recordPath);
+    try {
+      await waitFor(() => expect(divider(), "no divider stands in the split").not.toBeNull());
+      const line = divider() as HTMLElement;
+      line.focus();
+      await user.keyboard("{ArrowRight}");
+      expect(divider()).toHaveAttribute("aria-valuenow", String(904 + 24));
+      await user.dblClick(divider() as HTMLElement);
+      expect(divider()).toHaveAttribute("aria-valuenow", "904");
+      drawn.column.resize(WIDEST);
+      expect(divider(), "the reset kept the narrower column's default").toHaveAttribute(
+        "aria-valuenow",
+        String(Math.round(WIDEST / 3))
+      );
+    } finally {
+      drawn.done();
+      // The reset wrote Threads' preference empty; the next file finds none kept.
+      window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.threads-list-width"));
     }
   });
 

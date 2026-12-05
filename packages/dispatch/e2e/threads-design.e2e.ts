@@ -1893,13 +1893,18 @@ async function expectNewThread(
       .soft(Math.max(...middles) - Math.min(...middles), `${at}: the bar's controls on one line`)
       .toBeLessThanOrEqual(2);
 
-    // With a filter on: Filter's count, the whole chip in the line or its more-chips panel, and
-    // the wide bar's ×; View and New thread stand inside the list (SF-1, SF-4).
+    // With a filter on: Filter's count, and in the wide line the whole chip in the line or its
+    // more-chips panel and the × beside Filter; View and New thread stand inside the list (SF-1,
+    // SF-4). The × follows the form the shared bar draws, not a width: it stands in the wide line
+    // alone (`components/ControlRow.tsx`, `clearShown`), and the bar fits its form to its own
+    // width, wide at the 870 px of 1024 px with one filter on (`ControlRow.test.tsx`, "with +N
+    // more whole, at 870 and 934 px").
     await gotoThreads(on, allList(seed.key, { kind: "question" }));
     await expect
       .soft(filterTrigger(on), `${at}: Filter counts one field`)
       .toHaveAccessibleName(`${FILTER} · 1`);
-    if (width === 1024) {
+    const wide = ((await filterTrigger(on).textContent()) ?? "").includes(FILTER);
+    if (!wide) {
       await expect.soft(clearFiltersButton(on), `${at}: the narrow bar draws no ×`).toHaveCount(0);
     } else {
       await expect
@@ -1920,7 +1925,7 @@ async function expectNewThread(
         )
         .toBe(true);
     }
-    if (width !== 1024) {
+    if (wide) {
       await (await openFilterChip(on, "Kind: Question")).click();
       await expectAddress(on, threadsPath(seed.key), { choice: "all" });
       await expectCount(on, LARGEST_THREADS, `${at}: the chip removes Kind's filter`);
@@ -3202,7 +3207,7 @@ test.describe("the design and its states", () => {
     await withIssuePage(context, READER);
     await page.setViewportSize(sizeAt(1440));
     await installFaults(page, [
-      { answer: "fail", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
+      { answer: "refuse", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
     ]);
     await gotoThreads(page, allList(seed.key));
     await newThreadButton(page).click();

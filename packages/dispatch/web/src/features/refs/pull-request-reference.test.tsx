@@ -193,6 +193,66 @@ test("the shared parser gives a URL and repository key the same request address"
   ]);
 });
 
+// The forms the issue card's own reader reads a pull request in (`Unfurl.tsx`'s
+// `referenceWords`: `referenceSpans` and `parseGitHubAddress`), each the one pull request under
+// one address and cache entry; the span is the written address, the full stop after it outside.
+test("a pull request written as http://, with its host in another case, a port, a sign-in or a closing slash is the same pull request", () => {
+  for (const written of [
+    "http://github.com/example-org/repo/pull/12",
+    "https://GitHub.com/example-org/repo/pull/12",
+    "http://GITHUB.COM/example-org/repo/pull/12",
+    "https://github.com:443/example-org/repo/pull/12",
+    "https://user@github.com/example-org/repo/pull/12",
+    `${URL}/`,
+  ]) {
+    const text = `Read ${written}.`;
+    expect(
+      pullRequestReferences(text).map(({ end, href, key, path, start }) => ({
+        href,
+        key,
+        path,
+        written: text.slice(start, end),
+      })),
+      written
+    ).toEqual([{ href: URL, key: KEY, path: "repos/example-org/repo/pulls/12", written }]);
+  }
+});
+
+test("an address the issue card reads as no pull request names none, and no part of an address is a key", () => {
+  for (const text of [
+    `${URL}/files`,
+    "https://github.com/example-org/repo/pull/12#github.com/example-org/repo/issues/8",
+    "https://github.com/example-org/repo/pull/12?x=#13",
+    "https://github.com/example-org/repo/issues/12",
+    "https://example.com/example-org/repo#12",
+    "HTTPS://github.com/example-org/repo/pull/12",
+  ]) {
+    expect(pullRequestReferences(text), text).toEqual([]);
+  }
+  // A key beside an address still counts, in the order the text holds them.
+  const text = `${KEY} then http://github.com/other/repo/pull/3`;
+  expect(pullRequestReferences(text).map(({ key }) => key)).toEqual([KEY, "other/repo#3"]);
+});
+
+test("full mode draws a pull request the body wrote as http:// with its host in another case as its unit, linked as written", async () => {
+  const written = "http://GitHub.com/example-org/repo/pull/12";
+  const github = spyOn(api, "githubRest").mockImplementation(async () => body());
+  const view = render(
+    host(<MarkdownBody markdown={`Read ${written} today.`} referenceStyle="full" />)
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-status-glyph="✓"]')).not.toBeNull()
+    );
+    const link = view.getByRole("link");
+    expect(link.textContent?.replace(/\s+/gu, " ").trim()).toBe(`${KEY} ${TITLE}`);
+    expect(github.mock.calls.map(([path]) => path)).toEqual(["repos/example-org/repo/pulls/12"]);
+  } finally {
+    view.unmount();
+    github.mockRestore();
+  }
+});
+
 test("a bare PR's full inline unit and its existing unfurl card make one shared request", async () => {
   const github = spyOn(api, "githubRest").mockImplementation(async () => body());
   const view = render(host(<MarkdownBody markdown={URL} referenceStyle="full" />));

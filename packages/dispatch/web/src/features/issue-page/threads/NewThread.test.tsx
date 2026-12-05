@@ -529,27 +529,35 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     }
   });
 
-  test("refused: the words stay, Send is held while the refusal stands, Retry sends them again to a role no live session holds as an aside, and a new word lifts the hold", async () => {
+  test("refused by Dispatch: the line says the design's words once with Retry, not Dispatch's own, the words stay, Send is held while it stands, Retry sends them again to a role no live session holds as an aside, and a new word lifts the hold", async () => {
     const at = drawWithAgents();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
+    // The line the layouts draw for `new-refused` (content NEW-19, ST-12), once, with its Retry.
+    const refusalLine = async () => {
+      const line = await within(box()).findByRole("alert");
+      expect(line).toHaveTextContent(ANSWER_LINES.threads_message_not_sent);
+      expect(inPanel().getAllByText(ANSWER_LINES.threads_message_not_sent)).toHaveLength(1);
+      expect(inPanel().queryByText(REFUSAL.message), "the line says Dispatch's words").toBeNull();
+      return within(line).getByRole("button", { name: CONTROL_LABELS.retry });
+    };
     try {
       await openNewThread(user);
       await choose(user, STOPPED_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
-      await inPanel().findByText(REFUSAL.message);
+      const retry = await refusalLine();
       expect(messageField().value, "the refusal took the reader's words").toBe(WORDS);
-      expect(sendButton(), "Send stays live beside the refusal").toBeDisabled();
+      expect(sendButton(), "Send is live beside the refusal").toBeDisabled();
       expect(create.mock.calls[0]?.[1]).toEqual({
         body: WORDS,
         delivery: "aside",
         target: STOPPED_TARGET,
       });
-      await user.click(inPanel().getByRole("button", { name: CONTROL_LABELS.retry }));
+      await user.click(retry);
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
-      await inPanel().findByText(REFUSAL.message);
+      await refusalLine();
       expect(sendButton()).toBeDisabled();
       await user.type(messageField(), " Now.");
       expect(sendButton(), "a new word left Send held").toBeEnabled();
@@ -669,7 +677,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       const frame = panel() as HTMLElement;
       expect(frame).toHaveClass("rounded-lg", "border");
       const head = within(frame).getByRole("heading", { name: THREADS_WORDS.new_thread });
-      expect(head.closest("header")).toBe(frame.firstElementChild);
+      expect(frame.firstElementChild).toBe(head.closest("header"));
       expect(frame).toHaveAccessibleName(THREADS_WORDS.new_thread);
       // The box's visible label, over its field.
       const label = within(box()).getByText(THREADS_WORDS.message_box, { selector: "label" });

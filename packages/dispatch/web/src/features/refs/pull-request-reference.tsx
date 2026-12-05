@@ -1,3 +1,5 @@
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
@@ -27,28 +29,69 @@ export interface PullRequestReading extends PullRequestReference {
   readonly title: string | undefined;
 }
 
-const PULL_REQUEST =
-  /(?:https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)|([\w.-]+)\/([\w.-]+)#(\d+))/gu;
+/** A repository's pull request written short, `owner/repo#N`. */
+const SHORT_FORM = /([\w.-]+)\/([\w.-]+)#(\d+)/gu;
 const NO_REFERENCES: readonly PullRequestReference[] = [];
 const NO_READINGS: readonly PullRequestReading[] = [];
 
-/** Full URLs and owner/repo#N name the same cache entry. A bare #N names no repository. */
+/** The pull request `number` of `owner/name` written at `[start, end)`, under the one address
+ *  every form of it shares. */
+function pullRequestAt(
+  start: number,
+  end: number,
+  owner: string,
+  name: string,
+  number: string | number
+): PullRequestReference {
+  const repository = `${owner}/${name}`;
+  return {
+    start,
+    end,
+    href: `https://github.com/${repository}/pull/${number}`,
+    key: `${repository}#${number}`,
+    path: `repos/${repository}/pulls/${number}`,
+  };
+}
+
+/**
+ * Every pull request `text` names, in its order. Full URLs and owner/repo#N name the same cache
+ * entry. A URL names one wherever the issue card's own reader reads one (`Unfurl.tsx`'s
+ * `referenceWords`): an `http://` or `https://` span of the one span reader (`referenceSpans`)
+ * that the web app's one reading of a GitHub address (`parseGitHubAddress`) reads as a pull
+ * request, its host in any letter case, and its span is what the reader cuts it to. owner/repo#N
+ * counts only outside every span, so no part of an address is a reference of its own. A bare #N
+ * names no repository.
+ */
 export function pullRequestReferences(text: string): readonly PullRequestReference[] {
   let found: PullRequestReference[] | undefined;
-  for (const match of text.matchAll(PULL_REQUEST)) {
-    const repository = `${match[1] ?? match[4]}/${match[2] ?? match[5]}`;
-    const number = match[3] ?? match[6];
-    const start = match.index ?? 0;
+  const spans = referenceSpans(text);
+  for (const span of spans) {
+    const address = span.value.startsWith("http") ? parseGitHubAddress(span.value) : undefined;
+    if (address?.kind !== "pull") continue;
     found ??= [];
-    found.push({
-      start,
-      end: start + match[0].length,
-      href: `https://github.com/${repository}/pull/${number}`,
-      key: `${repository}#${number}`,
-      path: `repos/${repository}/pulls/${number}`,
-    });
+    found.push(
+      pullRequestAt(
+        span.start,
+        span.start + span.value.length,
+        address.owner,
+        address.name,
+        address.number
+      )
+    );
   }
-  return found ?? NO_REFERENCES;
+  // The spans stand in order and never overlap, so one pass over them meets every short form.
+  let next = 0;
+  for (const match of text.matchAll(SHORT_FORM)) {
+    const [written, owner, name, number] = match;
+    if (owner === undefined || name === undefined || number === undefined) continue;
+    const start = match.index ?? 0;
+    const end = start + written.length;
+    while ((spans[next]?.end ?? Number.POSITIVE_INFINITY) <= start) next += 1;
+    if ((spans[next]?.start ?? Number.POSITIVE_INFINITY) < end) continue;
+    found ??= [];
+    found.push(pullRequestAt(start, end, owner, name, number));
+  }
+  return found === undefined ? NO_REFERENCES : found.sort((one, other) => one.start - other.start);
 }
 
 export const pullRequestQuery = (reference: PullRequestReference) =>
@@ -143,15 +186,18 @@ export interface PullRequestAnchor {
 const REFERENCE = "data-pull-request-reference";
 const WRITTEN = "data-pull-request-written";
 
-/** Find PRs outside code and keep a worded Markdown link's own words. This runs only in the
- * opted-in full mode, before the shared host pass removes links from a control's contents. */
+/** Find PRs outside code and keep a worded Markdown link's own words. A link whose words are its
+ * own address, in whatever form the body wrote it, or the PR's key, draws the PR's unit. This runs
+ * only in the opted-in full mode, before the shared host pass removes links from a control's
+ * contents. */
 export function linkifyPullRequests(root: HTMLElement): void {
   for (const link of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.closest("code, pre") !== null) continue;
-    const reference = pullRequestReferences(link.getAttribute("href") ?? "")[0];
+    const address = link.getAttribute("href") ?? "";
+    const reference = pullRequestReferences(address)[0];
     if (reference === undefined) continue;
     const written = link.textContent ?? "";
-    if (written !== reference.href && written !== reference.key) continue;
+    if (written !== address && written !== reference.href && written !== reference.key) continue;
     link.setAttribute(REFERENCE, reference.href);
     link.setAttribute(WRITTEN, written);
   }

@@ -93,6 +93,11 @@ export function useListWidth(split: PaneSplit = INBOX_SPLIT): [number, (next: nu
 
 export interface PaneDividerProps {
   onWidthChange: (width: number) => void;
+  /** What a double-click does: where a host gives it, the host puts its own start back, such as
+   *  one that follows the grid's width and so keeps no width of the reader's (Threads' list,
+   *  dispatch://INFRA-6935, content LS-4); where none is given, the line stands at the split's
+   *  start, kept as the reader's width. */
+  onReset?: () => void;
   /** The host's list beside its pane; the Inbox's (`INBOX_SPLIT`) where none is handed. */
   split?: PaneSplit;
   /** The list's width the reader set, as `useListWidth` keeps it. */
@@ -102,6 +107,7 @@ export interface PaneDividerProps {
 /** The line, drawn as the middle column of the grid the list and the pane are laid out in: the
  *  grid is the line's own parent, whose width a move is held to. */
 export function PaneDivider({
+  onReset,
   onWidthChange,
   split = INBOX_SPLIT,
   width,
@@ -151,7 +157,7 @@ export function PaneDivider({
       aria-valuetext={`List ${drawn} px wide`}
       className={`mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
-      onDoubleClick={() => setWidth(split.start)}
+      onDoubleClick={() => (onReset === undefined ? setWidth(split.start) : onReset())}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
           return;

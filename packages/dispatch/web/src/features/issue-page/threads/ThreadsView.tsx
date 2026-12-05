@@ -279,6 +279,9 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // The list's width beside a record: the reader's, else the default for the column. The reader's
   // is kept under Threads' own preference, as `useListWidth` keeps a host's; it is read here, not
   // through `useListWidth`, because the default follows the column's width while nothing is kept.
+  // So a double-click on the divider keeps no width but takes the reader's away, and the default
+  // follows the column again: a reset kept as the default's pixels held a list reset at 2560 px
+  // to 904 px at 3840 px, where the default is a third of the column (content LS-4).
   const listDefault =
     width === 0 || width >= DEFAULT_FITS
       ? Math.max(LIST_DEFAULT, Math.round(width / 3))
@@ -292,7 +295,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
         ? clampListWidth(value, Number.POSITIVE_INFINITY, splitOf)
         : undefined;
     },
-    (value) => String(value)
+    (value) => (value === undefined ? "" : String(value))
   );
   const listWidth = keptWidth ?? listDefault;
 
@@ -496,7 +499,12 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       >
         {split || !open ? listColumn : null}
         {split ? (
-          <PaneDivider onWidthChange={setKeptWidth} split={splitOf} width={listWidth} />
+          <PaneDivider
+            onReset={() => setKeptWidth(undefined)}
+            onWidthChange={setKeptWidth}
+            split={splitOf}
+            width={listWidth}
+          />
         ) : null}
         {open ? (
           <div

@@ -19,17 +19,29 @@ import { RecordAuthor } from "./message-recipient";
 /** Each reply and its box stand one named indent, 28 px, inside the entry they answer. */
 export const ENTRY_INDENT = "ml-[calc(var(--row-depth)*28px)]";
 
+/** An entry's byline line: one control's height at each width, 28 px and 36 px on a phone, as
+ *  `dsGhostControl` draws Reply and Edit, so the line holds its controls whole and its parts are
+ *  centred on it (content U8, REC-9). Every line of a byline that wraps keeps that one pitch. */
+const ENTRY_LINE = "leading-7 max-md:leading-9";
+
+/** A box one byline line tall, which centres what it holds on that line: the avatar and the
+ *  unread dot before the byline, and the run of the age and the controls in it. */
+const ENTRY_LINE_BOX = "h-7 max-md:h-9";
+
 /** An entry's quiet control on its byline, Reply or Edit: its mark beside its word, and on a
- *  phone its mark alone in a 36 px square (content REC-9). */
-const ENTRY_CONTROL = `${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2 max-md:w-9 max-md:justify-center max-md:px-0`;
+ *  phone its mark alone in a 36 px square (content REC-9). It is as tall as the line, so it takes
+ *  no margin out of it. */
+const ENTRY_CONTROL = `${dsGhostControl} px-1 text-xs! max-md:w-9 max-md:justify-center max-md:px-0`;
 
 export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;
 }
 
-/** One entry: avatar, unread dot, then Byline (name, age, edit mark, Reply and Edit),
- * followed by Words on the 28 px column. The controls stay in the byline, never a separate row.
- * A folded parent is named above the words. Deleted entries take neither Reply nor Edit. */
+/** One entry: avatar and unread dot, then Byline (name, age, edit mark, Reply and Edit),
+ * followed by Words on the 28 px column. The controls stay in the byline, never a separate row:
+ * the byline's line is a control's height, and the avatar, the dot and the run of the age and
+ * the controls are each centred on its first or last line (`ENTRY_LINE`). A folded parent is
+ * named above the words. Deleted entries take neither Reply nor Edit. */
 export function RecordEntry({
   beforeWords,
   depth,
@@ -86,24 +98,28 @@ export function RecordEntry({
       tabIndex={focusRef === undefined ? undefined : -1}
     >
       <div
-        className={`flex min-h-7 min-w-0 items-start gap-2 py-1 text-xs ${pageQuietText}`}
+        className={`flex min-w-0 items-start gap-2 text-xs ${ENTRY_LINE} ${pageQuietText}`}
         data-thread-source={depth === 0 ? "" : undefined}
       >
-        <AskAvatar actor={post.author} tone="page" />
-        {unread ? (
-          <span
-            aria-label={THREADS_WORDS.unread}
-            className={`mt-1.5 size-2 shrink-0 rounded-full ${unreadDotBg}`}
-            role="img"
-          />
-        ) : null}
-        <span className="min-w-0 flex-1 leading-5" data-thread-byline="">
+        <span className={`flex shrink-0 items-center gap-2 ${ENTRY_LINE_BOX}`}>
+          <AskAvatar actor={post.author} tone="page" />
+          {unread ? (
+            <span
+              aria-label={THREADS_WORDS.unread}
+              className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+              role="img"
+            />
+          ) : null}
+        </span>
+        <span className="min-w-0 flex-1" data-thread-byline="">
           <RecordAuthor actor={post.author} project={project} />
           {source}
           <span className="whitespace-nowrap" {...pageChrome}>
             {" · "}
           </span>
-          <span className="inline-flex h-5 items-center gap-2 whitespace-nowrap align-top">
+          <span
+            className={`inline-flex items-center gap-2 whitespace-nowrap align-top ${ENTRY_LINE_BOX}`}
+          >
             <Timestamp at={post.created_at} />
             <EditedMark at={post.edited_at} deleted={deleted} />
             {deleted !== null || edit !== undefined ? null : (

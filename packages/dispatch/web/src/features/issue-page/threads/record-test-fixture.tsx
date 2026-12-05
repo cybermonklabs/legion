@@ -1,6 +1,6 @@
 import type { AskRead, IssueAskThreadRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { type RenderResult, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
@@ -21,7 +21,9 @@ import type { ThreadRecord } from "./thread-records";
 import { ISSUE } from "./threads-view-fixture";
 
 /** Draw the real record over captured threads without mounting its list or copying wire shapes.
- * Inbox-state tests leave those two reads unseeded so they exercise the versioned contract. */
+ * Inbox-state tests leave those two reads unseeded so they exercise the versioned contract. The
+ * drawn view and the client it reads, typed by name, so the declaration names no type of a
+ * package the repository does not import. */
 export function drawOpenedRecord(
   record: ThreadRecord,
   {
@@ -37,7 +39,7 @@ export function drawOpenedRecord(
     readonly published?: PublishedReferences;
     readonly seedInbox?: boolean;
   } = {}
-) {
+): RenderResult & { readonly client: QueryClient } {
   const empty = { ...repliesBody, rows: [], total: 0 };
   client.setQueryData(myRepliesOwnerQuery({ issue: issue.key }).queryKey, empty);
   if (seedInbox) {

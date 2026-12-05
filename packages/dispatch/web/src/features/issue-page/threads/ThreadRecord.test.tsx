@@ -20,7 +20,7 @@ import {
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
@@ -490,6 +490,42 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  // The browser row refuses the send with Dispatch's verdict, as here (`REFUSED_WRITE` in
+  // `e2e/threads-design.ts`): an outage such as a 500 is no refusal, and the write store sends it
+  // again under its key until Dispatch decides it (`writes/keyed-write.ts`).
+  test("on a phone a reply Dispatch refuses says so once in the box at the record's foot, with Retry, and holds Reply until Retry sends the same words (content BOX-12)", async () => {
+    const window = stubWindow(390);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(400, { code: "INVALID_INPUT", error: "refused by the row" })
+    );
+    const foot = () => box("foot") as HTMLElement;
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      await user.type(replyField("foot"), "At the foot.");
+      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.reply }));
+      await within(foot()).findByText(ANSWER_LINES.threads_reply_not_sent);
+      expect(
+        within(opened() as HTMLElement).getAllByText(ANSWER_LINES.threads_reply_not_sent),
+        "the record says the refusal more than once"
+      ).toHaveLength(1);
+      expect(replyField("foot").value, "the refusal took the reader's words").toBe("At the foot.");
+      const send = within(foot()).getByRole("button", { name: CONTROL_LABELS.reply });
+      expect(send, "Reply is live beside the refusal").toHaveAttribute("aria-disabled", "true");
+      await user.click(send);
+      expect(create).toHaveBeenCalledTimes(1);
+      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+      expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("a box that writes a message offers nothing on @ and keeps the words as typed", async () => {
     const window = stubWindow(1440);
     answerThreads();
@@ -599,6 +635,68 @@ describe("the boxes and the send (R9, R11)", () => {
           "max-md:px-0"
         );
       }
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("an entry's byline line is one control tall, 28 px and 36 px on a phone, so Reply and Edit stand inside it and its avatar, dot and age are centred on it (content U8, REC-9)", async () => {
+    const window = stubWindow(390);
+    answerThreads();
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const reply = REMARK.replies?.[0]?.id ?? "";
+    // A vertical margin of a control's own, such as the `-my-2` that pulled a 36 px control
+    // into a 20 px line, leaves its box outside the line.
+    const verticalMargins = (element: Element) =>
+      [...element.classList].filter((name) => /(^|:)-?m[tby]-/.test(name));
+    try {
+      await waitFor(() =>
+        expect(entry(reply)?.querySelector('[role="img"][aria-label="Unread"]')).not.toBeNull()
+      );
+      for (const [id, names] of [
+        [REMARK.comment.id, [CONTROL_LABELS.reply, CONTROL_LABELS.edit]],
+        [reply, [CONTROL_LABELS.reply]],
+      ] as const) {
+        const drawnEntry = entry(id) as HTMLElement;
+        const byline = drawnEntry.querySelector("[data-thread-byline]") as HTMLElement;
+        const line = byline.parentElement as HTMLElement;
+        expect(line, `${id}'s byline line is no control tall`).toHaveClass(
+          "leading-7",
+          "max-md:leading-9"
+        );
+        expect(line, `${id}'s byline line pads its line`).not.toHaveClass("py-1");
+        expect(
+          [...byline.classList].filter((name) => name.includes("leading-")),
+          `${id}'s byline sets a line of its own`
+        ).toEqual([]);
+        const avatar = drawnEntry.querySelector("[data-ask-avatar]") as HTMLElement;
+        expect(avatar.parentElement, `${id}'s avatar is not centred on the line`).toHaveClass(
+          "h-7",
+          "max-md:h-9",
+          "items-center"
+        );
+        for (const name of names) {
+          const control = within(byline).getByRole("button", { name });
+          expect(control, `${name} of ${id} is not a control tall`).toHaveClass(
+            "h-7",
+            "max-md:h-9"
+          );
+          expect(verticalMargins(control), `${name} of ${id} reaches out of its line`).toEqual([]);
+          expect(
+            control.parentElement,
+            `${name} of ${id} and its age stand in no run a line tall`
+          ).toHaveClass("h-7", "max-md:h-9", "items-center", "align-top");
+          expect(verticalMargins(control.parentElement as HTMLElement)).toEqual([]);
+        }
+      }
+      const dot = within(entry(reply) as HTMLElement).getByRole("img", {
+        name: THREADS_WORDS.unread,
+      });
+      expect(dot.parentElement, "the unread dot is not centred on the line").toBe(
+        (entry(reply) as HTMLElement).querySelector("[data-ask-avatar]")?.parentElement ?? null
+      );
+      expect(verticalMargins(dot)).toEqual([]);
     } finally {
       drawn.done();
       window.restore();

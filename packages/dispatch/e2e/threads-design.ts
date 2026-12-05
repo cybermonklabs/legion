@@ -3054,9 +3054,22 @@ export function noAgentMatch(words: string): string {
   return `No agent's name holds ${words}.`;
 }
 
-/** What a fault makes of the requests it catches: held unanswered, refused with a 500, or
- *  answered with a bare list, as a build from before the thread pages answers (`ST-8`). */
-export type FaultAnswer = "bare" | "fail" | "hold";
+/** Dispatch's verdict on a write it refuses, as a row forces one (content `BOX-12`, `NEW-19`,
+ *  `ST-12`): a 400, which the page's write store takes as the refusal it is, so the box draws its
+ *  refusal with Retry. A 500 is no refusal but an outage: the store sends the write again under
+ *  its key until Dispatch decides it (`web/src/features/writes/keyed-write.ts`,
+ *  `writeUnderKey`), so a send a row failed once lands on the attempt after, and one it fails
+ *  every time says "Sending…" for as long as the row fails it. */
+export const REFUSED_WRITE = {
+  json: { code: "INVALID_INPUT", error: "refused by the row" },
+  status: 400,
+} as const;
+
+/** What a fault makes of the requests it catches: held unanswered, failed with a 500 (an outage,
+ *  as a read that could not be made: `ST-7` and the other failed lines), refused with Dispatch's
+ *  verdict (`REFUSED_WRITE`), or answered with a bare list, as a build from before the thread
+ *  pages answers (`ST-8`). */
+export type FaultAnswer = "bare" | "fail" | "hold" | "refuse";
 
 /** One fault a view or a row forces its state with, through the page's own routes. */
 export interface Fault {
@@ -3094,10 +3107,11 @@ export async function installFaults(page: Page, faults: readonly Fault[]): Promi
         }
         if (fault.answer === "fail") {
           return route.fulfill({
-            json: { code: "INTERNAL", error: "refused by the row" },
+            json: { code: "INTERNAL", error: "failed by the row" },
             status: 500,
           });
         }
+        if (fault.answer === "refuse") return route.fulfill(REFUSED_WRITE);
         if (fault.answer === "bare") return route.fulfill({ json: [], status: 200 });
         // Held: the request stays unanswered until the view's case ends and its routes go.
         return new Promise<void>(() => {});
@@ -3458,7 +3472,7 @@ export const THREADS_VIEWS: readonly ThreadsView[] = [
     name: "new-refused",
     show: async (page, seed) => {
       await installFaults(page, [
-        { answer: "fail", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
+        { answer: "refuse", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
       ]);
       await chosenNewThread(page, seed);
       await newThreadPanel(page).getByRole("button", { exact: true, name: SEND }).click();
@@ -3540,7 +3554,7 @@ export const THREADS_VIEWS: readonly ThreadsView[] = [
     name: "reply-refused",
     show: async (page, seed) => {
       await installFaults(page, [
-        { answer: "fail", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/comments$/ },
+        { answer: "refuse", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/comments$/ },
       ]);
       await recordView(page, seed.key, seed.records.statusPost);
       await recordTextboxes(page).fill(TYPED);
@@ -4238,7 +4252,8 @@ export async function gateRequests(
   return { held: () => held, release: () => opened.resolve() };
 }
 
-/** Refuses the page's first `method` request to a path `path` matches with a 500 and lets each one
+/** Refuses the page's first `method` request to a path `path` matches with Dispatch's verdict
+ *  (`REFUSED_WRITE`, never an outage the page would send again on its own) and lets each one
  *  after it through; answers the body of every such request the page sent, in order. */
 export async function refuseFirst(
   page: Page,
@@ -4253,10 +4268,7 @@ export async function refuseFirst(
       if (request.method() !== method) return route.fallback();
       bodies.push(request.postData() ?? "");
       if (bodies.length > 1) return route.fallback();
-      return route.fulfill({
-        json: { code: "INTERNAL", error: "refused by the row" },
-        status: 500,
-      });
+      return route.fulfill(REFUSED_WRITE);
     }
   );
   return { bodies };

@@ -2,7 +2,7 @@ import type { CreateMessageInput } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { ApiError, api } from "../../../api/client";
+import { api } from "../../../api/client";
 import type { DeliveryCapability, Message } from "../../../api/types";
 import { PAGE_LOOKS, RefusableButton } from "../../../components/RefusableButton";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -18,7 +18,7 @@ import { useAgents } from "../../conversation/useAgents";
 import { emptyDraftRefusal } from "../../inbox/draft-store";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { stoppedNote, useKeyedWrite } from "../../writes/useKeyedWrite";
-import { authorText, pageChrome } from "../page-structure";
+import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { listedRecipient, MessageRecipient } from "./message-recipient";
 
@@ -42,10 +42,12 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
 }
 
 /** The card's reply look over a message write: Field, then Recipient and Send on one line.
- * The field stays 96 px tall. A refused reply holds Reply and keeps Retry as its one retry.
- * New thread keeps its disabled Send rules and the server's refusal text, and holds Send while the
- * refusal of the same words to the same agent stands, so Retry is the one control that sends them
- * again; a new word or another agent lifts the hold (content NEW-19). */
+ * The field stays 96 px tall. A refused reply holds Reply and keeps Retry as its one retry, under
+ * "Could not post your reply." (content BOX-12). New thread keeps its disabled Send rules and
+ * says a refusal in the page's own words, "Could not send the message.", whether Dispatch refused
+ * the message or gave no answer at all, as the layouts draw `new-refused`; it holds Send while
+ * the refusal of the same words to the same agent stands, so Retry is the one control that sends
+ * them again; a new word or another agent lifts the hold (content NEW-19). */
 export function MessageBox({
   address,
   autoFocus = false,
@@ -103,7 +105,6 @@ export function MessageBox({
       (refused !== undefined &&
         refused.body === body &&
         refused.input.target === address?.thread?.target));
-  const serverRefusal = !reply && write.error instanceof ApiError ? write.error.message : undefined;
   const send = () => {
     if (sending || held) return;
     if (refusal !== null || address === undefined) {
@@ -214,13 +215,8 @@ export function MessageBox({
       ) : null}
       {!failed ? null : (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          <span {...(serverRefusal === undefined ? pageChrome : authorText)}>
-            {serverRefusal ??
-              stoppedNote(
-                write,
-                reply ? CONTROL_LABELS.reply : THREADS_WORDS.message_box,
-                "sent"
-              ) ??
+          <span {...pageChrome}>
+            {stoppedNote(write, reply ? CONTROL_LABELS.reply : THREADS_WORDS.message_box, "sent") ??
               (reply ? ANSWER_LINES.threads_reply_not_sent : ANSWER_LINES.threads_message_not_sent)}
           </span>
           <button
