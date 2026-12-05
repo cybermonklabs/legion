@@ -986,6 +986,21 @@ A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
+
+A pull request also waits for its explicit merge order (`merge_after`, `mergewindow/order.go`): before it enters the queue, its check holds it until each predecessor has completed its merge, which `delivery.LoadMergeOrderInputs` reads from Dispatch's own records.
+A check applies the orders of every request it can let in: those of each pull request at its head, and of each layer of the landing run each of them lands, so one unfinished predecessor holds the whole head, its top ready pull request too.
+A shorter run, which uses its own check, does not take a longer run's orders.
+A predecessor whose pull request is a lower layer of the run must enter the queue and merge on its own first (`separate_entry`), and one whose pull request is at the same head cannot enter apart, so the order cannot be met there (`unenforceable`), as on a cycle a read of the stored order meets.
+While ready work waits for a predecessor, the predecessor counts at that work's rank for conflicts, through every unfinished link of the order, the work of another repository named to the window included; no rank falls, no board rank moves, and with no order every verdict is as before.
+Only work that would hold others lends: ready, and landing on its own repository's default branch, by its trunk as read or as a layer of a validated landing run; work on another trunk lends nothing, and work whose trunk was not read lends a rank not read.
+A line whose rank is lent along the order names the lender, as in `P3, ACME-3, at the rank of ACME-9, which waits for it`.
+A predecessor whose completion was not read (`the merge of <KEY>`), or a rank that rests on one or on the pull requests of another repository not read, gives no new success; a failed read of the order, or a ready request whose issue's order no read answered, makes every verdict not queued `Not judged: merge order not read`, and where the repository has an order, so does a check that would let in a pull request whose issue was not read, for that check alone.
+The order is enforced only while the repository's coverage is (`Snapshot.Coverage`, `mergewindow.CoverageOf`): otherwise a pull request whose check applies an order, complete or not, is `Not judged: merge order not enforced (<reason>)`.
+In a read gap the order gives way like every other hold, and the next pass after reads return holds again.
+A queued pull request keeps its success for its stay; another pull request at its head lists each unfinished predecessor of the head's order in `Unenforced`, and its line says the check cannot enforce it during that stay.
+The check names a predecessor by its key only where it is of the dependent issue's own project or of a project Dispatch does not mark private; any other is `an issue of another project`, with its pull request number where it has one in the repository, since a check run's text is public.
+Two limits hold: a pull request counts the orders of the one issue the window reads for it (the first of Dispatch's attribution), and another issue linked to it adds none; and an issue's pull request in a repository not named to the window gets no check, so nothing holds it there.
+
 Every verdict is `completed`:
 
 | Verdict | Conclusion | Title |
@@ -995,7 +1010,8 @@ Every verdict is `completed`:
 | Conflicts with the default branch | success | `#<n> conflicts with main: GitHub holds it until main is merged in` |
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
-| Not judged | failure | `Not judged: <the first fact not read>` |
+| Held for a merge order | failure | `Held by <KEY> (merge order)[ #<n>][, ...]`, each predecessor first, then each pull request that holds it, as above |
+| Not judged | failure | `Not judged: <the first fact not read>`; for a merge order, `Not judged: the merge of <KEY>`, `Not judged: merge order not read` or `Not judged: merge order not enforced (<reason>)` |
 | Gives way | success | `Could not judge, holds nothing: GitHub not read since <time>` |
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`) or a conflict the worker did not answer (`the conflict of #<x> with #<q>`), and none of them justifies a new success.
@@ -1021,7 +1037,8 @@ While all Dispatch processes are down, the existing check stays.
 After a complete read stores a `read_at` within the bound, the window judges every head again.
 A hold that applies then stands again.
 The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
-The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names, or, for a merge order, the predecessor issue and why it holds the head; it holds 60,000 bytes at most.
+A merge order's titles keep the prefixes `Held by ` and `Not judged: `, on which the merger waits (step 1 of the same prompt).
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
 A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.

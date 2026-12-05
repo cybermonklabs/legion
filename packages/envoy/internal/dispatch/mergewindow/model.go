@@ -1,6 +1,7 @@
 // Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
 // request of higher delivery rank, or for a merge-queue entry that a queue read found at its head
-// on the default branch, whose merge it would conflict with. This file holds the model the verdict
+// on the default branch, whose merge it would conflict with, or for a predecessor its explicit
+// merge order puts first to complete its merge (order.go). This file holds the model the verdict
 // reads; ready.go holds the readiness rule.
 package mergewindow
 
@@ -127,6 +128,21 @@ const (
 	CompletionClosedUnmerged = "closed_unmerged"
 	// CompletionParked: in backlog or icebox.
 	CompletionParked = "parked"
+)
+
+// The reasons a merge order holds a check (Holder.Reason): why a predecessor that the merge order
+// of the check's unit puts first holds it.
+const (
+	// HoldOrderPending: the predecessor has not completed its merge (MergeCompletion.Reason says
+	// why).
+	HoldOrderPending = "order_pending"
+	// HoldSeparateEntry: the predecessor's open pull request is a lower layer of the stack run
+	// this head lands. Its shorter run enters the merge queue first, since one entry cannot
+	// satisfy the order.
+	HoldSeparateEntry = "separate_entry"
+	// HoldUnenforceable: the predecessor's open pull request is at this head, so the two cannot
+	// enter the merge queue apart, or the stored merge order is a cycle through it.
+	HoldUnenforceable = "unenforceable"
 )
 
 // MergeOrderNotRead is Snapshot.OrderUnread where the read of the merge order failed.
