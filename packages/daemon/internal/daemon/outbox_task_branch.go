@@ -111,7 +111,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, unmerged, err := r.joinBranch(ctx, issue, branch, needs)
+	conflicts, unmerged, github, repo, err := r.joinBranch(ctx, issue, branch, needs)
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
@@ -124,7 +124,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		if err != nil {
 			return err
 		}
-		if err := r.openTaskPullRequest(ctx, issue, task.Task, branch, base); err != nil {
+		if err := r.openTaskPullRequest(ctx, github, repo, issue, task.Task, branch, base); err != nil {
 			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
 		}
 	}
@@ -133,22 +133,18 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 }
 
 // openTaskPullRequest opens the pull request of task of issue, on branch against base
-// (record.StoredPlan.BaseOf), as branchClient makes each write of a branch, within
-// branchRowTimeout: the pull request of a task none of whose steps implements, which no step
-// opens. It is opened once the join leaves branch holding a commit base lacks
-// (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or diverged once
-// base moved on after the task's needs started), with the title `<KEY>: <task id>` and a body
-// holding the line `Dispatch: <KEY>`, as an implementer's does. A branch that holds nothing base
-// lacks gets none, no error and no commit, and a pull request open on branch already is kept
-// (ghbranch.OpenPullRequest), so a row that runs again opens none. It runs after the check of the
-// row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
-func (r *outbox) openTaskPullRequest(ctx context.Context, issue record.Issue, task, branch, base string) error {
+// (record.StoredPlan.BaseOf), with github, the client of repo the row's join made its writes with
+// (joinBranch, branchClient), within branchRowTimeout: the pull request of a task none of whose
+// steps implements, which no step opens. It is opened once the join leaves branch holding a commit
+// base lacks (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or
+// diverged once base moved on after the task's needs started), with the title `<KEY>: <task id>`
+// and a body holding the line `Dispatch: <KEY>`, as an implementer's does. A branch that holds
+// nothing base lacks gets none, no error and no commit, and a pull request open on branch already
+// is kept (ghbranch.OpenPullRequest), so a row that runs again opens none. It runs after the check
+// of the row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
+func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) error {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
-	if err != nil {
-		return err
-	}
 	comparison, err := github.Compare(ctx, base, branch)
 	if err != nil {
 		return fmt.Errorf("compare %s with %s on %s: %w", branch, base, repo, err)
@@ -188,13 +184,15 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 // into branch, which only the task's own work on branch makes: the two conflicts are told apart,
 // since the first step repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a
 // need's branch, to the read of the first need's head or to the merge of a need, is a
-// *needBranchMissing naming that need.
-func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, err error) {
+// *needBranchMissing naming that need. github and repo are the client and the repository it made
+// its writes with (branchClient), which the row's open of a pull request writes with too
+// (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
+func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
+	github, repo, err = r.branchClient(ctx, issue)
 	if err != nil {
-		return nil, false, err
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	onto := branch
 	if len(needs) > 1 {
@@ -206,9 +204,9 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 	}
 	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
 		if len(needs) > 0 && githubAnswered(err, http.StatusNotFound) {
-			return nil, false, &needBranchMissing{need: needs[0].Task, branch: base, err: err}
+			return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: needs[0].Task, branch: base, err: err}
 		}
-		return nil, false, err
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
@@ -216,25 +214,25 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 		joined, err := ghbranch.Merge(ctx, github, repo, onto, head, message, r.privateNameRules)
 		if err != nil {
 			if githubAnswered(err, http.StatusNotFound) && !mergeBaseMissing(err) {
-				return nil, false, &needBranchMissing{need: need.Task, branch: head, err: err}
+				return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: need.Task, branch: head, err: err}
 			}
-			return nil, false, err
+			return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 		}
 		if joined == ghbranch.MergeConflict {
 			conflicts = append(conflicts, need.Task)
 		}
 	}
 	if onto == branch {
-		return conflicts, false, nil
+		return conflicts, false, github, repo, nil
 	}
 	if err := ghbranch.Create(ctx, github, repo, branch, onto, r.privateNameRules); err != nil {
-		return nil, false, err
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key), r.privateNameRules)
 	if err != nil {
-		return nil, false, err
+		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
-	return conflicts, result == ghbranch.MergeConflict, nil
+	return conflicts, result == ghbranch.MergeConflict, github, repo, nil
 }
 
 // needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so
