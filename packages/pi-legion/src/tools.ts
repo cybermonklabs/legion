@@ -1,4 +1,10 @@
-import { GATED_STEPS, LEGION_ROLES, type LegionRole, zodSchemaApi } from "@legion/contracts";
+import {
+  GATED_STEPS,
+  LEGION_ROLES,
+  type LegionRole,
+  type LegionStepRole,
+  zodSchemaApi,
+} from "@legion/contracts";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
@@ -143,8 +149,8 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason"],
-  sign_off: ["issue"],
+  retry_or_escalate: ["issue", "decision", "reason", "task"],
+  sign_off: ["issue", "task"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
   read_build: [],
@@ -326,7 +332,11 @@ const SUMMARY_LEGEND =
   "legion state summary. Lines: project; paused: while the project is paused (the pause, since " +
   "when, by whom and why, the roles whose stop it still waits on, how many rows it holds) or " +
   "last pause: once a pause has ended (that pause, then when and by whom it was ended); " +
-  "admission cap; p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
+  "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
+  "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
+  "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
+  "order, which puts priority first; " +
+  "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
@@ -377,6 +387,11 @@ function stateSummary(state: LegionState): string {
   if (pause !== undefined) lines.push(pause);
   if (admission !== undefined) {
     lines.push(`admission cap ${admission.cap}`);
+    // The daemon's own slots line, printed as it wrote it, so the controller reads the sentence
+    // `legion state` prints and the tick notice carries. A daemon that serves a caller below the
+    // contract that added it writes none, and the line is left out.
+    const slots = admission.slots;
+    if (slots?.line !== undefined) lines.push(slots.line);
     const p0 = p0Summary(state);
     if (p0 !== undefined) lines.push(p0);
     lines.push(
@@ -588,7 +603,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act"
       )
       .optional(),
     to: phaseOp.to,
@@ -700,6 +715,19 @@ function giveUpSelection(
     throw new Error(`${operation} requires throughSeq with consumer, a stream sequence from 1`);
   }
   return { consumer, throughSeq };
+}
+
+/** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
+ * `{}` where it names none: the daemon reads the one task at the act the call answers, and
+ * answers TASK_REQUIRED where two or more stand there. One named is passed on as given; a blank
+ * one is refused before any grant. */
+function namedTask(
+  parameters: Record<string, unknown>,
+  operation: string
+): { readonly task?: string } {
+  return parameters.task === undefined
+    ? {}
+    : { task: requiredString(parameters, operation, "task") };
 }
 
 /** Refuses every field `operation` does not take, in the phase ops' wording
@@ -869,7 +897,7 @@ export function createLegionTool(deps: {
    * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
    * in implementing, the implementer's record names no head, the commit its workspace stands on
    * is not pushed, or its record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>;
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
   readonly branchHead: () => Promise<string>;
@@ -1007,9 +1035,15 @@ export function createLegionTool(deps: {
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
+        "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
+        "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
+        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
+        "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
+        "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "Do what the refusal's own message says. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
@@ -1487,12 +1521,14 @@ export function createLegionTool(deps: {
               parameters.reason === undefined
                 ? {}
                 : { reason: requiredString(parameters, operation, "reason") };
+            const task = namedTask(parameters, operation);
             const grantId = await mintClaimGrant(client, active);
             await client.phaseRetry({
               grantId,
               issue: requiredString(parameters, operation, "issue"),
               decision,
               ...reason,
+              ...task,
             });
             return jsonSuccess({});
           }
@@ -1500,9 +1536,11 @@ export function createLegionTool(deps: {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step or in retro, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
+            const task = namedTask(parameters, operation);
             await retryWhileDaemonRestarts(
               "sign_off",
-              async () => client.signOff({ grantId: await mintClaimGrant(client, active), issue }),
+              async () =>
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
               restart
             );
             return jsonSuccess({});

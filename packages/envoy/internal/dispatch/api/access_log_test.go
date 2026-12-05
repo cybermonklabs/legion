@@ -552,10 +552,12 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
-// project or filter it names, and none for a query of stop words alone. The line holds no query
-// text and no hash of it a reader could make without the key, the cut among the request's members
-// (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+// statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
+// embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
+// for the one a search of one project runs once the fill is recorded done, whatever filter it
+// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
+// query text and no hash of it a reader could make without the key, the cut among the request's
+// members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
 //
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
@@ -582,22 +584,28 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	for _, shape := range []struct {
 		name, path string
 		query      url.Values
+		filled     bool
 		want       string
 	}{
 		{"keywords only at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), "keyword"},
+			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), false, "keyword"},
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
-			at(url.Values{"q": {degradedQuery}}), "keyword-degraded"},
+			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
 		{"meaning at a cut", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
 		{"meaning at a cut over one project", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), false, "meaning-as-of"},
 		{"meaning at a cut narrowed by an author", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), false, "meaning-as-of"},
+		{"meaning at a cut over one project, the fill done", "/api/v1/search",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), true, "meaning-as-of-scoped"},
+		{"meaning at a cut over one project narrowed by an author, the fill done", "/api/v1/search/results",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), true, "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
-			at(url.Values{"q": {"the of"}}), "none"},
+			at(url.Values{"q": {"the of"}}), false, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			recordEmbeddingProjectKeyFill(t, database, shape.filled)
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
@@ -763,5 +771,72 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "search_") {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
+	}
+}
+
+// A read served at the token's cut logs cut=token. A read served at the query's as_of logs
+// cut=as_of. The token's cut wins over as_of.
+// A read served without a cut, including either identity read, logs no cut. The 403 from
+// refuseLimitedToken and the two 400s from asOfGate also log no cut.
+func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	token := rig.cutCaller(t, cut)
+	logged := captureLog(t)
+
+	target := "/api/v1/issues/" + issue.Key
+	const agents = "/api/v1/agents"
+	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
+	atCut := []string{cut.String()}
+	for _, row := range []struct {
+		name, target string
+		useCutToken  bool
+		wantStatus   int
+		wantCode     string
+		wantCut      string
+		wantHeader   []string
+	}{
+		{"the token's cut alone", target, true, http.StatusOK, "", "token", atCut},
+		{"as_of alone", withAsOf(t, target, cut), false, http.StatusOK, "", "as_of", atCut},
+		{"the token's cut with an as_of at another time", withAsOf(t, target, earlier), true, http.StatusOK, "", "token", atCut},
+		{"no cut", target, false, http.StatusOK, "", "", nil},
+		{"the token on whoami", "/api/v1/whoami", true, http.StatusOK, "", "", nil},
+		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
+		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
+		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
+		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(accessLines(t, logged))
+			var answer asOfAnswer
+			if row.useCutToken {
+				answer = rig.read(t, token, row.target, false)
+			} else {
+				answer = documentRead(t, rig.handler, row.target)
+			}
+			lines := accessLines(t, logged)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			line := lines[0]
+			if answer.status != row.wantStatus {
+				t.Errorf("got status %d, want %d (body %s): %s", answer.status, row.wantStatus, answer.body, line)
+			}
+			var refusal refusalAnswer
+			_ = json.Unmarshal(answer.body, &refusal)
+			if refusal.Code != row.wantCode {
+				t.Errorf("got refusal code %q, want %q (body %s): %s", refusal.Code, row.wantCode, answer.body, line)
+			}
+			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
+				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
+			}
+			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
+				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
+			}
+		})
 	}
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
@@ -76,7 +76,7 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionRole): Promise<never> => {
+const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
   throw new Error(`no handoff report expected for the ${role} at ${phase}`);
 };
 
@@ -689,6 +689,78 @@ test("retry_or_escalate takes a reason", async () => {
   });
   expect(calls).toHaveLength(before);
 });
+// The owner-acts-task contract entry: where two or more tasks of the issue's plan stand at the act
+// a call answers, the architect names the task with `task`: sign_off's and request_backward_move's
+// task at accepting, and retry_or_escalate's held task. The tool carries it to the daemon as given,
+// a call that names none carries no key at all, so the one task at the act is the daemon's to read,
+// and a blank one is refused before the grant is minted.
+test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const run = async (parameters: Record<string, unknown>) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession("architect"),
+    }).execute("", parameters, undefined, undefined, context());
+
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a" },
+  ]);
+  await expect(
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseRetry",
+    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
+  ]);
+  await expect(
+    run({
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "needs another pass",
+      task: "b",
+    })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseBackward",
+    {
+      grantId: "grant-208",
+      to: "implementing",
+      reason: "needs another pass",
+      issue: "LEGION-208",
+      task: "b",
+    },
+  ]);
+  await expect(run({ op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+
+  const before = calls.length;
+  for (const [parameters, text] of [
+    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
+    [
+      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
+      "retry_or_escalate requires task",
+    ],
+  ] as const) {
+    await expect(run(parameters)).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text }],
+    });
+  }
+  expect(calls).toHaveLength(before);
+});
 
 // Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
 // and were told only that the field is refused: five refusals over four days of architect
@@ -716,7 +788,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -4080,9 +4152,9 @@ test("read_state's summary names the live trees and each held issue with its rea
 
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(admissionLines(golden)).toEqual([
-    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220",
+    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220 LEGION-240 LEGION-241",
     "waiting LEGION-212 LEGION-211 LEGION-216",
-    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219",
+    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219 LEGION-240 LEGION-241",
     "blocked LEGION-209 on LEGION-210 LEGION-213",
     "blocked LEGION-216 on LEGION-210",
     "held LEGION-209 dispatch_blocker by LEGION-210 LEGION-213",
@@ -4241,6 +4313,73 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   // The daemon's own golden, read through the client: three wakes, the first of them the earliest.
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
+});
+
+// What the controller reads of the slots in `read_state` with no field: the slots line
+// the daemon wrote, on the line after the admission cap, and the legend naming it. A summary that
+// leaves the line out, or prints another, gives the controller another reading than the one
+// `legion state` prints and the tick notice carries. The state is the daemon's golden, read
+// through the client.
+test("read_state's summary prints the slots line", async () => {
+  const { admission } = daemonFixture("state.json") as {
+    readonly admission: { readonly cap: number; readonly slots: { readonly line: string } };
+  };
+  const lines = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
+
+  const capLine = lines.indexOf(`admission cap ${admission.cap}`);
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(admission.slots.line);
+  expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
+  // The legend says what each line of the summary is, the slots line among them.
+  expect(lines[0]).toContain("slots");
+});
+
+// The slots line gives the number of P0 holders after the slots in use: every holder is
+// a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
+// summary prints the daemon's line as it wrote it, so the number the controller reads is the
+// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
+// and the reader keeps `p0` rather than dropping a key it does not name.
+test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
+  const line =
+    "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
+  const state = legionState({
+    admission: {
+      cap: 157,
+      p0Holders: 3,
+      p0Bound: { bound: null },
+      active: [],
+      waiting: [],
+      blocked: [],
+      slots: {
+        inUse: 160,
+        cap: 157,
+        p0: 3,
+        working: { count: 100, oldest: "2026-11-20T09:00:00Z" },
+        stopped: { count: 1 },
+        person: { count: 0 },
+        issue: { count: 0 },
+        idle: { count: 59, oldest: "2026-11-20T08:00:00Z" },
+        waitOnlyForSlot: { count: 0 },
+        startedWithoutSlot: { count: 0 },
+        belowFirstWaiting: { count: 0 },
+        line,
+      },
+    },
+  });
+  expect(state.admission?.slots?.p0).toBe(3);
+
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const capLine = lines.indexOf("admission cap 157");
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(line);
+  expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
+  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
+  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
+  expect(state.admission?.p0Holders).toBe(printedP0);
+  expect(state.admission?.slots?.p0).toBe(printedP0);
 });
 
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for

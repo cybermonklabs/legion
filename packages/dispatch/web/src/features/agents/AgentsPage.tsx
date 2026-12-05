@@ -32,6 +32,7 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX, useOpenedGroups } from "../../components/CappedGroup";
+import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
@@ -592,8 +593,8 @@ function lastPathSegment(dir: string): string {
 
 /** A row's machine name, the one link in its directory line. It sits inside that line's
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
- *  the 44 px touch floor every other link below 1280 px takes, which would make every row on a
- *  phone a line taller; its padding reaches the hit size instead. */
+ *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
+ *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
 const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
@@ -1210,9 +1211,13 @@ function SelectionHeader({
     () => null
   );
   return (
+    // As tall as Clear selection wherever a coarse pointer gives every button its 44 px floor,
+    // below 1280 px (`styles.css`'s `touch-floor`): the button appears with the first ticked row,
+    // and a lower header would grow under it and move every row of the list (R4). With a mouse the
+    // header keeps its 32 px from 768 px, which Clear selection's 28 px fits.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8"
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
@@ -1268,12 +1273,13 @@ function SelectionHeader({
  * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
  * heading beside the recipients, then the message beside the mode and Send, then the Notice
  * alone, one line high - with the message held at two rows. `min-h-16` is important because
- * styles.css's unlayered below-1280 touch floor (`min-height: 44px`) would otherwise override it
- * and shrink the message box on its first character. Elsewhere none of these classes apply, and
- * the recipients show the first ten, wrapping, then "+N". Opening "+N" is the reader's, and the
- * page keeps it (`chosenOpen`), so a composer that an empty agent list takes away comes back as
- * the reader left it: the recipients then wrap onto as many lines as they need, and the composer
- * scrolls up and down inside its half of the screen.
+ * the unlayered 44 px touch floor in `styles.css` would otherwise override it below 1280 px
+ * where a pointer of the device is coarse and shrink the message box on its first character.
+ * Elsewhere none of these classes apply, and the recipients show the first ten, wrapping, then
+ * "+N". Opening "+N" is the reader's, and the page keeps it (`chosenOpen`), so a composer that
+ * an empty agent list takes away comes back as the reader left it: the recipients then wrap
+ * onto as many lines as they need, and the composer scrolls up and down inside its half of the
+ * screen.
  */
 function BroadcastComposer({
   agents,
@@ -1392,33 +1398,24 @@ function BroadcastComposer({
           const left = excluded.find((item) => item.sessionID === sessionID);
           const note = left ?? unchecked.find((item) => item.sessionID === sessionID);
           const noteText = note === undefined ? "" : ` · ${note.reason}`;
+          const words = text.sessionText(sessionID, agent?.title);
           return (
             // The deselect button keeps the name; the agent's live link sits beside it.
             <AgentName
               className="flex min-w-0 max-w-full items-center"
               control={(name) => (
-                <button
-                  className={`inline-flex min-h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-left text-xs narrow-or-short:min-h-11 narrow-or-short:max-w-40 ${secondaryButtonBorder} ${left === undefined ? secondaryButtonText : dangerText} ${secondaryButtonHoverBorder}`}
+                <Chip
                   onClick={() => onDeselect(sessionID)}
-                  title={`Remove ${text.sessionText(sessionID, agent?.title)} from this broadcast`}
-                  type="button"
+                  removable={{ title: `Remove ${words} from this broadcast` }}
+                  size="narrow-or-short"
+                  title={`${words}${noteText}`}
+                  warns={left !== undefined}
+                  wraps={!chipOnOneLine}
                 >
-                  <span
-                    className={
-                      chipOnOneLine ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"
-                    }
-                    title={
-                      chipOnOneLine
-                        ? `${text.sessionText(sessionID, agent?.title)}${noteText}`
-                        : undefined
-                    }
-                  >
-                    {name}
-                    {/* not stored prose: the dashboard's own word for why it gets none */}
-                    {noteText}
-                  </span>{" "}
-                  ✕
-                </button>
+                  {name}
+                  {/* not stored prose: the dashboard's own word for why it gets none */}
+                  {noteText}
+                </Chip>
               )}
               key={sessionID}
               kind="control"

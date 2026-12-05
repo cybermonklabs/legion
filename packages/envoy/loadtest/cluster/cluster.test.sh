@@ -200,10 +200,23 @@
 # the pods db-size and redeploy make later carry that session whatever session runs them; with
 # none set, up says so in one note, records session null and labels no pod; and it refuses a
 # session that is no Kubernetes label value, naming the variable, before it creates or builds
-# anything.
+# anything; (ii) the sampler reads each container's memory.max into memory_max (digits, max, or ""
+# on an error line, which an unreadable memory.max gives), parses a block captured from the copy's
+# Dispatch into one good line of its numbers, and the quiet check reads lines with it;
+# up --dispatch-memory renders Dispatch's request and limit, state.json keeps it, redeploy renders
+# it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and 21G before it
+# creates anything; drive.yaml renders; open-docs, step --open-docs and replay --open-docs run
+# loadgen open-docs in the drive's Job of the run's labels, its token on an exec's standard input,
+# its report and log copied back before the Job is deleted, its container sampled only while the
+# Job runs and only into the step's drive-cgroup.jsonl, never the run's cgroup.jsonl, so a later
+# step's cgroup-merge reads no drive; open-docs runs open-docs-series and open-docs-judge with the
+# target, writes REPORT.md and exits with the judge's status, and a step or a replay starts the
+# drive after its reset and before loadgen run and stops it after the load and before the
+# stored-order check, a miss being a step failure of kind open_docs; collect packs the phase
+# open-docs and its curves leave the drive's steps out.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -470,10 +483,19 @@ case $verb in
         if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
           [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
+          if [ "${BASH_REMATCH[1]}" = drive ] && [ -n "${FAKE_DRIVE_POD_WAIT_POLLS:-}" ]; then
+            polls=0
+            [ ! -f "$FAKE_DIR/drive-pod-wait-polls" ] || polls=$(cat "$FAKE_DIR/drive-pod-wait-polls")
+            if ((polls < FAKE_DRIVE_POD_WAIT_POLLS)); then
+              printf '%s\n' "$((polls + 1))" >"$FAKE_DIR/drive-pod-wait-polls"
+              file=$FAKE_DIR/pods-empty.json
+            fi
+          fi
         fi
         print_json_file "$file"
         ;;
-      *"-o name"*) ;;
+      # The drive's pod while its Job lasts (the fake create below writes it, its delete removes it).
+      *"-o name"*) [[ $sel != *dispatch-loadtest/role=drive ]] || [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p ;;
       *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
       *"-o wide"*) printf 'NAME     READY   STATUS\nrunner   1/1     Running\n' ;;
       *) echo "No resources found in $FAKE_NS namespace." >&2 ;;
@@ -487,6 +509,20 @@ case $verb in
         exit 1
       fi
       printf '%s\n' "$input" >"$FAKE_DIR/lock.json"
+    elif grep -q '^kind: Job$' <<<"$input"; then
+      # The drive's Job (manifests/drive.yaml): kept in created.yaml, and its one pod, drive-x7k2p,
+      # running until the Job is deleted. AlreadyExists when a previous drive Job was left behind.
+      # drive-job.log holds "create LINE SECONDS": the call's line in kubectl.log and its epoch
+      # second, with its fraction.
+      if [ -f "$FAKE_DIR/pods.role.drive.json" ]; then
+        echo 'Error from server (AlreadyExists): jobs.batch "drive" already exists' >&2
+        exit 1
+      fi
+      printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
+      jq -n '{items: [{metadata: {name: "drive-x7k2p", labels: {"dispatch-loadtest/role": "drive"}},
+        spec: {nodeName: "node-2", containers: [{name: "drive", image: "example.io/x@sha256:00", resources: {}}]},
+        status: {phase: "Running", containerStatuses: [{name: "drive", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.drive.json"
+      printf 'create %s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$EPOCHREALTIME" >>"$FAKE_DIR/drive-job.log"
     else
       # Every other create is the runner pod's (apply_manifest runner.yaml create -f -), kept as
       # an apply's render is kept in applied.yaml.
@@ -506,6 +542,17 @@ case $verb in
     printf -- '---\n' >>"$FAKE_DIR/applied.yaml"
     ;;
   delete)
+    # The drive's Job, by the run's and the role's labels: its pod goes with it, and drive-job.log
+    # holds "delete LINE SECONDS" as it holds the create.
+    if [[ $sel == *,dispatch-loadtest/role=drive ]]; then
+      rm -f "$FAKE_DIR/pods.role.drive.json"
+      printf 'delete %s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$EPOCHREALTIME" >>"$FAKE_DIR/drive-job.log"
+      exit 0
+    fi
+    if [[ $sel == *,dispatch-loadtest/role=dispatch ]]; then
+      printf 'delete-dispatch %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/dispatch-delete.log"
+      exit 0
+    fi
     run=${sel#dispatch-loadtest/run=}
     if [ -f "$FAKE_DIR/lock.json" ] && [ "$(jq -r .data.run "$FAKE_DIR/lock.json")" = "$run" ]; then
       rm -f "$FAKE_DIR/lock.json"
@@ -525,13 +572,43 @@ case $verb in
       echo 'error: cannot exec into a container in a completed pod; current phase is Failed' >&2
       exit 1
     fi
+    # The drive's pod, drive-x7k2p: its sampling stream gives one block of the drive's container
+    # (memory.max 8Gi) and then stays open; every other exec runs here as it would there, with each
+    # /work of its arguments mapped to FAKE_DIR/drive/work, which the fake cp fills. So the start
+    # runs cluster.sh's own script on its standard input, and the job it starts is the run's fake
+    # loadgen open-docs, whose pid, log and exit status files are the ones cluster.sh then reads and
+    # signals.
+    drive_re=' exec (-i )?(drive-[a-z0-9]+) -c '
+    if [[ " $* " =~ $drive_re ]]; then
+      if [ ! -f "$FAKE_DIR/pods.role.drive.json" ]; then
+        echo "Error from server (NotFound): pods \"${BASH_REMATCH[2]}\" not found" >&2
+        exit 1
+      fi
+      case $c in
+        "sh -c while :; do"*)
+          printf 'usage_usec 2000000\nthrottled_usec 0\ncpu_max 400000 100000\nmemory_current 1073741824\ninactive_file 4096\nmemory_max 8589934592\nend\n'
+          if [ -z "${FAKE_SAMPLE:-}" ]; then
+            while [ -d "$FAKE_DIR" ]; do
+              read -r -t 1 || :
+            done <>"$FAKE_DIR/sample-hold"
+          fi
+          exit 0
+          ;;
+        *"kill -TERM"*)
+          [ ! -f "$FAKE_DIR/clock" ] || cat -- "$FAKE_DIR/clock" >"$FAKE_DIR/drive-term-at"
+          ;;
+      esac
+      mkdir -p "$FAKE_DIR/drive/work"
+      "${cmd[@]//\/work/$FAKE_DIR/drive/work}"
+      exit $?
+    fi
     case $c in
       "sh -c while :; do"*)
         if [ -n "${FAKE_EXEC_FAIL:-}" ]; then
           echo 'error: unable to upgrade connection: container not found ("envoy-dispatch")' >&2
           exit 1
         elif [ -n "${FAKE_SAMPLE:-}" ]; then
-          printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nend\n'
+          printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nmemory_max 34359738368\nend\n'
         else
           # Keep the idle exec stream open on a read/write FIFO without a child.
           # sample_role_once sends TERM to this PID when parse_samples stops reading.
@@ -650,7 +727,7 @@ case $verb in
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
-            printf '{"at":"%s","role":"dispatch","pod":"dispatch-5d9c","container":"envoy-dispatch","usage_usec":5000000,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":1048576,"inactive_file":0,"error":""}\n' \
+            printf '{"at":"%s","role":"dispatch","pod":"dispatch-5d9c","container":"envoy-dispatch","usage_usec":5000000,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":1048576,"inactive_file":0,"memory_max":"34359738368","error":""}\n' \
               "$at" >>"$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/cgroup.jsonl"
           done
         fi
@@ -659,6 +736,16 @@ case $verb in
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
+      # replay-prepare's move of an older seed's id map out of the schema loadtest. With
+      # FAKE_REPLAY_OLD_IDS the restored seed holds loadtest.replay_ids and loadtest.replay_anchors
+      # and no public.loadtest_replay_ids until the move has run (replay-ids-move.sql, its
+      # statements, one line a run), and the move leaves no schema loadtest. Above the catch-all of
+      # public.loadtest_replay_ids below, which the first read names too.
+      *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*)
+        if [ -n "${FAKE_REPLAY_OLD_IDS:-}" ] && [ ! -f "$FAKE_DIR/replay-ids-move.sql" ]; then echo t; else echo f; fi
+        ;;
+      *"alter table loadtest.replay_ids set schema public"*) printf '%s\n' "${cmd[-1]}" >>"$FAKE_DIR/replay-ids-move.sql" ;;
+      *"to_regnamespace('loadtest') is null"*) if [ -f "$FAKE_DIR/replay-ids-move.sql" ]; then echo t; else echo f; fi ;;
       *"public.loadtest_replay_ids"*) cat "$FAKE_DIR/replay-ids" ;;
       *"datname = 'dispatch_seed'"*) if [ -f "$FAKE_DIR/seeded" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_seed"*) : >"$FAKE_DIR/seeded" ;;
@@ -698,6 +785,18 @@ case $verb in
       *"\\copy (select * from doc_snapshots "*) printf 'artifact_id,name,version,state\nfake,main,3,\\x03\n' ;;
       *"\\copy (select e.* from events e "*) printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' ;;
       *"encode(convert_to(markdown, 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
+      # replay-prepare's migration 20261111210103 repair checks and statement.
+      *"column_name = 'default_assignee'"*) [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || echo 1 ;;
+      *"select string_agg(key, ', ' order by key) from projects where default_assignee is null"*)
+        [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || [ -f "$FAKE_DIR/default-assignee-repaired" ] || echo LINUX
+        ;;
+      *"update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null"*)
+        printf '%s\n' "${cmd[-1]}" >"$FAKE_DIR/default-assignee-repair.sql"
+        : >"$FAKE_DIR/default-assignee-repaired"
+        ;;
+      *"select lower(email) from people order by email limit 1"*)
+        [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || [ "$FAKE_REPLAY_NULL_DEFAULT" = EMPTY ] || printf '%s\n' "$FAKE_REPLAY_NULL_DEFAULT"
+        ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -811,11 +910,21 @@ case $verb in
     ;;
   logs) echo 'fake log line' ;;
   cp)
-    # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it.
-    dst=$FAKE_DIR/runner${5#runner:}
+    # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, and one into
+    # the drive's pod under FAKE_DIR/drive, where that pod's execs run.
+    case $5 in
+      drive-*:*) dst=$FAKE_DIR/drive${5#*:} ;;
+      *) dst=$FAKE_DIR/runner${5#runner:} ;;
+    esac
     mkdir -p "${dst%/*}" && cp "$4" "$dst"
     ;;
-  scale | rollout | wait | patch) ;;
+  rollout)
+    if [ -n "${FAKE_REPLAY_NULL_DEFAULT:-}" ] && [[ " $* " == *" rollout status deployment/dispatch "* ]] && [ ! -f "$FAKE_DIR/default-assignee-repaired" ]; then
+      echo 'error: timed out waiting for the condition' >&2
+      exit 1
+    fi
+    ;;
+  scale | wait | patch) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -846,7 +955,9 @@ cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # The fake curl: a registry manifest read answers 200 with a digest, or 404 for a ref listed in
 # FAKE_DIR/missing-refs; a token read answers a token; a Dispatch artifact version download (-o
-# OUT) writes FAKE_DIR/parts/<slug>, after it reads the bearer header from its standard input.
+# OUT) writes FAKE_DIR/parts/<slug>, after it reads the bearer header from its standard input; the
+# metadata server's project id answers example-project to a read that sends Metadata-Flavor:
+# Google (FAKE_METADATA_FAIL: it cannot be reached, curl's exit 7).
 printf '%s\n' "$*" >>"$FAKE_DIR/curl.log"
 url=${*: -1}
 case $url in
@@ -870,6 +981,14 @@ case $url in
     else
       printf 'HTTP/2 200 \r\ndocker-content-digest: sha256:%s\r\n\r\n' "$(printf '%s' "$url" | sha256sum | cut -c1-64)"
     fi
+    ;;
+  http://metadata.google.internal/computeMetadata/v1/project/project-id)
+    [[ " $* " == *" -H Metadata-Flavor: Google "* ]] || {
+      echo "fake curl: a metadata server read without Metadata-Flavor: Google: $*" >&2
+      exit 22
+    }
+    [ -z "${FAKE_METADATA_FAIL:-}" ] || exit 7
+    echo example-project
     ;;
   *)
     echo "fake curl: unexpected call: $*" >&2
@@ -1039,6 +1158,97 @@ case $1 in
       prev=$a
     done
     printf '{"kid":"%s","x":"%s","y":"%s"}\n' "$(printf 'K%.0s' {1..43})" "$(printf 'X%.0s' {1..43})" "$(printf 'Y%.0s' {1..43})"
+    ;;
+  # The fake drive, loadgen open-docs as the drive's pod runs it (the fake kubectl maps that pod's
+  # /work to FAKE_DIR/drive/work): it records how its token reached it (the file's mode, its
+  # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line (not
+  # with FAKE_DRIVE_NO_HOLD), writes open-docs.json into -out from the -mix file's rows, -multiple
+  # times, each socket of a row one caller, and exits FAKE_DRIVE_RC (default 0). FAKE_DRIVE_HOLD:
+  # it holds until a SIGTERM, recorded in FAKE_DIR/drive-term; FAKE_DRIVE_SAMPLED=FILE: it holds
+  # until FILE holds a good sample. Either hold lasts 60 s at most, so a drive nothing ends fails
+  # the test rather than hanging it.
+  open-docs)
+    mix="" token_file="" multiple=1 prev=""
+    for a in "$@"; do
+      case $prev in
+        -mix) mix=$a ;;
+        -token-file) token_file=$a ;;
+        -multiple) multiple=$a ;;
+      esac
+      prev=$a
+    done
+    mkdir -p "$out"
+    dir_mode=$(stat -c %a "${token_file%/*}")
+    case $dir_mode in ????) dir_mode=${dir_mode#?} ;; esac
+    printf '%s %s %s\n' "$(stat -c %a "$token_file")" "$dir_mode" "$(cat "$token_file")" >>"$FAKE_DIR/drive-credentials"
+    docs=$(jq -c --argjson m "$multiple" '[range($m) as $c | .rows | to_entries[]
+      | {id: "doc-\($c)-\(.key)", row: .key, target_bytes: .value.bytes, stored_bytes: .value.bytes, sockets: .value.sockets}]' "$mix")
+    echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
+    [ -n "${FAKE_DRIVE_NO_HOLD:-}" ] ||
+      printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
+    termed=""
+    trap 'termed=1' TERM
+    for ((naps = 0; naps < 1200; naps++)); do
+      if [ -n "${FAKE_DRIVE_HOLD:-}" ]; then
+        [ -z "$termed" ] || break
+      elif [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
+        ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
+      else
+        break
+      fi
+      sleep 0.05
+    done
+    [ -z "$termed" ] || : >"$FAKE_DIR/drive-term"
+    now=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+    jq -n --argjson docs "$docs" --argjson m "$multiple" --arg mix "$mix" --arg now "$now" '{multiple: $m, mix_file: $mix,
+      warmup_s: 300, duration_s: 3600, person_prefix: "opendocs", started: $now, holding_at: $now, ended: $now, documents: $docs,
+      sockets: [$docs[] as $d | range($d.sockets) as $k | {doc: $d.id, caller: "opendocs-\($d.id)-\($k)", process: "dispatch-5d9c", opened: $now, closed: $now}]}' \
+      >"$out/open-docs.json"
+    exit "${FAKE_DRIVE_RC:-0}"
+    ;;
+  # The fake open-docs-series: series.json in -out, its target the -drive report's documents, its
+  # window -from and -to (else fixed times), two readings of the drive's documents, and one Dispatch
+  # process whose peak is 2 GiB of its 32 GiB limit.
+  open-docs-series)
+    drive="" from=2026-12-02T10:05:00Z to=2026-12-02T11:05:00Z prev=""
+    for a in "$@"; do
+      case $prev in
+        -drive) drive=$a ;;
+        -from) from=$a ;;
+        -to) to=$a ;;
+      esac
+      prev=$a
+    done
+    jq --arg from "$from" --arg to "$to" '(.documents | length) as $t | {schema: 1, kind: "run", source: "cloud-logging",
+      cadence_s: {memory: 15, documents: 15}, target: $t, measured: {from: $from, to: $to},
+      drive: {caller_prefix: .person_prefix, seeded_at: .started, started: .started, warmup_s: .warmup_s, duration_s: .duration_s,
+        sockets: (.sockets | length), lines_missing: 0},
+      documents: [{at: $from, all: ($t + 2), drive: $t}, {at: $to, all: ($t + 1), drive: ($t - 1)}],
+      processes: [{name: "dispatch-5d9c", first: $from, last: $to, ended: "running",
+        readings: [{at: $from, working_set: 1073741824, limit: 34359738368}, {at: $to, working_set: 2147483648, limit: 34359738368}]}]}' \
+      "$drive" >"$out/series.json"
+    ;;
+  # The fake open-docs-judge: its lines on stdout and in -out's judge.txt, and its verdict in
+  # open-docs-judge.json; with FAKE_JUDGE_RC=1 a miss, which exits 1 naming it, as the judge does.
+  open-docs-judge)
+    verdict=pass
+    [ "${FAKE_JUDGE_RC:-0}" != 1 ] || verdict=fail
+    lines=$(printf '%s\n' "documents: the drive's documents: lowest 69 of the target 70 — $verdict" \
+      'dispatch-5d9c: peak 2147483648 of 34359738368 (6.25%) at 2026-12-02T11:05:00Z' "verdict: ${verdict^^}")
+    printf '%s\n' "$lines"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$lines" >"$out/judge.txt"
+      jq -n --arg v "$verdict" '{verdict: $v, clauses: []}' >"$out/open-docs-judge.json"
+    fi
+    if [ "$verdict" = fail ]; then
+      echo 'loadgen: open-docs-judge: 1 clause failed' >&2
+      exit 1
+    fi
+    ;;
+  # The fake cgroup-merge: the roles of the samples file it is given, which are the roles the real
+  # one judges, a line "STEP ROLE ..." in FAKE_DIR/cgroup-merge-roles.log.
+  cgroup-merge)
+    printf '%s %s\n' "${2##*/}" "$(jq -r '.role // empty' "$3" 2>/dev/null | sort -u | tr '\n' ' ')" >>"$FAKE_DIR/cgroup-merge-roles.log"
     ;;
 esac
 exit 0
@@ -1230,7 +1440,9 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_HOLD \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
-  FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS
+  FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
+  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
+  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1341,8 +1553,11 @@ reset_fake() {
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
-    "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture"
+    "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
+    "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
+    "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
+    "$fake/default-assignee-repaired" "$fake/default-assignee-repair.sql" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql"
+  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   echo '1600000 100000' >"$fake/cpu.max"
 }
@@ -2604,6 +2819,557 @@ run_cluster down --namespace "$ns"
 pass "up --browsertype-commit builds browsertype; step and replay --typing start it before loadgen as people (-identity-header, -person, no token anywhere), type into the documents their own writes plan the most versions for, stop it after the stored-order commands, and record browsertype.txt and browsertype.json; a peer error is no step failure; collect's STORED-ORDER.md has the typed and typing columns and its curves leave typing steps out"
 }
 
+part_open_docs() {
+
+# ---- (ii) the open-documents drive -------------------------------------------------------------------
+
+local mix rows run job dispatch_token mark odir sdir rdir create_line delete_line create_at delete_at
+local reset_at start_at hold_at lg_at rc_at term_at copy_at so_at start want words c writes curves s part
+local step_pid sampler_pid repair_line pod_del_line rollout_line leftovers move_sql check_line move_line start_line
+mix=$here/../open-docs-2026-11-30.json
+rows=$(jq '.rows | length' "$mix")
+# The drive's waits poll every 10 s (1 s after SIGTERM); the fake sleep makes each poll's nap fast.
+export FAKE_FAST_SLEEP="1 10"
+# dispatch_memory_in FILE: the envoy-dispatch container's memory request and limit, in that order,
+# in the last render of manifests/dispatch.yaml that FILE holds.
+dispatch_memory_in() {
+  awk '/^        - name: / { on = ($3 == "envoy-dispatch"); if (on) mem = "" }
+    on && $1 == "memory:" { mem = mem (mem == "" ? "" : " ") $2 } END { print mem }' "$1"
+}
+# job_doc: the last Job (manifests/drive.yaml) the fake kubectl created.
+job_doc() { awk '/^# drive\.yaml:/ { doc = ""; on = 1 } on { doc = doc $0 "\n" } /^---$/ { on = 0 } END { printf "%s", doc }' "$fake/created.yaml"; }
+# job_at WHAT FIELD: the kubectl.log line (FIELD 2) or the epoch second (FIELD 3) of the drive's
+# Job's last create or delete (drive-job.log).
+job_at() { awk -v w="$1" -v f="$2" '$1 == w { v = $f } END { print v }' "$fake/drive-job.log" 2>/dev/null; }
+# od_line MARK PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last)
+# match after line MARK.
+od_line() {
+  local n
+  n=$(awk -v m="$1" -v p="$2" -v w="${3:-first}" 'NR > m && index($0, p) { n = NR; if (w == "first") exit } END { if (n) print n }' "$fake/kubectl.log")
+  [ -n "$n" ] || fail "kubectl.log has no '$2' after line $1"
+  printf '%s\n' "$n"
+}
+# no_drive_secrets: the drive's pod holds no token directory any more.
+# shellcheck disable=SC2329 # wait_for calls it by name
+no_drive_secrets() { ! compgen -G "$fake/drive/work/secrets/drive.*" >/dev/null; }
+# drive_sampled_in_job DIR FROM TO: every line of DIR/drive-cgroup.jsonl is the role drive's,
+# sampled at or after FROM and at or before TO (epoch seconds: its Job's create and delete), and
+# one of them is a good sample of its container with memory.max 8Gi.
+drive_sampled_in_job() {
+  jq -se --argjson from "${2%.*}" --argjson to "$((${3%.*} + 1))" '
+    all(.[]; .role == "drive" and ((.at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t | $t >= $from and $t <= $to))
+    and any(.[]; .error == "" and .pod == "drive-x7k2p" and .container == "drive" and .memory_max == "8589934592")' "$1/drive-cgroup.jsonl" >/dev/null
+}
+
+# The sampler reads each container's memory.max: the fake container's block holds it and
+# parse_samples writes it as memory_max; a hand block whose memory.max reads max (cgroup v2's word
+# for no limit: "The default is 'max'") gives "max", and one whose text is neither digits nor max
+# an error line; SAMPLE_SCRIPT itself, run once over a cgroup directory of this test's, reads it,
+# and over one without memory.max writes an error line whose memory_max is "". Then the quiet
+# check reads lines that hold memory_max, as the sampler now writes every line.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  CLUSTER_ROOT=$tmp/root-od-sampler
+  set_run lt-20261202t120000-abcd
+  mkdir -p "$RUN_DIR/tmp"
+  write_pods 0
+  out=$RUN_DIR/cgroup.jsonl
+  FAKE_SAMPLE=1 sample_role_once dispatch "$out"
+  head -n1 "$out" | jq -e '.role == "dispatch" and .container == "envoy-dispatch" and .memory_max == "34359738368"
+    and .memory_current == 1048576 and .error == ""' >/dev/null ||
+    fail "the sampler's line holds no memory_max of the container's memory.max: $(head -n1 "$out")"
+  : >"$out"
+  printf 'usage_usec 1\nthrottled_usec 0\ncpu_max max 100000\nmemory_current 2\ninactive_file 0\nmemory_max max\nend\n' |
+    parse_samples dispatch dispatch-pod-a envoy-dispatch "$out"
+  jq -e '.memory_max == "max" and .usage_usec == 1 and .error == ""' "$out" >/dev/null ||
+    fail "a block whose memory.max reads max did not give memory_max \"max\": $(cat "$out")"
+  : >"$out"
+  printf 'usage_usec 1\nthrottled_usec 0\ncpu_max max 100000\nmemory_current 2\ninactive_file 0\nmemory_max 12abc\nend\n' |
+    parse_samples dispatch dispatch-pod-a envoy-dispatch "$out"
+  jq -e '.memory_max == "" and .usage_usec == null and (.error | contains("memory.max=12abc"))' "$out" >/dev/null ||
+    fail "a block whose memory.max is neither digits nor max is not an error line: $(cat "$out")"
+  cg=$tmp/od-cgroup
+  mkdir -p "$cg"
+  printf 'usage_usec 5000\nuser_usec 3000\nthrottled_usec 7\n' >"$cg/cpu.stat"
+  echo '400000 100000' >"$cg/cpu.max"
+  echo 4096 >"$cg/memory.current"
+  printf 'anon 1\ninactive_file 1024\n' >"$cg/memory.stat"
+  echo 8589934592 >"$cg/memory.max"
+  once=${SAMPLE_SCRIPT//\/sys\/fs\/cgroup/$cg}
+  once=${once/sleep 5/break}
+  : >"$out"
+  sh -c "$once" 2>/dev/null | parse_samples drive drive-x7k2p drive "$out"
+  jq -e '.memory_max == "8589934592" and .usage_usec == 5000 and .throttled_usec == 7 and .memory_current == 4096
+    and .inactive_file == 1024 and .cpu_max == "400000 100000" and .error == ""' "$out" >/dev/null ||
+    fail "SAMPLE_SCRIPT did not read memory.max into memory_max: $(cat "$out")"
+  rm -f -- "$cg/memory.max"
+  : >"$out"
+  sh -c "$once" 2>/dev/null | parse_samples drive drive-x7k2p drive "$out"
+  jq -e '.memory_max == "" and .usage_usec == null and .memory_current == null and (.error | contains("memory.max is not readable"))' "$out" >/dev/null ||
+    fail "an unreadable memory.max did not give an error line whose memory_max is \"\": $(cat "$out")"
+  pass "the sampler's line holds memory_max, the text of memory.max: digits, or max for a block that reads max; a memory.max of another text, and one that is not readable, give an error line with memory_max \"\""
+  # One block of SAMPLE_SCRIPT's output from the copy's envoy-dispatch container, captured once
+  # (testdata/opendocs/README.md), from a copy whose Dispatch has a 32Gi limit: parse_samples
+  # writes one good line of the block's numbers.
+  : >"$out"
+  parse_samples dispatch dispatch-pod-a envoy-dispatch "$out" <"$here/../testdata/opendocs/cgroup-sample.txt"
+  [ "$(wc -l <"$out")" -eq 1 ] && grep -qF '"memory_max":"34359738368"' "$out" &&
+    jq -e '.role == "dispatch" and .pod == "dispatch-pod-a" and .container == "envoy-dispatch" and .usage_usec == 282813847
+      and .throttled_usec == 3428 and .cpu_max == "1600000 100000" and .memory_current == 5003374592
+      and .inactive_file == 4096 and .memory_max == "34359738368" and .error == ""' "$out" >/dev/null ||
+    fail "the sampler did not parse the copy's captured block into one good line of its numbers: $(cat "$out")"
+  pass "the sampler parses the copy's captured block"
+  for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
+    printf '{"at":"%s","role":"dispatch","pod":"dispatch-5d9c","container":"envoy-dispatch","usage_usec":5000000,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":1048576,"inactive_file":0,"memory_max":"34359738368","error":""}\n' "$at"
+  done >"$out"
+  (wait_dispatch_quiet) >"$tmp/od-quiet.out" 2>&1 || fail "wait_dispatch_quiet did not end on two idle lines that hold memory_max: $(cat "$tmp/od-quiet.out")"
+  grep -qF 'Dispatch is quiet: 0 cores over 30 s' "$tmp/od-quiet.out" || fail "wait_dispatch_quiet did not read the idle lines: $(cat "$tmp/od-quiet.out")"
+)
+pass "wait_dispatch_quiet reads Dispatch's cores from sampler lines that hold memory_max"
+
+# up --dispatch-memory: refused, naming the flag and the value, before anything is created or
+# built, for a value that is not a whole number of Gi from 1 to 96.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-open-docs
+for bad in 0Gi 97Gi 21G; do
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory "$bad"
+  ((RC != 0)) || fail "up accepted --dispatch-memory $bad"
+  grep -qF "up: --dispatch-memory '$bad' is not a whole number of Gi from 1 to 96" "$tmp/out" ||
+    fail "up's refusal of --dispatch-memory $bad does not name the flag and the value: $(cat "$tmp/out")"
+  checker_refused "--dispatch-memory $bad"
+done
+pass "up refuses --dispatch-memory 0Gi, 97Gi and 21G, naming the flag and the value, before any kubectl call creates anything"
+
+# up --dispatch-memory 21Gi, under a session (the drive's Job carries it below): Dispatch's
+# request and limit, and state.json's dispatch_memory.
+OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
+((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+[ "$(jq -r .dispatch_memory "$run_dir/state.json")" = 21Gi ] ||
+  fail "state.json does not keep --dispatch-memory 21Gi: $(jq -c .dispatch_memory "$run_dir/state.json")"
+[ "$(dispatch_memory_in "$fake/applied.yaml")" = "21Gi 21Gi" ] ||
+  fail "up --dispatch-memory 21Gi did not render 21Gi as Dispatch's memory request and limit: $(dispatch_memory_in "$fake/applied.yaml")"
+pass "up --dispatch-memory 21Gi renders 21Gi as Dispatch's memory request and limit, and state.json keeps it"
+
+: >"$fake/applied.yaml"
+run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "redeploy exited $RC"
+[ "$(dispatch_memory_in "$fake/applied.yaml")" = "21Gi 21Gi" ] ||
+  fail "redeploy did not render state.json's 21Gi as Dispatch's memory request and limit: $(dispatch_memory_in "$fake/applied.yaml")"
+pass "redeploy renders state.json's dispatch_memory 21Gi again"
+
+# A state.json from before dispatch_memory renders today's 32Gi.
+jq 'del(.dispatch_memory)' "$run_dir/state.json" >"$tmp/od-state.json"
+cat -- "$tmp/od-state.json" >"$run_dir/state.json"
+: >"$fake/applied.yaml"
+run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "redeploy of a state.json with no dispatch_memory exited $RC"
+[ "$(dispatch_memory_in "$fake/applied.yaml")" = "32Gi 32Gi" ] ||
+  fail "a state.json with no dispatch_memory did not render 32Gi: $(dispatch_memory_in "$fake/applied.yaml")"
+jq '.dispatch_memory = "21Gi"' "$run_dir/state.json" >"$tmp/od-state.json"
+cat -- "$tmp/od-state.json" >"$run_dir/state.json"
+pass "a state.json with no dispatch_memory renders Dispatch's memory request and limit as 32Gi"
+
+# manifests/drive.yaml renders from the run's state.json and a deadline: a batch/v1 Job of the
+# run's labels on itself and its pod, the runner's image, no retry, the deadline in
+# activeDeadlineSeconds and in its container's sleep, 4 CPU / 8Gi request = limit, /work an
+# emptyDir, no service account token and no service links; a deadline of another shape is refused.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "$run"
+  mapfile -t values < <(manifest_values)
+  job=$(render_manifest "$here/manifests/drive.yaml" "${values[@]}" DRIVE_DEADLINE=5400) || fail "drive.yaml did not render"
+  ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$job" || fail "drive.yaml keeps a placeholder once rendered: $job"
+  for want in 'apiVersion: batch/v1' 'kind: Job' '  name: drive' "  namespace: $ns" '  backoffLimit: 0' '  activeDeadlineSeconds: 5400' \
+    '      restartPolicy: Never' '      automountServiceAccountToken: false' '      enableServiceLinks: false' \
+    "          image: $(state .images.runner)" '          command: [sleep, "5400"]' '              mountPath: /work' '          emptyDir:'; do
+    grep -qxF -- "$want" <<<"$job" || fail "drive.yaml renders no line '$want': $job"
+  done
+  for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
+    "theorem.dev/omp-session: \"$session_id\""; do
+    [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
+  done
+  { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
+    [ "$(grep -cxF '              ephemeral-storage: 5Gi' <<<"$job")" = 2 ]; } ||
+    fail "drive.yaml's container does not request and limit 4 CPU, 8Gi and 5Gi of ephemeral storage: $job"
+  for bad in 0 9x; do
+    refusal=$( (render_manifest "$here/manifests/drive.yaml" "${values[@]}" "DRIVE_DEADLINE=$bad") 2>&1) &&
+      fail "drive.yaml rendered a deadline of '$bad'"
+    [[ $refusal == *"DRIVE_DEADLINE value '$bad' is not a valid drive_deadline"* ]] ||
+      fail "the refusal of a deadline of '$bad' does not name it: $refusal"
+  done
+)
+pass "drive.yaml renders a batch/v1 Job of the run's labels on the Job and its pod, the runner's image, backoffLimit 0, the deadline as activeDeadlineSeconds and its container's sleep, 4 CPU / 8Gi request = limit and /work an emptyDir; a deadline of another shape is refused"
+
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC"
+dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
+
+# open-docs refuses, before it touches the copy, what it cannot run.
+mark=$(own_calls_mark)
+mkdir -p "$run_dir/steps/od-exists"
+for c in "od-bad|open-docs: --multiple is required" \
+  "od-bad --multiple 0|open-docs: --multiple '0' is not a whole number from 1 to 100" \
+  "od-bad --multiple 101|open-docs: --multiple '101' is not a whole number from 1 to 100" \
+  "od-bad --multiple x|open-docs: --multiple 'x' is not a whole number from 1 to 100" \
+  "od-bad --multiple 1 --warmup 5|open-docs: --warmup '5' is not 0 or a whole number of s, m or h" \
+  "od-bad --multiple 1 --duration 0m|open-docs: --duration '0m' is not a whole number of s, m or h" \
+  "od-bad --multiple 1 --updates-per-minute 0|open-docs: --updates-per-minute '0' is not a number of updates per minute above 0" \
+  "bad/name --multiple 1|step name 'bad/name' may hold only" \
+  "od-exists --multiple 1|$run_dir/steps/od-exists exists"; do
+  read -ra words <<<"${c%%|*}"
+  run_cluster open-docs --namespace "$ns" "${words[@]}"
+  { ((RC != 0)) && grep -qF -- "${c#*|}" "$tmp/out"; } || fail "open-docs ${c%%|*} was not refused naming '${c#*|}': $(cat "$tmp/out")"
+done
+FAKE_METADATA_FAIL=1 run_cluster open-docs --namespace "$ns" od-bad --multiple 1
+{ ((RC != 0)) && grep -qF 'from the metadata server' "$tmp/out"; } ||
+  fail "open-docs on a pod whose metadata server names no project was not refused: $(cat "$tmp/out")"
+writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (create|apply|scale|delete|exec|cp) " || true)
+[ -z "$writes" ] || fail "open-docs touched the copy before a refusal: $writes"
+[ ! -e "$run_dir/steps/od-bad" ] || fail "a refused open-docs made its step directory"
+rmdir -- "$run_dir/steps/od-exists"
+pass "open-docs refuses a missing or out-of-range --multiple, a --warmup or --duration of another shape, --updates-per-minute 0, a bad step name, a step directory that exists and a pod whose metadata server names no project, before it touches the copy"
+
+# open-docs: the drive's Job, the token, the drive's flags, the copy back before the delete.
+mark=$(wc -l <"$fake/kubectl.log")
+odir=$run_dir/steps/od-pass
+FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
+((RC == 0)) || fail "open-docs od-pass exited $RC"
+[ ! -e "$odir/step-failed.json" ] || fail "a drive that ended on its own left a step failure: $(cat "$odir/step-failed.json")"
+job=$(job_doc)
+for want in 'kind: Job' '  activeDeadlineSeconds: 1980' '          command: [sleep, "1980"]'; do
+  grep -qxF -- "$want" <<<"$job" || fail "open-docs created no Job of the drive's deadline (1m + 2m + 30 min) with '$want': $job"
+done
+for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
+  "theorem.dev/omp-session: \"$session_id\""; do
+  [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "the drive's Job and its pod do not both carry '$want': $job"
+done
+create_line=$(job_at create 2) delete_line=$(job_at delete 2) create_at=$(job_at create 3) delete_at=$(job_at delete 3)
+((mark < create_line && create_line < delete_line)) || fail "open-docs did not create the drive's Job and then delete it (kubectl.log lines $create_line, $delete_line)"
+grep -qxF -- "-n $ns cp $run_dir/loadgen drive-x7k2p:/work/loadgen -c drive" "$fake/kubectl.log" ||
+  fail "open-docs did not copy the run's loadgen into the drive's pod"
+cmp -s -- "$mix" "$fake/drive/work/open-docs-2026-11-30.json" || fail "open-docs did not copy the reading file into the drive's pod"
+start=$(awk -v m="$mark" 'NR > m && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log" | tail -n1)
+want=" sh (/work/secrets/drive\\.[0-9a-f]{16}) /work/loadgen open-docs -url http://dispatch\\.$ns\\.svc:8766 -multiple 2 -mix /work/open-docs-2026-11-30\\.json -project LGD -token-file (/work/secrets/drive\\.[0-9a-f]{16})/dispatch-token -warmup 1m -duration 2m -updates-per-minute 0\\.5 -out /work/out$"
+{ [[ $start =~ $want ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]; } ||
+  fail "open-docs did not start loadgen open-docs in the drive's pod, on an exec given its standard input, with the drive's flags and its token's file in the directory that start claims: $start"
+grep -qxF -- "600 700 $dispatch_token" "$fake/drive-credentials" ||
+  fail "the drive did not read the copy's Dispatch agent token from a file of mode 600 in a directory of mode 700: $(cat "$fake/drive-credentials" 2>/dev/null)"
+! grep -qF -- "$dispatch_token" "$fake/kubectl.log" || fail "a kubectl call carries the copy's Dispatch agent token as an argument: $(grep -F -- "$dispatch_token" "$fake/kubectl.log" | head -n1)"
+! grep -qF -- "$dispatch_token" "$tmp/out" || fail "open-docs printed the copy's Dispatch agent token"
+! grep -rqF -- "$dispatch_token" "$odir" || fail "a file of the step directory holds the copy's Dispatch agent token: $(grep -rlF -- "$dispatch_token" "$odir")"
+wait_for "the drive's token directory to be removed once the drive ended" no_drive_secrets
+cmp -s -- "$fake/drive/work/out/open-docs.json" "$odir/open-docs.json" || fail "open-docs did not copy the drive's report back"
+grep -qx 'open-docs: holding 70 documents, 98 sockets' "$odir/open-docs.log" || fail "open-docs did not copy the drive's log back: $(cat "$odir/open-docs.log" 2>/dev/null)"
+copy_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- cat /work/out/open-docs.json" last)
+((copy_at < delete_line)) || fail "the drive's report was read (kubectl.log line $copy_at) after its Job was deleted (line $delete_line)"
+pass "open-docs creates the drive's Job with the run's labels and the session, copies loadgen and the reading file into its pod, gives it the token on an exec's standard input (a file of mode 600 in a directory of mode 700, removed once the drive ends) and never as an argument, starts loadgen open-docs with the drive's flags, and copies the report and log back before it deletes the Job"
+
+# open-docs: the series, the judge with the target M × rows, REPORT.md, and the judge's status.
+grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $odir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $odir/containers-before.tsv -snapshot-after $odir/containers-after.tsv -out $odir" "$fake/loadgen.log" ||
+  fail "open-docs did not run open-docs-series over the drive's report, the run's cgroup.jsonl, the metadata server's project and the two snapshots: $(grep '^open-docs-series' "$fake/loadgen.log")"
+grep -qxF -- "open-docs-judge -series $odir/series.json -target $((2 * rows)) -out $odir" "$fake/loadgen.log" ||
+  fail "open-docs did not run open-docs-judge with the target 2 × $rows: $(grep '^open-docs-judge' "$fake/loadgen.log")"
+for f in reset.json containers-before.tsv containers-after.tsv open-docs.json open-docs.log drive-cgroup.jsonl series.json judge.txt open-docs-judge.json REPORT.md; do
+  [ -f "$odir/$f" ] || fail "open-docs wrote no $f into its step directory: $(ls "$odir")"
+done
+grep -qx od-pass "$run_dir/phases/open-docs" || fail "open-docs did not record its step in the phase open-docs"
+for want in "a target of $((2 * rows)) documents. Verdict: pass" \
+  '| 2026-12-02T10:05:00Z | 70 | 72 | 100% |' '| 2026-12-02T11:05:00Z | 69 | 71 | 98.57% |' \
+  '| dispatch-5d9c | running | 2147483648 | 34359738368 | 6.25% | 2026-12-02T11:05:00Z |' \
+  'peak working set 1073737728 bytes of its limit of 8589934592 (12.5%)' \
+  '| size: under 4 KiB | 12 | 15 | 24 | 30 | 24 | 30 |' '| sockets: 7 or more sockets | 1 | - | 2 | - | 2 | 14 |' \
+  'verdict: PASS'; do
+  grep -qF -- "$want" "$odir/REPORT.md" || fail "REPORT.md holds no '$want': $(cat "$odir/REPORT.md")"
+done
+FAKE_JUDGE_RC=1 run_cluster open-docs --namespace "$ns" od-miss --multiple 1 --warmup 1m --duration 2m
+((RC == 1)) || fail "open-docs whose judge missed exited $RC, not 1"
+for f in series.json judge.txt open-docs-judge.json REPORT.md; do
+  [ -f "$run_dir/steps/od-miss/$f" ] || fail "open-docs whose judge missed wrote no $f"
+done
+grep -qF 'Verdict: fail' "$run_dir/steps/od-miss/REPORT.md" || fail "the REPORT.md of a miss does not say so: $(cat "$run_dir/steps/od-miss/REPORT.md")"
+grep -qxF -- "open-docs-judge -series $run_dir/steps/od-miss/series.json -target $rows -out $run_dir/steps/od-miss" "$fake/loadgen.log" ||
+  fail "open-docs --multiple 1 did not judge against the target $rows"
+pass "open-docs runs open-docs-series and open-docs-judge with the target M × the reading's $rows rows, writes REPORT.md (the series against the target, each process's peak against its limit, the drive's own peak, the mix held beside the reading's), and exits with the judge's status: 0 on a pass, 1 on a miss, after every file is written"
+
+drive_sampled_in_job "$odir" "$create_at" "$delete_at" ||
+  fail "the drive's samples are not all the role drive's, taken while its Job ran (from $create_at to $delete_at), with one good one: $(cat "$odir/drive-cgroup.jsonl")"
+! grep -qsF '"role":"drive"' "$run_dir/cgroup.jsonl" || fail "the run's cgroup.jsonl holds a line of the role drive: $(grep -F '"role":"drive"' "$run_dir/cgroup.jsonl" | head -n1)"
+pass "the drive's container is sampled as the role drive only while its Job runs, into its step's drive-cgroup.jsonl and never the run's cgroup.jsonl"
+
+# step --open-docs: the drive after the reset and before loadgen run, which starts only once the
+# drive holds; the drive stopped after the load and before the stored-order check.
+mark=$(wc -l <"$fake/kubectl.log")
+sdir=$run_dir/steps/od-step
+FAKE_DRIVE_HOLD=1 run_cluster step --namespace "$ns" od-step 1 --duration 1m --open-docs 1
+((RC == 0)) || fail "step --open-docs exited $RC"
+reset_at=$(od_line "$mark" 'create database dispatch template dispatch_seed')
+create_line=$(job_at create 2) delete_line=$(job_at delete 2) create_at=$(job_at create 3) delete_at=$(job_at delete 3)
+start_at=$(od_line "$mark" '/work/loadgen open-docs ')
+hold_at=$(od_line "$start_at" 'exec drive-x7k2p -c drive -- sh -c if [ -f /work/logs/drive.rc ]')
+lg_at=$(od_line "$mark" ' sh step-od-step ')
+rc_at=$(od_line "$mark" 'cat /work/logs/step-od-step.rc' last)
+term_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- sh -c pid=\$(cat /work/logs/drive.pid")
+so_at=$(od_line "$mark" '/work/envoy-dispatch stored-order')
+((reset_at < create_line && create_line < start_at && start_at < hold_at && hold_at < lg_at && lg_at < rc_at && rc_at < term_at && term_at < delete_line && delete_line < so_at)) ||
+  fail "step --open-docs's order is not the reset, the drive's Job, its start, its holding line, loadgen run, its end, the drive's SIGTERM, the Job's delete, the stored-order check (kubectl.log lines $reset_at, $create_line, $start_at, $hold_at, $lg_at, $rc_at, $term_at, $delete_line, $so_at)"
+[ -f "$fake/drive-term" ] || fail "the drive beside the step was not sent its SIGTERM"
+start=$(sed -n "${start_at}p" "$fake/kubectl.log")
+[[ $start == *" -multiple 1 -mix /work/open-docs-2026-11-30.json -project LGD -token-file "*" -warmup 5m -duration 710s -updates-per-minute 1 -out /work/out" ]] ||
+  fail "the drive beside a 1 min step does not hold 5 min of warm-up and the step's 30 s, 1 min and 20 s and 10 min more in LGD: $start"
+grep -qxF '  activeDeadlineSeconds: 2810' <<<"$(job_doc)" || fail "the drive's Job beside the step has no deadline of 5 min + 710 s + 30 min: $(job_doc)"
+grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $sdir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $sdir/containers-before.tsv -snapshot-after $sdir/containers-after.tsv -from 2026-10-28T10:00:00Z -to 2026-10-28T10:01:00Z -out $sdir" "$fake/loadgen.log" ||
+  fail "step --open-docs did not run open-docs-series over the load's window from meta.json: $(grep '^open-docs-series' "$fake/loadgen.log" | tail -n1)"
+grep -qxF -- "open-docs-judge -series $sdir/series.json -target $rows -out $sdir" "$fake/loadgen.log" ||
+  fail "step --open-docs did not run open-docs-judge with the target and no measured window: $(grep '^open-docs-judge' "$fake/loadgen.log" | tail -n1)"
+for f in open-docs.json open-docs.log drive-cgroup.jsonl series.json judge.txt open-docs-judge.json REPORT.md stored-order.json summary.json; do
+  [ -f "$sdir/$f" ] || fail "step --open-docs wrote no $f: $(ls "$sdir")"
+done
+[ ! -f "$sdir/step-failed.json" ] || fail "step --open-docs whose drive passed failed: $(cat "$sdir/step-failed.json")"
+drive_sampled_in_job "$sdir" "$create_at" "$delete_at" ||
+  fail "the drive beside the step was not sampled only while its Job ran (from $create_at to $delete_at): $(cat "$sdir/drive-cgroup.jsonl")"
+FAKE_DRIVE_HOLD=1 FAKE_JUDGE_RC=1 run_cluster step --namespace "$ns" od-step-miss 1 --duration 1m --open-docs 1
+((RC == 0)) || fail "a step whose drive's judge missed exited $RC; the step's own after-work goes on"
+jq -e '[.reasons[] | select(.kind == "open_docs")] | length == 1' "$run_dir/steps/od-step-miss/step-failed.json" >/dev/null ||
+  fail "a miss of the drive beside a step is no step failure of kind open_docs: $(cat "$run_dir/steps/od-step-miss/step-failed.json" 2>/dev/null)"
+# A drive that ends before it holds ends the wait, naming its log, and the step sends no load.
+FAKE_DRIVE_NO_HOLD=1 FAKE_DRIVE_RC=1 run_cluster step --namespace "$ns" od-dead 1 --duration 1m --open-docs 1
+((RC != 0)) || fail "a step whose drive ended before it held its documents exited 0"
+grep -qF -- "$run_dir/steps/od-dead/open-docs.log" "$tmp/out" || fail "the wait for the holding line did not name the drive's log: $(cat "$tmp/out")"
+grep -qx 'open-docs: seeding 35 documents' "$run_dir/steps/od-dead/open-docs.log" || fail "the log of a drive that ended first was not copied back"
+! grep -q '^step-od-dead ' "$fake/runner-starts" || fail "a step whose drive never held its documents started loadgen run"
+jq -e '[.reasons[] | select(.kind == "open_docs")] | length == 1' "$run_dir/steps/od-dead/step-failed.json" >/dev/null ||
+  fail "a step whose drive never held is no step failure of kind open_docs: $(cat "$run_dir/steps/od-dead/step-failed.json" 2>/dev/null)"
+[ ! -f "$fake/pods.role.drive.json" ] || fail "the Job of a drive that ended first was not deleted"
+pass "step --open-docs starts the drive's Job after the reset and before loadgen run, which starts once the drive holds, stops it with SIGTERM after the load and deletes it before the stored-order check, and judges it over the load's window; a miss, and a drive that ends before it holds (its log named, no load sent), are step failures of kind open_docs"
+
+# A later step with no drive: its cgroup-merge reads the run's cgroup.jsonl, which holds no role drive.
+run_cluster step --namespace "$ns" od-after 1 --duration 1m
+((RC == 0)) || fail "a step after the drive's runs exited $RC"
+grep -qxF -- "cgroup-merge $run_dir/steps/od-after $run_dir/cgroup.jsonl" "$fake/loadgen.log" || fail "the later step's cgroup-merge did not read the run's cgroup.jsonl"
+{ grep -q '^od-after ' "$fake/cgroup-merge-roles.log" && ! grep -qE '^od-after (.* )?drive ' "$fake/cgroup-merge-roles.log"; } ||
+  fail "the later step's cgroup-merge read a role drive: $(grep '^od-after ' "$fake/cgroup-merge-roles.log")"
+! grep -qsF '"role":"drive"' "$run_dir/cgroup.jsonl" || fail "the run's cgroup.jsonl holds a line of the role drive"
+! jq -e '.reasons[]? | select(.role == "drive")' "$run_dir/steps/od-after/step-failed.json" >/dev/null 2>&1 ||
+  fail "the later step failed on the role drive: $(cat "$run_dir/steps/od-after/step-failed.json")"
+pass "after open-docs runs and steps beside the drive, a later step's cgroup-merge reads no role drive: the run's cgroup.jsonl holds no line of it"
+
+# replay --open-docs: the same, into the replay bundle's project (its state.json).
+mkdir -p "$fake/bundle-fixture"
+jq -n '{project: "LNX", at: "2026-10-26T22:55:00Z", until: "2026-10-26T23:34:00Z", issues: []}' >"$fake/bundle-fixture/state.json"
+# replay-prepare with a seed whose project has a null default_assignee (migration 20261111210103):
+# with no people row it refuses naming the migration's message; with one it applies the repair once,
+# names the project keys and login, deletes the crash-looping Dispatch pod, and finishes the rollout.
+FAKE_QUIET=1 FAKE_REPLAY_NULL_DEFAULT=EMPTY run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+{ ((RC != 0)) && grep -qF '20261111210103 refuses' "$tmp/out" && grep -qF 'LINUX' "$tmp/out" && grep -qF 'people' "$tmp/out"; } ||
+  fail "replay-prepare on a null default_assignee with no people row did not refuse naming the migration's message: $(cat "$tmp/out")"
+[ ! -e "$fake/default-assignee-repair.sql" ] || fail "replay-prepare ran an update although people had no row"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_QUIET=1 FAKE_REPLAY_NULL_DEFAULT=person-1@example.com run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare with a null default_assignee exited $RC: $(cat "$tmp/out")"
+grep -qxF 'update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null' \
+  "$fake/default-assignee-repair.sql" ||
+  fail "replay-prepare did not record the migration's repair statement: $(cat "$fake/default-assignee-repair.sql" 2>/dev/null)"
+grep -qF 'LINUX' "$tmp/out" && grep -qF 'person-1@example.com' "$tmp/out" ||
+  fail "replay-prepare did not name the project keys and login of its repair: $(cat "$tmp/out")"
+repair_line=$(od_line "$mark" 'update projects set default_assignee')
+pod_del_line=$(od_line "$mark" "delete pod -l dispatch-loadtest/run=$run,dispatch-loadtest/role=dispatch")
+rollout_line=$(od_line "$mark" 'rollout status deployment/dispatch' last)
+((repair_line < pod_del_line && pod_del_line < rollout_line)) ||
+  fail "replay-prepare's repair order is not update, pod delete, rollout (kubectl.log lines $repair_line, $pod_del_line, $rollout_line)"
+pass "replay-prepare repairs a null projects.default_assignee once during Dispatch's first rollout, naming the projects and login, deletes the crash-looping pod and finishes the rollout; a seed with no people row dies naming the migration's message"
+# replay-prepare on a seed written before replay-seed's tables moved into public:
+# right after the restore's migration check and before Dispatch starts, one transaction moves
+# loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and
+# public.loadtest_replay_anchors and drops the schema loadtest, which holds nothing else, and one
+# note names the tables; a seed with the public names gets none of those statements. The template
+# goes first each time, so replay-prepare restores the seed again rather than reusing it.
+rm -f -- "$fake/replay-template"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_QUIET=1 FAKE_REPLAY_OLD_IDS=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare on a seed with the schema loadtest exited $RC: $(cat "$tmp/out")"
+move_sql='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids; alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors; do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+[ "$(cat "$fake/replay-ids-move.sql" 2>/dev/null)" = "$move_sql" ] ||
+  fail "replay-prepare did not move the seed's id map and anchors into public once, in one transaction that drops the schema loadtest: $(cat "$fake/replay-ids-move.sql" 2>/dev/null)"
+grep -qF 'replay-prepare: moved the seed'"'"'s loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors' "$tmp/out" &&
+  grep -qF 'dropped the schema loadtest' "$tmp/out" ||
+  fail "replay-prepare did not name the tables it moved and the schema it dropped: $(cat "$tmp/out")"
+check_line=$(od_line "$mark" 'select max(version) from schema_migrations')
+move_line=$(od_line "$mark" 'alter table loadtest.replay_ids set schema public')
+start_line=$(od_line "$mark" 'scale deployment dispatch --replicas 1')
+((check_line < move_line && move_line < start_line)) ||
+  fail "replay-prepare's order is not the migration check, the move, Dispatch's start (kubectl.log lines $check_line, $move_line, $start_line)"
+rm -f -- "$fake/replay-template"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare on a seed with the public names exited $RC: $(cat "$tmp/out")"
+od_line "$mark" "to_regclass('loadtest.replay_ids')" >/dev/null
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qE 'alter table|drop schema' ||
+  fail "replay-prepare changed a seed that has the public names: $(tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -E 'alter table|drop schema')"
+[ "$(wc -l <"$fake/replay-ids-move.sql")" = 1 ] || fail "replay-prepare moved the id map of a seed that has the public names"
+! grep -qF 'loadtest.replay_ids' "$tmp/out" || fail "replay-prepare said it moved the id map of a seed that has the public names: $(cat "$tmp/out")"
+pass "replay-prepare moves an older seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors in one transaction that drops the schema loadtest, after the restore's migration check and before Dispatch starts, naming them; a seed with the public names is left as it is"
+mark=$(wc -l <"$fake/kubectl.log")
+rdir=$run_dir/steps/od-replay
+FAKE_DRIVE_HOLD=1 run_cluster replay --namespace "$ns" od-replay --to 5m --open-docs 1
+((RC == 0)) || fail "replay --open-docs exited $RC"
+reset_at=$(od_line "$mark" 'create database dispatch template dispatch_replay')
+create_line=$(job_at create 2) delete_line=$(job_at delete 2)
+start_at=$(od_line "$mark" '/work/loadgen open-docs ')
+hold_at=$(od_line "$start_at" 'exec drive-x7k2p -c drive -- sh -c if [ -f /work/logs/drive.rc ]')
+lg_at=$(od_line "$mark" ' sh replay-od-replay ')
+rc_at=$(od_line "$mark" 'cat /work/logs/replay-od-replay.rc' last)
+term_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- sh -c pid=\$(cat /work/logs/drive.pid")
+so_at=$(od_line "$mark" '/work/envoy-dispatch stored-order')
+((reset_at < create_line && create_line < start_at && start_at < hold_at && hold_at < lg_at && lg_at < rc_at && rc_at < term_at && term_at < delete_line && delete_line < so_at)) ||
+  fail "replay --open-docs's order is not the reset, the drive's Job, its start, its holding line, loadgen run, its end, the drive's SIGTERM, the Job's delete, the stored-order check (kubectl.log lines $reset_at, $create_line, $start_at, $hold_at, $lg_at, $rc_at, $term_at, $delete_line, $so_at)"
+start=$(sed -n "${start_at}p" "$fake/kubectl.log")
+[[ $start == *" -multiple 1 -mix /work/open-docs-2026-11-30.json -project LNX -token-file "*" -warmup 5m -duration 950s -updates-per-minute 1 -out /work/out" ]] ||
+  fail "the drive beside a 5 min replay does not hold its 30 s, 5 min and 20 s and 10 min more in the bundle's project LNX: $start"
+grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $rdir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $rdir/containers-before.tsv -snapshot-after $rdir/containers-after.tsv -from 2026-10-28T10:00:00Z -to 2026-10-28T10:01:00Z -out $rdir" "$fake/loadgen.log" ||
+  fail "replay --open-docs did not run open-docs-series over the load's window: $(grep '^open-docs-series' "$fake/loadgen.log" | tail -n1)"
+{ [ -f "$rdir/REPORT.md" ] && [ ! -f "$rdir/step-failed.json" ]; } || fail "replay --open-docs wrote no REPORT.md, or failed: $(ls "$rdir")"
+pass "replay --open-docs starts the drive in the replay bundle's project after the reset and before loadgen run, and stops it after the load and before the stored-order check"
+
+# collect packs the phase open-docs, and its curves leave out the drive's steps.
+run_cluster collect --namespace "$ns"
+((RC == 0)) || fail "collect of the drive's run exited $RC"
+part=$run_dir/upload/cluster-load-test-$run-raw-open-docs.tar.zst.part00
+{ [ -f "$part" ] && tar -tf "$part" | grep -qx 'od-pass/REPORT.md'; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
+curves=" $(logged_steps 'curves -out') "
+for s in od-pass od-miss od-step od-step-miss od-dead od-replay; do
+  [[ $curves != *" $s "* ]] || fail "collect's curves took the drive's step $s:$curves"
+done
+[[ $curves == *" od-after "* ]] || fail "collect's curves left out the step with no drive:$curves"
+pass "collect packs the phase open-docs, and its curves leave out every step the drive ran in"
+
+# Defect 1: the drive's sampler loop ends once its step shell is killed (SIGKILL/OOM), without
+# drive_sample_stop being called.
+jq -n '{items: [{metadata: {name: "drive-x7k2p", labels: {"dispatch-loadtest/role": "drive"}},
+  status: {phase: "Running", containerStatuses: [{name: "drive", restartCount: 0, lastState: {}}]}}]}' >"$fake/pods.role.drive.json"
+rm -f -- "$tmp/od-sampler.pid" "$tmp/od-sampler-kill/drive-cgroup.jsonl"
+mkdir -p "$tmp/od-sampler-kill"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "$run"
+  DRIVE_DIR=$tmp/od-sampler-kill
+  mkdir -p "$RUN_DIR/tmp"
+  FAKE_SAMPLE=1 FAKE_FAST_SLEEP="5" drive_sample_start
+  printf '%s\n' "$DRIVE_SAMPLER" >"$tmp/od-sampler.pid"
+  while [ -d "$tmp" ]; do sleep 0.05; done
+) &
+step_pid=$!
+# shellcheck disable=SC2329 # wait_for calls it by name
+od_sampler_started() { [ -s "$tmp/od-sampler.pid" ] && grep -qsF '"error":""' "$tmp/od-sampler-kill/drive-cgroup.jsonl"; }
+wait_for "the drive's sampler loop to write a good sample" od_sampler_started
+sampler_pid=$(<"$tmp/od-sampler.pid")
+kill -KILL "$step_pid" 2>/dev/null || true
+wait "$step_pid" 2>/dev/null || true
+# shellcheck disable=SC2329 # wait_for calls it by name
+od_sampler_gone() { ! kill -0 "$sampler_pid" 2>/dev/null; }
+wait_for "the drive's sampler loop to end after its step shell was SIGKILLed" od_sampler_gone
+rm -f -- "$fake/pods.role.drive.json"
+pass "the drive's sampler loop ends once its step shell is gone, without drive_sample_stop"
+
+# Defect 5: drive_sample_stop removes sample_role_once's temp file on TERM (no sampler.* leak).
+jq -n '{items: [{metadata: {name: "drive-x7k2p", labels: {"dispatch-loadtest/role": "drive"}},
+  status: {phase: "Running", containerStatuses: [{name: "drive", restartCount: 0, lastState: {}}]}}]}' >"$fake/pods.role.drive.json"
+rm -rf -- "$tmp/od-sampler-leak"
+mkdir -p "$tmp/od-sampler-leak/tmp"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  RUN_DIR=$tmp/od-sampler-leak
+  RUN=$run
+  DRIVE_DIR=$tmp/od-sampler-leak
+  drive_sample_start
+  # Wait until sample_role_once has written a good line and is blocked inside parse_samples with errf open.
+  for ((c = 0; c < 200; c++)); do
+    grep -qsF '"error":""' "$DRIVE_DIR/drive-cgroup.jsonl" && compgen -G "$RUN_DIR/tmp/sampler.*" >/dev/null && break
+    sleep 0.05
+  done
+  compgen -G "$RUN_DIR/tmp/sampler.*" >/dev/null || fail "sample_role_once held no sampler.* temp file while streaming"
+  drive_sample_stop
+)
+leftovers=$(find "$tmp/od-sampler-leak/tmp" -name 'sampler.*' 2>/dev/null)
+[ -z "$leftovers" ] || fail "drive_sample_stop left sampler temp file(s) behind: $leftovers"
+rm -f -- "$fake/pods.role.drive.json"
+pass "drive_sample_stop removes sample_role_once's temp file on TERM"
+
+# Defect 2: a leftover drive Job makes drive_create fail naming the kubectl delete job command.
+: >"$fake/pods.role.drive.json"
+run_cluster open-docs --namespace "$ns" od-leftover --multiple 1 --warmup 1m --duration 2m
+((RC != 0)) || fail "open-docs with a leftover drive Job exited 0"
+grep -qF "kubectl -n $ns delete job -l dispatch-loadtest/run=$run,dispatch-loadtest/role=drive" "$tmp/out" ||
+  fail "drive_create's failure note did not name the delete job command: $(cat "$tmp/out")"
+rm -f -- "$fake/pods.role.drive.json"
+pass "drive_create's failure note names the kubectl delete job command for a leftover drive Job"
+
+# Defect 3: open-docs counts its wait from the Job's create (DRIVE_ENDS_AT), so even after a long
+# pod wait its SIGTERM fallback, grace and copy-back finish before activeDeadlineSeconds; and
+# drive_wait_end polls every 1 s after SIGTERM.
+rm -f -- "$fake/drive-pod-wait-polls" "$fake/drive-term" "$fake/drive-term-at"
+: >"$fake/sleep.log"
+# 1m + 2m + 30m = 1980 s activeDeadlineSeconds; 100 pod-wait polls × 3 s = 300 s;
+# remaining wait_s = 1980 - 300 - 300 (grace) - 60 = 1320 s, so SIGTERM fires at clock_start + 1620.
+FAKE_DRIVE_POD_WAIT_POLLS=100 FAKE_DRIVE_HOLD=1 run_cluster_fake_clock open-docs --namespace "$ns" od-deadline --multiple 1 --warmup 1m --duration 2m
+((RC == 0)) || fail "open-docs od-deadline exited $RC: $(cat "$tmp/out")"
+grep -qF 'the drive recorded no exit status within 1320 s, so it is sent SIGTERM' "$tmp/out" ||
+  fail "open-docs did not subtract pod wait and stop margin from DRIVE_ENDS_AT: $(cat "$tmp/out")"
+[ -f "$fake/drive-term" ] && [ -s "$fake/drive-term-at" ] || fail "open-docs did not send SIGTERM before the Job's deadline"
+(($(<"$fake/drive-term-at") <= clock_start + 1980 - 360)) ||
+  fail "open-docs sent SIGTERM at $(<"$fake/drive-term-at"), not at least 360 s before activeDeadlineSeconds ($((clock_start + 1980)))"
+[ -f "$run_dir/steps/od-deadline/open-docs.json" ] && [ -f "$run_dir/steps/od-deadline/open-docs.log" ] ||
+  fail "open-docs did not copy back open-docs.json and open-docs.log after its SIGTERM fallback"
+jq -e '[.reasons[] | select(.kind == "open_docs" and (.detail | contains("so it was sent SIGTERM")))] | length == 1' \
+  "$run_dir/steps/od-deadline/step-failed.json" >/dev/null 2>&1 ||
+  fail "a drive that needed the SIGTERM fallback is not one open_docs failure in step-failed.json: $(cat "$run_dir/steps/od-deadline/step-failed.json" 2>&1)"
+pass "open-docs counts its wait from the Job's create (DRIVE_ENDS_AT), so its SIGTERM fallback, grace and copy-back finish before activeDeadlineSeconds; a drive that needed that SIGTERM is an open_docs failure"
+
+# Defect 4: a drive pod that is gone ends drive_wait_holding (naming it), drive_wait_end and
+# drive_finish at once, skipping SIGTERM, the grace and the copy-back.
+rm -f -- "$fake/pods.role.drive.json"
+: >"$fake/sleep.log"
+mark=$(wc -l <"$fake/kubectl.log")
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "$run"
+  DRIVE_DIR=$tmp/od-gone
+  DRIVE_POD=drive-x7k2p
+  mkdir -p "$DRIVE_DIR"
+  drive_wait_holding od-gone 1200 && fail "drive_wait_holding returned 0 for a pod that is gone"
+  [ -z "$DRIVE_POD" ] || fail "drive_wait_holding did not clear DRIVE_POD when gone"
+  DRIVE_POD=drive-x7k2p
+  [ "$(drive_wait_end 1800)" = gone ] || fail "drive_wait_end did not answer gone at once for a missing pod"
+  drive_finish od-gone 1800
+  [ "$DRIVE_RC" = gone ] || fail "drive_finish did not record DRIVE_RC=gone, got $DRIVE_RC"
+) >"$tmp/od-gone.out" 2>&1
+grep -qF "the drive's pod drive-x7k2p is gone before it held its documents" "$tmp/od-gone.out" ||
+  fail "drive_wait_holding did not name the gone pod: $(cat "$tmp/od-gone.out")"
+grep -qF "the drive's pod drive-x7k2p is gone with no exit status recorded" "$tmp/od-gone.out" ||
+  fail "drive_finish did not report the gone pod: $(cat "$tmp/od-gone.out")"
+[ ! -s "$fake/sleep.log" ] || fail "waiting on a gone drive pod slept instead of returning at once: $(cat "$fake/sleep.log")"
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qF 'kill -TERM' ||
+  fail "drive_finish sent SIGTERM to a pod that was already gone"
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qF 'cat /work/out/open-docs.json' ||
+  fail "drive_finish tried to copy back from a pod that was already gone"
+pass "a drive pod that is gone ends drive_wait_holding (naming it), drive_wait_end and drive_finish at once, skipping SIGTERM, the grace and the copy-back"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the drive's run exited $RC"
+unset FAKE_FAST_SLEEP
+}
+
 part_checker_quota() {
 
 # up --stored-order-source: the checker is the dispatch tree (commit_old, without the command) with
@@ -2913,7 +3679,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
   manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)

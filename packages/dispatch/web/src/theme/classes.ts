@@ -628,15 +628,15 @@ export const secondaryButtonGroupDisabledText =
   "group-refused:text-slate-400 dark:group-refused:text-slate-600";
 
 /** A text box that grows with its text up to half the height of the window (`field-sizing`), and
- *  past that scrolls. Below `xl` (1280 px at a 16 px default font) it is no less than two of its
- *  lines tall: there the touch floor's `min-height: 44px` (`styles.css`) replaces the box's own
- *  `min-h-24` and is one line, and `field-sizing: content` reads no `rows`, so an empty box, and
- *  in WebKit an empty box even with a placeholder, is drawn one line tall. Tailwind builds
- *  `max-xl:` as `@media (width < 80rem)`, the floor's own query, so the two switch at one width
- *  at every default font size. The minimum is `!important` because the floor is in no cascade
- *  layer, and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField`
- *  box. */
-export const growingField = "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
+ *  past that scrolls. Below `xl` where a pointer is coarse, the touch floor's `min-height: 44px`
+ *  replaces the box's own `min-h-24` and is one line tall. `field-sizing: content` ignores `rows`,
+ *  so an empty box is drawn one line tall, even with a placeholder in WebKit. The two-line
+ *  minimum uses `touch-floor` (`styles.css`), so it and the floor switch together at every
+ *  default font size. The minimum is `!important` because the floor is in no cascade layer,
+ *  and `1rem + 2px` accounts for `MentionField`'s `py-2` and `border`. With a mouse alone the
+ *  box keeps its own `min-h-24`. */
+export const growingField =
+  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
@@ -753,9 +753,9 @@ export const pageWaitingBg = "bg-page-waiting";
 
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
  *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
- *  and below `md`, `min-h-6` lifts it to 24 px; but below 1280 px the 44 px floor that
- *  `styles.css` gives every control outranks those classes, so the control is 24 px tall from
- *  1280 px up and 44 px below, until the header's own rule lowers that floor. 24 px is the least
+ *  and below `md`, `min-h-6` lifts it to 24 px. Below 1280 px, where a pointer of the device
+ *  is coarse, the 44 px floor in `styles.css` outranks those classes until the header's own rule
+ *  lowers that floor. 24 px is the least
  *  a touch target may be (WCAG 2.5.8), and ruling 3 gives the header's controls that size at
  *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
  *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
@@ -885,6 +885,8 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
+  // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
+  // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
   chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
@@ -921,7 +923,8 @@ export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
  *  refusal's Retry and Discard draft - with its words centred in its target. The target's 24 by
  *  24 px at every width (WCAG 2.2's 2.5.8, which `pageComposer`'s 22 px chips and 20 px clear
  *  control fall short of) is one rule of `styles.css`, which holds every button of the box to it,
- *  Send and Stop trying too, and below 1280 px puts it in place of the 44 px floor. */
+ *  Send and Stop trying too. Below 1280 px, where a pointer of the device is coarse, this rule
+ *  replaces the 44 px floor. */
 export const pageComposerControl = "inline-flex items-center justify-center";
 
 /** The quiet line of what the focused row's reader can do with it, under its words (the
@@ -936,11 +939,10 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The one shape both menus of the filter row wear, the prototype's `#menu`: the presets' own at
- *  1024 px and below, and the node menu's at every width. The caller says which edge it hangs
- *  from (`left-0` or `right-0`). */
+/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
+ *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
-/** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
+/** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
@@ -985,16 +987,9 @@ for (const [kind, tint] of [
 ] as const) {
   registerText(`${kind} text on ${tint}`, pageColor(kind), pageColor(tint));
 }
-registerText(
-  "page-paper text on page-waiting-text",
-  pageColor("page-paper"),
-  pageColor("page-waiting-text")
-);
-registerText(
-  "page-paper text on page-question",
-  pageColor("page-paper"),
-  pageColor("page-question")
-);
+for (const ground of ["page-waiting-text", "page-question", "page-failed"] as const) {
+  registerText(`page-paper text on ${ground}`, pageColor("page-paper"), pageColor(ground));
+}
 registerText(
   "page-ink text on page-waiting-tint",
   pageColor("page-ink"),

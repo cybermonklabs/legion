@@ -65,11 +65,12 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		},
 		{
 			name: "load ask edits",
-			sql: `select payload->'previous', payload->'edited_by', created_at
-				from events
-				where type = 'ask.edited' and payload->>'id' = $1
-				order by id asc`,
-			args: []any{"ask-id"},
+			// loadAskEditsByAsk at the present.
+			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+				from events e
+				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])
+				order by e.payload->>'id', e.id`,
+			args: []any{[]string{"ask-id"}},
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -114,6 +115,11 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		{
 			name: "load comment reply chain",
 			sql:  fmt.Sprintf(replyChainQuery, "reply_to"),
+			args: []any{"10000000-0000-0000-0000-000000000001"},
+		},
+		{
+			name: "load focused comment reply chain",
+			sql:  focusedReplyChainQuery,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{

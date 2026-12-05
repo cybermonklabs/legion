@@ -5,6 +5,7 @@ Read this before you write a root spec, before any edit to an approved one, and 
 
 ## Writing the root spec
 
+- Leave no gap in the spec or its Verification document that breaks the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`: a bare `unknown` or `not measured`, with no reason why its data cannot be recovered, is such a gap.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
@@ -34,7 +35,7 @@ whole suite is the CI job that runs it.
    (`.github/scripts/ci-ok.sh`).
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow (`test / test`).
 3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
-   its label (on cybermonklabs/legion `lane:<output>`, never `full-ci`) reruns it on every push, and
+   its label (on cybermonklabs/legion `lane:<output>`) reruns it on every push, and
    without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
    the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
    ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
