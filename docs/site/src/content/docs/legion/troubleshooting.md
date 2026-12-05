@@ -1927,13 +1927,15 @@ These arrive as messages on the Dispatch issue:
   until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority.
+  decision that needs your authority. For an issue with a plan, the rounds are one task's, and the
+  line ends with that task: `… not counted. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that
   role's own topic, and posted this record of it. Nothing is held: the phase the move opened
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
-  daemon's own wake to an architect is a notice.
+  daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
+  task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
 - **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
   conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
@@ -2024,10 +2026,8 @@ These arrive as messages on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. And it enqueues nothing on a merge-queue base whose
-  `squash_merge_commit_message` still joins the branch's commit messages, since the enqueue can
-  carry no message of its own: it tells the architect, and only a person can change that
-  repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
+  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
   for a change to the change's own logic, or tell the architect what only a person can change. A pull

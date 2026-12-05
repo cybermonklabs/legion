@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode, RefObject, SubmitEvent } from "react";
 
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
 export function ComposerForm({
@@ -9,6 +10,7 @@ export function ComposerForm({
   formRef,
   frame,
   frameRef,
+  heldSend,
   late,
   outlined,
   submit,
@@ -19,6 +21,8 @@ export function ComposerForm({
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
+  /** Arms the form's focus hand-off on a press (`MentionComposerProps.heldSend`). */
+  readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
   readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
@@ -28,6 +32,7 @@ export function ComposerForm({
       aria-label={ariaLabel}
       className={className}
       data-issue-composer={outlined ? "" : undefined}
+      {...(heldSend ? ARM_ON_PRESS : undefined)}
       onSubmit={submit}
       ref={formRef}
     >

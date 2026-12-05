@@ -1,60 +1,49 @@
-import type { KeyboardEvent, SubmitEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, SyntheticEvent } from "react";
 
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";
 import type { SentRequest } from "./send-request";
 import type { ComposerSend } from "./useComposerSend";
 
-interface HeldSendInput {
-  readonly canSubmit: boolean;
-  readonly clearDraft: () => void;
-  readonly closePicker: () => void;
-  readonly dismissDiscardPrompt: () => void;
-  readonly forgetUnsent: () => void;
-  readonly inline: boolean;
-  readonly onClose: () => void;
-  readonly onSent: () => void;
-  readonly outgoing: ComposerSend;
-  readonly outlined: boolean;
-  readonly refusedPress: () => void;
-  readonly sentRequest: (refused: HeldSend | undefined) => SentRequest;
+/** Whether Send keeps the form's focus hand-off (`MentionComposerProps.heldSend`): while its
+ *  send waits for an answer, until it becomes late, which releases the hand-off but not the
+ *  draft. */
+export function heldThroughAnswer(
+  heldSend: boolean,
+  sending: boolean,
+  held: HeldSend | undefined
+): boolean {
+  return heldSend && sending && held?.status !== "late";
 }
 
+interface HeldSendInput {
+  readonly clearDraft: () => void;
+  readonly inline: boolean;
+  readonly onClose: () => void;
+  readonly onSent: (answer: unknown) => void;
+  readonly outgoing: ComposerSend;
+  readonly outlined: boolean;
+}
+
+/** What a send of the composer's does to it: the draft it clears once the send lands, and the
+ *  hold on its fields while the send is out. */
 export function createHeldSend({
-  canSubmit,
   clearDraft,
-  closePicker,
-  dismissDiscardPrompt,
-  forgetUnsent,
   inline,
   onClose,
   onSent,
   outgoing,
   outlined,
-  refusedPress,
-  sentRequest,
 }: HeldSendInput) {
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
-   *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
-   *  sent, so it is not closed. */
-  const landed = ({ edit: sentEdit }: SentRequest) => {
+   *  seeds. The host receives Dispatch's answer. The issue page's line stays where it is, and
+   *  its host moves the focus to what was sent, so it is not closed. */
+  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
     clearDraft();
-    onSent();
+    onSent(answer);
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
-  /** Sends the draft as it stands, its whole request frozen here (`sentRequest`), so nothing done
-   *  after this call can change where it goes. Until the server answers, one fieldset holds every
-   *  control that could change or discard the draft; the held send covers that hold in this task
-   *  before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. */
-  const send = () =>
-    outgoing.send((refused) => {
-      dismissDiscardPrompt();
-      closePicker();
-      forgetUnsent();
-      return sentRequest(refused);
-    });
   /** Capture blocks any click, input, change, paste or drop from Send's own task on, before React
    *  draws the held fieldset. The key handler lets focus and caret movement through. It blocks the
    *  browser's action only for keys the composer acts on or keys that would type. */
@@ -68,12 +57,6 @@ export function createHeldSend({
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };
-  const submit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (canSubmit) send();
-    // Enter on the issue page's line is a press of its Send (`sendOnEnter`).
-    else refusedPress();
-  };
 
   // The fieldset is held, never disabled: capture refuses input while each field stays read-only.
   // Disabling the fieldset would move focus from its control to the page.
@@ -86,5 +69,5 @@ export function createHeldSend({
     onKeyDownCapture: stopHeldComposerKey,
     onPasteCapture: stopHeldComposerInput,
   };
-  return { heldFieldset, landed, send, submit };
+  return { heldFieldset, landed };
 }

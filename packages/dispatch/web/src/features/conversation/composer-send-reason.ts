@@ -3,8 +3,13 @@ import { postDeletion } from "../refs/post-marks";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
 import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
-import { addressWords, type DeliveryPlan, type SentDraft, type SentRequest } from "./send-request";
-import { DELIVERY_COMMANDS } from "./send-words";
+import {
+  addressWords,
+  commandWithoutTextRefusal,
+  type DeliveryPlan,
+  type SentDraft,
+  type SentRequest,
+} from "./send-request";
 import type { OfferedDraft } from "./useKeptDrafts";
 
 /** Where a reply to a deleted post goes instead. The issue page's host says both in one line. */
@@ -27,15 +32,9 @@ function draftRefusal(
     return replacement.trim() === "" ? "Type the replacement text first." : undefined;
   }
   if (body.trim() === "") return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
-  if (
-    kind === "comment" &&
-    outbound.delivery !== undefined &&
-    outbound.delivery !== "steer" &&
-    outbound.body.trim() === ""
-  ) {
-    return `${refusals.afterCommand.before}${DELIVERY_COMMANDS[outbound.delivery]}${refusals.afterCommand.after}`;
-  }
-  return undefined;
+  return kind === "comment"
+    ? commandWithoutTextRefusal(outbound, refusals.afterCommand)
+    : undefined;
 }
 
 /** A post its author deleted takes no reply (`409 POST_DELETED`). Cancel lets the draft go from
@@ -87,28 +86,35 @@ interface SubmitReasonInput {
   readonly kind: ComposerKind;
   readonly body: string;
   readonly replacement: string;
-  readonly outbound: DeliveryPlan;
+  /** Why the host refuses the comment it prepared from the draft (`PreparedComment.refusal`). */
+  readonly preparedRefusal: string | null | undefined;
   readonly refusalWords: ComposerWords["refusals"];
 }
 
-export function resolveSubmitReason({
-  refusedKind,
-  deletedReply,
-  elsewhereReason,
-  changed,
-  offered,
-  kind,
-  body,
-  replacement,
-  outbound,
-  refusalWords,
-}: SubmitReasonInput): string | undefined {
+/** Why Send refuses the draft, or undefined when it would take it; `outbound` is what Send would
+ *  put on the wire (`resolveOutbound`). */
+export function resolveSubmitReason(
+  outbound: DeliveryPlan,
+  {
+    refusedKind,
+    deletedReply,
+    elsewhereReason,
+    changed,
+    offered,
+    kind,
+    body,
+    replacement,
+    preparedRefusal,
+    refusalWords,
+  }: SubmitReasonInput
+): string | undefined {
   if (refusedKind) return "This issue is closed. Reopen it to send.";
   return (
     deletedReply ??
     elsewhereReason ??
     (changed === undefined ? undefined : refusalWords.editChanged) ??
     (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
+    preparedRefusal ??
     draftRefusal(kind, body, replacement, outbound, refusalWords)
   );
 }

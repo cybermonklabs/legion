@@ -8,6 +8,7 @@ export function ComposerFoot({
   compact,
   footId,
   footTone,
+  hint,
   pills,
   sendBusy,
   submitReason,
@@ -17,6 +18,8 @@ export function ComposerFoot({
   readonly compact: boolean;
   readonly footId: string;
   readonly footTone: string;
+  /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
+  readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly sendBusy: string | undefined;
   readonly submitReason: string | undefined;
@@ -41,10 +44,7 @@ export function ComposerFoot({
       >
         {title}
       </RefusableButton>
-      {/* Say why Send refuses without requiring a hover, or show how to send if it can go. */}
-      <p className={`text-xs ${footTone}`} id={footId}>
-        {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
-      </p>
+      {hint}
     </>
   );
 }

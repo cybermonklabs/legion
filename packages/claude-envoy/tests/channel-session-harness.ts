@@ -34,11 +34,8 @@ interface Queue {
   readonly subject: string
   readonly messages: ChannelBrokerMessage[]
   waiter: PromiseWithResolvers<ChannelBrokerMessage | null> | undefined
-  /** Set by unsubscribe: the iterator ends at its next pull, even when a message was mid-delivery. */
   closed: boolean
-  /** Set by `failSubscription`: the iterator throws it at its next pull. */
   failed: Error | undefined
-  /** The refusal the server has for this subscription and has not sent yet (`refuse`). */
   refusal: Error | undefined
 }
 
@@ -54,13 +51,11 @@ export class FakeNats implements ChannelConnection {
   readonly published: Array<{ readonly subject: string; readonly data: Uint8Array }> = []
   readonly order: string[] = []
   readonly unsubscribed: string[] = []
-  /** The newest subscription of each subject; `liveSubscriptions` counts every one still live. */
   readonly subscriptions = new Map<string, Queue>()
   /** Every subscription neither unsubscribed nor ended, whichever subscribe of a subject made it:
    *  a second subscribe to a subject keys over the first in `subscriptions`, as nats.js keeps
    *  both, so a subscription the session left behind still counts here. */
   private readonly live = new Set<Queue>()
-  /** Set once the connection is closed for good; `closed()` settles then. */
   closedForGood = false
   private readonly statuses: ChannelConnectionStatus[] = []
   private statusWaiter: PromiseWithResolvers<void> | undefined
@@ -68,7 +63,6 @@ export class FakeNats implements ChannelConnection {
 
   constructor(readonly calls: string[] = []) {}
 
-  /** Every subscribe asked for, those a closed connection refused included. */
   subscribes = 0
 
   /** Throws on a connection closed for good, as nats.js does. */
@@ -165,14 +159,12 @@ export class FakeNats implements ChannelConnection {
     this.live.delete(queue)
   }
 
-  /** The subscription's iterator throws `error` at its next pull. */
   private endIterator(queue: Queue, error: Error): void {
     queue.refusal = undefined
     queue.failed = error
     queue.waiter?.resolve(null)
   }
 
-  /** Subjects the server refuses a subscription to, with its refusal (`refuse`). */
   private readonly refused = new Map<string, Error>()
 
   /**
@@ -187,24 +179,20 @@ export class FakeNats implements ChannelConnection {
     else this.refused.set(subject, error)
   }
 
-  /** The refusals the server has for live subscriptions reach the client now: after a reconnect. */
   deliverRefusals(): void {
     for (const queue of [...this.subscriptions.values()]) {
       if (queue.refusal !== undefined) this.end(queue, queue.refusal)
     }
   }
 
-  /** How many subscriptions to `subject` are live: neither unsubscribed nor ended. */
   liveSubscriptions(subject: string): number {
     return [...this.live].filter((queue) => queue.subject === subject).length
   }
 
-  /** When set, a flush never settles, as on a stalled connection. */
   stallFlush = false
   /** How many flushes reject with nats.js's DISCONNECT, as every pending flush does each time the
    *  connection redials, before flushes succeed again. */
   failFlushes = 0
-  /** Every flush asked for, the failed ones included. */
   flushes = 0
 
   /**
@@ -420,7 +408,6 @@ export class FakeNotifier implements ChannelNotifier {
   }
 }
 
-/** A notifier whose writes resolve only when the test lets them. */
 export function heldNotifier() {
   const written: ChannelNotification[] = []
   const pending: PromiseWithResolvers<void>[] = []
@@ -575,7 +562,6 @@ export function noInterest(sessionID = "ses_claude"): SubscribeResult {
   }
 }
 
-/** A client that records every call it sees, in order, into `calls`; its stream holds nothing. */
 export function recordingClient(calls: string[], overrides: Partial<FakeClient> = {}): FakeClient {
   return {
     subscribe: async (input) => {

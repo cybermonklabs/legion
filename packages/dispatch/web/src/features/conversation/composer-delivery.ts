@@ -44,13 +44,16 @@ export function resolvePlainDelivery(
   return { targetOptions, plainMode };
 }
 
-interface OutboundDeliveryInput {
-  readonly body: string;
+interface InheritedDeliveryInput {
   readonly heldPicked: DeliveryCapability | undefined;
   readonly owner: ComposerOwner;
   readonly parties: Pick<DraftParties, "named">;
   readonly plainMode: DeliveryCapability;
   readonly replyTo: DeliveryReply;
+}
+
+interface OutboundDeliveryInput extends InheritedDeliveryInput {
+  readonly body: string;
   readonly targetOptions: readonly DeliveryOption[];
 }
 
@@ -60,11 +63,21 @@ function inheritedDeliveryOf({
   parties,
   plainMode,
   replyTo,
-}: OutboundDeliveryInput): DeliveryCapability | undefined {
+}: InheritedDeliveryInput): DeliveryCapability | undefined {
   if (heldPicked !== undefined) return heldPicked;
   if (owner.kind === "session") return replyTo?.thread?.delivery ?? plainMode;
   if (replyTo?.parentKind === "message") return replyTo.thread?.delivery;
   return parties.named ? plainMode : undefined;
+}
+
+/** What Send puts on the wire for `preparedBody` - the comment a host prepares from the draft,
+ *  else the draft: the mode a held send picked, with the body as written, or the mode the body's
+ *  own command, the reply's thread or the addressed sessions give it. */
+export function resolveOutbound(preparedBody: string, input: InheritedDeliveryInput): DeliveryPlan {
+  const { heldPicked } = input;
+  return heldPicked === undefined
+    ? deliveryPlan(preparedBody, inheritedDeliveryOf(input))
+    : { body: preparedBody, delivery: heldPicked };
 }
 
 function plainNoticeOf(
@@ -89,8 +102,8 @@ function plainNoticeOf(
   );
 }
 
-/** What Send would deliver, and the recipients and modes its notices describe. */
-export function resolveOutboundDelivery(input: OutboundDeliveryInput) {
+/** The recipients and modes the notices about `outbound` describe. */
+export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
   const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions } = input;
   // A reply to a thread keeps its mode. A picked mode sends the body as written.
   const sendsPlain =
@@ -98,11 +111,6 @@ export function resolveOutboundDelivery(input: OutboundDeliveryInput) {
     (owner.kind === "session"
       ? replyTo?.thread?.delivery === undefined
       : replyTo?.parentKind !== "message" && parties.named);
-  const inheritedDelivery = inheritedDeliveryOf(input);
-  const outbound =
-    heldPicked === undefined
-      ? deliveryPlan(body, inheritedDelivery)
-      : { body, delivery: heldPicked };
   const outboundMode = outbound.delivery;
   const unsupportedOptions =
     outboundMode === undefined
@@ -122,7 +130,6 @@ export function resolveOutboundDelivery(input: OutboundDeliveryInput) {
       unsupportedOptions.every((option) => option.capabilities.includes(mode))
   );
   return {
-    outbound,
     outboundMode,
     unsupportedOptions,
     unsupported,

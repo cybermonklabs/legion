@@ -1,13 +1,5 @@
-import {
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-  useCallback,
-  useRef,
-  useState,
-} from "react";
+import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
 
-import type { AskUrgency } from "../../api/types";
 import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import {
@@ -17,32 +9,57 @@ import {
   openingSeeds,
   type SeededMention,
   seededDraft,
+  seedHostedDraft,
 } from "./composer-draft";
 import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
-import type { MountDraft } from "./useKeptDrafts";
 
 interface DraftFieldsInput {
+  readonly body: string;
   readonly field: RefObject<MentionFieldHandle | null>;
-  readonly initial: MountDraft;
+  readonly focusAddedOptionRef: RefObject<boolean>;
+  readonly followedBlocksRef: RefObject<FollowedBlocks | undefined>;
+  /** The mentions a host that keeps the draft itself seeded at the front of the field
+   *  (`hostDraft`), which the reader's own edit across them lets go. */
+  readonly hostSeedsRef: RefObject<readonly SeededMention[]>;
+  /** Whether the host keeps the draft itself (`hostDraft`). */
+  readonly hosted: boolean;
+  readonly owner: ComposerOwner;
   readonly previousBodyRef: RefObject<string>;
+  readonly replaceDraft: (draft: Draft) => void;
+  readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replySeedsRef: RefObject<readonly SeededMention[]>;
+  readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
+  readonly setAskOptions: Dispatch<SetStateAction<AskOptionDraft[]>>;
+  readonly setBody: (body: string) => void;
 }
 
+/** The draft's fields as the reader edits them - the body, the ask's options - with the picker
+ *  and the discard prompt that an edit of either closes, and the moves that reset or read them. */
 export function useDraftFields({
+  body,
   field,
-  initial,
+  focusAddedOptionRef,
+  followedBlocksRef,
+  hostSeedsRef,
+  hosted,
+  owner,
   previousBodyRef,
+  replaceDraft,
+  replacement,
   replacementField,
   replySeedsRef,
+  seedMentions,
+  setAskOptions,
+  setBody,
 }: DraftFieldsInput) {
-  const [body, setBody] = useState(initial.body);
-  const [replacement, setReplacement] = useState(initial.replacement);
-  /** The edited comment's blocks as the field's edits moved them, while the blocks route has
-   *  answered them; Save carries their ids (`carriedBlocks`). */
-  const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
+  /** Whether the field's reference picker is showing, which the docked composer rises over the
+   *  page for. The field tells it (`onPickerOpenChange`); the list itself is the field's. */
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const dismissDiscardPrompt = () => setConfirmingDiscard(false);
 
   /** One edit of the body field: the text, and the edit the browser named, which moves the
    *  edited comment's blocks with it. `mapSpans` takes that range only where it explains the
@@ -54,8 +71,8 @@ export function useDraftFields({
    *  reader's edit and never from an effect over the body, which would read a draft put in the
    *  field (`replaceDraft`) before the mentions set with it. */
   const onBodyChange = (change: MentionFieldChange) => {
-    followedBlocks.current = followEdit(
-      followedBlocks.current,
+    followedBlocksRef.current = followEdit(
+      followedBlocksRef.current,
       change.body,
       change.range,
       change.inputType
@@ -64,21 +81,61 @@ export function useDraftFields({
     if (replySeedsRef.current.length > 0) {
       replySeedsRef.current = openingSeeds(change.body, replySeedsRef.current);
     }
+    if (hostSeedsRef.current.length > 0) {
+      // Even replacing the seed with identical text is a reader's edit when it crosses the link.
+      hostSeedsRef.current =
+        change.range !== undefined &&
+        change.range.start < (hostSeedsRef.current[0]?.text.length ?? 0)
+          ? []
+          : openingSeeds(change.body, hostSeedsRef.current);
+    }
     setBody(change.body);
+    dismissDiscardPrompt();
+  };
+  const addAskOption = () => {
+    focusAddedOptionRef.current = true;
+    setAskOptions((current) => [...current, emptyAskOption()]);
+    dismissDiscardPrompt();
+  };
+  const updateAskOption = (index: number, field: "description" | "label", value: string) => {
+    setAskOptions((current) =>
+      current.map((option, currentIndex) =>
+        currentIndex === index ? { ...option, [field]: value } : option
+      )
+    );
+    dismissDiscardPrompt();
+  };
+  /** The whole draft, gone - the body, a suggestion's replacement and an ask's options - on a
+   *  successful send and on Discard alike, in every host, leaving what a fresh
+   *  mount shows: a host whose `onClose` only moves focus (`AgentsPage`'s rows) keeps the composer
+   *  mounted, and it must read as a new one would. That includes the channel's own mentions: an
+   *  issue comment an Agents row writes reaches its agent only by mentioning it, so every message
+   *  after the first is seeded as the first was. The kind, the urgency and `Allow multiple` are
+   *  the reader's settings, not the draft, and stay. */
+  const clearDraft = () => {
+    if (hosted) {
+      const seed = seedHostedDraft("", seedMentions[0]);
+      hostSeedsRef.current = seed.seeds;
+      replaceDraft({ body: seed.body });
+    } else {
+      replaceDraft({ body: seededDraft(seedMentions, "", owner) });
+    }
+    setAskOptions([emptyAskOption()]);
   };
 
   return {
-    body,
-    replacement,
-    setBody,
-    setReplacement,
-    followedBlocks,
-    onBodyChange,
+    addAskOption,
+    clearDraft,
     closePicker: () => field.current?.closePicker(),
+    confirmingDiscard,
+    dismissDiscardPrompt,
+    onBodyChange,
+    pickerOpen,
     readBody: () => field.current?.textarea()?.value ?? body,
-    readFollowedBlocks: () => followedBlocks.current,
     readReplacement: () => replacementField.current?.textarea()?.value ?? replacement,
-    readReplySeeds: () => replySeedsRef.current,
+    setConfirmingDiscard,
+    setPickerOpen,
+    updateAskOption,
   };
 }
 
@@ -92,43 +149,6 @@ export function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDra
         description: option.description ?? "",
         label: option.label,
       }));
-}
-
-// Separate from the body fields so the composer's replaceDraft callback stays between them.
-export function useAskFields(
-  initialAsk: MountDraft["ask"],
-  focusAddedOptionRef: RefObject<boolean>
-) {
-  const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initialAsk));
-  const [multiple, setMultiple] = useState(initialAsk?.multiple ?? false);
-  const [urgency, setUrgency] = useState<AskUrgency>(initialAsk?.urgency ?? "med");
-
-  const addAskOption = () => {
-    focusAddedOptionRef.current = true;
-    setAskOptions((current) => [...current, emptyAskOption()]);
-  };
-  const updateAskOption = (index: number, field: "description" | "label", value: string) => {
-    setAskOptions((current) =>
-      current.map((option, currentIndex) =>
-        currentIndex === index ? { ...option, [field]: value } : option
-      )
-    );
-  };
-  const removeAskOption = (index: number) => {
-    setAskOptions((current) => current.filter((_option, currentIndex) => currentIndex !== index));
-  };
-
-  return {
-    askOptions,
-    multiple,
-    urgency,
-    setAskOptions,
-    setMultiple,
-    setUrgency,
-    addAskOption,
-    updateAskOption,
-    removeAskOption,
-  };
 }
 
 /** Adds `texts` to the end of the field - the references of files that landed into the draft it
@@ -148,23 +168,4 @@ export function useAppendToField(
     },
     [previousBodyRef, setBody]
   );
-}
-
-/** The whole draft, gone - the body, a suggestion's replacement and an ask's options - on a
- *  successful send and on Discard alike, in every host, leaving what a fresh
- *  mount shows: a host whose `onClose` only moves focus (`AgentsPage`'s rows) keeps the composer
- *  mounted, and it must read as a new one would. That includes the channel's own mentions: an
- *  issue comment an Agents row writes reaches its agent only by mentioning it, so every message
- *  after the first is seeded as the first was. The kind, the urgency and `Allow multiple` are
- *  the reader's settings, not the draft, and stay. */
-export function makeClearDraft(
-  replaceDraft: (draft: Draft) => void,
-  setAskOptions: (options: AskOptionDraft[]) => void,
-  seedMentions: readonly { readonly target: string; readonly title: string }[],
-  owner: ComposerOwner
-): () => void {
-  return () => {
-    replaceDraft({ body: seededDraft(seedMentions, "", owner) });
-    setAskOptions([emptyAskOption()]);
-  };
 }

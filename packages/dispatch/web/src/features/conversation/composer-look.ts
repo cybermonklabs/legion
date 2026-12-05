@@ -1,4 +1,5 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
+import type { MutationKey } from "@tanstack/react-query";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -19,6 +20,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
@@ -46,6 +48,29 @@ export function isComposerDormant(
   offered: OfferedDraft | undefined
 ): boolean {
   return (refusedKind || finishing) && !sending && refusal === undefined && offered === undefined;
+}
+
+/** This composer's send by name, which is what the margin looks it up by, and the name the
+ *  reader's unsent drafts are kept under (`useKeptDrafts`): none where the host keeps the draft
+ *  itself (`hostDraft`). */
+export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: boolean) {
+  const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
+  return { composerName, keptName: hosted ? undefined : composerName };
+}
+
+/** Whether the composer reads the agents itself: not where its host hands them, nor in a
+ *  session's own thread, whose one party needs no list. */
+export function composerReadsAgents(
+  suppliedAgents: readonly unknown[] | undefined,
+  owner: ComposerOwner
+): boolean {
+  return suppliedAgents === undefined && owner.kind !== "session";
+}
+
+/** The draft the pills under it read: none in a compact box - an inline reply, an edit - or on
+ *  the issue page's line, which show no pills and ask nothing for them. */
+export function composerPillsDraft(compact: boolean, outlined: boolean, body: string): string {
+  return compact || outlined ? "" : body;
 }
 
 type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
