@@ -7,11 +7,11 @@ package legionfacts
 // 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
-// pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
-// recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go and the four statements of
-// ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
-// 6fe28d84 changed:
+// pass but the four reads dispatch://INFRA-7766 rewrote (TestAPassKeepsMainsOtherStatements). It
+// was recorded in a copy of that commit, not in a workspace, into which only this file,
+// legion/legiontest/legiontest.go and the four statements ../legion/metrics/testdata/main-6fe28d84/
+// then held (main's own text of those four reads) were copied, so no production file of 6fe28d84
+// changed:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
@@ -28,6 +28,12 @@ package legionfacts
 // One statement of the file is not 6fe28d84's: legionProjects' read (scope.go's
 // legionProjectsQuery), which main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), is
 // main's text from that change, put in the place of 6fe28d84's when main merged into this change.
+//
+// The file also holds main's statements of the four reads dispatch://INFRA-7958 rewrote after the
+// recording: readObservations', IssuesPlans', sessionIssues' and readEventPage's. That change put
+// main's text of each into mainStatementsDir beside the first four, letter for letter as 6fe28d84
+// sends it, so the comparison takes all eight out of the file's statements and a recording takes
+// all eight out of what its pass sent, and the file is not recorded again for them.
 
 import (
 	"bytes"
@@ -60,27 +66,99 @@ const mainPassCommit = "6fe28d84"
 // mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 
-// mainStatementsDir holds main's four statements that this change rewrites, as main sends them at
-// 6fe28d84, letter for letter, one file each: read_session_issues.sql is readSessionIssues' narrow
-// shape (legion/phase_work.go:125-127, its raw string with sessionWrote after it),
-// read_role_events.sql is roleEventsStatement (legion/metrics/population.go:589-594),
-// read_status_marks.sql is readStatusMarks' (population.go:651-656), and read_ask_turns.sql is
-// readAskTurns' (population.go:692-698), which main sends with askTurnEventTypes as $2. A recording
-// fails unless main's narrow pass sends each of the four exactly as its file holds it.
+// mainStatementsDir holds main's statements of the eight reads that dispatch://INFRA-7766 and
+// dispatch://INFRA-7958 rewrote, as main sends them at 6fe28d84, letter for letter, one file each.
+// Four are the reads INFRA-7766 rewrote: read_session_issues.sql is readSessionIssues' narrow shape
+// (legion/phase_work.go:125-127, its raw string with sessionWrote after it), read_role_events.sql
+// is roleEventsStatement (legion/metrics/population.go:589-594), read_status_marks.sql is
+// readStatusMarks' (population.go:651-656), and read_ask_turns.sql is readAskTurns'
+// (population.go:692-698), which main sends with askTurnEventTypes as $2. The other four are the
+// reads INFRA-7958 rewrote, whose statements mainPassFile holds (the header):
+// read_observations.sql is readObservations' (population.go:898-903), issues_plans.sql is
+// IssuesPlans' (workflowstore/read.go:422-434, with the constants and PlanTuplesOf's term written
+// in), session_issues.sql is sessionIssues' (legionfacts/feeds.go:494-518), and
+// read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
+// narrow pass sends each of the eight exactly as its file holds it.
 var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
-// mainStatementFiles is the four files of mainStatementsDir.
-var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.sql", "read_status_marks.sql", "read_ask_turns.sql"}
+// mainStatementFiles is the eight files of mainStatementsDir.
+var mainStatementFiles = []string{
+	"read_session_issues.sql", "read_role_events.sql", "read_status_marks.sql", "read_ask_turns.sql",
+	"read_observations.sql", "issues_plans.sql", "session_issues.sql", "read_event_page.sql",
+}
 
-// headStatements is this change's four statements in the place of main's four, normalized
-// (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
-// session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index (the plan's "The four statements").
+// headStatements is this head's text in the place of main's eight, normalized (normalizedSQL):
+// INFRA-7766's session pairs, first events, ask turns and status marks, then INFRA-7958's
+// observations, plans, session issues and event page. sessionIssues sends all three arms in one
+// statement even when the retitled-sessions argument is empty, so none is optional here.
 var headStatements = []string{
 	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`,
 	`select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`,
+	`select issue_key, field, value::text, observed_at from legion_observations where project = $1 and issue_key = any($2) order by issue_key, field, observed_at`,
+	normalizedSQL(`
+		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
+			case when v.kind = 'tasks' then v.to_id::jsonb end,
+			case when v.kind = 'version' then v.to_id::bigint end,
+			v.at, null::bigint
+		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+			and v.kind in ('tasks', 'version') and v.to_kind = 'value' and v.asserted
+		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
+			and t.from_kind = 'plan' and t.asserted
+		union all
+		select null, k.key, null, null, null, null, null, null, (select count(*)
+		from workflow_tuples part, lateral (select 1 from workflow_tuples v
+			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
+			union all
+			select 1 from workflow_tuples r
+			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> 'value') tuples
+		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
+			and part.from_kind = 'plan' and part.asserted)
+		from unnest($1::text[]) k (key)
+	`),
+	normalizedSQL(`
+		select false as filed, issue.project_key, issue.key, '' as session, '' as role, '' as filer, 0::bigint as id
+		from issue_sessions pair
+		cross join lateral (
+			select issue.project_key, issue.key from issues issue where issue.key = pair.issue_key limit 1
+		) issue
+		cross join lateral (
+			select from issue_facts fact where fact.project_key = issue.project_key and fact.issue_key = issue.key limit 1
+		) fact
+		where pair.session_id = any($3::text[])
+		union
+		select false, issue.project_key, issue.key, '', '', '', 0
+		from issues issue
+		where issue.key = any($2::text[])
+		union all
+		select true, coalesce(filing.project_key, ''), event.issue_key, event.actor ->> 'id',
+		       coalesce(filing.filer_role, ''), coalesce(filing.filer_issue, ''), event.id
+		from events event
+		left join lateral (
+			select filing.project_key, filing.filer_role, filing.filer_issue
+			from issue_filings filing where filing.issue_key = event.issue_key limit 1
+		) filing on true
+		where event.actor ->> 'id' = any($1::text[])
+		  and event.type = 'issue.created'
+		  and event.actor ->> 'kind' = 'session'
+		  and event.issue_key is not null
+		order by filed, key, id
+	`),
+	normalizedSQL(`
+		select event.id, event.created_at, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
+		       coalesce(event.payload -> 'changed' @> '["parent"]', false),
+		       coalesce(event.payload -> 'changed' @> '["repo"]', false),
+		       case when event.actor ->> 'kind' = 'session' then coalesce(event.actor ->> 'id', '') else '' end,
+		       case when event.actor ->> 'kind' = 'session'
+		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
+		from events event
+		left join issues issue on issue.key = event.issue_key
+		where event.id > $1 and event.id <= $2
+		order by event.id
+		limit $3
+	`),
 }
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
@@ -346,12 +424,14 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
-// (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the four this
-// change rewrites, and no other. Each statement is normalized (normalizedSQL), this head's four
-// (headStatements) are taken out of what the pass sent, and the sorted rest must equal the
-// statements of mainPassFile as a multiset. It fails where one of this head's four is not sent, or
-// where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
-// and fails unless main's pass sent each exactly as its file holds it.
+// (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the eight that
+// dispatch://INFRA-7766 and dispatch://INFRA-7958 rewrote, and no other. Each statement is
+// normalized (normalizedSQL), this head's statements in the place of main's eight (headStatements)
+// are taken out of what the pass sent, main's eight (mainStatementsDir) are taken out of the
+// statements of mainPassFile, which holds main's four of INFRA-7958 (the header), and the sorted
+// rests must be equal as multisets. It fails where one of this head's statements is not sent, or
+// where one of main's eight still is. A recording takes main's eight out of what the pass sent
+// instead, and fails unless main's pass sent each exactly as its file holds it.
 //
 // Its control: the recorded statements with one token of one of them changed must make the
 // comparison fail.
@@ -375,33 +455,36 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		normalized[index] = normalizedSQL(statement)
 	}
 
+	taken := make([]string, 0, len(mainStatementFiles))
+	for _, name := range mainStatementFiles {
+		taken = append(taken, normalizedSQL(mains[name]))
+	}
+
 	if os.Getenv(recordMainPass) == "1" {
-		taken := []string{}
 		for _, name := range mainStatementFiles {
 			if !slices.Contains(sent, mains[name]) {
 				t.Fatalf("main's narrow pass sent no statement exactly as %s holds it, so the file is not main's text", name)
 			}
-			taken = append(taken, normalizedSQL(mains[name]))
 		}
 		rest := statementsWithout(normalized, taken)
 		recordMainPassPart(t, func(pass *mainPass) { pass.Statements = rest })
-		t.Logf("main's narrow pass sent %d statements, %d of them besides its four", len(sent), len(rest))
+		t.Logf("main's narrow pass sent %d statements, %d of them besides its eight", len(sent), len(rest))
 		return
 	}
 	for _, statement := range headStatements {
 		if !slices.Contains(normalized, statement) {
-			t.Errorf("the narrow pass did not send this change's statement %q", statement)
+			t.Errorf("the narrow pass did not send this head's statement %q", statement)
 		}
 	}
-	for _, name := range mainStatementFiles {
-		if main := normalizedSQL(mains[name]); slices.Contains(normalized, main) {
-			t.Errorf("the narrow pass still sends main's statement of %s: %q", name, main)
+	for index, name := range mainStatementFiles {
+		if slices.Contains(normalized, taken[index]) {
+			t.Errorf("the narrow pass still sends main's statement of %s: %q", name, taken[index])
 		}
 	}
 	rest := statementsWithout(normalized, headStatements)
-	want := readMainPass(t).Statements
+	want := statementsWithout(readMainPass(t).Statements, taken)
 	if difference := statementsDifference(rest, want); difference != "" {
-		t.Errorf("besides this change's four, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
+		t.Errorf("besides this head's statements in the place of main's eight, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
 			mainPassFile, difference)
 	}
 
