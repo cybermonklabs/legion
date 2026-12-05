@@ -378,6 +378,7 @@ Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
+The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and checks delivery after that server stops.
 The `concurrent-start` case runs on the same two versions, with both first prompts at once.
@@ -388,6 +389,20 @@ other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
 and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
+
+Terminals can create hidden title threads that copy user messages, including nonces.
+The stand-in model returns valid title JSON and records these requests in `title-requests.jsonl` under the fixture's scratch directory.
+Each title evidence line prints the unique request number, thread id, `thread_source` and log path.
+A request leaves the conversation checks only when all three conditions hold:
+
+- Its real `x-codex-turn-metadata` header sets `thread_source` to exactly `thread_title`.
+- Its thread id is absent from the case's native start/resume results and the plugin's `SessionStart` records.
+- Neither the listener nor Dispatch lists its thread id.
+
+Later roster reads and the final guard reject any exempted title thread that becomes a case thread or appears in either roster.
+All other requests stay in the conversation checks, with the same nonce assertions and time bounds.
+Before success, the case closes model intake and awaits every callback, including its guard and logging failures.
+
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.

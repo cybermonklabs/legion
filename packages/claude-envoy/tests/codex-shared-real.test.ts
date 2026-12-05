@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { type Server as ControlBridge, createServer } from "node:http"
 import { connect as connectSocket } from "node:net"
 import { basename, dirname, join, resolve } from "node:path"
@@ -52,8 +52,7 @@ interface ModelRequest {
   readonly at: number
   readonly thread: string | null
   readonly turn: string | null
-  readonly headers: Readonly<Record<string, string | null>>
-  readonly context: Readonly<Item>
+  readonly metadata: Readonly<Item>
   readonly input: readonly Item[]
   readonly whole: string
 }
@@ -75,6 +74,11 @@ interface SessionRow {
 }
 
 const requests: ModelRequest[] = []
+const titleRequests: ModelRequest[] = []
+const caseThreads = new Set<string>()
+const pendingModelRequests = new Set<Promise<Response>>()
+let requestNumber = 0
+let modelFailure: Error | undefined
 const plans = new Map<string, ModelPlan>()
 const received: { message: string; source: string | undefined }[] = []
 const children = new Set<Subprocess>()
@@ -93,6 +97,7 @@ const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
 const hookLog = join(work, "hooks.jsonl")
 const hookErrors = join(work, "hook.stderr")
+const titleLog = join(work, "title-requests.jsonl")
 
 async function until<T>(
   what: string,
@@ -100,7 +105,9 @@ async function until<T>(
   read: () => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   while (true) {
+    if (modelFailure !== undefined) throw modelFailure
     const found = await read()
+    if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
     if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(75)
@@ -161,12 +168,16 @@ function modelAnswer(input: readonly Item[], tools: unknown, number: number): It
       }
     }
   }
+  return modelMessage(number, "Ready.")
+}
+
+function modelMessage(number: number, text: string): Item {
   return {
     type: "message",
     role: "assistant",
     id: `msg_${number}`,
     status: "completed",
-    content: [{ type: "output_text", annotations: [], text: "Ready." }],
+    content: [{ type: "output_text", annotations: [], text }],
   }
 }
 
@@ -194,6 +205,57 @@ function responseEvents(number: number, item: Item): Response {
       .join(""),
     { headers: { "content-type": "text/event-stream" } },
   )
+}
+
+async function modelResponse(request: Request, number: number): Promise<Response> {
+  const {
+    tools,
+    input = [],
+    text,
+  } = (await request.json()) as {
+    tools?: unknown
+    input?: Item[]
+    text?: unknown
+  }
+  const at = Date.now()
+  const thread = request.headers.get("thread-id")
+  const metadata = JSON.parse(request.headers.get("x-codex-turn-metadata") ?? "{}") as Item
+  const row: ModelRequest = {
+    number,
+    at,
+    thread,
+    turn:
+      typeof metadata["turn_id"] === "string"
+        ? metadata["turn_id"]
+        : request.headers.get("turn-id"),
+    metadata,
+    input,
+    whole: JSON.stringify(input),
+  }
+  if (await auxiliaryTitleRequest(row)) {
+    titleRequests.push(row)
+    appendFileSync(
+      titleLog,
+      `${JSON.stringify({ number, at, thread, turn: row.turn, metadata, input, text })}\n`,
+    )
+    console.log(
+      `title request ${number}, thread ${thread}, thread_source ${metadata["thread_source"]}, log ${titleLog}`,
+    )
+    return responseEvents(
+      number,
+      modelMessage(number, JSON.stringify({ title: "Check shared Codex delivery" })),
+    )
+  }
+  requests.push(row)
+  const latestUser = JSON.stringify(
+    input.filter((item) => item["role"] === "user").at(-1)?.["content"] ?? "",
+  )
+  const plan = [...plans].find(([key]) => latestUser.includes(key))?.[1]
+  if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
+  if (plan?.waitForRegistration === true && thread !== null) {
+    await listenerRegistration(thread, at + bound, "the standalone tool turn")
+  }
+  return responseEvents(number, modelAnswer(input, tools, number))
 }
 
 function spawn(argv: string[], home: Home | undefined, piping: "pipe" | "ignore" = "ignore") {
@@ -360,6 +422,10 @@ class ControlClient {
     })
     this.replies.delete(id)
     if (reply.error !== undefined) throw new Error(`${method}: ${reply.error.message}`)
+    if (method === "thread/start" || method === "thread/resume") {
+      const result = reply.result as { thread: { id: string } }
+      caseThreads.add(result.thread.id)
+    }
     return reply.result as T
   }
 
@@ -487,7 +553,46 @@ async function roster() {
     jsonRows(`${envoy.envoyUrl}/v1/sessions`),
     jsonRows(`${dispatch.url}/api/v1/agents`, dispatch.token),
   ])
+  for (const request of titleRequests) {
+    const evidence = `title request ${request.number}, thread ${request.thread}, thread_source ${request.metadata["thread_source"]}`
+    expect(caseThreads.has(request.thread ?? ""), `${evidence} is a case thread`).toBe(false)
+    expect(
+      listener.some((row) => row.session_id === request.thread),
+      `${evidence} is in GET /v1/sessions`,
+    ).toBe(false)
+    expect(
+      agents.some((row) => row.session_id === request.thread),
+      `${evidence} is in GET /api/v1/agents`,
+    ).toBe(false)
+  }
   return { listener, agents }
+}
+
+async function observeCaseThreads() {
+  for (const home of homes) {
+    if (!existsSync(home.pluginData)) continue
+    for (const file of new Bun.Glob("codex-sessions/**/*.json").scanSync(home.pluginData)) {
+      const record = await readCodexSessionRecord(join(home.pluginData, file))
+      if (record !== undefined) caseThreads.add(record.session_id)
+    }
+  }
+}
+
+async function auxiliaryTitleRequest(request: ModelRequest) {
+  if (request.metadata["thread_source"] !== "thread_title" || request.thread === null) return false
+  // SessionStart writes the TUI's real conversation id before its first model request.
+  await observeCaseThreads()
+  if (caseThreads.has(request.thread)) return false
+  const { listener, agents } = await roster()
+  expect(
+    listener.some((row) => row.session_id === request.thread),
+    `title thread ${request.thread} is in GET /v1/sessions`,
+  ).toBe(false)
+  expect(
+    agents.some((row) => row.session_id === request.thread),
+    `title thread ${request.thread} is in GET /api/v1/agents`,
+  ).toBe(false)
+  return true
 }
 
 async function listed(id: string, promptAt: number, sharedDirectory?: string) {
@@ -779,57 +884,22 @@ async function setup() {
   })
   delivery.answered(answer.delivery)
 
+  writeFileSync(titleLog, "")
   model = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    fetch(request) {
       if (!request.url.endsWith("/responses") || request.method !== "POST")
         return Response.json({ data: [] })
-      const {
-        tools,
-        input = [],
-        ...context
-      } = (await request.json()) as Item & {
-        tools?: unknown
-        input?: Item[]
-      }
-      const whole = JSON.stringify(input)
-      const number = requests.length + 1
-      const latestUser = JSON.stringify(
-        input.filter((item) => item["role"] === "user").at(-1)?.["content"] ?? "",
-      )
-      const at = Date.now()
-      const thread = request.headers.get("thread-id")
-      const metadata = JSON.parse(request.headers.get("x-codex-turn-metadata") ?? "{}") as {
-        turn_id?: string
-      }
-      requests.push({
-        number,
-        at,
-        thread,
-        turn: metadata.turn_id ?? request.headers.get("turn-id"),
-        headers: Object.fromEntries(
-          [
-            "originator",
-            "session-id",
-            "thread-id",
-            "turn-id",
-            "x-client-request-id",
-            "x-codex-turn-metadata",
-            "x-codex-parent-thread-id",
-            "x-openai-subagent",
-          ].map((name) => [name, request.headers.get(name)]),
-        ),
-        context,
-        input,
-        whole,
-      })
-      const plan = [...plans].find(([key]) => latestUser.includes(key))?.[1]
-      if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
-      if (plan?.waitForRegistration === true && thread !== null) {
-        await listenerRegistration(thread, at + bound, "the standalone tool turn")
-      }
-      return responseEvents(number, modelAnswer(input, tools, number))
+      const number = ++requestNumber
+      const pending: Promise<Response> = modelResponse(request, number)
+        .catch((cause: unknown) => {
+          modelFailure ??= new Error(`model request ${number} failed`, { cause })
+          return new Response("model request failed", { status: 500 })
+        })
+        .finally(() => pendingModelRequests.delete(pending))
+      pendingModelRequests.add(pending)
+      return pending
     },
   })
   market = join(work, "market")
@@ -1518,6 +1588,14 @@ describe("the Envoy plugin on the real Codex binary", () => {
       async () => {
         try {
           await run()
+          // Close model intake and join every callback before the case can pass.
+          await model?.stop()
+          await Promise.all(pendingModelRequests)
+          if (modelFailure !== undefined) throw modelFailure
+          if (titleRequests.length > 0) {
+            await observeCaseThreads()
+            await roster()
+          }
         } catch (error) {
           const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
           console.error(`rosters: ${JSON.stringify(rows)}`)
