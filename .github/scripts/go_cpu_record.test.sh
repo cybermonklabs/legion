@@ -1888,10 +1888,6 @@ read_captured "$overlapping" cpu --by-invocation --run 92101
 check "CPU rows held by both API windows go to the file whose events ran the tests their -test.run names" \
   "$(is "$status:$(pick "invocations: $race" "row_id=$api_cpu" key):$(pick "invocations: $race" "row_id=$stat_cpu" key)" \
     "0:$default_key:$pg_stat")"
-# A Go test binary runs its tests in source order (files by name, then declaration order), and the
-# -test.run list is sorted by name, so a binary that stops partway, on a panic or a -timeout kill,
-# has run only the tests it reached, which can be any part of its -test.run list: here the default
-# file's events ran one test of the api row's list and no other.
 api_first=$(jq -r '.args[] | select(startswith("-test.run=^(")) | ltrimstr("-test.run=^(") | rtrimstr(")$") |
   split("|")[0]' "$race_ref/cpu/$api_cpu.json")
 partway="$k/race-overlapping-api-windows-partway"
@@ -1926,7 +1922,7 @@ cp -R "$overlapping" "$no_tests"
 art="$no_tests/artifacts/go-test-events-$race_id"
 k_change "$art/$default_inv.jsonl" 'select(.Action!="run" or (has("Test")|not))'
 read_captured "$no_tests" cpu --by-invocation --run 92101
-check "a CPU row held by two API windows neither of which ran only its tests, one of them no test, exits 1 naming that cause" \
+check "a CPU row held by two API windows, neither of which ran one or more of its tests and no other (one ran no test), exits 1 naming that cause" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: no overlapping invocation window ran one or more of the tests this row's -test.run names and no other")" '1:true')"
 same_tests="$k/race-overlapping-api-windows-same-tests"
 cp -R "$overlapping" "$same_tests"
