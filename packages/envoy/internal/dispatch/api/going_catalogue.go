@@ -114,6 +114,23 @@ func goingToolsLeftOutNames() string {
 	return joinAnd(tools)
 }
 
+// goingToolsAwaitingV2 is the words the /api/v2 catalogue's description adds for each tool that
+// writes and whose /api/v2 rows await their routes (no row in goingToolRoutesV2), in the order of
+// contracts.DispatchTools, since that catalogue serves no action for any of them
+// (buildGoingCatalogue); none where no tool awaits one.
+func goingToolsAwaitingV2() string {
+	var tools []string
+	for _, tool := range contracts.DispatchTools {
+		if rows, writes := goingToolRoutesV2[tool.Name]; writes && len(rows) == 0 {
+			tools = append(tools, tool.Name)
+		}
+	}
+	if len(tools) == 0 {
+		return ""
+	}
+	return ", and not " + joinAnd(tools) + ", whose /api/v1 routes have no /api/v2 route yet"
+}
+
 // goingToolsLeftOutReasons says why the catalogue leaves out each tool goingToolsLeftOut names:
 // each one's reason, and the rule that holds for all of them.
 func goingToolsLeftOutReasons() string {
@@ -577,7 +594,8 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Path: map[string]string{"key": "issue"},
 	}},
 	// The reasoning writes await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so
-	// they hold no /api/v2 row yet.
+	// they hold no /api/v2 row yet, and the /api/v2 catalogue serves no action for them
+	// (buildGoingCatalogue).
 	"dispatch_lens":       nil,
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,
@@ -724,9 +742,17 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		version:  version,
 	}
 	var refusals []string
+	// awaiting holds each tool of this version's table that names no row, because its routes
+	// await this version (testdata/v1-awaiting-v2-routes.txt): an action with no route is one
+	// GoingCaller could never perform, so the catalogue serves none for it.
+	awaiting := map[string]bool{}
 	for _, tool := range contracts.DispatchTools {
 		rows, writes := table[tool.Name]
 		if !writes {
+			continue
+		}
+		if len(rows) == 0 {
+			awaiting[tool.Name] = true
 			continue
 		}
 		takes := make(map[string]bool, len(tool.Arguments))
@@ -791,7 +817,7 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		catalogue.actions = append(catalogue.actions, entry)
 	}
 	for name := range table {
-		if _, held := catalogue.byAction[name]; !held {
+		if _, held := catalogue.byAction[name]; !held && !awaiting[name] {
 			refusals = append(refusals, name+": no dispatch tool of that name (packages/contracts/src/dispatch-tools.ts)")
 		}
 	}

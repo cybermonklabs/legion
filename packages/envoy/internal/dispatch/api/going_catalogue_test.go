@@ -668,13 +668,25 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
 		}
 		body := decodeBody[page[goingActionV2]](t, response)
-		if body.Total != len(body.Items) || body.Total != len(goingToolRoutesV2) || body.Limit != body.Total || body.Offset != 0 {
-			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write on one page",
-				len(body.Items), body.Total, body.Limit, len(goingToolRoutesV2))
-		}
+		// A tool whose /api/v2 rows await their routes names none, and the catalogue serves no
+		// action for it.
 		actions := map[string]goingActionV2{}
 		for _, action := range body.Items {
 			actions[action.Action] = action
+		}
+		performed := 0
+		for tool, rows := range goingToolRoutesV2 {
+			_, served := actions[tool]
+			switch {
+			case len(rows) > 0:
+				performed++
+			case served:
+				t.Errorf("the catalogue serves %s, whose /api/v2 rows await their routes, so nothing can perform it", tool)
+			}
+		}
+		if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
+			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
+				len(body.Items), body.Total, body.Limit, performed)
 		}
 		if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
 			routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
