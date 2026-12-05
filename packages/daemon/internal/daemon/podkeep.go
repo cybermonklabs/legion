@@ -120,10 +120,11 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // it, by the pod, a word for the holder (a decline's reason, the pause's hold, or the project's
 // round limits) and the moment that holder began (the decline's read, the hold's start) or, for
 // the limits, which have no moment of their own, the moment of the telling (tellLimitHeldWait),
-// and the waits it named, each by its role and slot (podWaitKey). since is set for the limits
-// alone: the moment the oldest wait they hold back of a role or a slot the pod was built without
-// began (waitBegan), which decides whether their mark stands (marks). Only the walk reads and
-// writes it, under its turn (podUpdateWalkTurn).
+// and the waits it named, each by its role, slot and task branch (podWaitKey). since is set for the
+// limits alone: the moment the oldest wait they hold back began (waitBegan), a wait of a slot, a
+// role or a task branch the pod lacks (startPodLack), each of which a notice names (waitingRoles).
+// It decides whether their mark stands (marks). Only the walk reads and writes it, under its turn
+// (podUpdateWalkTurn).
 type podWaitHeld struct {
 	pod, holder string
 	at, since   time.Time
@@ -202,50 +203,54 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 }
 
 // podWaitKey is one wait on an issue's pod as the walk marks it told (podWaitHeld): the role of
-// the step that waits and the slot its claim runs in. Two agents of one role (`implementer-2`,
-// `implementer-3`) are two waits, and a start and a claim of one role in its own slot are one.
+// the step that waits, the slot its claim runs in and the task branch a start runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two waits, and so are
+// two starts of one role on two task branches; a start and a claim of one role in its own slot,
+// on the issue's own branch, are one.
 type podWaitKey struct {
-	role claim.Role
-	slot claim.Agent
+	role   claim.Role
+	slot   claim.Agent
+	branch string
 }
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
-// step, the slot its claim runs in, and what the pod was built without of the two (startPodLack),
-// which the notice of the wait names (podMadeList).
+// step, the slot its claim runs in, the task branch a start runs on, and what the pod lacks of
+// them (startPodLack), which the notice of the wait names (podMadeList).
 type podWaiter struct {
-	role claim.Role
-	slot claim.Agent
-	lack runtime.PodLack
+	role   claim.Role
+	slot   claim.Agent
+	branch string
+	lack   startLack
 }
 
 // key is how the walk marks w told (podWaitHeld).
-func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot} }
+func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot, branch: w.branch} }
 
-// waitingRoles is each wait on pod, issue's pod, for its update round because the pod was built
-// without its role or its claim's slot (startPodLack): each start of waiting, then each claim of
-// group whose launch waits on the pod for that cause (awaitingPodClaims), each role and slot once,
-// with what the pod lacks of it. A claim is taken as awaitingPodClaims answers it, and what the pod
-// lacks of it is read for the words alone, so the claims that a notice names and the claims that
-// date its wait (waitBegan) are always the same set. A launch that waits on the pod for another
-// cause, a pod with no exchange identity or a reviewer's pod below the contract floor, is no wait
-// here: every notice the walk words from these waits says what the pod was made without or before
-// (podMadeList).
+// waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
+// claim's slot, its role or the task branch it runs on (startPodLack): each start of waiting, then
+// each claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role,
+// slot and branch once (podWaitKey), with what the pod lacks of it. It reads the rule waitBegan
+// reads through waitReasons, so the waits a notice names and the waits that date it are always the
+// same set. A claim is taken as awaitingPodClaims answers it, and what the pod lacks of it is read
+// for the words alone. A launch that waits on the pod for another cause, a pod with no exchange
+// identity or a reviewer's pod below the contract floor, is no wait here: every notice the walk
+// words from these waits says what the pod was made without or before (podMadeList).
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []podWaiter {
 	var waiters []podWaiter
-	named := func(role claim.Role, slot claim.Agent) bool {
-		return slices.ContainsFunc(waiters, func(w podWaiter) bool { return w.role == role && w.slot == slot })
+	named := func(key podWaitKey) bool {
+		return slices.ContainsFunc(waiters, func(w podWaiter) bool { return w.key() == key })
 	}
 	for _, start := range waiting {
-		if named(start.Role, start.Slot) {
+		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch}) {
 			continue
 		}
-		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role); lack.Any() {
-			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack})
+		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, start.Branch); lack.Any() {
+			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 		}
 	}
 	for _, c := range awaitingPodClaims(s.runtime, issue, pod, group) {
-		if slot := claimSlot(c); !named(c.Role, slot) {
-			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, lack: startPodLack(s.runtime, issue, pod, slot, c.Role)})
+		if slot := claimSlot(c); !named(podWaitKey{role: c.Role, slot: slot}) {
+			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, lack: startPodLack(s.runtime, issue, pod, slot, c.Role, "")})
 		}
 	}
 	return waiters
@@ -253,12 +258,13 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot), in the group's order. waitingRoles and waitBegan both read through it so the claims that name a notice
-// and the claims that date its wait are always the same set.
+// names (startPodLack, claimSlot, with no branch: a claim's launch waits for no task branch), in
+// the group's order. waitingRoles and waitBegan both read through it so the claims that name a
+// notice and the claims that date its wait are always the same set.
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []supervise.Claim {
 	var claims []supervise.Claim
 	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod && startPodLack(rt, issue, pod, claimSlot(c), c.Role).Any() {
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod && startPodLack(rt, issue, pod, claimSlot(c), c.Role, "").Any() {
 			claims = append(claims, c)
 		}
 	}
@@ -274,14 +280,14 @@ func claimSlot(c supervise.Claim) claim.Agent {
 	return claim.Agent(c.Role)
 }
 
-// tellWaitOnce queues one pod-wait-held notice of issue of each wait of waiting, a role and the
-// slot its claim runs in (podWaitKey), that the walk has not told the controller of under holder
-// yet (podWaitHeldTold), and marks those waits told once the store has written the notice; a mark
-// that is not holder's (marks) begins the mark again. words is the notice's text, from the roles
-// of those waits, each once (waiterRoles), and from what the pod was made without or before
-// (podMadeList). Where holder is dated by its telling (since is set), adding waits dates the mark
-// again at that telling so a wait added after an earlier wait is not told again once the earlier
-// wait ends.
+// tellWaitOnce queues one pod-wait-held notice of issue of each wait of waiting, a role, the slot
+// its claim runs in and the task branch a start runs on (podWaitKey), that the walk has not told
+// the controller of under holder yet (podWaitHeldTold), and marks those waits told once the store
+// has written the notice; a mark that is not holder's (marks) begins the mark again. words is the
+// notice's text, from the roles of those waits, each once (waiterRoles), and from what the pod was
+// made without or before (podMadeList). Where holder is dated by its telling (since is set), adding
+// waits dates the mark again at that telling so a wait added after an earlier wait is not told
+// again once the earlier wait ends.
 // A notice the store does not write — it fails, or the issue is of another project, which the
 // workflow's enqueue writes nothing for — marks nothing, and is told again at the next sweep. line
 // is the line that says the notice was queued.
@@ -342,33 +348,44 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 
 // podMadeList is how a pod-wait-held notice says the pod was made, from what the pod lacks of each
 // of waiters, as podMade says it of the wait of one start: "without " the names of each wait whose
-// claim's slot the pod lacks (runtime.PodLack.Names), and "before the deployment defined " the role
-// of each wait whose role alone the pod lacks, each once, the slots first where there are both.
-// Two such names are joined by "; ", since each holds commas of its own. Where the pod lacks the
-// roles of the waits alone, the words name those roles, as podMade names one.
+// claim's slot the pod lacks (runtime.PodLack.Names); "before the deployment defined " the role of
+// each wait whose role alone of those two names the pod lacks; and "before it could run the task
+// branch " each task branch the pod cannot adopt, as runtime.ErrAwaitsPodUpdate says it for the
+// outbox's wait of a start on a task's branch (taskBranchWaitsForItsPod). Each is named once, the
+// slots first, then the roles, then the branches, joined by ", and ". Two names of slots are joined
+// by "; ", since each holds commas of its own. Where the pod lacks the roles of the waits alone, the
+// words name those roles, as podMade names one.
 func podMadeList(waiters []podWaiter) string {
+	var slotMissing, branches []string
 	var roleOnly []claim.Role
-	var slotMissing []string
 	for _, w := range waiters {
-		if !w.lack.Slot {
+		switch {
+		case w.lack.Slot:
+			if names := w.lack.Names(w.slot, w.role); !slices.Contains(slotMissing, names) {
+				slotMissing = append(slotMissing, names)
+			}
+		case w.lack.Role:
 			if !slices.Contains(roleOnly, w.role) {
 				roleOnly = append(roleOnly, w.role)
 			}
-			continue
 		}
-		if names := w.lack.Names(w.slot, w.role); !slices.Contains(slotMissing, names) {
-			slotMissing = append(slotMissing, names)
+		if w.lack.Branch && !slices.Contains(branches, w.branch) {
+			branches = append(branches, w.branch)
 		}
 	}
-	defined := "before the deployment defined " + runtime.JoinRoles(roleOnly)
-	if len(slotMissing) == 0 {
-		return defined
+	var made []string
+	if len(slotMissing) > 0 {
+		made = append(made, "without "+strings.Join(slotMissing, "; "))
 	}
-	without := "without " + strings.Join(slotMissing, "; ")
-	if len(roleOnly) == 0 {
-		return without
+	if len(roleOnly) > 0 {
+		made = append(made, "before the deployment defined "+runtime.JoinRoles(roleOnly))
 	}
-	return without + ", and " + defined
+	if len(branches) == 1 {
+		made = append(made, "before it could run the task branch "+branches[0])
+	} else if len(branches) > 1 {
+		made = append(made, "before it could run the task branches "+strings.Join(branches, ", "))
+	}
+	return strings.Join(made, ", and ")
 }
 
 // tellPauseHeldWait tells the controller, once for each hold, of each role that waits on pod while
@@ -427,7 +444,8 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 // A limit has no moment of its own, as a decline has the moment of its read, so the mark of its
 // telling (podWaitHeldTold) is dated by the telling, now, the walk's clock at the sweep, and it
 // stands for the waits on the pod that began at or before it (since, the oldest wait's beginning
-// by waitBegan; podWaitHeld.marks).
+// by waitBegan; podWaitHeld.marks). waitBegan dates the waits waitingRoles names, a wait for a
+// task branch among them, so no wait that no notice named keeps the mark standing.
 func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, limit podUpdateLimit, number int, now time.Time) {
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
 		since: waitBegan(s.runtime, issue, pod, group, waiting)}

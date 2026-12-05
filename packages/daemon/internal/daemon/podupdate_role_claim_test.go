@@ -267,6 +267,36 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 	}
 }
 
+// A decline of the pod read after a start on a task's own branch began to wait on it holds that
+// start's round back, and the walk tells the controller once, over two sweeps, of the start, as it
+// tells of each start that waits on the pod (tellWaitHeld): the notice names the branch the pod
+// cannot adopt, the work the read found and what ends the wait. The wait that dates the decline's
+// hold (waitBegan) is the wait the notice names (waitingRoles), since both read one rule of what
+// the pod lacks of a start (startPodLack). The pod has the implementer, so the start waits on its
+// branch alone. The control is the decline's telling as it stood, which read what the pod lacks of
+// each start without its branch while the start on the branch dated the decline's hold: the round
+// was held back, and the controller was told nothing.
+func TestADeclineThatHoldsBackTheRoundOfAWaitOnATaskBranchTellsItOnce(t *testing.T) {
+	t.Parallel()
+	const taskBranch = "legion/" + podUpdateIssue + ".b"
+	branchWaits := pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue + " on " + taskBranch + ", in the pod " + podUpdatePod + ": " + runtime.ErrAwaitsPodUpdate.Error()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
+	rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
+	rig.clock.advance(time.Minute)
+	declineWriters[0].write(rig, rig.clock.Now())
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while a decline read after the wait on the task branch began stands", claim.RoleImplementer)
+	told := rig.wantPodWaitToldOnce("two sweeps while the decline stands", claim.RoleImplementer)
+	for _, want := range []string{"was made before it could run the task branch " + taskBranch + ".", "work that no branch or tag on origin holds", "starts or runs a turn"} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the notice %q does not say %q", told, want)
+		}
+	}
+	if strings.Contains(told, "before the deployment defined") {
+		t.Errorf("the notice %q says the pod lacks the implementer, a role it was built with", told)
+	}
+}
+
 // projectPause is the daemon's half of a pause of the rig's project over the rig's store, records
 // and supervisor, as openSupervision builds it, and the machines' flag and stop transaction
 // (supervise.Deps.Paused, PauseStopped) that it hands them: open is the pause the flag reads open,
@@ -774,6 +804,54 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 		if notices[i].Role != want || !strings.Contains(notices[i].Reason, "pod_update_max_open_rounds (1)") {
 			t.Errorf("notice %d is of %q and reads %q, want %q naming the limit that holds the round back", i+1, notices[i].Role, notices[i].Reason, want)
 		}
+	}
+}
+
+// A limit of the project on its update rounds holds back the round a start on a task's own branch
+// waits on, and the walk tells the controller of it, and of a later wait of its role and slot on
+// the issue's own branch. The limit's mark is dated by the oldest wait it holds back (waitBegan),
+// and each such wait is one its notices name (waitingRoles), by its role, slot and branch
+// (podWaitKey), since both read one rule of what the pod lacks of a start (startPodLack). The
+// checker, a role the pod was built without, starts on the task branch, which the pod cannot adopt
+// either, while pod_update_max_open_rounds lets one round open and another issue, which sorts
+// first, holds it: two sweeps tell the controller once that the pod was made before the deployment
+// defined the checker and before it could run that branch. A minute on, a start of the checker on
+// the issue's own branch waits too. The mark of the first telling still stands, since the start on
+// the task branch it named still waits, and it names no wait of the later start, so two sweeps tell
+// the controller of the later start once. The control is the limit's telling as it stood, which
+// read what the pod lacks of each start without its branch while the start on the branch dated the
+// mark: the first notice named no branch, and the later start, of the role and slot the mark
+// already named, was never told.
+func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
+	t.Parallel()
+	const taskBranch = "legion/" + podUpdateIssue + ".b"
+	branchWaits := pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + " on " + taskBranch + ", in the pod " + podUpdatePod + ": " + runtime.ErrAwaitsPodUpdate.Error()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+		pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
+	}, readyWorker(claim.RoleImplementer))
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
+
+	rig.startWaitsOnBranch(checkerRole, taskBranch, branchWaits, true)
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
+	told := rig.wantPodWaitToldOnce("two sweeps while the limit holds back the round the start on the task branch waits on", checkerRole)
+	if want := "was made before the deployment defined checker, and before it could run the task branch " + taskBranch + ", so only"; !strings.Contains(told, want) {
+		t.Errorf("the notice %q does not say %q", told, want)
+	}
+
+	rig.clock.advance(time.Minute)
+	rig.startWaits(checkerRole, checkerWaits, true)
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("after the later start began waiting the controller was told %d pod-wait-held notices (%+v), want two: the start on the task branch and the later start", len(notices), notices)
+	}
+	later := notices[1]
+	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker, so only") ||
+		!strings.Contains(later.Reason, "pod_update_max_open_rounds (1)") || strings.Contains(later.Reason, taskBranch) {
+		t.Errorf("the second notice is of %q and reads %q, want the checker's later start on the issue's own branch, under the limit", later.Role, later.Reason)
 	}
 }
 

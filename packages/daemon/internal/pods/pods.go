@@ -221,12 +221,14 @@ type IdlePhase struct {
 }
 
 // PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, and Slot the slot its claim runs in
-// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
-// (`implementer-2`, `implementer-3`) are two starts.
+// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
+// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
+// two starts of one role on two task branches.
 type PodWaitingStart struct {
-	Role claim.Role
-	Slot claim.Agent
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
 }
 
 // StartSlot is the slot a start acts on, the one rule a start's slot is resolved by, which the
@@ -445,12 +447,13 @@ type IdleView struct {
 	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads
 	// only whether there is one, so the store reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
-	// order their rows were queued (PodWaitingStart): built before the deployment defined their role
-	// or without their claim's slot, or, for a start on a task's own branch, by a daemon whose shim
-	// cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds). Only the pod's update
-	// round or its release lets them start. The release of a pod no claim owns reads them for its
-	// notice of a held wait, which names whether the pod lacks a start's role or its slot.
+	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
+	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
+	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
+	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
+	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
+	// reads them for its notice of a held wait, which names whether the pod lacks a start's role, its
+	// slot or its task branch, as the runtime reads the pod (internal/daemon's unownedPodWaiters).
 	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

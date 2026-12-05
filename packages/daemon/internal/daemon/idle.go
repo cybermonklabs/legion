@@ -529,24 +529,26 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 
 // unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
 // (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
-// (podMadeList). The lack is the one the runtime reads of the live pod (runtime.IssuePodRoles),
-// where that pod is still pod or the runtime cannot say which pod it holds (pod is ""). Where the
-// runtime reads no lack, a start in a slot that is not its role's own lacks its slot, and any
-// other start lacks its role.
+// (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
+// says the issue's Sandbox holds: its slot, its role or the task branch it runs on. Only where the
+// runtime reads nothing of a start, since it cannot say which pod the Sandbox holds (pod is "") or
+// reads no lack of the start, is the lack read from the start itself: its slot where that is not
+// its role's own, else its task branch where it names one, else its role.
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
-	podRoles, reads := rt.(runtime.IssuePodRoles)
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
-		lack := runtime.PodLack{Role: true}
-		if start.Slot != "" && start.Slot != claim.Agent(start.Role) {
-			lack = runtime.PodLack{Slot: true}
-		}
-		if reads {
-			if live, read := podRoles.PodLacks(issue, start.Slot, start.Role); (pod == "" || live == pod) && read.Any() {
-				lack = read
+		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch)
+		if !lack.Any() {
+			switch {
+			case start.Slot != "" && start.Slot != claim.Agent(start.Role):
+				lack.Slot = true
+			case start.Branch != "":
+				lack.Branch = true
+			default:
+				lack.Role = true
 			}
 		}
-		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack})
+		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 	}
 	return waiters
 }
