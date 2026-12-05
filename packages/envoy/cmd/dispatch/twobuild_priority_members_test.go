@@ -49,6 +49,13 @@ import (
 // and not the third's, and a status the test writes on a row and its issue does not hold moves the
 // first's and not the second's: that is what says the three send the three texts.
 //
+// Last of the writes, the previous build appends to a member issue with nothing else, the case of
+// a roll and of a rollback: an older build's append, then this build's read. The test holds that
+// the appended event is the newest under its priority as the events give it, and that this build's
+// read over the stored membership and its fields and its read that sends main's text both answer
+// its created_at as the priority's newest_event_at, and prints
+// `c-members-rollback: the previous build (<commit>) appended event <seq> to <issue> at <time>, …`.
+//
 // Then the fills: the previous build makes enough issues under the tree that a fill takes several
 // batches, and the test empties the table and sets both fills' records back to their start, which
 // is what this tree's migrations leave over sources written before the triggers, and ends the
@@ -67,7 +74,11 @@ import (
 // `census: priority_members REFUSED (2 difference(s))`; and without the trigger that follows an
 // update of an issue's fields (20261205102001): the previous build's status move of an issue under
 // the first priority leaves its row with the status it had, and the census refuses it:
-// `census: priority_members REFUSED (1 difference(s))`.
+// `census: priority_members REFUSED (1 difference(s))`; and without the trigger that writes an
+// append's newest-event pair onto its issue's rows (issues_priority_members_pair, 20261205102001):
+// the previous build's first append to a member issue that no recompute of its transaction
+// rewrites leaves the issue's rows with the pair they held, and the census refuses them, so the
+// case of the append to a member issue is never reached.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
@@ -226,21 +237,30 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	// The previous build moves the fields of c, under the first priority, in each way a person or
 	// a session does, and the trigger of 20261205102001 keeps its row in each of its transactions.
 	// Each write appends an event to c, whose newest-event pair the previous build writes on c's
-	// issues row alone, and the pair's trigger writes it on c's row too. Last, it appends to n with
-	// nothing else: a new title, an event the previous build appends, which is then the newest event
-	// under the first priority, and the stored read answers it as the walk, main's read, does.
+	// issues row alone, and the pair's trigger writes it on c's row too.
 	for _, w := range []sourceWrite{
 		moveStatus(c, "in_progress"),
 		moveStatus(c, "done"),
 		moveStatus(c, "todo"),
 		{what: "claim " + c, method: http.MethodPost, path: "/api/v1/issues/" + c + "/claim", body: map[string]any{}, status: http.StatusOK},
 		{what: "release " + c, method: http.MethodDelete, path: "/api/v1/issues/" + c + "/claim", body: map[string]any{}, status: http.StatusOK},
-		{what: "append to " + n, method: http.MethodPatch, path: "/api/v1/issues/" + n,
-			body: map[string]string{"title": "A child made under the grandchild, retitled"}, status: http.StatusOK},
 	} {
 		write(w)
 		check("the previous build's "+w.what, held...)
 	}
+
+	// The case of a roll and of a rollback: the previous build appends to an issue under a
+	// priority, as it does beside this build in a roll and alone after a rollback. It appends to n
+	// with nothing else, a new title, which writes n's last_seq and newest-event pair on its issues
+	// row and nothing of priority_members, and the pair's trigger writes them onto n's row. So this
+	// build's read over the stored membership and its fields answers that event as the newest under
+	// the first priority, byte for byte as main's text, which the second process sends, and the walk
+	// answer (check), and as the events give it (requireTheNewestEventIsTheAppended).
+	appendToN := sourceWrite{what: "append to " + n, method: http.MethodPatch, path: "/api/v1/issues/" + n,
+		body: map[string]string{"title": "A child made under the grandchild, retitled"}, status: http.StatusOK}
+	write(appendToN)
+	check("the previous build's "+appendToN.what, held...)
+	requireTheNewestEventIsTheAppended(t, builds, stored, fromIssues, first, n)
 
 	// Enough issues that the fill takes several batches (store.PriorityMembersBatch), so the
 	// previous build's writes can land between them: the previous build makes them under c, which
@@ -588,4 +608,96 @@ func requireTheStoredReadAnswersAsTheWalk(t *testing.T, stored, walking *dispatc
 				after, path, len(read.stored), len(read.walked), read.stored, read.walked)
 		}
 	}
+}
+
+// newestMemberEvent is the newest event under a priority as the events give it: of the event of
+// last_seq of each issue priority_members holds a row of under the priority, the one with the
+// greatest created_at, which is main's rule for a priority's newest_event_at.
+type newestMemberEvent struct {
+	issue string
+	seq   int64
+	at    time.Time
+}
+
+func (e newestMemberEvent) same(other newestMemberEvent) bool {
+	return e.issue == other.issue && e.seq == other.seq && e.at.Equal(other.at)
+}
+
+// requireTheNewestEventIsTheAppended fails the test unless appended's event of last_seq, which the
+// previous build appended last, is the newest event under priority as the events give it
+// (newestMemberEvent), and unless this build's read over the stored membership and its fields
+// (stored) and its read over the fields from issues, which sends main's text (fromIssues), each
+// answer that event's created_at as the priority's newest_event_at. The census before it held the
+// rows of priority_members equal to the walk, so the members read from that table are the walk's.
+// It reads the events before and after the two reads and keeps a reading where both agree, since a
+// process's work in the background can append an event between them. It prints the line
+// c-members-rollback's run reads.
+func requireTheNewestEventIsTheAppended(t *testing.T, builds *twoBuilds, stored, fromIssues *dispatchProcess, priority, appended string) {
+	t.Helper()
+	ctx := context.Background()
+	readEvents := func() newestMemberEvent {
+		var newest newestMemberEvent
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select i.key, e.seq, e.created_at
+			from priority_members m
+			join issues i on i.key = m.issue_key
+			join events e on e.issue_key = i.key and e.seq = i.last_seq
+			where m.priority_id = $1
+			order by e.created_at desc, i.key collate "C"
+			limit 1`, priority).Scan(&newest.issue, &newest.seq, &newest.at); err != nil {
+			t.Fatalf("read the newest event under %s from the events: %v", priority, err)
+		}
+		return newest
+	}
+	type answered struct {
+		at    time.Time
+		found bool
+	}
+	answer := func(p *dispatchProcess) answered {
+		var read struct {
+			Priorities []struct {
+				ID   string `json:"id"`
+				Work struct {
+					NewestEventAt *time.Time `json:"newest_event_at"`
+				} `json:"work"`
+			} `json:"priorities"`
+		}
+		getJSON(t, p, "/api/v1/priorities", &read)
+		for _, row := range read.Priorities {
+			if row.ID == priority && row.Work.NewestEventAt != nil {
+				return answered{at: *row.Work.NewestEventAt, found: true}
+			}
+		}
+		return answered{}
+	}
+	type reading struct {
+		events             newestMemberEvent
+		stored, fromIssues answered
+	}
+	got := testwait.Until(t, "two equal reads of the newest event under "+priority+" around one read of each process",
+		func() (reading, bool) {
+			before := readEvents()
+			r := reading{stored: answer(stored), fromIssues: answer(fromIssues)}
+			r.events = readEvents()
+			return r, r.events.same(before)
+		})
+	if got.events.issue != appended {
+		t.Fatalf("after the %s's append to %s, the newest event under %s is %s's event %d at %s, want %s's: the case reads no append of the previous build",
+			builds.previousName(), appended, priority, got.events.issue, got.events.seq, got.events.at.UTC().Format(time.RFC3339Nano), appended)
+	}
+	for _, read := range []struct {
+		what string
+		answered
+	}{
+		{"this build's read over the stored membership and its fields", got.stored},
+		{"this build's read over the fields from issues, main's text", got.fromIssues},
+	} {
+		if !read.found || !read.at.Equal(got.events.at) {
+			t.Fatalf("after the %s's append to %s, %s answers %s's newest_event_at %s (found %t), want %s, the created_at of %s's event %d",
+				builds.previousName(), appended, read.what, priority, read.at.UTC().Format(time.RFC3339Nano), read.found,
+				got.events.at.UTC().Format(time.RFC3339Nano), appended, got.events.seq)
+		}
+	}
+	t.Logf("c-members-rollback: the %s appended event %d to %s at %s, the newest under %s; this build's read over the stored membership and its fields answers it, as main's text does",
+		builds.previousName(), got.events.seq, appended, got.events.at.UTC().Format(time.RFC3339Nano), priority)
 }
