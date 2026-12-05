@@ -7,7 +7,8 @@ GATE = gate("listener_multiprocess", "listener-multiprocess", exact=[
         (ENVOY, ["./cmd/listener"], "go test -tags multiprocess ./cmd/listener", {"tags": "multiprocess"}),
         (ENVOY, ["./cmd/listener"], "cmdtest.Build of the listener under the envoy_twobuild tag", {"tags": "envoy_twobuild", "mode": "build"}),
     ]),
-], reads=setup_go("listener-multiprocess", f"{ENVOY}/go.mod"))
+], reads=setup_go("listener-multiprocess", f"{ENVOY}/go.mod")
+  + install_gotestsum("listener-multiprocess") + go_test_events("listener-multiprocess"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/cipherclient/**', "filter listener_multiprocess held packages/envoy/internal/cipherclient/** by hand (the branch's edit) before the filters were computed: it selected 1 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/delivery/**', "filter listener_multiprocess held packages/envoy/internal/dispatch/delivery/** by hand (the branch's edit) before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),

@@ -808,7 +808,7 @@ pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 # whole cmd/listener package compiles under the multiprocess tag, whichever tests the run
 # selects, and the quoted -run is outside the simple form, so this step too is pinned whole.
 LISTENER_MP_STEP = "Two-process and two-build tests of the listener"
-LISTENER_MP_SCRIPT = "go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener"
+LISTENER_MP_SCRIPT = f"{gotestsum_prefix('listener-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener"
 # The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
 # flags the simple form reduces, so each step is pinned whole; they move no closure, since both
 # runs compile the proxyrules package's tests, whichever cases they then drive.

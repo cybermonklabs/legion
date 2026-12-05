@@ -204,7 +204,7 @@
   - TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget  # 3.8 s
   - TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes  # 0.3 s
   - TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent  # 4.4 s
-  - TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown  # 0.4 s
+  - TestASIGTERMOnAStandbyIsAnOrderedShutdown  # 0.4 s
   - TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer  # 0.3 s
   - TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace  # 0.3 s
   - TestASendAnswersConnectedWhenTheListenerMayNotProbe  # 0.7 s
@@ -231,7 +231,7 @@
   - TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife  # 7.2 s
   - TestASweepsPassesFallAtItsPhaseOfTheClock  # 0.0 s
   - TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim  # 0.4 s
-  - TestATakeoverCopyIsJudgedAnOutboxCopyByItsOwnKeyAfterEveryMove  # 0.0 s
+  - TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove  # 0.0 s
   - TestATakeoverCopyThatStopsOrRunsAgainLosesNothing  # 49.5 s
   - TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind  # 0.4 s
   - TestATakeoverNarrowsTheFormerHoldersFilterAtOnce  # 0.8 s
@@ -296,8 +296,7 @@
   - TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed  # 0.0 s
   - TestAnUnsubscribeNamesEveryFormItRemoved  # 0.3 s
   - TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt  # 0.7 s
-  - TestAwaitDurableBoundEndsAtTheGrantsRefusal  # 0.0 s
-  - TestBindListenerDurableGivesUpAtTheDeadline  # 0.2 s
+  - TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain  # 0.0 s
   - TestBrokerTokensRefuseABusWithNoJetStream  # 0.0 s
   - TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse  # 0.0 s
   - TestCheckSelfHealth_ClosedConnReturnsError  # 0.3 s
@@ -345,7 +344,7 @@
   - TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded  # 0.4 s
   - TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound  # 0.7 s
   - TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete  # 0.3 s
-  - TestHealthz_Starting_Returns200WithJSON  # 0.0 s
+  - TestHealthzAnswersStartingUntilTheListenerIsReady  # 0.0 s
   - TestIdempotencyKey_BackwardsCompat  # 0.0 s
   - TestIdempotencyKey_Send  # 0.4 s
   - TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane  # 0.3 s
@@ -478,7 +477,7 @@
   - TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture  # 0.3 s
   - TestSetupTestNATSClosesItsClientWhenItsTestEnds  # 0.0 s
   - TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks  # 0.0 s
-  - TestStartListenerSubscriptionMigratesLegacyDurableConsumer  # 0.1 s
+  - TestTheHolderMigratesALegacyDurableConsumer  # 0.1 s
   - TestStartingGateLogsEachRefusedRequest  # 0.0 s
   - TestStartingGate_Closed_Returns503  # 0.0 s
   - TestStartingGate_Open_PassesThrough  # 0.0 s
@@ -498,7 +497,7 @@
   - TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt  # 0.0 s
   - TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt  # 1.1 s
   - TestTheEdgeAndTheRelayReadAFramesFieldsAlike  # 0.0 s
-  - TestTheEdgeRefusesToStartWithoutTheStream  # 0.9 s
+  - TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt  # 0.9 s
   - TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne  # 0.0 s
   - TestTheFanoutRecordsARecipientItCannotReachBeforeItsException  # 0.6 s
   - TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt  # 3.5 s
@@ -627,7 +626,7 @@
   - TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn  # 3.5 s
   - TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential  # 0.1 s
   - TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest  # 0.1 s
-  - TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart  # 10.4 s
+  - TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes  # 10.4 s
   - TestAListenerWarnsWhenTheBucketAgeIsShort  # 0.7 s
   - TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone  # 5.4 s
   - TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503  # 1.6 s
@@ -790,12 +789,10 @@
   - TestAnUnsubscribeThroughANATSReconnectFailsByName  # 4.0 s
   - TestAnUnsubscribeWhoseConsumerCallMeetsANATSReconnectFailsByName  # 3.9 s
   - TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheFilter  # 3.8 s
-  - TestBindListenerDurableBindsWithinOneIntervalOfRelease  # 0.3 s
-  - TestBindListenerDurableEndsAtTheGrantsRefusal  # 0.1 s
-  - TestBindListenerDurablePassesARefusalThrough  # 0.0 s
-  - TestBindListenerDurableStopsWhenTheContextEnds  # 0.1 s
+  - TestAHeldDurableIsTakenWithinOnePollOfItsRelease  # 0.3 s
+  - TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain  # 0.1 s
+  - TestAStopEndsTheWaitForAHeldDurableAtOnce  # 0.1 s
   - TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFiveThousandOtherSessionsClaims  # 1.1 s
-  - TestBoundDurableConsumerIsNotStolen  # 0.0 s
   - TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames  # 0.5 s
   - TestCheckSelfHealth_HealthyReturnsNil  # 0.3 s
   - TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing  # 0.4 s
@@ -836,7 +833,7 @@
   - TestHealthzReportsARecreatedDurableThroughAHookStall  # 0.4 s
   - TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass  # 0.3 s
   - TestHeartbeatKVWritesPerHeartbeat  # 1.8 s
-  - TestHubListenerStartupProbePassesOnlyOnceV1Serves  # 0.4 s
+  - TestHubListenerIsReadyOnlyOnceItsV1Serves  # 0.4 s
   - TestIdempotencyKey_Publish  # 0.0 s
   - TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects  # 0.3 s
   - TestInterestSubscribeLeavesOutEveryPrivateStreamSubject  # 0.3 s
@@ -854,7 +851,7 @@
   - TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedelivery  # 0.8 s
   - TestListenerFollowsTheInterestRegistryAcrossNATSRestarts  # 5.2 s
   - TestListenerLogsFromOtherPackagesKeepTheirHandlers  # 0.9 s
-  - TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles  # 12.5 s
+  - TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles  # 12.5 s
   - TestListenerRecordsEverySendAndPublishRequest  # 0.4 s
   - TestListenerRefusesAListenFDThatIsNotASocketAndBindsNothing  # 0.0 s
   - TestListenerSIGTERMIsAnOrderedShutdown  # 5.3 s
@@ -983,7 +980,7 @@
   - TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent  # 1.2 s
   - TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim  # 0.6 s
   - TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend  # 0.8 s
-  - TestTheSelfHealthMonitorRebindsARecreatedDurable  # 0.9 s
+  - TestTheSelfHealthMonitorResubscribesARecreatedDurable  # 0.9 s
   - TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack  # 2.7 s
   - TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane  # 0.5 s
   - TestTheSenderStampSpendsOneReadWindowOnAFrozenBus  # 2.3 s
@@ -992,7 +989,7 @@
   - TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer  # 2.6 s
   - TestTheSharedTokenAndTheOpenPathWarnOnceAMinute  # 0.1 s
   - TestTheStartTimeGaugeIsTheProcessStart  # 0.0 s
-  - TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld  # 0.4 s
+  - TestTheStoresFollowAConnectionReplacedOnAStandby  # 0.4 s
   - TestTheSuccessorsRouteFollowsAChainOfAnyLength  # 0.1 s
   - TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession  # 0.1 s
   - TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding  # 0.3 s
@@ -1001,7 +998,7 @@
   - TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered  # 0.7 s
   - TestTheSweepKeepsTheConsumerOfASessionTheBucketStillHolds  # 0.3 s
   - TestTheTakeoverGrantIsAskedOncePerEpisode  # 0.7 s
-  - TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable  # 2.4 s
+  - TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable  # 2.4 s
   - TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait  # 4.5 s
   - TestThermoOpsRoleSetRejectsUnregisteredSession  # 0.3 s
   - TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder  # 3.4 s
