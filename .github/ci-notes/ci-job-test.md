@@ -36,5 +36,6 @@ scorer checks measures, intervals, paired differences and exclusions (quality_sc
 judge fills prompts, grades missing pairs and saves judgments (quality_judge_test). The outcome
 tests check the production command, baseline comparisons and date exclusions (quality_outcome_test).
 The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
-Stand-ins answer for psql, Dispatch and the model gateway, so the tests need no Postgres or external
-network.
+The candidate tests check reading search records, filtering, row shape and uploading part (c)
+candidates (quality_candidates_test). Stand-ins answer for psql, Dispatch and the model gateway, so
+the tests need no Postgres or external network.
