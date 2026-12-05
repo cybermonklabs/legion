@@ -533,7 +533,7 @@ function checkSuppressions(files: readonly string[]): void {
       const line = file.getLineAndCharacterOfPosition(pos + found.index).line + 1;
       problem(
         `${path}:${line}`,
-        `a comment that suppresses the rule ("${found[0]}"); convert the wait, or list the file with its reason`
+        `a comment that suppresses the rule no-test-sleep ("${found[0]}"); convert the wait, or list the file with its reason`
       );
     }
   }

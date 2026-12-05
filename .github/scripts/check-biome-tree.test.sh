@@ -819,7 +819,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 for i in "${!suppressed_paths[@]}"; do
   check "names ${suppressed_paths[$i]}:${suppressed_lines[$i]}, ${suppressed_forms[$i]}" \
-    "$(contains "$out" "^check-biome-tree: ${suppressed_paths[$i]}:${suppressed_lines[$i]}: a comment that suppresses the rule")"
+    "$(contains "$out" "^check-biome-tree: ${suppressed_paths[$i]}:${suppressed_lines[$i]}: a comment that suppresses the rule no-test-sleep")"
 done
 check "names no end of a range" "$(is "$(contains "$out" ':6: a comment that suppresses the rule')" false)"
 
