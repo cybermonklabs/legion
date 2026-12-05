@@ -522,9 +522,21 @@ func Empty(t testing.TB) string {
 
 // createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
 // off, and answers the template it copied: where template is gone and again is not nil, what again
-// answers (createFrom). timing records its admin statements for the clone summary (clones).
+// answers (createFrom). timing records its admin statements for the clone summary (clones). Where
+// again answers a template, timing starts over at the create that copies it, so the rebuild again
+// may have made of Open's template stays out of the summary, as every template's making does.
 func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming) string {
 	t.Helper()
+	if again != nil {
+		resolve := again
+		again = func() (string, error) {
+			resolved, err := resolve()
+			if err == nil {
+				*timing = cloneTiming{}
+			}
+			return resolved, err
+		}
+	}
 	template, err := createFrom(template, again, func(from string) error {
 		return adminExec(t, cloneStatement(name, from), timing)
 	})
