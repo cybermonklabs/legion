@@ -426,7 +426,8 @@ func TestQueueCapKeepsAWaitsTitleAsTheQueueMoves(t *testing.T) {
 // queue does not name, is on its way in and may already be in the queue: it takes a place first
 // and keeps its verdict, as a pull request at a queued one's head does, so a pull request ranked
 // above it cannot take a place it may hold. One the recorded queue names, its move waiting for a
-// read, keeps its published run until the read answers, and its entry in the record counts.
+// read and a run published at its head, keeps that run until the read answers, and its entry in
+// the record counts.
 func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueRank(2, "ACME", "M"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
@@ -437,7 +438,9 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 		t.Fatalf("admissions %+v, want #50 freed as one that may already be in the queue", e.Admissions)
 	}
 
-	recorded := evaluate(capped(3, inQueue(1, 50), append(queuedPulls(1), moving, pull(51, issueRank(1, "ACME", "M")))...))
+	s := capped(3, inQueue(1, 50), append(queuedPulls(1), moving, pull(51, issueRank(1, "ACME", "M")))...)
+	s.Published = []string{headOf(50)}
+	recorded := evaluate(s)
 	requireKind(t, recorded.Heads, 51, mergewindow.Free, freeTitle(51))
 	requireKept(t, recorded, 50)
 }
@@ -455,14 +458,22 @@ func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	}
 }
 
-// A pull request the recorded queue names, with a queue move that waits for a read, keeps its
-// published run until the queue read answers, whatever the move was: a dequeue or an ejection
-// (its facts still say queued), a late delivery of an enqueue the read already found, or a
-// re-enqueue at a new head after a push (its facts no longer say queued). It is neither freed nor
-// given a wait for the cap, so it gets no success ahead of its rank and no failure while it may be
-// in the queue, and it counts against the cap as the record says: with the record's three entries
-// under a cap of 4, the one free place goes to #10, and #11 waits with no pull request above it.
-// A repository with no cap judges it as before.
+// keeping is the window of moved #3 with the record's three entries under a cap of limit, a run
+// published at #3's head, beside #10 at P0 and #11 at P5.
+func keeping(limit int, moved mergewindow.PullRequest) mergewindow.Snapshot {
+	s := capped(limit, inQueue(1, 2, 3), append(queuedPulls(1, 2), moved, pull(10, issueRank(0, "ACME", "M")), pull(11, issueRank(5, "ACME", "M")))...)
+	s.Published = []string{headOf(3)}
+	return s
+}
+
+// A pull request the recorded queue names, with a queue move that waits for a read and a run
+// published at its head, keeps that run until the queue read answers, whatever the move was: a
+// dequeue or an ejection (its facts still say queued), a late delivery of an enqueue the read
+// already found, or a re-enqueue after a push (its facts no longer say queued). It is neither
+// freed nor given a wait for the cap, so it gets no success ahead of its rank and no failure while
+// it may be in the queue, and it counts against the cap as the record says: with the record's
+// three entries under a cap of 4, the one free place goes to #10, and #11 waits with no pull
+// request above it. A repository with no cap judges it as before.
 func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -473,22 +484,66 @@ func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARea
 			moved := pull(3, issueRank(3, "ACME", "M"), func(p *mergewindow.PullRequest) {
 				p.Queued, p.Unread = row.queued, []string{mergewindow.UnreadQueue}
 			})
-			prs := append(queuedPulls(1, 2), moved, pull(10, issueRank(0, "ACME", "M")), pull(11, issueRank(5, "ACME", "M")))
-			e := evaluate(capped(4, inQueue(1, 2, 3), prs...))
+			e := evaluate(keeping(4, moved))
 			requireKept(t, e, 3)
 			requireKind(t, e.Heads, 10, mergewindow.Free, freeTitle(10))
 			requireWait(t, e.Heads, 11, 3, 4, 0)
 
-			full := evaluate(capped(3, inQueue(1, 2, 3), prs...))
+			full := evaluate(keeping(3, moved))
 			requireKept(t, full, 3)
 			requireWait(t, full.Heads, 10, 3, 3, 0)
 
-			uncapped := evaluate(capped(0, inQueue(1, 2, 3), prs...)).Heads
+			uncapped := evaluate(keeping(0, moved)).Heads
 			if v, _ := verdictOf(t, uncapped, 3); v.Kept {
 				t.Fatalf("with no cap, #3's head = %+v; want it judged as before, not kept", v)
 			}
 		})
 	}
+}
+
+// The keep is only against the cap: a head keeps its published run only where a run is
+// published there, its own verdict is one the cap alone decides, and the queue record and
+// GitHub's facts are read. Otherwise the head gets the window's own verdict: a conflict holds the
+// dequeued #3 (Held by #10); at a head pushed since, with no run published there, the cap judges
+// it and it waits behind #10; with the queue record or GitHub not read, it is Not judged.
+func TestQueueCapKeepsARunOnlyWhereTheCapAloneDecides(t *testing.T) {
+	t.Parallel()
+	moved := pull(3, issueRank(3, "ACME", "M"), func(p *mergewindow.PullRequest) {
+		p.Queued, p.Unread = true, []string{mergewindow.UnreadQueue}
+	})
+	notKept := func(t *testing.T, e mergewindow.Evaluation) {
+		t.Helper()
+		if v, _ := verdictOf(t, e.Heads, 3); v.Kept {
+			t.Fatalf("#3's head = %+v; want it given the window's own verdict, not kept", v)
+		}
+	}
+	t.Run("a conflict holds it", func(t *testing.T) {
+		e := evaluate(keeping(4, moved), edge{headOf(3), headOf(10)})
+		notKept(t, e)
+		requireKind(t, e.Heads, 3, mergewindow.Held, "Held by #10", 10)
+	})
+	t.Run("no run is published at its head", func(t *testing.T) {
+		s := keeping(4, moved)
+		s.Published = nil
+		e := evaluate(s)
+		notKept(t, e)
+		requireKind(t, e.Heads, 10, mergewindow.Free, freeTitle(10))
+		requireWait(t, e.Heads, 3, 3, 4, 0)
+	})
+	t.Run("the queue record is not read", func(t *testing.T) {
+		s := keeping(4, moved)
+		s.QueueUnread = "the merge queue of acme/widgets"
+		e := evaluate(s)
+		notKept(t, e)
+		requireKind(t, e.Heads, 3, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
+	})
+	t.Run("GitHub is not read", func(t *testing.T) {
+		s := keeping(4, moved)
+		s.Unread = "GitHub not read since 2026-12-05T12:00:00Z"
+		e := evaluate(s)
+		notKept(t, e)
+		requireKind(t, e.Heads, 3, mergewindow.NotJudged, "")
+	})
 }
 
 // At the head of a pull request on its way into the queue, another pull request takes a place and

@@ -966,6 +966,7 @@ If a pull request at that head is already in the queue, the check stays successf
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
+The one other keep, under a queue cap, ends on the same conditions: it needs the queue record and GitHub read, and it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
 A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
 The window recomputes this on each pass.
@@ -978,7 +979,9 @@ A repository with a queue cap gets one more rule, after every other one.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
 Some places are taken first, since the cap cannot hold their checks: a pull request whose queue place waits for a read after a move of it, and that the recorded queue does not name, is on its way in and may already be in the queue, so it keeps its verdict and takes a place, as does each pull request every other rule frees at its head; and a pull request at the head of a queued one takes a place.
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
-A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue at a new head after a push, keeps the run published at its head until the queue read answers: the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, and its entry counts against the cap as the record says.
+A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free or a wait for the cap, never held or not judged), and the queue record and GitHub's facts are read.
+While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, and its entry counts against the cap as the record says.
+Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then.
 With a place for each other pull request, each is freed and no rank is compared.
 With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
@@ -1020,9 +1023,10 @@ Failures post first, and deferred writes wait until both limits allow them.
 Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
 It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`): each pull request every other rule frees, freed first, in the order the cap gives places while places are short and in the order of the heads otherwise, as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why; a pull request at a head kept as published is not in it.
+Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
 An App without Checks write is tried again every minute, so these lines show what those tries cost.
-The evaluator asks for a token restricted to the configured repository and Checks write.
+The evaluator asks for a token restricted to the configured repository and Checks write, and reads it again before the repository's patches, which post after every later repository is judged; a token with a minute or less of its life left is minted anew.
 Without that grant it posts nothing and logs one error per repository until it can mint the token.
 The conflict worker receives a separate token restricted to the repository and Contents read.
 The ordinary Dispatch client continues to mint only read tokens.

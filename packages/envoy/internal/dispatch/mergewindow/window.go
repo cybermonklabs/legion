@@ -14,7 +14,9 @@ import (
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
 // one is), the repository's queue cap (QueueCaps.Apply; 0 for none), and, in Unread, why its
-// GitHub facts cannot be trusted as a whole ("" when they can).
+// GitHub facts cannot be trusted as a whole ("" when they can). Published is, of the heads of the
+// pull requests whose queue move waits for a read, those at which a merge-window run is published
+// (merge_window_verdicts), which a keep needs (keptAsRecorded); the evaluator fills it.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -24,6 +26,7 @@ type Snapshot struct {
 	QueueUnread                  string // "", or "the merge queue of <repo>"
 	QueueCap                     int
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
+	Published                    []string
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -87,7 +90,8 @@ type CapWait struct{ Length, Cap, Above, Below int }
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it. Kept is whether the run published at the head stays as it
 // is, nothing posted there, whatever the rest says: under a queue cap, a pull request at it that the
-// recorded queue names has a queue move that waits for a read (keptAsRecorded).
+// recorded queue names has a queue move that waits for a read, a run is published there, and the
+// head's own verdict is one the cap alone decides (kept).
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
@@ -584,13 +588,15 @@ func (w *window) evaluate(a Answers) Evaluation {
 
 // headJudgement is one head's verdict before its copy is written: its subjects (members, in
 // number order), each one's judgement, the places in members of its top ready subjects (tops),
-// and the place of the queued subject that keeps its check successful (queued, -1 for none).
+// the place of the queued subject that keeps its check successful (queued, -1 for none), and
+// whether the queue cap keeps the run published there (kept, decided in admit).
 type headJudgement struct {
 	head    string
 	members []int
 	judged  []judgement
 	tops    []int
 	queued  int
+	kept    bool
 }
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
@@ -648,9 +654,9 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 }
 
 // render is the check run of a judged head: its conclusion, its title and each subject's line of
-// its summary, and whether the run published there is kept as it is (keptAsRecorded).
+// its summary, and whether the run published there is kept as it is (kept).
 func (w *window) render(h headJudgement) HeadVerdict {
-	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: slices.ContainsFunc(h.members, w.keptAsRecorded), PullRequests: make([]PullRequestVerdict, len(h.members))}
+	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members))}
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait}

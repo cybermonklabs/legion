@@ -118,11 +118,22 @@ func (w *window) onItsWayIn(i int) bool {
 
 // keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
 // names whose queue move waits for a read (UnreadQueue): a dequeue or an ejection, a late delivery
-// of an enqueue the read already found, or a re-enqueue at a new head after a push. Until the read
-// answers, its head keeps the run published there (HeadVerdict.Kept) and its entry counts against
-// the cap as the record says: the cap neither frees it nor makes it wait.
+// of an enqueue the read already found, or a re-enqueue after a push; a run is published at its
+// head (Snapshot.Published); and the queue record and GitHub's facts are read. Its head keeps that
+// run (kept) where the head's own verdict is one the cap alone decides.
 func (w *window) keptAsRecorded(i int) bool {
-	return w.s.QueueCap > 0 && !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue) && w.recorded(w.prs[i].Number)
+	p := w.prs[i]
+	return w.s.QueueCap > 0 && w.s.QueueUnread == "" && w.s.Unread == "" && !w.queued(i) &&
+		slices.Contains(p.Unread, UnreadQueue) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
+}
+
+// kept is whether head h keeps the run published there until the queue read answers: a subject
+// at it is keptAsRecorded, and the head's own verdict is one the cap alone decides (headKind Free,
+// never held or not judged). The cap then neither frees nor holds its subjects, and the kept
+// pull request's entry counts against the cap as the record says. Otherwise the head gets the
+// window's own verdict.
+func (w *window) kept(h headJudgement) bool {
+	return headKind(h) == Free && slices.ContainsFunc(h.members, w.keptAsRecorded)
 }
 
 // recorded is whether the recorded queue names pull request n.
@@ -156,8 +167,8 @@ func headKind(h headJudgement) VerdictKind {
 // way into the queue (onItsWayIn) takes one and keeps its verdict, and so does each pull request
 // every other rule frees at its head, while a pull request at the head of a queued one takes one
 // whatever its verdict, since that head's check stays a success. Each of them is logged by its
-// head's verdict (headKind). The cap judges no pull request at a head kept as published
-// (keptAsRecorded), and every other one there that may ride that run takes a place. With a place
+// head's verdict (headKind). The cap judges no pull request at a head kept as published (kept),
+// and every other one there that may ride that run takes a place. With a place
 // for each other pull request, every one is freed and no rank is compared. With fewer, a head
 // whose effective rank holds a rank not read is Not judged, naming it, and takes no place, since a
 // rank not read is above none and below none; the other heads take places in the order capOrder
@@ -177,7 +188,8 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	freed := map[int]bool{}
 	taken := 0
 	for k, h := range heads {
-		if slices.ContainsFunc(h.members, w.keptAsRecorded) {
+		if w.kept(h) {
+			heads[k].kept = true
 			for m, i := range h.members {
 				if !w.keptAsRecorded(i) && (w.onItsWayIn(i) || h.judged[m].kind == Free) {
 					taken++

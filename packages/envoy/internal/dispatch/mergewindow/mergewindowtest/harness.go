@@ -65,12 +65,13 @@ type Pull struct {
 	Approvals                     []Review
 }
 
-// PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took.
+// PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
+// the token it carried.
 type PostedCheckRun struct {
-	Method                           string
-	ID                               int64
-	Head, Conclusion, Title, Summary string
-	CompletedAt                      time.Time
+	Method                                  string
+	ID                                      int64
+	Head, Conclusion, Title, Summary, Token string
+	CompletedAt                             time.Time
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
@@ -517,15 +518,23 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 // event requests (refresh).
 func (h *Harness) Push(n int, head string) {
 	h.t.Helper()
+	if h.PushUnread(n, head) {
+		h.refresh()
+	}
+}
+
+// PushUnread is Push with no refresh: the queue move a push of a queued pull request makes waits
+// for a read, as before the reconcile reads the queue the push wakes it for. It answers whether
+// the pull request was queued.
+func (h *Harness) PushUnread(n int, head string) bool {
+	h.t.Helper()
 	h.mu.Lock()
 	h.heads[n].head = head
 	h.mu.Unlock()
 	var queued bool
 	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
 	h.Deliver(h.pr(n, "synchronize"))
-	if queued {
-		h.refresh()
-	}
+	return queued
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
@@ -928,7 +937,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.nextRun++
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary, CompletedAt: run.CompletedAt})
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
 				g.mu.Unlock()
@@ -951,7 +961,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary})
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
 		g.pullAnswer(w, path)

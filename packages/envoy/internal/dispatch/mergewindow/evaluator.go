@@ -219,6 +219,10 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return nil, time.Time{}
 	}
+	if s.Published, err = e.published(ctx, lease, repo, s); err != nil {
+		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
+		return nil, now.Add(time.Minute)
+	}
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
@@ -369,6 +373,29 @@ func queueStays(s Snapshot) map[string][]int {
 		slices.Sort(numbers)
 	}
 	return stays
+}
+
+// published is, of the heads of s's pull requests whose queue move waits for a read, those at
+// which repo has a merge-window run published (merge_window_verdicts), in order: a keep of a run
+// needs one there (keptAsRecorded). With no cap nothing is kept, and nothing is read.
+func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot) ([]string, error) {
+	if s.QueueCap == 0 {
+		return nil, nil
+	}
+	var heads []string
+	for _, p := range s.PullRequests {
+		if slices.Contains(p.Unread, UnreadQueue) {
+			heads = append(heads, p.Head)
+		}
+	}
+	if len(heads) == 0 {
+		return nil, nil
+	}
+	rows, err := lease.Query(ctx, `select head_sha from merge_window_verdicts where repo = $1 and head_sha = any($2::text[]) order by head_sha`, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func needsCarry(p PullRequest) bool {
@@ -670,7 +697,8 @@ func (e *Evaluator) publish(p *publication, verdicts []HeadVerdict, stays map[st
 // (CapWaitPostsPerMinute, CapWaitPostsPerHour), so they never take the other half, which creates
 // in every window repository keep; a patch the share refuses waits, as any refused post does, for
 // the time the share frees an attempt. A repository's posting ends at its first refusal; the
-// others go on, since another installation's bounds may still have room.
+// others go on, since another installation's bounds may still have room. Before a repository's
+// first patch its check token is read again (renew), since every later repository was judged since.
 func (e *Evaluator) patch(publications []*publication) {
 	type pending struct {
 		p *publication
@@ -692,10 +720,35 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 		return cmp.Or(failureFirst(a.c, b.c), stalest, cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
+	renewed := map[*publication]bool{}
 	for _, x := range all {
+		if !renewed[x.p] {
+			renewed[x.p] = true
+			e.renew(x.p)
+		}
 		if !x.p.stopped {
 			e.post(x.p, x.c)
 		}
+	}
+}
+
+// renew reads repository p's check token again: one with a minute or less of its life left is
+// minted anew (repoToken), as at the start of the repository's pass. A mint that fails ends p's
+// posting; an App without Checks write is tried again in a minute, as at the start.
+func (e *Evaluator) renew(p *publication) {
+	if p.stopped {
+		return
+	}
+	token, err := e.repoToken(p.ctx, p.owner, p.name, p.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
+	switch {
+	case errors.Is(err, githubapp.ErrNoChecksWrite):
+		p.log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
+		p.stop(e.clock().Now().Add(time.Minute))
+	case err != nil:
+		p.log.Error("dispatch: merge window: mint the repository's check token", "error", err)
+		p.stop(time.Time{})
+	default:
+		p.token = token
 	}
 }
 
