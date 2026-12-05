@@ -18,9 +18,9 @@
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
 //
-// These records are bounded, by the rule the package writes once (`rememberBounded` and
-// `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and entries thousands of messages old no longer help.
+// Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
+// An unresolved reservation stays until positive evidence settles it, even after later Sends:
+// dropping it would prevent recovery when its session resumes.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { z } from "zod"
@@ -33,7 +33,7 @@ const TURNS_DIRECTORY = "turns"
 /** The most handled attempts one session's file keeps, oldest dropped first. A person sends far
  *  fewer than this to one session, and an attempt this old can no longer be accepted: Dispatch
  *  accepts only an attempt a person asked for within the last minute. */
-const HANDLED_ATTEMPTS_MAX = 1_000
+export const HANDLED_ATTEMPTS_MAX = 1_000
 
 /** The most delivered rows one session's file keeps. It only has to outlive the live view's own
  *  ring, which holds far fewer messages than this. */
@@ -54,6 +54,7 @@ export const UserTurnStateSchema = z.object({
   interrupted: z.array(z.string()).optional(),
   receipts: z.array(z.string()).optional(),
   host_queued: z.array(z.string()).optional(),
+  confirmed_receipts: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -100,6 +101,11 @@ export interface UserTurnState {
   receiptMode(key: string, supported: boolean): Promise<void>
   hostQueued(key: string): boolean
   queuedAtHost(key: string): Promise<void>
+  /** Modern reservations still needing reconciliation, even after their Envoy frame settled.
+   *  A reservation stays until a native write, a stored reply or Dispatch's own answer settles
+   *  it: the bound on this file's other lists never drops one. */
+  receiptAttempts(): readonly string[]
+  confirmReceipt(key: string): Promise<void>
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
@@ -125,15 +131,30 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
   const receipts = new Set(restored.receipts ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
+  const confirmedReceipts = new Set(restored.confirmed_receipts ?? [])
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
+
+  /** Records the reservation `key` and drops only settled ones to stay inside the bound: a
+   *  reservation whose positive receipt is still missing outlives every later Send, because a
+   *  restart reconciles it from this list alone. */
+  const rememberReservation = (key: string): void => {
+    receipts.add(key)
+    for (const old of receipts) {
+      if (receipts.size <= HANDLED_ATTEMPTS_MAX) break
+      if (!confirmedReceipts.has(old)) continue
+      receipts.delete(old)
+      confirmedReceipts.delete(old)
+    }
+  }
 
   const snapshot = (): string => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipts: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      ...(confirmedReceipts.size === 0 ? {} : { confirmed_receipts: [...confirmedReceipts] }),
       commands: [...commands].map(([key, receipt]) => [
         key,
         receipt === "interrupted" ? "queued" : receipt,
@@ -161,17 +182,24 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     handled: (key) => handled.has(key),
     handle(key) {
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
-      rememberBounded(receipts, key, HANDLED_ATTEMPTS_MAX)
+      rememberReservation(key)
       return write()
     },
     canRecover: (key) => receipts.has(key),
     receiptMode(key, supported) {
       if (supported || !receipts.delete(key)) return Promise.resolve()
+      confirmedReceipts.delete(key)
       return write()
     },
     hostQueued: (key) => hostQueued.has(key),
     queuedAtHost(key) {
       rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    receiptAttempts: () => [...receipts].filter((key) => !confirmedReceipts.has(key)),
+    confirmReceipt(key) {
+      if (!receipts.has(key) || confirmedReceipts.has(key)) return writing
+      confirmedReceipts.add(key)
       return write()
     },
     command: (key) => commands.get(key),
@@ -210,6 +238,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         await write()
         if (!(await reply())) return false
         rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        if (receipts.has(key)) confirmedReceipts.add(key)
         try {
           await write()
         } catch (error) {

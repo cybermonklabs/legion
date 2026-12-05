@@ -1,0 +1,420 @@
+import { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
+import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
+import { z } from "zod"
+import type { NativeConfigLayer, NativeHook } from "./codex-cli"
+import { dispatchMessageId, hookMessageIds } from "./codex-message-id"
+import {
+  codexExecutable,
+  codexHome,
+  codexProcessId,
+  processStarted,
+  VALUE_OPTIONS,
+} from "./codex-session-record"
+import { transcriptEvents } from "./codex-transcript"
+
+const NativeClaimantSchema = z.object({
+  pid: z.number().int().min(2),
+  started: z.string().min(1),
+})
+export type NativeClaimant = z.infer<typeof NativeClaimantSchema>
+const CapabilitySchema = NativeClaimantSchema.extend({ fingerprint: z.string().min(1) })
+
+export interface CodexAdmission {
+  readonly stateDirectory: string
+  readonly sessionId: string
+  readonly transcriptPath: string
+}
+
+/** Never replace a claim because a process lookup failed. ESRCH or a different start proves death. */
+export function claimantAlive(claim: NativeClaimant): boolean {
+  NativeClaimantSchema.parse(claim)
+  try {
+    process.kill(claim.pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+    throw error
+  }
+  const started = processStarted(claim.pid)
+  if (started === undefined) throw new Error(`cannot read the start of native process ${claim.pid}`)
+  return started === claim.started
+}
+
+export function hookHost(): NativeClaimant {
+  const pid = codexProcessId()
+  const executable = codexExecutable(pid)
+  const started = processStarted(pid)
+  if (executable === undefined || basename(executable) !== "codex" || started === undefined) {
+    throw new Error("cannot identify the native Codex host process")
+  }
+  return { pid, started }
+}
+
+function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T {
+  const directory = join(options.stateDirectory, "codex-admission")
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const file = join(directory, `${encodeURIComponent(options.sessionId)}.sqlite`)
+  const db = new Database(file, { create: true, strict: true })
+  try {
+    chmodSync(file, 0o600)
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;")
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL)",
+    )
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS capability (singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, started TEXT NOT NULL, fingerprint TEXT NOT NULL)",
+    )
+    return run(db)
+  } finally {
+    db.close()
+  }
+}
+
+/** Reads actual rollout writes, including a user response_item persisted before item_completed. */
+export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, string> {
+  const rows = new Map<string, string>()
+  const raw = readFileSync(transcriptPath, "utf8")
+  const lines = raw.split("\n")
+  // A live writer may still be appending its last line. A malformed complete line is not absence.
+  lines.pop()
+  for (const line of lines) {
+    if (!line.trim()) continue
+    JSON.parse(line)
+    for (const event of transcriptEvents(line)) {
+      if (event.kind === "user" || event.kind === "native-user") {
+        const id = dispatchMessageId(event.text)
+        if (id !== undefined) rows.set(id, event.id)
+      } else if (event.kind === "hook-context") {
+        for (const id of hookMessageIds(event.text)) rows.set(id, event.id)
+      }
+    }
+  }
+  return rows
+}
+
+/** SQLite's immediate transaction publishes the whole claim and serializes competing hook processes.
+ * The native host owns it, not the short-lived hook. A claim never counts as a transcript receipt. */
+export function claimAdmission(
+  options: CodexAdmission,
+  messageId: string,
+  host: NativeClaimant,
+): boolean {
+  // `claimantAlive` validates the identity before it reads the process.
+  if (!claimantAlive(host)) {
+    throw new Error("the native admission claimant is not live")
+  }
+  return withAdmission(options, (db) =>
+    db
+      .transaction(() => {
+        if (nativeMessageRows(options.transcriptPath).has(messageId)) return false
+        const old = db
+          .query<NativeClaimant, [string]>("SELECT pid, started FROM claims WHERE message_id=?")
+          .get(messageId)
+        if (old !== null && claimantAlive(old)) return false
+        db.query("INSERT OR REPLACE INTO claims (message_id,pid,started) VALUES (?,?,?)").run(
+          messageId,
+          host.pid,
+          host.started,
+        )
+        return true
+      })
+      .immediate(),
+  )
+}
+
+export function admissionHeld(options: CodexAdmission, messageId: string): boolean {
+  return withAdmission(options, (db) => {
+    const claim = db
+      .query<NativeClaimant, [string]>("SELECT pid, started FROM claims WHERE message_id=?")
+      .get(messageId)
+    return claim !== null && claimantAlive(claim)
+  })
+}
+
+/** Native execution is the capability proof, not hooks.json's declaration. Bind that observation
+ * to this host/start/session and invalidate it when any local hook/config/trust input changes.
+ * Codex 0.154.0 reloads hooks on configuration changes; unknown/unreadable inputs fail closed. */
+function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.ProcessEnv): string {
+  const files = new Set([
+    join(pluginRoot, "hooks", "hooks.json"),
+    join(pluginRoot, "dist", "codex-admission-hook.js"),
+    "/etc/codex/config.toml",
+    "/etc/codex/requirements.toml",
+    "/etc/codex/managed_config.toml",
+  ])
+  const home = codexHome(env)
+  for (const name of readdirSync(home)) {
+    if (name.endsWith(".toml") || name === "hooks.json") files.add(join(home, name))
+  }
+  for (let directory = cwd; ; directory = dirname(directory)) {
+    files.add(join(directory, ".codex", "config.toml"))
+    files.add(join(directory, ".codex", "hooks.json"))
+    if (dirname(directory) === directory) break
+  }
+  const hash = createHash("sha256")
+  for (const file of [...files].sort()) {
+    hash.update(`${file}\0`)
+    try {
+      hash.update(readFileSync(file))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      hash.update("missing")
+    }
+    hash.update("\0")
+  }
+  return hash.digest("hex")
+}
+
+export function observeAdmissionHook(
+  options: CodexAdmission,
+  host: NativeClaimant,
+  cwd: string,
+  pluginRoot: string,
+): void {
+  const manifest = z
+    .object({
+      hooks: z.object({
+        UserPromptSubmit: z
+          .array(
+            z.object({
+              hooks: z.array(
+                z.object({ command: z.string().optional(), async: z.boolean().optional() }),
+              ),
+            }),
+          )
+          .default([]),
+      }),
+    })
+    .parse(JSON.parse(readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8")))
+  const handlers = manifest.hooks.UserPromptSubmit.flatMap((group) => group.hooks)
+  if (
+    !handlers.some(
+      (handler) =>
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex expands this native hook variable.
+        handler.command === 'bun "${PLUGIN_ROOT}/dist/codex-admission-hook.js"' &&
+        handler.async !== true,
+    )
+  ) {
+    throw new Error("the plugin has no synchronous native admission hook")
+  }
+  const fingerprint = configurationFingerprint(cwd, pluginRoot, process.env)
+  withAdmission(options, (db) =>
+    db
+      .query("INSERT OR REPLACE INTO capability VALUES (1,?,?,?)")
+      .run(host.pid, host.started, fingerprint),
+  )
+}
+
+/**
+ * Whether this host already ran the admission hook for this session: the observation the hook
+ * itself wrote, bound to the host's pid and start and to the hook, configuration and trust files
+ * it ran under. A host that has run no prompt yet has none, so a resumed session reads
+ * `admissionHookResolved` instead.
+ */
+export function admissionHookReady(
+  options: CodexAdmission,
+  host: NativeClaimant,
+  cwd: string,
+  pluginRoot: string,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return withAdmission(options, (db) => {
+    const seen = db
+      .query<NativeClaimant & { fingerprint: string }, []>(
+        "SELECT pid, started, fingerprint FROM capability WHERE singleton=1",
+      )
+      .get()
+    if (seen !== null) CapabilitySchema.parse(seen)
+    return (
+      seen !== null &&
+      seen.pid === host.pid &&
+      seen.started === host.started &&
+      claimantAlive(host) &&
+      seen.fingerprint === configurationFingerprint(cwd, pluginRoot, env)
+    )
+  })
+}
+
+/**
+ * The host's own arguments as Codex parses them: options before the `--` that ends them, with
+ * each option's values. A prompt's text can hold an option's spelling, and this tells the two
+ * apart the way Codex does (`codex --help`, 0.154.0).
+ */
+export function hostOptions(
+  argv: readonly string[],
+): readonly (readonly [string, string | undefined])[] {
+  const options: [string, string | undefined][] = []
+  const args = argv.slice(1)
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index] ?? ""
+    if (argument === "--") break
+    if (!argument.startsWith("-") || argument === "-") continue
+    const equals = argument.indexOf("=")
+    if (equals > 1 && argument.startsWith("--")) {
+      options.push([argument.slice(0, equals), argument.slice(equals + 1)])
+      continue
+    }
+    if (
+      !argument.startsWith("--") &&
+      argument.length > 2 &&
+      VALUE_OPTIONS.has(argument.slice(0, 2))
+    ) {
+      // A short option carries its value attached, with or without an `=` (`-pwork`, `-c=k=v`).
+      const attached = argument.slice(2)
+      options.push([argument.slice(0, 2), attached.startsWith("=") ? attached.slice(1) : attached])
+      continue
+    }
+    if (MULTI_VALUE_OPTIONS[argument] === true) {
+      // `-i file...` takes every following argument that is not an option of its own.
+      while (index + 1 < args.length && !(args[index + 1] ?? "").startsWith("-")) {
+        options.push([argument, args[index + 1]])
+        index++
+      }
+      continue
+    }
+    if (VALUE_OPTIONS.has(argument)) {
+      options.push([argument, args[index + 1]])
+      index++
+      continue
+    }
+    options.push([argument, undefined])
+  }
+  return options
+}
+
+const MULTI_VALUE_OPTIONS: Record<string, true | undefined> = { "-i": true, "--image": true }
+
+/** Whether the host runs its enabled hooks without their persisted trust
+ *  (`--dangerously-bypass-hook-trust`), as Codex reads its own arguments. */
+export function hostBypassesTrust(argv: readonly string[]): boolean {
+  return hostOptions(argv).some(([name]) => name === "--dangerously-bypass-hook-trust")
+}
+
+/**
+ * Replay the host's overrides and its profile's features into the hooks query. Only Codex's
+ * loaded layers decide whether a project or session setting outranks a profile: discovering
+ * a `.codex/config.toml` ourselves cannot establish that Codex trusts or loads it.
+ */
+export async function hookResolutionArguments(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+  readLayers: (overrides: readonly string[]) => Promise<readonly NativeConfigLayer[]>,
+): Promise<string[] | undefined> {
+  const replayed: Record<string, string | undefined> = {
+    "-c": "-c",
+    "--config": "-c",
+    "--enable": "--enable",
+    "--disable": "--disable",
+  }
+  const overrides: string[] = []
+  let profile: string | undefined
+  let profileNamed = false
+  for (const [name, value] of hostOptions(argv)) {
+    const replay = replayed[name]
+    if (replay !== undefined) {
+      if (value === undefined) return undefined
+      overrides.push(replay, value)
+      continue
+    }
+    if (name !== "--profile" && name !== "-p") continue
+    profileNamed = true
+    profile = value
+  }
+  if (!profileNamed) return overrides
+  if (profile === undefined) return undefined
+  const features = profileFeatures(join(codexHome(env), `${profile}.config.toml`))
+  if (features === undefined) return undefined
+  if (features.length === 0) return overrides
+  const layers = await readLayers(overrides)
+  for (const [name, value] of features) {
+    // These are the native layers above User+profile (21). Disabled layers are diagnostic
+    // entries only, not settings the host applies. Unknown layer kinds fail schema validation.
+    if (
+      layers.some(
+        (layer) =>
+          layer.disabledReason == null &&
+          (layer.name.type === "project" ||
+            layer.name.type === "sessionFlags" ||
+            layer.name.type === "legacyManagedConfigTomlFromFile" ||
+            layer.name.type === "legacyManagedConfigTomlFromMdm") &&
+          Object.hasOwn(layer.config.features ?? {}, name),
+      )
+    )
+      continue
+    overrides.push("-c", `features.${name}=${value}`)
+  }
+  return overrides
+}
+
+/** The features of a profile file. Project discovery and trust are deliberately left to
+ *  `config/read`. A missing profile layers nothing in Codex 0.154.0; other read/parse failures
+ *  leave admission unknown. */
+function profileFeatures(file: string): [string, string][] | undefined {
+  let text: string
+  try {
+    text = readFileSync(file, "utf8")
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined
+  }
+  let profile: { features?: Record<string, unknown> }
+  try {
+    profile = Bun.TOML.parse(text) as { features?: Record<string, unknown> }
+  } catch {
+    return undefined
+  }
+  return Object.entries(profile.features ?? {}).map<[string, string]>(([name, value]) => [
+    name,
+    JSON.stringify(value),
+  ])
+}
+
+/**
+ * Whether the hooks Codex resolved for `cwd` hold this plugin's synchronous admission hook,
+ * enabled and trusted, so the running host will execute it at the next prompt. This is Codex's
+ * own resolution of the installed hook, its per-hook enablement and its trust state, not the
+ * plugin manifest's declaration.
+ *
+ * A host running with `--dangerously-bypass-hook-trust` runs its enabled hooks without their
+ * persisted trust, as the native hook engine does, so `bypassesTrust` admits an untrusted one.
+ */
+export function admissionHookResolved(
+  hooks: readonly NativeHook[],
+  pluginRoot: string,
+  bypassesTrust = false,
+): boolean {
+  const command = `bun "${join(pluginRoot, "dist", "codex-admission-hook.js")}"`
+  return hooks.some(
+    (hook) =>
+      hook.eventName === "userPromptSubmit" &&
+      hook.handlerType === "command" &&
+      hook.command === command &&
+      !hook.async &&
+      hook.enabled &&
+      (bypassesTrust || hook.trustStatus === "trusted" || hook.trustStatus === "managed"),
+  )
+}
+
+/**
+ * Whether the host will admit this session's next marked prompt: it has already run the
+ * admission hook for this session, or Codex resolves that hook, enabled and trusted (or running
+ * without trust by the host's own `--dangerously-bypass-hook-trust`), for `cwd`. False for every
+ * other answer, among them a host whose arguments cannot be replayed and an app server that
+ * cannot list hooks, so an unknown capability queues nothing.
+ */
+export async function nativeAdmissionReady(
+  options: CodexAdmission,
+  host: NativeClaimant,
+  cwd: string,
+  pluginRoot: string,
+  env: NodeJS.ProcessEnv,
+  argv: readonly string[] | undefined,
+  listHooks: (overrides: readonly string[]) => Promise<readonly NativeHook[]>,
+  readLayers: (overrides: readonly string[]) => Promise<readonly NativeConfigLayer[]>,
+): Promise<boolean> {
+  if (admissionHookReady(options, host, cwd, pluginRoot, env)) return true
+  if (argv === undefined) return false
+  const overrides = await hookResolutionArguments(argv, env, readLayers)
+  if (overrides === undefined) return false
+  return admissionHookResolved(await listHooks(overrides), pluginRoot, hostBypassesTrust(argv))
+}

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { z } from "zod"
+import { dispatchPrompt } from "./codex-message-id"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -14,17 +16,27 @@ import { join } from "node:path"
  * tree is atomic, and the second rename of the same file fails.
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
- * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
+ * `checking/` holds an undecided admission, `taken/` what the hook took and `queued/` what the
+ * server handed to `codex queue`. An undecided admission is never a taken marker.
  */
 export interface CodexInboxItem {
   readonly content: string
   /** The Envoy event this message is, where it is one. */
-  readonly eventId?: string
+  readonly eventId?: string | undefined
   /** The Dispatch message this is, when it is a person's own message. */
-  readonly dispatchMessageId?: string
+  readonly dispatchMessageId?: string | undefined
 }
 
+const InboxItemSchema = z.object({
+  content: z.string(),
+  eventId: z.string().optional(),
+  dispatchMessageId: z.string().optional(),
+})
+
 export type CodexInboxTaker = "hook" | "server"
+/** `take` hands the line over; `skip` keeps it out of the hook's text because a live claimant or
+ *  native row already has it; `retry` returns it to the waiting lines, untouched by this hook. */
+export type InboxAdmission = "take" | "skip" | "retry"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
@@ -138,6 +150,7 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  admit?: (item: CodexInboxItem) => InboxAdmission,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -147,19 +160,20 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
+  const completed = join(directory, TAKEN_DIRECTORY[taker])
+  const destination = admit === undefined ? completed : join(directory, "checking")
   await mkdir(destination, { recursive: true, mode: 0o700 })
+  if (destination !== completed) await mkdir(completed, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
     if (maxContextBytes !== undefined) {
-      let waitingItem: unknown
+      let waitingItem: CodexInboxItem
       try {
-        waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
+        waitingItem = InboxItemSchema.parse(JSON.parse(await readFile(join(waiting, name), "utf8")))
       } catch {
         continue
       }
-      if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
+      const items = [...taken.map(({ item }) => item), waitingItem]
       if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
     }
     try {
@@ -167,18 +181,21 @@ export async function takeInbox(
     } catch {
       continue
     }
+    let item: CodexInboxItem
     try {
-      const parsed: unknown = JSON.parse(await readFile(join(destination, name), "utf8"))
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        typeof (parsed as CodexInboxItem).content === "string"
-      ) {
-        taken.push({ item: parsed as CodexInboxItem, name })
-      }
+      item = InboxItemSchema.parse(JSON.parse(await readFile(join(destination, name), "utf8")))
     } catch {
-      // Unreadable once taken: nothing else will try it.
+      // An unreadable taken file is not a delivery; the durable reservation can recover it.
+      continue
     }
+    const admission = admit === undefined ? "take" : admit(item)
+    if (admission === "retry") {
+      // An undecided admission is no delivery: the server may still queue it, and order holds.
+      await rename(join(destination, name), join(waiting, name))
+      break
+    }
+    if (destination !== completed) await rename(join(destination, name), join(completed, name))
+    if (admission === "take") taken.push({ item, name })
   }
   return taken
 }
@@ -192,7 +209,7 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `A person wrote to you from Dispatch (message ${item.dispatchMessageId}):\n${item.content}`,
+        : `A person wrote to you from Dispatch:\n${dispatchPrompt(item.dispatchMessageId, item.content)}`,
     ),
   ].join("\n\n")
 }

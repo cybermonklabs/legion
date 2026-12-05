@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { z } from "zod"
 
 /**
  * The two things the Codex plugin asks of Codex itself: put a message into a running
@@ -17,6 +18,189 @@ export interface CodexCommand {
 }
 
 const QUEUE_TIMEOUT_MS = 30_000
+/** How long `hooks/list` is waited for. It reads config and plugin files alone and answered in
+ *  about 150 ms on 0.154.0, so a wait this long is already a host that cannot answer. */
+const HOOKS_LIST_TIMEOUT_MS = 20_000
+
+/** One hook of a Codex session's cwd as the host resolves it (`hooks/list`, app server protocol
+ *  v2 `HookMetadata`): what Codex itself would run, not what a manifest declares. */
+export interface NativeHook {
+  /** How Codex names this hook in a person's hook state (`hooks.state.<key>` in config.toml). */
+  readonly key: string
+  /** The hash of this hook's definition, which a person's review records as its trusted hash. */
+  readonly currentHash: string
+  readonly eventName: string
+  readonly handlerType: string
+  readonly command?: string | undefined
+  readonly async: boolean
+  readonly enabled: boolean
+  readonly trustStatus: string
+}
+
+/**
+ * The hooks Codex resolves for `cwd`, through a `codex app-server` of its own: the running
+ * session's host answers no such call, so this reads the same config, plugin and hook state
+ * files it does, with `overrides` carrying the host's own `-c`, `--enable` and `--disable`
+ * arguments. Rejects where the app server cannot answer, which admits nothing.
+ */
+export function listNativeHooks(
+  command: CodexCommand,
+  cwd: string,
+  overrides: readonly string[] = [],
+  timeoutMs: number = HOOKS_LIST_TIMEOUT_MS,
+): Promise<readonly NativeHook[]> {
+  return nativeConfigurationRequest(
+    command,
+    overrides,
+    "hooks/list",
+    { cwds: [cwd] },
+    timeoutMs,
+  ).then((answer) => NativeHooksAnswer.parse(answer).data[0]?.hooks ?? [])
+}
+
+/** The layers Codex actually loaded for `cwd`, including its reason for disabling a layer.
+ *  In particular, an untrusted project's file is not an active project layer. */
+export function readNativeConfigLayers(
+  command: CodexCommand,
+  cwd: string,
+  overrides: readonly string[],
+): Promise<readonly NativeConfigLayer[]> {
+  return nativeConfigurationRequest(
+    command,
+    overrides,
+    "config/read",
+    { cwd, includeLayers: true },
+    HOOKS_LIST_TIMEOUT_MS,
+  ).then((answer) => z.object({ layers: z.array(NativeConfigLayerSchema) }).parse(answer).layers)
+}
+
+const NativeConfigLayerSchema = z.object({
+  name: z.object({
+    type: z.enum([
+      "packagedDefaults",
+      "mdm",
+      "system",
+      "enterpriseManaged",
+      "user",
+      "project",
+      "sessionFlags",
+      "legacyManagedConfigTomlFromFile",
+      "legacyManagedConfigTomlFromMdm",
+    ]),
+  }),
+  config: z.object({ features: z.record(z.string(), z.unknown()).optional() }),
+  disabledReason: z.string().nullish(),
+})
+export type NativeConfigLayer = z.infer<typeof NativeConfigLayerSchema>
+
+/** Both calls use Codex's configuration loader, not a second project/trust resolver. */
+function nativeConfigurationRequest(
+  command: CodexCommand,
+  overrides: readonly string[],
+  method: "hooks/list" | "config/read",
+  params: unknown,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>()
+  const child = spawn(command.executable, ["app-server", ...overrides], {
+    env: childEnv(command),
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  let settled = false
+  let stderr = ""
+  const finish = (error: Error | undefined, answer?: Record<string, unknown>): void => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    child.kill("SIGTERM")
+    if (error !== undefined) reject(error)
+    else resolve(answer ?? {})
+  }
+  const timer = setTimeout(
+    () => finish(new Error(`${method} did not answer within ${timeoutMs} ms`)),
+    timeoutMs,
+  )
+  let next = 1
+  const pending = new Map<number, (message: JsonRpcMessage) => void>()
+  const call = (method: string, params: unknown): Promise<Record<string, unknown>> => {
+    const answer = Promise.withResolvers<Record<string, unknown>>()
+    const id = next++
+    pending.set(id, (message) => {
+      if (message.error !== undefined) {
+        answer.reject(new Error(`${method}: ${message.error.message ?? "refused"}`))
+      } else answer.resolve(message.result ?? {})
+    })
+    child.stdin.write(`${JSON.stringify({ id, jsonrpc: "2.0", method, params })}\n`)
+    return answer.promise
+  }
+  let buffer = ""
+  child.stdout.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString()
+    let newline = buffer.indexOf("\n")
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline)
+      buffer = buffer.slice(newline + 1)
+      newline = buffer.indexOf("\n")
+      let message: JsonRpcMessage
+      try {
+        message = JSON.parse(line) as JsonRpcMessage
+      } catch {
+        continue
+      }
+      if (message.id !== undefined && message.method === undefined) {
+        pending.get(message.id)?.(message)
+        pending.delete(message.id)
+      }
+    }
+  })
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-2000)
+  })
+  child.stdin.on("error", () => undefined)
+  child.on("error", (error) =>
+    finish(new Error(`could not run ${command.executable} app-server: ${error.message}`)),
+  )
+  child.on("close", (code) =>
+    finish(
+      new Error(
+        `${command.executable} app-server exited ${code} before ${method}: ${stderr.trim()}`,
+      ),
+    ),
+  )
+  void (async () => {
+    try {
+      await call("initialize", { clientInfo: { name: "claude-envoy-hooks", version: "1" } })
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
+      finish(undefined, await call(method, params))
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)))
+    }
+  })()
+  return promise
+}
+
+const NativeHooksAnswer = z.object({
+  data: z
+    .array(
+      z.object({
+        hooks: z
+          .array(
+            z.object({
+              key: z.string(),
+              currentHash: z.string(),
+              eventName: z.string(),
+              handlerType: z.string(),
+              command: z.string().optional(),
+              async: z.boolean().default(false),
+              enabled: z.boolean(),
+              trustStatus: z.string(),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .default([]),
+})
 
 /**
  * The environment the `codex` process `pid` started with, read from `/proc/<pid>/environ`, or

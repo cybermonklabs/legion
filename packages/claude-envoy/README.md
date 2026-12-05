@@ -366,6 +366,25 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  The synchronous `UserPromptSubmit` admission hook (`hooks/codex-admission-hook.ts`) claims each
+  Send's stable Dispatch marker for the native host's PID and process start before a user row or
+  model call; `PostToolUse` uses that same claim.
+  A live claimant or marked native row blocks a duplicate.
+  On resume, accepted Sends with neither are queued again, irrespective of old queue contents.
+  A `PostToolUse` take that cannot decide a claim puts the message back in the waiting lines.
+  A prompt with no Send's marker always continues.
+  A resumed terminal (`codex resume`, by thread id, `--last` or the picker) runs no `SessionStart`
+  hook until the next prompt, so the server names the session by the transcript that host holds
+  open and starts it at once; a Send accepted before the stop is then queued with no prompt.
+  A host that has run no prompt is asked through `codex app-server`'s `hooks/list` whether it
+  resolves this plugin's synchronous admission hook, enabled and trusted; a host that passes
+  `--dangerously-bypass-hook-trust` itself runs its enabled hooks untrusted, and a `--profile` is
+  replayed as the features it sets.
+  Native `config/read` layers, not files discovered by the plugin, decide which trusted project
+  and session settings override a profile; a disabled or untrusted project layer cannot erase
+  the profile's disabling feature.
+  Missing native hook-execution evidence, a changed hook/configuration/trust input or
+  unreadable admission state leaves the Send unconfirmed with a warning and queues nothing.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
@@ -613,7 +632,7 @@ A stored reply remains authoritative.
 On resume, the plugin retries a missing command reply without running the command again.
 An interrupted command whose result was lost reports an unknown result.
 A resumed Codex slash refusal reports that Codex did not run the command.
-See `codex/README.md` for Codex's native queue limitation.
+See `codex/README.md` for Codex's durable native admission boundary and focused published-host proof.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,

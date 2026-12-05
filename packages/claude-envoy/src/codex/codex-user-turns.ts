@@ -1,8 +1,9 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { z } from "zod"
 import {
   acceptLanded,
   answerBtw,
@@ -52,6 +53,11 @@ export interface CodexUserTurnOptions {
   ) => void
   readonly warn: (text: string) => void
   readonly wasWritten?: (messageId: string) => boolean
+  readonly nativeReady?: () => Promise<void>
+  readonly admission?: {
+    ready(): boolean | Promise<boolean>
+    held(messageId: string): boolean
+  }
 }
 
 const ACCEPT_TIMEOUT_MS = 10_000
@@ -61,9 +67,150 @@ export const CODEX_COMMAND_REFUSAL =
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
+  // A queue can be repeated after a restart, but need not be flooded within this server lifetime.
+  const submitted = new Set<string>()
+  let recovering: Promise<void> | undefined
+
+  const handoff = async (accepted: AcceptedUserTurnDelivery, eventId?: string): Promise<void> => {
+    const { delivery, turn } = accepted
+    const key = `${delivery.id}#${delivery.attempt}`
+    if (accepted.alreadyWritten === true) {
+      await accepted.written?.()
+      await state.confirmReceipt(key)
+      return
+    }
+    options.expect(
+      turn.body,
+      turn.messageId,
+      accepted.written === undefined
+        ? undefined
+        : async (row) => {
+            await state.delivered(row, turn.messageId)
+            await accepted.written?.()
+            await state.confirmReceipt(key)
+          },
+    )
+    if (submitted.has(key)) return
+    if (accepted.written !== undefined) {
+      try {
+        const admission = options.admission
+        if (admission === undefined || (await admission.ready()) !== true)
+          throw new Error(
+            "the native UserPromptSubmit admission hook has not run, is disabled, untrusted, absent, or its configuration changed",
+          )
+        if (admission.held(turn.messageId)) return
+      } catch (error) {
+        warn(
+          `Dispatch message ${delivery.id} remains unconfirmed: ${messageFor(error)}; nothing was queued`,
+        )
+        return
+      }
+    } else if (state.hostQueued(key)) return // Legacy accepts retain their once-only queue convention.
+    // Recorded before the queue call, so a heartbeat recovery racing this handoff queues nothing.
+    submitted.add(key)
+    try {
+      await options.deliver({
+        content: turn.body,
+        dispatchMessageId: turn.messageId,
+        ...(eventId === undefined ? {} : { eventId }),
+      })
+    } catch (error) {
+      submitted.delete(key)
+      throw error
+    }
+    await state.queuedAtHost(key)
+  }
+
+  const recover = async (): Promise<void> => {
+    await options.nativeReady?.()
+    await recoverCommandReplies(options, CODEX_COMMAND_REFUSAL)
+    for (const key of state.receiptAttempts()) {
+      const split = key.lastIndexOf("#")
+      const id = key.slice(0, split)
+      const attempt = Number(key.slice(split + 1))
+      if (split < 1 || !Number.isSafeInteger(attempt) || attempt < 1) continue
+      try {
+        const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        if (client === undefined) continue
+        const actor = { actor: { id: options.sessionId(), kind: "session" as const } }
+        const answer = z
+          .object({
+            message_id: z.string(),
+            body: z.string(),
+            delivery: z.enum(["aside", "steer"]),
+            write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullish(),
+            answered: z.boolean().optional(),
+            reply_id: z.string().nullish(),
+          })
+          .parse(await client.acceptMessageDelivery(id, attempt, actor, undefined, "recover"))
+        if (answer.message_id !== id) throw new Error("recovery answered for another message")
+        if (answer.write_receipt == null) {
+          await state.receiptMode(key, false)
+          continue
+        }
+        if (
+          answer.answered === true ||
+          answer.reply_id != null ||
+          answer.write_receipt === "written"
+        ) {
+          await state.confirmReceipt(key)
+          continue
+        }
+        const delivery: DispatchDelivery = {
+          id,
+          attempt,
+          mode: answer.delivery,
+          resource: "message",
+          issueKey: null,
+          body: answer.body,
+          replyPath: `/api/v1/messages/${encodeURIComponent(id)}/reply`,
+          replyFields: { attempt: String(attempt) },
+        }
+        if (answer.body.startsWith("/")) {
+          await state.queueCommand(key)
+          if (
+            await state.settleCommand(key, async () => {
+              await options.reply(delivery, {
+                body:
+                  typedInputReply(answer.body, { error: CODEX_COMMAND_REFUSAL }) ??
+                  CODEX_COMMAND_REFUSAL,
+              })
+              return true
+            })
+          )
+            await state.confirmReceipt(key)
+          continue
+        }
+        await handoff({
+          delivery,
+          turn: { body: answer.body, messageId: id, mode: answer.delivery },
+          ...(options.wasWritten?.(id) === true ? { alreadyWritten: true } : {}),
+          written: async () => {
+            await client.acceptMessageDelivery(id, attempt, actor, undefined, "written")
+          },
+        })
+      } catch (error) {
+        // Dispatch's definitive answer that this session holds no accepted reservation ends it.
+        if (
+          error instanceof DispatchServiceError &&
+          error.fromDispatch &&
+          error.code === "ACCEPT_ALREADY_ACCEPTED"
+        ) {
+          await state.receiptMode(key, false)
+          continue
+        }
+        warn(`could not recover Codex message ${id}: ${messageFor(error)}`)
+      }
+    }
+  }
 
   return {
-    recover: () => recoverCommandReplies(options, CODEX_COMMAND_REFUSAL),
+    recover: () => {
+      recovering ??= recover().finally(() => {
+        recovering = undefined
+      })
+      return recovering
+    },
     commandRefusal: CODEX_COMMAND_REFUSAL,
     async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
@@ -75,6 +222,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      await options.nativeReady?.()
       const accepted = await acceptUserTurn({
         actorId: options.sessionId(),
         checkRecipient,
@@ -118,26 +266,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         ...(accepted.written === undefined ? {} : { unconfirmedWrite: true }),
         handoff: async () => {
           startHandoff()
-          const key = `${delivery.id}#${delivery.attempt}`
-          if (accepted.alreadyWritten === true) {
-            await accepted.written?.()
-            return
-          }
-          options.expect(turn.body, turn.messageId, async (row) => {
-            await state.delivered(row, turn.messageId)
-            await accepted.written?.()
-          })
-          // A successful native queue handoff is durable, but is not a transcript write.
-          // Resume waits for native evidence rather than enqueueing this durable item twice.
-          if (state.hostQueued(key)) return
-          await options.deliver({
-            content: turn.body,
-            dispatchMessageId: turn.messageId,
-            ...(rendered.envelope?.event_id === undefined
-              ? {}
-              : { eventId: rendered.envelope.event_id }),
-          })
-          await state.queuedAtHost(key)
+          await handoff(accepted, rendered.envelope?.event_id)
         },
       }
     },

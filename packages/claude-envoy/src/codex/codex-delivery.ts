@@ -7,6 +7,12 @@ import {
   takenBy,
   withdrawWaiting,
 } from "./codex-inbox"
+import { dispatchPrompt } from "./codex-message-id"
+
+const queuedPrompt = (item: CodexInboxItem): string =>
+  item.dispatchMessageId === undefined
+    ? item.content
+    : dispatchPrompt(item.dispatchMessageId, item.content)
 
 /**
  * Puts a line into a Codex session's conversation.
@@ -89,7 +95,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
-          await options.queue(item.content)
+          await options.queue(queuedPrompt(item))
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -135,7 +141,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         )
       }
       if (!running) {
-        await options.queue(item.content)
+        await options.queue(queuedPrompt(item))
         return
       }
       const directory = options.inboxDirectory(options.sessionId())
@@ -192,10 +198,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     stop() {
       stopped = true
       clearInterval(timer)
-      // A refused write leaves its Envoy frame unanswered, so Envoy sends it again. Each line is
-      // withdrawn before its write is refused, so the hook cannot deliver it as well; a line the
-      // hook took first was delivered, and its write resolves. A sweep that already started
-      // settles the writes of the lines it takes, so stop() takes what is left only once it ends.
+      // Refusal leaves the Envoy frame unanswered. Withdraw waiting lines first; an undecided
+      // admission has no taken marker and must not resolve as delivered. A Send's native claim
+      // still governs replay if its hook finishes later. Settled takes resolve; a sweep already
+      // running settles its own writes, so inspect the rest only after that sweep ends.
       return sweeping
         .then(() => {
           const left = [...waiting]
@@ -204,12 +210,15 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
             left.map(async ([name, waiter]) => {
               // A write whose line never landed rejects with its own failure.
               if (!(await waiter.landed)) return
-              if (await withdrawWaiting(waiter.directory, name)) {
+              const taker = (await withdrawWaiting(waiter.directory, name))
+                ? undefined
+                : await takenBy(waiter.directory, name)
+              if (taker === undefined) {
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )
               } else {
-                if ((await takenBy(waiter.directory, name)) === "hook") options.taken?.(waiter.item)
+                if (taker === "hook") options.taken?.(waiter.item)
                 waiter.resolve()
               }
             }),

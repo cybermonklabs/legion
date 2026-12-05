@@ -1,9 +1,23 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  type DispatchClient,
+  DispatchProxyRefusalError,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
@@ -12,17 +26,20 @@ import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
-import { callingThread } from "../src/codex/codex-server"
+import { dispatchPrompt } from "../src/codex/codex-message-id"
+import { callingThread, waitForResumedSession } from "../src/codex/codex-server"
 import {
   codexHome,
   codexPluginDataDirectory,
   codexProcessId,
   codexSessionRecordFile,
   codexSubcommand,
+  openTranscript,
   processStarted,
   pruneCodexSessionRecords,
   readCodexSessionRecord,
   recordOfProcess,
+  resumedSessionRecord,
   sharedAppServer,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
@@ -102,6 +119,120 @@ describe("the Codex session record", () => {
     expect(codexSubcommand(["fix", "the", "app-server", "tests"])).toBe("fix")
     expect(codexSubcommand(["--dangerously-bypass-hook-trust"])).toBeUndefined()
     expect(codexSubcommand(["agents", "--no-daemon"])).toBe("agents")
+  })
+
+  test("a resumed host names its session by the transcript it holds open", async () => {
+    const thread = "01a244a7-5dc5-7a83-8f66-5c9bb8087fd0"
+    const home = join(directory, "resumed")
+    const sessions = join(home, "sessions", "2026", "12", "05")
+    mkdirSync(sessions, { recursive: true })
+    const transcript = join(sessions, `rollout-2026-12-05T06-03-30-${thread}.jsonl`)
+    writeFileSync(
+      transcript,
+      `${JSON.stringify({ type: "turn_context", payload: { cwd: home } })}\n`,
+    )
+    // Nothing of this process holds the transcript open yet, so it names no session.
+    expect(openTranscript(process.pid)).toBeUndefined()
+    expect(await resumedSessionRecord(process.pid, { CODEX_HOME: home })).toBeUndefined()
+    const held = openSync(transcript, "r")
+    try {
+      expect(openTranscript(process.pid)).toBe(transcript)
+      expect(await resumedSessionRecord(process.pid, { CODEX_HOME: home })).toMatchObject({
+        session_id: thread,
+        transcript_path: transcript,
+        codex_home: home,
+        cwd: home,
+        source: "resume",
+      })
+      // A second transcript open at once names no single session, as a `/new` in flight does.
+      const second = join(
+        sessions,
+        "rollout-2026-12-05T06-04-30-01a244a7-5dc5-7a83-8f66-5c9bb8087fd1.jsonl",
+      )
+      writeFileSync(second, "")
+      const other = openSync(second, "r")
+      try {
+        expect(openTranscript(process.pid)).toBeUndefined()
+      } finally {
+        closeSync(other)
+      }
+    } finally {
+      closeSync(held)
+    }
+  })
+
+  test("resumed binding retries rejected transcript and ended-state reads without binding them", async () => {
+    const record = {
+      session_id: "resumed-after-read-failure",
+      transcript_path: "/transcript",
+      codex_home: "/codex",
+      cwd: "/work",
+      source: "resume",
+      codex_executable: null,
+      codex_started: processStarted(process.pid) ?? "",
+    }
+    const stop = new AbortController()
+    let reads = 0
+    let endedReads = 0
+    try {
+      const bound = await waitForResumedSession(
+        process.pid,
+        {},
+        stop.signal,
+        async () => {
+          if (++endedReads === 1) throw new Error("transient ended-state read failure")
+          return false
+        },
+        async () => {
+          if (++reads === 1) throw new Error("transient transcript read failure")
+          return record
+        },
+      )
+      expect(bound).toEqual(record)
+      expect(reads).toBe(3)
+      expect(endedReads).toBe(2)
+    } finally {
+      stop.abort()
+    }
+  })
+
+  test("aborting resumed binding while a read is pending never publishes its late record", async () => {
+    const stop = new AbortController()
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof resumedSessionRecord>>>()
+    let reads = 0
+    let endedReads = 0
+    const binding = waitForResumedSession(
+      process.pid,
+      {},
+      stop.signal,
+      async () => {
+        endedReads++
+        return false
+      },
+      () => {
+        reads++
+        return pending.promise
+      },
+    )
+    try {
+      await waitFor(async () => reads > 0, "resumed record read is pending")
+      stop.abort()
+      expect(await binding).toBeUndefined()
+      pending.resolve({
+        session_id: "late-read",
+        transcript_path: "/transcript",
+        codex_home: "/codex",
+        cwd: "/work",
+        source: "resume",
+        codex_executable: null,
+        codex_started: processStarted(process.pid) ?? "",
+      })
+      await pending.promise
+      expect(endedReads).toBe(0)
+    } finally {
+      stop.abort()
+      pending.resolve(undefined)
+    }
   })
 
   test("the records of codex processes that exited are pruned, and a live one's is kept", async () => {
@@ -747,7 +878,7 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
       kind: "hook-context",
       id: "native-context",
       at: 1,
-      text: `Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch (message ${MESSAGE}):\nstored words`,
+      text: `Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch:\n${dispatchPrompt(MESSAGE, "stored words")}`,
     })
     expect(written).toEqual(["native-context"])
   } finally {
@@ -755,7 +886,7 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
   }
 })
 
-test("a resumed Codex reservation waits for a known durable queue item instead of enqueueing it twice", async () => {
+test("a resumed Codex reservation with a live native claimant is not enqueued again", async () => {
   const stateFile = userTurnStateFile(directory, "queued-recovery")
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
   await state.handle(`${MESSAGE}#1`)
@@ -782,6 +913,7 @@ test("a resumed Codex reservation waits for a known durable queue item instead o
     },
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
+    admission: { ready: () => true, held: () => true },
     sessionId: () => "s1",
     state: resumed,
     dispatch: async () => client,
@@ -827,6 +959,7 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
     }),
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
+    admission: { ready: () => true, held: () => false },
     sessionId: () => "s1",
     state: resumed,
     dispatch: async () => client,
@@ -855,4 +988,199 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
   )
   await replay?.handoff()
   expect(queued).toBe(1)
+})
+
+test("equal untagged text never confirms a receipt-aware Codex Send", async () => {
+  const { connection } = fakeConnection()
+  const stream = startCodexAgentStream({ connection, sessionId: "identity" })
+  const written: string[] = []
+  try {
+    stream.expect("same words", MESSAGE, async (row) => {
+      written.push(row)
+    })
+    stream.event({ kind: "user", id: "unrelated", at: 1, text: "same words" })
+    expect(written).toEqual([])
+    stream.event({
+      kind: "native-user",
+      id: "real-native",
+      at: 2,
+      text: dispatchPrompt(MESSAGE, "same words"),
+    })
+    expect(written).toEqual(["real-native"])
+    expect(stream.hasWritten(MESSAGE, () => undefined)).toBe(true)
+  } finally {
+    stream.stop()
+  }
+})
+
+test("a positive receipt lost after frame settlement recovers on restart without another frame or turn", async () => {
+  const file = userTurnStateFile(directory, "lost-positive-receipt")
+  const { connection } = fakeConnection()
+  const stream = startCodexAgentStream({ connection, sessionId: "s1" })
+  const warnings: string[] = []
+  const modes: string[] = []
+  let failReceipt = true
+  let deliveries = 0
+  const client = {
+    acceptMessageDelivery: async (
+      _id: string,
+      _attempt: number,
+      _actor: unknown,
+      _check: unknown,
+      mode: string,
+    ) => {
+      modes.push(mode)
+      if (mode === "written" && failReceipt) throw new Error("receipt HTTP failure")
+      return {
+        body: "same words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: mode === "written" ? "written" : "pending",
+      }
+    },
+  } as unknown as DispatchClient
+  const state = userTurnState(file, await readUserTurnState(file))
+  const options = {
+    sessionId: () => "s1",
+    state,
+    dispatch: async () => client,
+    admission: { ready: () => true, held: () => false },
+    deliver: async () => {
+      deliveries++
+    },
+    expect: stream.expect,
+    wasWritten: (id: string) => stream.hasWritten(id, state.messageOf),
+    reply: async () => {
+      throw new Error("not a command")
+    },
+    ask: async () => {
+      throw new Error("not a BTW")
+    },
+    warn: (text: string) => {
+      warnings.push(text)
+    },
+  }
+  try {
+    const router = createCodexUserTurnRouter(options)
+    const prepared = await router.prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    )
+    await prepared?.handoff() // The queue accepted it, so the frame can already be settled.
+    stream.event({
+      kind: "native-user",
+      id: "native-receipt",
+      at: 1,
+      text: dispatchPrompt(MESSAGE, "same words"),
+    })
+    await waitFor(
+      async () => (await readUserTurnState(file)).rows.length === 1,
+      "native identity persisted",
+    )
+    await state.idle()
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    failReceipt = false
+    const restored = userTurnState(file, await readUserTurnState(file))
+    const restarted = createCodexUserTurnRouter({ ...options, state: restored })
+    await restarted.recover?.()
+    expect(modes).toEqual(["required", "written", "recover", "written"])
+    expect(deliveries).toBe(1)
+    expect(restored.receiptAttempts()).toEqual([])
+    await restarted.recover?.()
+    expect(modes).toHaveLength(4)
+  } finally {
+    stream.stop()
+  }
+})
+
+for (const capability of ["missing", "disabled", "untrusted", "unknown"] as const) {
+  test(`a ${capability} native admission hook leaves the accepted Send unconfirmed and never requeues`, async () => {
+    const file = userTurnStateFile(directory, `hook-${capability}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(`${MESSAGE}#1`)
+    await state.queuedAtHost(`${MESSAGE}#1`)
+    let queued = 0
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => ({
+            body: "words",
+            delivery: "steer",
+            message_id: MESSAGE,
+            write_receipt: "pending",
+          }),
+        }) as unknown as DispatchClient,
+      admission: {
+        ready: () => {
+          if (capability === "unknown") throw new Error("lookup failed")
+          return false
+        },
+        held: () => false,
+      },
+      expect: () => undefined,
+      deliver: async () => {
+        queued++
+      },
+      reply: async () => {
+        throw new Error("no stored refusal")
+      },
+      ask: async () => {
+        throw new Error("no model")
+      },
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    await router.recover?.()
+    await router.recover?.()
+    expect(queued).toBe(0)
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    expect(warnings).toHaveLength(2)
+    expect(warnings.every((text) => text.includes("remains unconfirmed"))).toBe(true)
+  })
+}
+
+test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery", async () => {
+  const file = userTurnStateFile(directory, "recovery-refused")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(`${MESSAGE}#1`)
+  await state.queuedAtHost(`${MESSAGE}#1`)
+  let refusal: Error = new DispatchProxyRefusalError(
+    "ACCEPT_ALREADY_ACCEPTED",
+    409,
+    "a proxy's page",
+  )
+  let queued = 0
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          throw refusal
+        },
+      }) as unknown as DispatchClient,
+    admission: { ready: () => true, held: () => false },
+    expect: () => undefined,
+    deliver: async () => {
+      queued++
+    },
+    reply: async () => {
+      throw new Error("no stored refusal")
+    },
+    ask: async () => {
+      throw new Error("no model")
+    },
+    warn: () => undefined,
+  })
+  await router.recover?.()
+  expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+  refusal = new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "not accepted by this session")
+  await router.recover?.()
+  expect(state.receiptAttempts()).toEqual([])
+  expect(queued).toBe(0)
 })

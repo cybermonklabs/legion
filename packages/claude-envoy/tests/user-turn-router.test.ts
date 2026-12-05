@@ -1052,6 +1052,8 @@ test("a confirmed native write prevents another Claude handoff without local rep
       ).toBe(true)
       expect(mod.madeOf("session.message")).toEqual([])
       expect(inboxWrites).toBe(0)
+      const restored = userTurnState(session.stateFile, await readUserTurnState(session.stateFile))
+      expect(restored.receiptAttempts()).toEqual([])
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }

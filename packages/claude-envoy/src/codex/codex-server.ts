@@ -50,8 +50,16 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
+import { admissionHeld, nativeAdmissionReady } from "./codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv, queueMessage } from "./codex-cli"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  listNativeHooks,
+  queueMessage,
+  readNativeConfigLayers,
+} from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
@@ -63,6 +71,7 @@ import {
 } from "./codex-owner"
 import {
   type CodexSessionRecord,
+  codexArguments,
   codexEndedFile,
   codexHome,
   codexPluginDataDirectory,
@@ -70,6 +79,7 @@ import {
   processStarted,
   readCodexSessionRecord,
   recordOfProcess,
+  resumedSessionRecord,
   SHARED_APP_SERVER_NOTE,
   sessionEnded,
   sharedAppServer,
@@ -243,17 +253,20 @@ function waitForRecord(
   signal: AbortSignal,
   ended: (sessionId: string) => Promise<boolean>,
 ): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
   return new Promise((done) => {
     const look = (): void => {
-      void readCodexSessionRecord(file).then(async (record) => {
-        // A record an earlier process with the same id left behind names no session of this one,
-        // and a session that has ended is not registered again (a takeover after `/new`, before
-        // the new thread's first prompt).
-        if (record === undefined || !recordOfProcess(record, pid)) return
-        if (await ended(record.session_id)) return
-        unwatchFile(file, look)
-        done(record)
-      })
+      void readCodexSessionRecord(file)
+        .then(async (record) => {
+          // A record an earlier process with the same id left behind names no session of this one,
+          // and a session that has ended is not registered again (a takeover after `/new`, before
+          // the new thread's first prompt).
+          if (signal.aborted || record === undefined || !recordOfProcess(record, pid)) return
+          if ((await ended(record.session_id)) || signal.aborted) return
+          unwatchFile(file, look)
+          done(record)
+        })
+        .catch(() => undefined) // A transient read/ended-state failure admits no binding.
     }
     watchFile(file, { interval: RECORD_POLL_MS }, look)
     signal.addEventListener("abort", () => {
@@ -262,6 +275,39 @@ function waitForRecord(
     })
     look()
   })
+}
+
+/** Resolves with the record of the session the host already runs, once it holds that session's
+ *  transcript open: a resume names its session that way, whether the person gave its id, asked
+ *  for the last one, or picked it from the list a moment later. */
+export function waitForResumedSession(
+  pid: number,
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+  ended: (sessionId: string) => Promise<boolean>,
+  readRecord: typeof resumedSessionRecord = resumedSessionRecord,
+): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  const { promise, resolve } = Promise.withResolvers<CodexSessionRecord | undefined>()
+  const timer = setInterval(() => {
+    void readRecord(pid, env)
+      .then(async (record) => {
+        if (signal.aborted || record === undefined || (await ended(record.session_id))) return
+        if (signal.aborted) return
+        clearInterval(timer)
+        resolve(record)
+      })
+      .catch(() => undefined) // Leave it unbound and retry after a read/ended-state failure.
+  }, RECORD_POLL_MS)
+  signal.addEventListener(
+    "abort",
+    () => {
+      clearInterval(timer)
+      resolve(undefined)
+    },
+    { once: true },
+  )
+  return promise
 }
 
 export async function runCodexEnvoyServer(): Promise<void> {
@@ -436,7 +482,22 @@ export async function runCodexEnvoyServer(): Promise<void> {
     )
   }, OWNER_RECHECK_MS)
   recheck.unref?.()
-  record = await waitForRecord(recordFile, codexPid, stopping.signal, endedNow)
+  // A resumed terminal already runs a session whose `SessionStart` hook runs only at the next
+  // prompt. It holds that session's transcript open, so the session's Envoy side starts now and a
+  // Send accepted before the stop is reconciled without waiting for the person.
+  const binding = new AbortController()
+  if (stopping.signal.aborted) binding.abort()
+  stopping.signal.addEventListener("abort", () => binding.abort())
+  record = await Promise.race([
+    waitForRecord(recordFile, codexPid, binding.signal, endedNow),
+    waitForResumedSession(
+      codexPid,
+      codexProcessEnv(codexPid, process.env),
+      binding.signal,
+      endedNow,
+    ),
+  ])
+  binding.abort()
   if (record === undefined) {
     await stopped.promise
     await server.close().catch(() => undefined)
@@ -509,6 +570,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     env: codexProcessEnv(codexPid, process.env),
     executable: record?.codex_executable ?? bound.codex_executable ?? "codex",
   })
+  const transcriptReady = Promise.withResolvers<void>()
   const client = createEnvoyClient({
     baseUrl: envoy.url,
     credential: envoy.credential,
@@ -553,6 +615,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
       },
       { warn },
     )
+    void follower.caughtUp.then(transcriptReady.resolve)
   }
 
   moveTo = (next) => {
@@ -662,6 +725,36 @@ export async function runCodexEnvoyServer(): Promise<void> {
             reply,
             sessionId: () => id.id,
             state,
+            nativeReady: () => follower?.caughtUp ?? transcriptReady.promise,
+            admission: {
+              ready: async () => {
+                const current = record ?? bound
+                if (current.transcript_path === null || current.codex_started === null) return false
+                const cwd = (await latestTurnCwd(current.transcript_path)) ?? current.cwd
+                return nativeAdmissionReady(
+                  { stateDirectory, sessionId: id.id, transcriptPath: current.transcript_path },
+                  { pid: codexPid, started: current.codex_started },
+                  cwd,
+                  pluginRoot,
+                  command().env,
+                  codexArguments(codexPid),
+                  (overrides) => listNativeHooks(command(), cwd, overrides),
+                  (overrides) => readNativeConfigLayers(command(), cwd, overrides),
+                )
+              },
+              held: (messageId) => {
+                const current = record ?? bound
+                if (current.transcript_path === null) throw new Error("no native transcript")
+                return admissionHeld(
+                  {
+                    stateDirectory,
+                    sessionId: id.id,
+                    transcriptPath: current.transcript_path,
+                  },
+                  messageId,
+                )
+              },
+            },
             wasWritten: (messageId) => stream?.hasWritten(messageId, state.messageOf) === true,
             warn,
           }),

@@ -10,6 +10,7 @@ import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
+  HANDLED_ATTEMPTS_MAX,
   pruneStaleSessionTurns,
   readUserTurnState,
   userTurnState,
@@ -96,6 +97,9 @@ test("a relay that closes before a slash command can start refuses it without ha
   await expect(starting).rejects.toThrow("the relay closed")
   expect(await closing).toBe(true)
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+  const restored = userTurnState(file, await readUserTurnState(file))
+  expect(restored.receiptAttempts()).toEqual([])
+  expect(restored.canRecover(key)).toBe(true)
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
@@ -161,4 +165,36 @@ test("a known durable Codex queue item remains distinct from a native write afte
   expect(resumed.canRecover("message#1")).toBe(true)
   await resumed.receiptMode("message#1", false)
   expect(userTurnState(file, await readUserTurnState(file)).canRecover("message#1")).toBe(false)
+})
+
+test("modern reservations outlive frame settlement until their positive receipt is confirmed", async () => {
+  const file = userTurnStateFile(commandState(), "pending-native-receipt")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  await state.delivered("native-row", "message")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["message#1"])
+  await resumed.confirmReceipt("message#1")
+  const confirmed = userTurnState(file, await readUserTurnState(file))
+  expect(confirmed.receiptAttempts()).toEqual([])
+  expect(confirmed.canRecover("message#1")).toBe(true)
+  expect(confirmed.messageOf("native-row")).toBe("message")
+})
+
+test("later Sends never drop a reservation whose positive receipt is still missing", async () => {
+  const file = userTurnStateFile(commandState(), "receipt-retention")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("unconfirmed#1")
+  for (let attempt = 1; attempt <= HANDLED_ATTEMPTS_MAX; attempt++) {
+    await state.handle(`later-${attempt}#1`)
+    await state.confirmReceipt(`later-${attempt}#1`)
+  }
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["unconfirmed#1"])
+  // Each settled reservation leaves with its confirmation, so the file stays bounded.
+  expect((await readUserTurnState(file)).receipts?.length).toBeLessThanOrEqual(HANDLED_ATTEMPTS_MAX)
+  // A reservation a legacy host downgrades leaves too, and never returns as unresolved work.
+  await resumed.receiptMode("unconfirmed#1", false)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })

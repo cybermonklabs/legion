@@ -6,6 +6,7 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
+import { dispatchMessageId, hookMessageIds, withoutDispatchMarker } from "./codex-message-id"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**
@@ -88,6 +89,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }[] = []
   const toolNames = new Map<string, string>()
   const nativeRows = new Set<string>()
+  const nativeByMessage = new Map<string, string>()
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
@@ -97,15 +99,26 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const record = (message: Record<string, unknown>, dispatchMessageId?: string): void => {
     publisher.record(framesSubject(), message, false, dispatchMessageId)
   }
-  const tagFor = (text: string, row: string): string | undefined => {
-    const key = comparableLines(text).join("\n")
-    const index = expected.findIndex((entry) => entry.key === key)
-    if (index < 0) return undefined
+  const confirm = (messageId: string, row: string): void => {
+    nativeByMessage.set(messageId, row)
+    const index = expected.findIndex((entry) => entry.dispatchMessageId === messageId)
+    if (index < 0) return
     const [entry] = expected.splice(index, 1)
     void entry
       ?.written?.(row)
       .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
-    return entry?.dispatchMessageId
+  }
+  const tagFor = (text: string, row: string): string | undefined => {
+    const messageId = dispatchMessageId(text)
+    if (messageId !== undefined) {
+      confirm(messageId, row)
+      return messageId
+    }
+    // Equal text remains a legacy view-only tag. It must never confirm a modern reservation.
+    const key = comparableLines(text).join("\n")
+    const index = expected.findIndex((entry) => entry.written === undefined && entry.key === key)
+    if (index < 0) return undefined
+    return expected.splice(index, 1)[0]?.dispatchMessageId
   }
 
   const publishSettings = (): void => {
@@ -144,22 +157,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (control.stopped) return
       if (event.kind === "user" || event.kind === "hook-context") nativeRows.add(event.id)
       switch (event.kind) {
+        case "native-user": {
+          nativeRows.add(event.id)
+          const messageId = dispatchMessageId(event.text)
+          if (messageId !== undefined) confirm(messageId, event.id)
+          return
+        }
         case "hook-context":
-          for (const entry of [...expected]) {
-            if (
-              !event.text.includes(
-                `A person wrote to you from Dispatch (message ${entry.dispatchMessageId}):\n`,
-              )
-            )
-              continue
-            const index = expected.indexOf(entry)
-            if (index >= 0) expected.splice(index, 1)
-            void entry
-              .written?.(event.id)
-              .catch((error: unknown) =>
-                warn(`could not confirm a Codex native write: ${String(error)}`),
-              )
-          }
+          for (const messageId of hookMessageIds(event.text)) confirm(messageId, event.id)
           return
         case "settings":
           if (event.model !== model) {
@@ -170,7 +175,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         case "user":
           record(
             {
-              content: [{ text: event.text, type: "text" }],
+              content: [{ text: withoutDispatchMarker(event.text), type: "text" }],
               role: "user",
               tag: event.id,
               timestamp: at(event.at),
@@ -235,6 +240,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       )
     },
     expect(text, dispatchMessageId, written) {
+      const known = nativeByMessage.get(dispatchMessageId)
+      if (known !== undefined) {
+        void written?.(known).catch((error: unknown) =>
+          warn(`could not confirm a Codex native write: ${String(error)}`),
+        )
+        return
+      }
+      const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
+      if (prior >= 0) expected.splice(prior, 1)
       expected.push({
         dispatchMessageId,
         key: comparableLines(text).join("\n"),
@@ -247,6 +261,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       }
     },
     hasWritten(messageId, messageOf) {
+      if (nativeByMessage.has(messageId)) return true
       for (const row of nativeRows) if (messageOf(row) === messageId) return true
       return false
     },
@@ -256,6 +271,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.reset()
       expected.length = 0
       nativeRows.clear()
+      nativeByMessage.clear()
       toolNames.clear()
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

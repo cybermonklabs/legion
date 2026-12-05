@@ -560,8 +560,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const accept = await accepted(rendered, checkRecipient)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
-      if (accept.answered === true || accept.alreadyWritten === true)
+      if (accept.answered === true || accept.alreadyWritten === true) {
+        await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
         return { handoff: startHandoff }
+      }
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
         return {
@@ -573,11 +575,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
+      const receipt = accept.written
+      const written =
+        receipt === undefined
+          ? undefined
+          : async () => {
+              await receipt()
+              await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+            }
       return {
         acceptedKind: "plain",
         ...(accept.written === undefined ? {} : { unconfirmedWrite: true }),
-        handoff: () =>
-          inject(delivery, turn, rendered.envelope?.event_id, startHandoff, accept.written),
+        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff, written),
       }
     },
     observe(event) {
