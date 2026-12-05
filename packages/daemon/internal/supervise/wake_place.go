@@ -47,15 +47,6 @@ func (w *wake) leave() {
 	}
 }
 
-// firstQueueFailures is how many launch failures a claim may carry since its agent was last ready
-// and still take a place in the first queue (WakeQueue). One: the relaunch of a process that was
-// doing work and died is the case the first queue exists for (dispatch://INFRA-5682 R2), and that
-// relaunch carries the one failure the death itself charged (relaunchAfterFailure charges it
-// before it raises the launch, so the count the gate reads already holds it). The try after that
-// one failed as well, so it carries two, and the claim is no longer a role that was working: it
-// is a role that cannot start.
-const firstQueueFailures = 1
-
 // WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
 // them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim whose message
 // mark stands (Claim.MessageMarked) — a wake for a role with an Envoy message waiting, which Envoy
@@ -68,24 +59,7 @@ const firstQueueFailures = 1
 // waits moves the wake by it (markMessage), the release of a launch a pause held joins it
 // (letOutHeldLaunch), and the boot reads it for the places it takes (internal/daemon's
 // placeRelaunches), so none of them sorts a claim apart.
-//
-// A claim that has failed to start more than firstQueueFailures times since its agent was last
-// ready takes the second queue whatever else it carries. The first queue takes three turns in
-// four (wakepace's firstRun), so a wake of it has to be a wake that serving does work; a role
-// that dies before it is ready raises a relaunch that holds a charged death, and that relaunch
-// dies the same way, so the first queue's arrivals would be its own departures and the share
-// would hold nothing back. The count is the one the agent's ready resets (Budgets.LaunchFailures,
-// budgets.go), so the first queue's arrivals are bounded by roles reaching ready rather than by
-// roles failing: a role that is making no progress falls behind the rest of the backlog instead
-// of passing it. On 2026-12-05 seven INFRA reviewers that failed in role-init took about 30 % of
-// the daemon's turns for hours while ordinary starts waited over two hours
-// (dispatch://INFRA-8048/comment/5eb97988-2d63-48ba-97a5-e8e21ad3d134). A waiting Envoy message
-// buys no exception: the message is lost either way if the role cannot start, and the wakes it
-// would pass are the wakes of roles that can.
 func WakeQueue(c *Claim) wakepace.Queue {
-	if c.Budgets.LaunchFailures > firstQueueFailures {
-		return wakepace.Second
-	}
 	if c.MessageMarked() || c.chargedDeath() {
 		return wakepace.First
 	}
@@ -259,16 +233,14 @@ func messageMarked(m *Machine, _ context.Context, ev Event) error {
 //
 // The line names the due time the wake held before the move and the one it holds after it, since
 // a move to the back of a long first queue can put a wake later than it stood (dispatch://INFRA-8048
-// R2). A claim the mark leaves in the second queue, because it has failed to start since its last
-// ready (WakeQueue), moves nothing and writes no line: Mark reports false for a place it does not
-// move.
+// R2).
 func (m *Machine) markMessage(at time.Time) {
 	c := &m.claim
 	if !c.MessageMarked() || at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart) {
 		c.MessageMarkAt = at
 	}
 	w := m.wake
-	if !c.MessageMarked() || w == nil || w.place == nil || WakeQueue(c) != wakepace.First {
+	if !c.MessageMarked() || w == nil || w.place == nil {
 		return
 	}
 	was := w.place.Estimate()
