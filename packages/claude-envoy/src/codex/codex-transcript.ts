@@ -155,7 +155,9 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 
 export interface TranscriptFollower {
   stop(): void
-  readonly caughtUp: Promise<void>
+  readonly caughtUp: boolean
+  /** Calls once after the initial read or stop. The returned function cancels the call. */
+  onCaughtUp(callback: () => void): () => void
 }
 
 const TRANSCRIPT_POLL_MS = 500
@@ -178,8 +180,17 @@ export function followTranscript(
   let reading = false
   let again = false
   let watcher: FSWatcher | undefined
-  const caughtUp = Promise.withResolvers<void>()
+  let caughtUp = false
+  const catchUpCallbacks = new Set<() => void>()
   const decoder = new TextDecoder()
+  const finishCatchUp = (): void => {
+    if (caughtUp) return
+    caughtUp = true
+    for (const callback of catchUpCallbacks) {
+      catchUpCallbacks.delete(callback)
+      callback()
+    }
+  }
 
   const read = async (): Promise<void> => {
     if (stopped) return
@@ -217,7 +228,7 @@ export function followTranscript(
               newline = partial.indexOf("\n")
             }
           }
-          caughtUp.resolve()
+          finishCatchUp()
         } finally {
           await handle.close()
         }
@@ -241,12 +252,24 @@ export function followTranscript(
   timer.unref?.()
   void read()
   return {
-    caughtUp: caughtUp.promise,
+    get caughtUp() {
+      return caughtUp
+    },
+    onCaughtUp: (callback) => {
+      if (caughtUp) {
+        callback()
+        return () => undefined
+      }
+      catchUpCallbacks.add(callback)
+      return () => {
+        catchUpCallbacks.delete(callback)
+      }
+    },
     stop: () => {
       stopped = true
       clearInterval(timer)
       watcher?.close()
-      caughtUp.resolve()
+      finishCatchUp()
     },
   }
 }

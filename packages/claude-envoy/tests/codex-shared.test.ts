@@ -8,7 +8,14 @@
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -16,6 +23,7 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { z } from "zod"
+import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import {
   markSharedCodexThreadEnded,
@@ -201,7 +209,12 @@ async function startSharedAppServer(
 
   /** Records thread `thread`, working in a directory named `directory`, as `SessionStart` does. */
   const generations = new Map<string, string>()
-  const record = async (thread: string, directory: string, source = "startup"): Promise<void> => {
+  const record = async (
+    thread: string,
+    directory: string,
+    source = "startup",
+    transcriptPath: string | null = null,
+  ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
     const generation = crypto.randomUUID()
@@ -214,7 +227,7 @@ async function startSharedAppServer(
       cwd,
       session_id: thread,
       source,
-      transcript_path: null,
+      transcript_path: transcriptPath,
     })
   }
   /** Leaves thread `thread`'s ended marker for its load, as `SessionEnd` does when Codex unloads it. */
@@ -381,6 +394,95 @@ describe("under Codex's shared app server", () => {
       () => answers("_INBOX.alpha").includes("done") && answers("_INBOX.beta").includes("done"),
       "both frames answered done",
     )
+  })
+
+  test("an unreadable transcript rejects repeated deliveries, then replays a late file before delivering", async () => {
+    const run = await startSharedAppServer(1)
+    const transcript = join(run.root, "late-transcript.jsonl")
+    await run.record(A, "alpha", "startup", transcript)
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    for (const seq of [1, 2]) {
+      const reply = `_INBOX.unreadable${seq}`
+      run.send(A, seq, `unreadable-${seq}`, reply)
+      await until(
+        run,
+        () => run.hub.published.some((frame) => frame.subject === reply && frame.payload === "nak"),
+        "the unreadable transcript's delivery refused",
+      )
+    }
+    expect(run.queued()).toEqual([])
+
+    writeFileSync(
+      transcript,
+      '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}\n',
+    )
+    run.send(A, 3, "after-late-replay", "_INBOX.late")
+    const waiting = join(codexInboxDirectory(join(run.root, "state"), A), "waiting")
+    await until(
+      run,
+      () => {
+        try {
+          return readdirSync(waiting).length === 1
+        } catch {
+          return false
+        }
+      },
+      "the delivery waiting for the transcript's active turn",
+    )
+    expect(run.queued()).toEqual([])
+    appendFileSync(
+      transcript,
+      '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}\n',
+    )
+    await until(
+      run,
+      () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
+        ),
+      "the late transcript's delivery completed",
+    )
+    const queued = run.queued()
+    expect(queued).toHaveLength(1)
+    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
+    expect(queued[0]?.join(" ")).toContain("after-late-replay")
+  })
+
+  test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {
+    const run = await startSharedAppServer(1)
+    const transcript = join(run.root, "ended-transcript.jsonl")
+    await run.record(A, "alpha", "startup", transcript)
+    await run.record(B, "beta")
+    await until(run, () => run.live(A) && run.live(B), "both threads registered")
+    run.send(A, 1, "not-for-ended-thread", "_INBOX.ended")
+    await until(
+      run,
+      () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.ended" && frame.payload === "received",
+        ),
+      "thread A's delivery received",
+    )
+    await run.end(A)
+    await until(
+      run,
+      () => run.deregistrations.some((each) => each.session === A),
+      "thread A deregistered",
+    )
+    writeFileSync(transcript, "{}\n")
+    run.send(B, 1, "only-live-thread", "_INBOX.live")
+    await until(
+      run,
+      () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.live" && frame.payload === "done",
+        ),
+      "thread B's delivery completed",
+    )
+    const queued = run.queued()
+    expect(queued).toHaveLength(1)
+    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", B])
+    expect(queued[0]?.join(" ")).toContain("only-live-thread")
   })
 
   test("a thread's end deregisters its session alone, and loading it again registers it under the same id", async () => {

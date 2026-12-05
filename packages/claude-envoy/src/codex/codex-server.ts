@@ -931,17 +931,20 @@ function startCodexThreadRuntime(
       if (legacy === undefined) {
         // A new owner may register a thread that is already in a turn. Classify its first
         // delivery after replaying that turn, without delaying its registration.
-        if (follower !== undefined) {
+        if (follower !== undefined && !follower.caughtUp) {
+          const readiness = Promise.withResolvers<boolean>()
+          const cancel = follower.onCaughtUp(() => readiness.resolve(true))
           const timer = new AbortController()
           try {
             const caughtUp = await Promise.race([
-              follower.caughtUp.then(() => true),
+              readiness.promise,
               delay(TRANSCRIPT_CATCH_UP_MS, false, {
                 signal: AbortSignal.any([stopping.signal, timer.signal]),
               }),
             ])
             if (!caughtUp) throw new Error("the Codex transcript is still being read")
           } finally {
+            cancel()
             timer.abort()
           }
         }
