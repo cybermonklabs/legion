@@ -176,7 +176,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			if !tc.holding {
 				return
 			}
-			if !routineWait(err) || !errors.Is(err, wait.ErrWaiting) {
+			if !wait.OnlyRoutine(err) || !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the hold %v is not a routine wait", err)
 			}
 			if want := fmt.Sprintf("the reviewer of %s starts only in a pod at or above the contract floor 296, and its pod pod-a was made at contract 295, below the floor 296", podUpdateIssue); !strings.HasPrefix(err.Error(), want) {
@@ -228,7 +228,7 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
-	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)
 	}
 	if sent := old.Prompts(); len(sent) != 0 {

@@ -1365,7 +1365,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !routineWait(held) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
 		t.Fatalf("answer for a failed architect whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
 	}
 

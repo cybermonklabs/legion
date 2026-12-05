@@ -229,6 +229,24 @@ func (s *supervisor) wakeIssue(token claim.Token) {
 	}
 }
 
+// sendHeldTasks asks every machine to send the task it holds, once the project release's mark is
+// cleared because the release's record did not commit (projectRelease.unmark): the machines held
+// every task while the mark stood (supervise.Deps.ProjectReleaseHolds), and nothing of a claim
+// that is ready or idle would ask again until some unrelated event reached it. It posts the event
+// whose one act is that send (supervise's IssueTurnEnded, which carries no fact of its own): a
+// claim in a state that sends nothing ignores it, and a task another hold still keeps — a turn of
+// another role of the issue — is held again by the send's own questions.
+func (s *supervisor) sendHeldTasks() {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped {
+		return
+	}
+	for token, m := range s.everyMember {
+		m.inbox.put(supervise.IssueTurnEnded{Claim: token})
+	}
+}
+
 // OnDurableState applies one durable-state callback to every current and future machine.
 func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.ClaimState)) {
 	s.mu.Lock()
@@ -389,7 +407,8 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 }
 
 // decisionFailed logs err, a decision on token's claim failing (what names it: the event its
-// machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
+// machine handled, or the release of an uncertain launch), as failed says: at
+// supervise.DecisionErrorLevel (Debug for routine waits alone, Error for every other), unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
@@ -407,7 +426,7 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 			"claim", token, "event", what, "error", err)
 		return false
 	}
-	s.log.Error(failed, "claim", token, "event", what, "error", err)
+	s.log.Log(s.ctx, supervise.DecisionErrorLevel(err), failed, "claim", token, "event", what, "error", err)
 	return true
 }
 

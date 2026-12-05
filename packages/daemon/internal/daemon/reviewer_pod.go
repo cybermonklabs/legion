@@ -99,9 +99,9 @@ func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
 // waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
 // outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
 // handed nothing there, whichever backend runs it and whatever contract its plugin records. What
-// waits stays queued until the reviewer can run in the replacement. note records which pod
-// it waits on so an eligible round can open outside the opening limits. The outbox reports
-// that wait at debug level (routineWaiting). A reviewer that can start clears the record.
+// waits stays queued until the reviewer can run in the replacement. note records which pod it
+// waits on so an eligible round can open outside the opening limits. The outbox reports that wait
+// at debug level (wait.Routine). A reviewer that can start clears the record.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
@@ -114,8 +114,8 @@ func (p *reviewerPods) waits(c supervise.Claim) error {
 		return nil
 	}
 	p.note(c.Issue, pod)
-	return routineWaiting{err: wait.Errorf("the reviewer of %s starts only in a pod at or above the contract floor %d, and its pod %s was made at %s: the pod's update round replaces it first",
-		c.Issue, p.contracts.Floor, pod.Pod, reason.Text)}
+	return wait.Routine(wait.Errorf("the reviewer of %s starts only in a pod at or above the contract floor %d, and its pod %s was made at %s: the pod's update round replaces it first",
+		c.Issue, p.contracts.Floor, pod.Pod, reason.Text))
 }
 
 // note records pod as the one issue's reviewer waits on to be replaced, and writes the line the

@@ -60,7 +60,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -134,6 +133,7 @@ type Runtime struct {
 	conns                   runtime.Conns
 	launchers               *launchers
 	launcherAuth            launcherCredentials
+	projectReleaseHolds     func() bool
 	now                     func() time.Time
 	log                     *slog.Logger
 	// launchedMu guards slotFences and the state of each entry.
@@ -562,7 +562,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
@@ -1198,6 +1198,19 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 	return r.patch(ctx, s, suspendedMode)
 }
 
+// releaseHolds is the refusal of act, an act that would make a pod of the project — a Sandbox
+// created, one patched to Running, a repository cache or an image probe made, a pod replaced —
+// while the daemon's project release holds every pod (Options.ProjectReleaseHolds), and nil while
+// it holds none. Each such act asks it immediately before its first write, so a release whose mark
+// is set while a launch is on its way (provisioning, waiting out a previous pod) still stops that
+// launch short of the pod.
+func (r *Runtime) releaseHolds(act string) error {
+	if r.projectReleaseHolds == nil || !r.projectReleaseHolds() {
+		return nil
+	}
+	return fmt.Errorf("sandbox runtime: %s: %w", act, runtime.ErrProjectReleased)
+}
+
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
@@ -1221,19 +1234,32 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		}
 	}
 	r.forget(k.Claim)
-	return r.releaseControllerSandbox(ctx, k.Claim)
+	return r.releaseControllerSandbox(ctx, k.Claim, r.deleteFenced)
 }
 
-// releaseControllerSandbox deletes token's Sandbox when the store holds it as this project's
-// controller pod (podKindOf), which only the controller's claim names; its Secrets and volume go
-// with it through their owner references. Any other Sandbox, an issue's above all, is left as it
-// is, and the decision costs no API read and takes no turn. One the store does not hold is the
-// orphan sweep's once the claim has retired. The delete runs under the pod's launch turn and is
-// fenced to the Sandbox the store showed (deleteFenced): a relaunch of the controller that holds the
-// turn meanwhile writes the Sandbox (recordAddresses), so the delete conflicts and leaves the
+// ReleaseProjectController is Release of the controller's claim token for a project release,
+// which records the controller's Sandbox deleted once this answers nil: the controller's process
+// is already stopped, its claim stored suspended, so there is no locator to suspend, and the delete
+// refuses a Sandbox written since it was decided (deleteFencedOrRefuse) where Release keeps it for
+// the orphan sweep, which the release holds until the daemon's next boot.
+func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Token) error {
+	if err := r.guardControllerVolumeReap(ctx, token); err != nil {
+		return err
+	}
+	r.forget(token)
+	return r.releaseControllerSandbox(ctx, token, r.deleteFencedOrRefuse)
+}
+
+// releaseControllerSandbox deletes token's Sandbox with del when the store holds it as this
+// project's controller pod (podKindOf), which only the controller's claim names; its Secrets and
+// volume go with it through their owner references. Any other Sandbox, an issue's above all, is
+// left as it is, and the decision costs no API read and takes no turn. One the store does not hold
+// is the orphan sweep's once the claim has retired. The delete runs under the pod's launch turn and
+// is fenced to the Sandbox the store showed (deleteFenced): a relaunch of the controller that holds
+// the turn meanwhile writes the Sandbox (recordAddresses), so the delete conflicts and leaves the
 // Sandbox to the orphan sweep, which judges it again on the claims known then, and a relaunch that
 // begins after waits for the delete and creates the Sandbox afresh.
-func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Token) error {
+func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Token, del func(context.Context, *sandbox, string, ...any) error) error {
 	s, err := r.controllerSandbox(ctx, token)
 	if err != nil {
 		return err
@@ -1246,7 +1272,7 @@ func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Toke
 		return fmt.Errorf("release %s: %w", token, err)
 	}
 	defer release()
-	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
+	if err := del(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
 		return fmt.Errorf("release %s: %w", token, err)
 	}
 	return nil
@@ -1300,6 +1326,34 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	return nil
 }
 
+// ReadUnpushed has token's shim read whether the issue workspace every role of read.Issue shares
+// holds the issue's unpushed work, over that claim's connection, for a project release about to
+// delete the pod and its disk. It makes WorkspaceWork's checks on that claim (runningClaimConn):
+// its shim reads the workspace it already works in, so a claim with no locator, one whose pod is
+// not the recorded one, and one with no connection are each a refusal rather than a workspace with
+// nothing unpushed. The budget is runtime.UnpushedReadTimeout.
+//
+// The reviewer's shim reads its own clone of the issue, not the issue workspace (WorkspaceWork's
+// paragraph on the reviewer), so a read through the reviewer is refused before any connection is
+// made: its answer would leave out every other role's unpushed work.
+func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
+	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
+	}
+	conn, loc, role, err := r.runningClaimConn(ctx, read.Issue, token)
+	if err != nil {
+		return runtime.UnpushedWork{}, err
+	}
+	if role == claim.RoleReviewer {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
+	}
+	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
+	if err != nil {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, loc.Claim, err)
+	}
+	return work, nil
+}
+
 // StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
 // issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
 // claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
@@ -1347,36 +1401,42 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 	return work, nil
 }
 
-// runningRoleConn finds role's process for the workspace read its shim answers in the issue's
-// workspace (WorkspaceWork), and makes the one rule for such a request (runningProcessConn) of it.
-// It answers the connection to that role's shim and the process the role's claim records, read
-// from the store. A claim with no locator is a refusal, and so is each refusal of the rule. Every
-// refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds "no role
-// process to read it".
+// runningRoleConn is runningClaimConn of role's own token, for a read its shim answers in the
+// issue's workspace (WorkspaceWork).
 func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, runtime.Locator, error) {
 	token, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
 		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	claims, err := r.store.Claims(ctx)
-	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if index < 0 || claims[index].Locator == nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
-	}
-	loc := *claims[index].Locator
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	return conn, loc, nil
+	conn, loc, _, err := r.runningClaimConn(ctx, issue, token)
+	return conn, loc, err
 }
 
-// runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningRoleConn): the process
-// loc records must run in the issue's own running pod, since the shim of loc's claim works in that
+// runningClaimConn finds token's process for a read its shim answers in the issue's workspace
+// (ReadUnpushed, and WorkspaceWork through runningRoleConn), and makes the one rule for such a
+// request (runningProcessConn) of it. It answers the connection to that claim's shim, the process
+// the claim records and the role it is stored on, read from the store with that one claim read
+// alone (Store.ReadClaim). A claim with no locator is a refusal, and so is each refusal of the
+// rule. Every refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds
+// "no role process to read it".
+func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, runtime.Locator, claim.Role, error) {
+	c, found, err := r.store.ReadClaim(ctx, token)
+	if err != nil {
+		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+	}
+	if !found || c.Locator == nil {
+		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+	}
+	loc := *c.Locator
+	conn, err := r.runningProcessConn(loc)
+	if err != nil {
+		return nil, runtime.Locator{}, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+	}
+	return conn, loc, c.Role, nil
+}
+
+// runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace:
+// the process loc records must run in the issue's own running pod, since the shim of loc's claim works in that
 // workspace. It answers the connection to that claim's shim. A locator this runtime did not mint,
 // a pod that is not the recorded one or not running, and a claim with no connection are each a
 // refusal, which names what failed and, for the last two, loc's claim. Each caller opens the
@@ -1647,6 +1707,23 @@ func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error
 // guard runs immediately before the same fence prevents a newer Sandbox from
 // being reaped.
 func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attrs ...any) error {
+	err := r.deleteFencedOrRefuse(ctx, s, msg, attrs...)
+	if !errors.Is(err, errWrittenSinceRead) {
+		return err
+	}
+	r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",
+		append([]any{"sandbox", s.Name, "uid", s.UID, "error", err}, attrs...)...)
+	return nil
+}
+
+// errWrittenSinceRead is deleteFencedOrRefuse's refusal of a Sandbox written since the read its
+// delete was fenced to (the API's conflict), which keeps the Sandbox.
+var errWrittenSinceRead = errors.New("it was written since its delete was decided, so it was kept")
+
+// deleteFencedOrRefuse is deleteFenced, except that a Sandbox written since the read is answered
+// as errWrittenSinceRead, wrapping the API's conflict, rather than kept in silence: the project
+// release's deletes, which no orphan sweep follows while the release holds the daemon, report it.
+func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg string, attrs ...any) error {
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}
@@ -1666,8 +1743,7 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case apierrors.IsConflict(err):
-		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",
-			append([]any{"sandbox", name, "uid", uid, "error", err}, attrs...)...)
+		return fmt.Errorf("delete sandbox %s: %w: %w", name, errWrittenSinceRead, err)
 	default:
 		return fmt.Errorf("delete sandbox %s: %w", name, err)
 	}
