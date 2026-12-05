@@ -49,12 +49,14 @@ The data, by run id <id>, artifact id <a> and check-run id <c>:
   annotations-<c>.json the annotations of a check run (an empty array where it is absent).
 `commits/<sha>/check-runs` lists the check run of each job of each run whose head_sha is <sha>, as
 of the clock (its id the job's id, its check_suite.id the run's check_suite_id, its status and
-conclusion the job's), and the extra ones, filtered by `status` and `check_name` as GitHub filters
-them, `per_page` (default 30, at most 100) a page. Its 200 carries the weak ETag `W/"<hash>"` of
-its body, and a request whose If-None-Match carries that hash is answered 304 Not Modified with no
-body and the strong ETag `"<hash>"`, as GitHub answered the captures. `PATCH check-runs/<c>` is
-answered 200 and its body logged to `patches`. `rate_limit` reports the core budget at 0 until the
-latest reset a `spent` answer named, and whole otherwise. Any other route is answered 404.
+conclusion the job's, and its external_id a UUID made from the job's id, as GitHub gives a job's
+own check run one), and the extra ones, filtered by `status` and `check_name` as GitHub filters
+them, `per_page` (default 30, at most 100) a page with GitHub's `Link` header. Its 200 carries the
+weak ETag `W/"<hash>"` of its body, and a request whose If-None-Match carries that hash is answered
+304 Not Modified with no body and the strong ETag `"<hash>"`, as GitHub answered the captures.
+`PATCH check-runs/<c>` is answered 200 and its body logged to `patches`. `rate_limit` reports the
+core budget at 0 until the latest reset a `spent` answer named, and whole otherwise. Any other
+route is answered 404.
 
 The knobs, read at each request:
   generation   a token the case writes for each run it drives: the counts of the rules below
@@ -75,6 +77,12 @@ The knobs, read at each request:
                              hold            the route's own answer, held until the clock reaches
                                              <until> (never, where it is null): a request whose
                                              client goes away first is answered nothing;
+                             slow            the route's own answer after <latency> fake seconds,
+                                             held first for <latency>/15 real seconds, the scale of
+                                             the test's stand-in timeout, so a timeout shorter
+                                             than the latency cuts it: a request whose client
+                                             goes away first is answered nothing and moves no
+                                             clock;
                              redirect        a 301 to <location>.
 A request whose rule names no answer gets the route's own answer after its latency.
 
@@ -104,7 +112,9 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 import urllib.parse
+import uuid
 from typing import Any
 
 API = "http://api.github.localhost"
@@ -304,7 +314,7 @@ class Stand:
             for job in listing_as_of(listing, now):
                 runs.append({
                     "id": job["id"], "name": job["name"], "node_id": job.get("node_id"),
-                    "head_sha": sha, "external_id": "",
+                    "head_sha": sha, "external_id": str(uuid.uuid5(uuid.NAMESPACE_OID, str(job["id"]))),
                     "url": f"{API}/repos/cybermonklabs/legion/check-runs/{job['id']}",
                     "html_url": f"https://github.com/cybermonklabs/legion/runs/{job['id']}",
                     "details_url": f"https://github.com/cybermonklabs/legion/actions/runs/{run['id']}/job/{job['id']}",
@@ -363,8 +373,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         STAND.append("log", f"{arrival:.3f}\t{self.command}\t{path_q}\t{if_none_match or '-'}")
         rule = STAND.rule(request)
         latency = float(rule.get("latency", 0))
-        STAND.clock.advance(latency)
         answer = str(rule.get("answer", ""))
+        if answer == "slow":
+            held_until = time.monotonic() + latency / 15
+            while not self.client_gone():
+                if time.monotonic() >= held_until:
+                    break
+            else:
+                STAND.append("answers", f"{STAND.clock.read():.3f}\t-\t{self.command}\t{path_q}\t0")
+                self.close_connection = True
+                return
+            answer = ""
+        STAND.clock.advance(latency)
         status: int | str = "-"
         if answer == "hold":
             until = rule.get("until")
@@ -409,7 +429,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "reset": int(reset)}
             graphql = {"limit": 5000, "used": 0, "remaining": 5000, "reset": int(now) + 3600}
             return self.json_answer(200, {"resources": {"core": core, "graphql": graphql}, "rate": core})
-        match = re.fullmatch(r"/repos/[^/]+/[^/]+/(.*)", path)
+        # A Link header's next page names the repository by id, as GitHub's does (link_header).
+        match = re.fullmatch(r"/(?:repos/[^/]+/[^/]+|repositories/\d+)/(.*)", path)
         rest = match.group(1) if match else ""
         if self.command == "PATCH" and (m := re.fullmatch(r"check-runs/(\d+)", rest)):
             STAND.append("patches", f"{now:.3f}\t{m.group(1)}\t{data.decode(errors='replace')}")
@@ -448,7 +469,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             runs = [r for r in STAND.check_runs(m.group(1), now)
                     if ("status" not in params or r["status"] == params["status"])
                     and ("check_name" not in params or r["name"] == params["check_name"])]
-            page, _, _ = paged(runs, params, 30, 100)
+            page, number, last = paged(runs, params, 30, 100)
             body = json.dumps({"total_count": len(runs), "check_runs": page}, separators=(",", ":")).encode()
             digest = hashlib.sha256(body).hexdigest()
             if if_none_match is not None and if_none_match.removeprefix("W/").strip('"') == digest:
@@ -456,7 +477,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("ETag", f'"{digest}"')
                 self.end_headers()
                 return 304
-            self.send(200, body, "application/json; charset=utf-8", [("ETag", f'W/"{digest}"')])
+            link = link_header(path, {k: v for k, v in params.items() if k != "page"}, number, last)
+            self.send(200, body, "application/json; charset=utf-8",
+                      [("ETag", f'W/"{digest}"')] + ([("Link", link)] if link else []))
             return 200
         return self.json_answer(404, {"message": "Not Found"})
 

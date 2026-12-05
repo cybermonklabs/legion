@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Helper for the ci-ok-merge-group verdict job of ci.yaml: reads the declared set of jobs the
-# merge-group verdict judges, decides by one rule whether every judged job has ended, and builds
-# the `NEEDS` JSON input that `ci-ok.sh` reads.
+# merge-group verdict judges, decides by one rule whether every judged job has ended, builds
+# the `NEEDS` JSON input that `ci-ok.sh` reads, and holds the logic of each step of that job,
+# one subcommand a step, so the job's steps in ci.yaml hold only what GitHub reads.
 #
 # Subcommands implemented here:
 #   judged <workflows dir>
@@ -98,9 +99,44 @@
 #     CI_OK_WAIT_FULL_SECONDS (60) and CI_OK_WAIT_POLL_SECONDS (30), and gh-read.sh's
 #     GH_RETRY_SECONDS.
 #
+#   refuse
+#     The step that refuses a re-run attempt of a merge-group run, which ci.yaml runs on an
+#     attempt other than the first: prints today's refusal, naming $GITHUB_RUN_ATTEMPT, as an
+#     ::error::, and exits 1.
+#
+#   verdict
+#     The verdict step. On an attempt other than the first ($GITHUB_RUN_ATTEMPT) it fails at once
+#     and reads nothing: the refusal step decided that attempt. Where the state directory holds
+#     `refused`, it fails naming it before ci-ok.sh runs: a wait that could not see the run
+#     through gives no pass, whatever the jobs it read did. Otherwise it runs ci-ok.sh as the
+#     ci-ok job's verdict step runs it, with no `timeout` around it: NEEDS from `needs`,
+#     SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN from `classes`, EVENT=$GITHUB_EVENT_NAME,
+#     HEAD_SHA=$GITHUB_SHA, and GH_READ_DEADLINE from `deadline`. The bound is on reads, never on
+#     judging what was read: ci-ok.sh reads GitHub only through runner-shutdown.sh, for a job that
+#     failed, and gh-read.sh holds each of those reads to the run's bound, where a refused read
+#     leaves the failure standing. A wait that failed leaves no `needs`, and ci-ok.sh fails on it.
+#
+#   hold
+#     The step that holds a failing verdict until the group is the front of the queue: exports
+#     the env today's ci.yaml gave that step, BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF from
+#     .merge_group of $GITHUB_EVENT_PATH, CI_OK_HOLD_AGE_SECONDS=10200 and
+#     CI_OK_HOLD_RUN_SECONDS=3330, sets no GH_READ_DEADLINE, and runs ci-ok-hold.sh in its place:
+#     its own age bound is the same instant, from the run's creation, and its reads wait within
+#     no limit.
+#
+#   reconcile
+#     The step that sets every other ci-ok on the head to the job's conclusion: exports
+#     GH_READ_DEADLINE from `deadline` where the wait wrote one (none on a re-run attempt, or
+#     after a wait that ended before its run's read), runs ci-ok-reconcile.sh with no `timeout`
+#     around it, and exits with its status. Its reads go through gh_read, which holds each to the
+#     run's bound, so a read cut there takes that script's own path for a refused read: a warning,
+#     and the verdict as it stands. When the step took more than 5 s, it prints one ::warning::
+#     naming its time.
+#
 # Reads: <dir>/ci.yaml, called workflow files, ci-ok-judged.jq, ci-ok-ended.jq, and the
 # files passed on the command line; `wait` also sources gh-read.sh and runs ci-ok-classes.sh and
-# ci-ok-replace.sh. Needs jq (1.7), mikefarah's yq v4, gh, curl and unzip.
+# ci-ok-replace.sh; `verdict`, `hold` and `reconcile` run ci-ok.sh, ci-ok-hold.sh and
+# ci-ok-reconcile.sh. Needs jq (1.7), mikefarah's yq v4, gh, curl and unzip.
 # Tested by `.github/scripts/ci-ok-merge-group.test.sh`.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -117,6 +153,10 @@ usage:
   ci-ok-merge-group.sh ended <declared file> <jobs file> [<replace lines file>]
   ci-ok-merge-group.sh needs <ended file> [<changes outputs json file>]
   ci-ok-merge-group.sh wait
+  ci-ok-merge-group.sh refuse
+  ci-ok-merge-group.sh verdict
+  ci-ok-merge-group.sh hold
+  ci-ok-merge-group.sh reconcile
 EOF
 }
 
@@ -338,10 +378,7 @@ wait_inputs() {
   # shellcheck disable=SC2064
   trap "rm -rf -- $(printf '%q' "$tmp")" EXIT
 
-  BASE_SHA=$(read_event .merge_group.base_sha)
-  BASE_REF=$(read_event .merge_group.base_ref)
-  HEAD_SHA=$(read_event .merge_group.head_sha)
-  HEAD_REF=$(read_event .merge_group.head_ref)
+  merge_group_fields
   for input in BASE_SHA BASE_REF HEAD_SHA HEAD_REF; do
     if [ -z "${!input}" ]; then
       echo "::error::ci-ok-merge-group.sh wait reads $input from .merge_group of $GITHUB_EVENT_PATH, which holds none; it writes no needs, so the verdict fails"
@@ -361,7 +398,17 @@ wait_inputs() {
 }
 
 # read_event <jq path>: that field of the event, empty where it has none.
-read_event() { jq -r "$1 // empty" "$GITHUB_EVENT_PATH" 2> /dev/null || true; }
+read_event() { jq -r "$1 // empty" "${GITHUB_EVENT_PATH:-}" 2> /dev/null || true; }
+
+# merge_group_fields: sets BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF to .merge_group.base_sha,
+# .base_ref, .head_sha and .head_ref of the event, as today's ci.yaml passed them to the ci-ok
+# job's hold step (`github.event.merge_group.*`), each empty where the event holds none.
+merge_group_fields() {
+  BASE_SHA=$(read_event .merge_group.base_sha)
+  BASE_REF=$(read_event .merge_group.base_ref)
+  HEAD_SHA=$(read_event .merge_group.head_sha)
+  HEAD_REF=$(read_event .merge_group.head_ref)
+}
 
 # wait_run: the run's own read (the header's step 1), which sets the run's bound.
 wait_run() {
@@ -680,6 +727,85 @@ cmd_wait() {
   wait_loop
 }
 
+# ---- refuse, verdict, hold and reconcile (the header's) ----
+
+# state_read <name>: that file of the wait's state directory, $RUNNER_TEMP/ci-ok-merge-group,
+# printed; nothing where the wait wrote none.
+state_read() { [ -z "${RUNNER_TEMP:-}" ] || cat -- "$RUNNER_TEMP/ci-ok-merge-group/$1" 2> /dev/null || true; }
+
+cmd_refuse() {
+  if [ $# -ne 0 ]; then
+    usage
+    exit 2
+  fi
+  echo "::error::ci-ok is failure on attempt ${GITHUB_RUN_ATTEMPT:-} of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
+  exit 1
+}
+
+cmd_verdict() {
+  local refused classes bound
+  if [ $# -ne 0 ]; then
+    usage
+    exit 2
+  fi
+  if [ "${GITHUB_RUN_ATTEMPT:-}" != 1 ]; then
+    echo "::error::this is attempt ${GITHUB_RUN_ATTEMPT:-(not named)} of this merge-group run, not its first, which the step that refuses a re-run attempt decided: this verdict reads nothing and fails"
+    exit 1
+  fi
+  refused=$(state_read refused)
+  if [ -n "$refused" ]; then
+    echo "::error::this verdict fails without judging the jobs, because the wait did not see this run through: $refused"
+    exit 1
+  fi
+  classes=$(state_read classes)
+  NEEDS=$(state_read needs)
+  SELECTED_BY=$(sed -n 's/^selected_by=//p' <<<"$classes")
+  PULL_REQUEST_ONLY=$(sed -n 's/^pull_request_only=//p' <<<"$classes")
+  ALWAYS_RUN=$(sed -n 's/^always_run=//p' <<<"$classes")
+  EVENT=${GITHUB_EVENT_NAME:-}
+  HEAD_SHA=${GITHUB_SHA:-}
+  export NEEDS SELECTED_BY PULL_REQUEST_ONLY ALWAYS_RUN EVENT HEAD_SHA
+  # The run's bound, for ci-ok.sh's reads (runner-shutdown.sh's, for a job that failed).
+  unset GH_READ_DEADLINE
+  bound=$(state_read deadline)
+  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"
+  exec "$script_dir/ci-ok.sh"
+}
+
+cmd_hold() {
+  if [ $# -ne 0 ]; then
+    usage
+    exit 2
+  fi
+  merge_group_fields
+  export BASE_SHA BASE_REF HEAD_SHA HEAD_REF
+  # Today's values of the hold step: the age past which the hold waits no more, the same instant
+  # as the wait's bound, and the longest run, taken off it when the run's creation is unread.
+  export CI_OK_HOLD_AGE_SECONDS=10200 CI_OK_HOLD_RUN_SECONDS=3330
+  unset GH_READ_DEADLINE
+  exec "$script_dir/ci-ok-hold.sh"
+}
+
+cmd_reconcile() {
+  local bound start took status=0
+  if [ $# -ne 0 ]; then
+    usage
+    exit 2
+  fi
+  unset GH_READ_DEADLINE
+  bound=$(state_read deadline)
+  if [ -n "$bound" ]; then
+    export GH_READ_DEADLINE="$bound"
+  fi
+  start=$(mg_now_ms)
+  "$script_dir/ci-ok-reconcile.sh" || status=$?
+  took=$(($(mg_now_ms) - start))
+  if [ "$took" -gt "$SLOW_MS" ]; then
+    echo "::warning::the reconcile step took $(mg_secs "$took") s, more than $((SLOW_MS / 1000)) s: its reads of this head's ci-ok check runs were slow, retried or waited for a spent API budget"
+  fi
+  exit "$status"
+}
+
 if [ $# -lt 1 ]; then
   usage
   exit 2
@@ -691,6 +817,10 @@ case $subcmd in
   ended) cmd_ended "$@" ;;
   needs) cmd_needs "$@" ;;
   wait) cmd_wait "$@" ;;
+  refuse) cmd_refuse "$@" ;;
+  verdict) cmd_verdict "$@" ;;
+  hold) cmd_hold "$@" ;;
+  reconcile) cmd_reconcile "$@" ;;
   *)
     echo "ci-ok-merge-group.sh: unknown subcommand: $subcmd" >&2
     usage

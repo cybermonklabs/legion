@@ -69,11 +69,23 @@
 # call of the script or a cut, and a row can hold the wait's whole time to them. Each NC row runs
 # the one mutation it names on a copy of the scripts under its own mktemp -d, and passes only when
 # the row it names fails there. A row that bounds the tail asserts R1's one sleep: at most one sleep
-# call overlaps the time from the last judged job's end to the end of the wait, a sleep in progress
-# at that end counting as that one, and its part after that end is at most 30 fake seconds.
+# call overlaps the time from the last judged job's end to the end of the wait (or of the job's last
+# step, for a row that runs them), a sleep in progress at that end counting as that one, and its
+# part after that end is at most 30 fake seconds.
+#
+# Then the rows of the job's steps after the wait, the subcommands `refuse`, `verdict`, `hold` and
+# `reconcile`, each run as the ci-ok-merge-group job runs it: after the wait, in the same
+# RUNNER_TEMP, each under its step's if: on a merge group's first attempt (the verdict always, the
+# hold where the verdict failed, the reconcile where it did not, with CONCLUSION the job's status
+# then), on the same fake clock and against the same stand-in GitHub. They run the real ci-ok.sh,
+# ci-ok-hold.sh and ci-ok-reconcile.sh, each behind a spy that logs its call and env; the spy of
+# ci-ok.sh spends the fake seconds a row gives the verdict's own judging. A stand-in git answers the
+# hold's git ls-remote from the refs a row gives, as ci-ok-report.test.sh drives ci-ok-hold.sh. A
+# row whose time runs to the end of the job holds it to the sleeps, the latencies, the calls of the
+# script, the cuts and those steps' own fake times.
 #
 # The file runs under an outer real limit, so a request nothing cuts fails the file rather than
-# hanging the job, and each run of the wait under a real limit of its own; the outer limit expiring
+# hanging the job, and each run of a step under a real limit of its own; the outer limit expiring
 # is always a failure of the harness.
 #
 # It needs jq, mikefarah's yq v4, the real gh (not a wrapper), curl, unzip, flock and python3.
@@ -331,17 +343,24 @@ done
 
 # --- Rule rows, NEEDS builder, overlay cases, and negative controls ---
 # Each NC copies ci-ok-merge-group.sh, the two programs of its rule, gh-read.sh, which it sources,
-# and ci-ok-classes.sh and its program, which its wait runs, into its own `mktemp -d`, applies one
-# mutation to a single line, and passes only when the row's check fails against that copy.
+# ci-ok-classes.sh and its program, which its wait runs, and the scripts its later steps run
+# (ci-ok.sh with its program and runner-shutdown.sh, ci-ok-hold.sh and ci-ok-reconcile.sh) into its
+# own `mktemp -d`, applies one mutation to a single line, and passes only when the row's check
+# fails against that copy.
 
 # mutant_copy <file> <old_line> <new_line>: creates a copy of the verdict scripts under its own
-# mktemp -d with one exact substring replaced in <file>, and prints the copy's directory.
+# mktemp -d with one exact substring replaced in <file> (none where <file> is empty), and prints
+# the copy's directory.
 mutant_copy() {
   local file=$1 old=$2 new=$3 dir content count
   dir=$(mktemp -d "$work/mutant.XXXXXX")
   cp "$script_dir/ci-ok-merge-group.sh" "$script_dir/ci-ok-judged.jq" "$script_dir/ci-ok-ended.jq" \
-    "$script_dir/gh-read.sh" "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$dir/"
-  chmod +x "$dir/ci-ok-merge-group.sh" "$dir/ci-ok-classes.sh"
+    "$script_dir/gh-read.sh" "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" \
+    "$script_dir/ci-ok.sh" "$script_dir/ci-ok.jq" "$script_dir/runner-shutdown.sh" \
+    "$script_dir/ci-ok-hold.sh" "$script_dir/ci-ok-reconcile.sh" "$dir/"
+  chmod +x "$dir/ci-ok-merge-group.sh" "$dir/ci-ok-classes.sh" "$dir/ci-ok.sh" "$dir/ci-ok-hold.sh" \
+    "$dir/ci-ok-reconcile.sh"
+  [ -n "$file" ] || { printf '%s\n' "$dir"; return 0; }
   count=$(grep -F -c -- "$old" "$dir/$file" || true)
   if [ "$count" != 1 ]; then
     echo "mutant_copy: expected 1 match for mutation target in $file, got $count" >&2
@@ -686,6 +705,8 @@ if ! gh --version > /dev/null 2>&1 || ! command -v curl unzip flock > /dev/null;
 fi
 real_timeout=$(command -v timeout)
 real_date=$(command -v date)
+real_sleep=$(type -P sleep)
+real_git=$(type -P git || true)
 srv=$work/github
 fake=$work/fakebin
 mkdir -p "$srv" "$fake" "$work/gh-config" "$work/runs" "$work/bin"
@@ -797,7 +818,71 @@ jq -n -c --arg n "$n" --arg mode "$mode" --arg entry "$(ns_text "$entry")" --arg
 exit "$code"
 SH
 } > "$fake/ci-ok-replace.sh"
-chmod +x "$fake/date" "$fake/sleep" "$fake/timeout" "$fake/ci-ok-replace.sh"
+{
+  printf '#!/usr/bin/env bash\nsource %q\nreal_git=%q\n' "$fake/clock.sh" "$real_git"
+  cat <<'SH'
+# The stand-in of git for the hold's `git ls-remote <remote> <base ref> <head ref>`, as
+# ci-ok-report.test.sh drives ci-ok-hold.sh: each call logged in git-calls with the fake clock, and
+# answered from the row's `remote`, one `<base ref's tip> <head ref's tip>` line a call (`-` for a
+# ref the remote does not hold), the last line repeated; no `remote` is a remote that cannot be
+# reached. Any other git command is the real git's.
+if [ "${1:-}" != ls-remote ]; then
+  [ -n "$real_git" ] || { echo "the stand-in git runs only ls-remote, and there is no real git for: $*" >&2; exit 2; }
+  exec "$real_git" "$@"
+fi
+printf '%s\t%s\n' "$(ns_text "$(clock_ns)")" "$*" >> "$logs/git-calls"
+if [ ! -s "$logs/remote" ]; then
+  echo "fatal: unable to access '$2/': Could not resolve host" >&2
+  exit 128
+fi
+read -r base group < "$logs/remote"
+if [ "$(wc -l < "$logs/remote")" -gt 1 ]; then
+  tail -n +2 "$logs/remote" > "$logs/remote.next"
+  mv "$logs/remote.next" "$logs/remote"
+fi
+[ "$base" = - ] || printf '%s\t%s\n' "$base" "$3"
+[ "$group" = - ] || printf '%s\t%s\n' "$group" "$4"
+SH
+} > "$fake/git"
+chmod +x "$fake/date" "$fake/sleep" "$fake/timeout" "$fake/ci-ok-replace.sh" "$fake/git"
+
+# chain_copy [<file> <old_line> <new_line>]: mutant_copy's copy of the scripts (with that one
+# mutation, where one is given), in which ci-ok.sh, ci-ok-hold.sh and ci-ok-reconcile.sh, the
+# scripts the verdict, hold and reconcile steps run, each sit behind a spy of the same name that
+# runs the real one, renamed <name>.real.sh, in its place. Each spy logs its call in <name>-calls,
+# one JSON line with the fake clock and the env the step gave it; the spy of ci-ok.sh then spends
+# the row's ci-ok-seconds (0 where it names none) on the fake clock, the time the verdict's own
+# judging takes, held first for 1/15 of it in real time, the scale of the stand-in timeout, so a
+# timeout around ci-ok.sh shorter than that cuts it; and logs that time in steps. Prints the copy's
+# directory.
+chain_copy() {
+  local dir name
+  dir=$(mutant_copy "${1:-}" "${2:-}" "${3:-}")
+  for name in ci-ok ci-ok-hold ci-ok-reconcile; do
+    mv "$dir/$name.sh" "$dir/$name.real.sh"
+    {
+      printf '#!/usr/bin/env bash\nsource %q\nreal_sleep=%q\nname=%q\n' "$fake/clock.sh" "$real_sleep" "$name"
+      cat <<'SH'
+jq -n -c --arg at "$(ns_text "$(clock_ns)")" '{at: ($at | tonumber), env: ($ENV | {NEEDS, EVENT, HEAD_SHA,
+  SELECTED_BY, PULL_REQUEST_ONLY, ALWAYS_RUN, GH_READ_DEADLINE, GH_READ_NO_BUDGET_WAIT, BASE_SHA, BASE_REF,
+  HEAD_REF, CI_OK_HOLD_AGE_SECONDS, CI_OK_HOLD_RUN_SECONDS, CHECK_RUN_ID, CONCLUSION, STEP_TIMEOUT_MINUTES})}' \
+  >> "$logs/$name-calls"
+if [ "$name" = ci-ok ] && [ -s "$logs/ci-ok-seconds" ]; then
+  seconds=$(<"$logs/ci-ok-seconds")
+  "$real_sleep" "$(awk -v s="$seconds" 'BEGIN { printf "%.3f", s / 15 }')"
+  start=$(clock_ns)
+  clock_move "+$(secs_ns "$seconds")"
+  printf '%s\t%s\tci-ok.sh judging\n' "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" >> "$logs/steps"
+fi
+exec "$(dirname "${BASH_SOURCE[0]}")/$name.real.sh" "$@"
+SH
+    } > "$dir/$name.sh"
+    chmod +x "$dir/$name.sh"
+  done
+  printf '%s\n' "$dir"
+}
+# The copy the steps after the wait run from where a row names no mutant.
+chain=$(chain_copy)
 
 python3 "$script_dir/ci-ok-merge-group-stand-in.py" serve "$srv" "$work/port" 2> "$work/server.err" &
 servers+=("$!")
@@ -824,6 +909,12 @@ jq -n --arg head "$head" '{action: "checks_requested", merge_group: {base_sha: "
   base_ref: "refs/heads/main", head_sha: $head,
   head_ref: "refs/heads/gh-readonly-queue/main/pr-6838-ab9c434a19de6d9bbae0a01fe60678d23fe9adab"}}' > "$work/event.json"
 captured_needs=$(jq -c .needs "$data/needs-47066326538.json")
+# The verdict's own check run, named ci-ok: the ci-ok job of run 47066326538's listing, which the
+# reconcile step leaves alone as this job's own (CHECK_RUN_ID).
+own_check_run=144126998760
+# The step limits of the ci-ok-merge-group job, which a step run under the stand-in Runner.Worker
+# passes as STEP_TIMEOUT_MINUTES, beside the job's 359.
+declare -A step_minutes=([wait]=170 [verdict]=180 [hold]=175 [reconcile]=10)
 
 # gh_row <name> <clock start>: a fresh state for the stand-in GitHub, a fresh generation of its
 # rules, and its fake clock at <clock start> (epoch seconds, decimals allowed).
@@ -840,6 +931,11 @@ gh_row() {
   : > "$srv/sleeps"
   : > "$srv/timeouts"
   : > "$srv/replace-calls"
+  : > "$srv/steps"
+  : > "$srv/git-calls"
+  : > "$srv/ci-ok-calls"
+  : > "$srv/ci-ok-hold-calls"
+  : > "$srv/ci-ok-reconcile-calls"
 }
 
 # The jq definitions a row's listing program starts from: at(s), the time T0 + s; edit(name; f), f
@@ -868,43 +964,140 @@ serve_run() {
 # rules <jq program>: the row's rules.json, the program run with $t0 (T0) and $created.
 rules() { jq -n --argjson t0 "$T0" --argjson created "$created" "$1" > "$srv/rules.json"; }
 
-# run_wait [--dir <copy>] [--worker] [--limit <s>] <name> [<VAR=value>...]: runs `wait` of the
-# script in <copy> (by default this checkout's) against the stand-in GitHub, with the fake clock's
-# stand-ins first on PATH, under a real limit of <s> seconds (120 by default), under the stand-in
-# Runner.Worker with --worker. Sets wait_status, wait_out (its stdout and stderr), mg (its state
-# directory) and wait_end (the fake clock when it ended).
-run_wait() {
-  local dir=$script_dir worker='' limit=120 name rt
-  local -a cmd
+# step_gap <seconds> <what>: moves the fake clock on by that much, logged in steps as <what>.
+step_gap() {
+  [ "$1" != 0 ] || return 0
+  bash -c 'source "$0"; start=$(clock_ns); clock_move "+$(secs_ns "$1")"
+    printf "%s\t%s\t%s\n" "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" "$2" >> "$logs/steps"' "$fake/clock.sh" "$1" "$2"
+}
+
+# run_step [--dir <copy>] [--worker] [--limit <s>] [--gap <s>] <name> <subcommand> [<VAR=value>...]:
+# runs that subcommand of the script in <copy> (by default $chain) as one step of the
+# ci-ok-merge-group job of run <name>, whose steps share one RUNNER_TEMP, $work/runs/<name>: against
+# the stand-in GitHub, with the fake clock's stand-ins first on PATH, in the env GitHub's runner
+# gives a step of that job on a merge group's first attempt (the event, its head as GITHUB_SHA),
+# the reconcile step with its own env: of ci-ok's reconcile env, HEAD_SHA (github.sha) and
+# CHECK_RUN_ID, the verdict's own check run (job_after_wait gives it CONCLUSION); under a real limit
+# of <s> seconds (120 by default); with --worker under the stand-in Runner.Worker, with the job's
+# JOB_TIMEOUT_MINUTES and the step's STEP_TIMEOUT_MINUTES; <gap> fake seconds after the step before
+# it (GitHub's own time between two steps, 0 by default), logged in steps. A <VAR=value> of the
+# row's overrides any of these. Sets step_status and step_out (its stdout and stderr).
+run_step() {
+  local dir=$chain worker='' limit=120 gap=0 name sub rt
+  local -a cmd limits=() step_env=()
   while :; do
     case $1 in
       --dir) dir=$2; shift 2 ;;
       --worker) worker=yes; shift ;;
       --limit) limit=$2; shift 2 ;;
+      --gap) gap=$2; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  name=$1 sub=$2
+  shift 2
+  rt=$work/runs/$name
+  mkdir -p "$rt"
+  step_gap "$gap" "the time before the $sub step"
+  cmd=("$dir/ci-ok-merge-group.sh" "$sub")
+  [ "$sub" != reconcile ] || step_env=(HEAD_SHA="$head" CHECK_RUN_ID="$own_check_run")
+  if [ -n "$worker" ]; then
+    cmd=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${cmd[@]}")
+    limits=(JOB_TIMEOUT_MINUTES=359 "STEP_TIMEOUT_MINUTES=${step_minutes[$sub]:-}")
+  fi
+  set +e
+  env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
+    -u GITHUB_TOKEN -u GH_RETRY_SECONDS -u CI_OK_WAIT_AGE_SECONDS -u CI_OK_HOLD_POLL_SECONDS \
+    PATH="$fake:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
+    GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
+    HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
+    GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID="$run_id" GITHUB_EVENT_PATH="$work/event.json" \
+    GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=merge_group GITHUB_SHA="$head" GITHUB_SERVER_URL=https://github.com \
+    RUNNER_TEMP="$rt" CI_OK_WORKFLOW="$wf/ci.yaml" \
+    CI_OK_REPLACE_SCRIPT="$fake/ci-ok-replace.sh" "${limits[@]}" "${step_env[@]}" \
+    "$@" "$real_timeout" -k 5 "$limit" "${cmd[@]}" > "$rt/$sub.out" 2>&1
+  step_status=$?
+  set -e
+  step_out=$(<"$rt/$sub.out")
+}
+
+# run_wait [--dir <copy>] [--worker] [--limit <s>] <name> [<VAR=value>...]: run_step's `wait` of
+# the script in <copy> (by default this checkout's), in a fresh RUNNER_TEMP. Sets wait_status,
+# wait_out (its stdout and stderr), mg (its state directory) and wait_end (the fake clock when it
+# ended).
+run_wait() {
+  local -a opts=(--dir "$script_dir")
+  while :; do
+    case $1 in
+      --dir) opts+=(--dir "$2"); shift 2 ;;
+      --worker) opts+=(--worker); shift ;;
+      --limit) opts+=(--limit "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  rm -rf -- "$work/runs/$1"
+  run_step "${opts[@]}" "$1" wait "${@:2}"
+  wait_status=$step_status
+  wait_out=$step_out
+  mg=$work/runs/$1/ci-ok-merge-group
+  wait_end=$(<"$srv/clock")
+}
+
+# job_after_wait [--dir <copy>] [--worker] [--gap <step>=<s>]... <name> [<VAR=value>...]: the steps
+# of the ci-ok-merge-group job after the wait run_wait <name> ran, each through run_step under its
+# if: in that job on a merge group's first attempt: the verdict (`!cancelled()`); the hold, where
+# the verdict failed; else the reconcile, with CONCLUSION the job's status then (job.status, which
+# is failure once a step failed). Sets verdict_status, hold_status and reconcile_status (`skipped`
+# for a step its if: skips), verdict_out, hold_out and reconcile_out, job_end (the fake clock when
+# the job's last step ended) and job_conclusion (failure where a step failed).
+job_after_wait() {
+  local failed='' name
+  local -a opts=()
+  local -A gap=([verdict]=0 [hold]=0 [reconcile]=0)
+  while :; do
+    case $1 in
+      --dir) opts+=(--dir "$2"); shift 2 ;;
+      --worker) opts+=(--worker); shift ;;
+      --gap) gap[${2%%=*}]=${2#*=}; shift 2 ;;
       *) break ;;
     esac
   done
   name=$1
   shift
-  rt=$work/runs/$name
-  rm -rf -- "$rt"
-  mkdir -p "$rt"
-  cmd=("$dir/ci-ok-merge-group.sh" wait)
-  [ -z "$worker" ] || cmd=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${cmd[@]}")
-  set +e
-  env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
-    -u GITHUB_TOKEN -u GH_RETRY_SECONDS -u CI_OK_WAIT_AGE_SECONDS \
-    PATH="$fake:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
-    GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
-    HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
-    GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID="$run_id" GITHUB_EVENT_PATH="$work/event.json" \
-    RUNNER_TEMP="$rt" CI_OK_WORKFLOW="$wf/ci.yaml" CI_OK_REPLACE_SCRIPT="$fake/ci-ok-replace.sh" \
-    "$@" "$real_timeout" -k 5 "$limit" "${cmd[@]}" > "$rt/out" 2>&1
-  wait_status=$?
-  set -e
-  wait_out=$(<"$rt/out")
-  mg=$rt/ci-ok-merge-group
-  wait_end=$(<"$srv/clock")
+  [ "$wait_status" = 0 ] || failed=yes
+  run_step "${opts[@]}" --gap "${gap[verdict]}" "$name" verdict "$@"
+  verdict_status=$step_status verdict_out=$step_out
+  hold_status=skipped hold_out='' reconcile_status=skipped reconcile_out=''
+  if [ "$verdict_status" != 0 ]; then
+    failed=yes
+    run_step "${opts[@]}" --gap "${gap[hold]}" "$name" hold "$@"
+    hold_status=$step_status hold_out=$step_out
+    [ "$hold_status" = 0 ] || failed=yes
+  else
+    run_step "${opts[@]}" --gap "${gap[reconcile]}" "$name" reconcile "$@" \
+      CONCLUSION="$([ -z "$failed" ] && echo success || echo failure)"
+    reconcile_status=$step_status reconcile_out=$step_out
+    [ "$reconcile_status" = 0 ] || failed=yes
+  fi
+  job_end=$(<"$srv/clock")
+  job_conclusion=$([ -z "$failed" ] && echo success || echo failure)
+}
+
+# run_job [--dir <copy>] [--worker] [--gap <step>=<s>]... <name> [<VAR=value>...]: run_wait <name>
+# and job_after_wait <name>, each from <copy> (by default $chain).
+run_job() {
+  local dir=$chain
+  local -a wait_opts=() job_opts=()
+  while :; do
+    case $1 in
+      --dir) dir=$2; shift 2 ;;
+      --worker) wait_opts+=(--worker); job_opts+=(--worker); shift ;;
+      --gap) job_opts+=(--gap "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  run_wait --dir "$dir" "${wait_opts[@]}" "$@"
+  job_after_wait --dir "$dir" "${job_opts[@]}" "$@"
 }
 
 # The readers of a run's logs, each time an offset from T0 in seconds with three decimals.
@@ -930,31 +1123,59 @@ one_tail_sleep() {
     { s = $1 - t0; e = $2 - t0; if (s < we && e > je) { n++; p = e - (s > je ? s : je) } }
     END { print (n <= 1 && p <= 30.0005) ? "true" : "false" }' "$srv/sleeps" 2> /dev/null || echo true
 }
-# whole_time <start>: whether the wait's whole fake time from <start> (an epoch) is its sleeps, its
-# requests' latencies, its calls of the script and the time its cuts moved the clock, with no time
-# unexplained.
+# whole_time <start> [<end>]: whether the fake time from <start> to <end> (epochs; by default the
+# wait's end) is the sleeps, the requests' latencies, the calls of the script, the time cuts moved
+# the clock and the steps' own times (steps: ci-ok.sh's judging, the time between two steps) that
+# ended by <end>, with no time unexplained.
 whole_time() {
-  awk -F'\t' -v start="$1" -v end="$wait_end" -v script="$(jq -s 'map(.end - .entry) | add // 0' "$srv/replace-calls")" '
-    FILENAME ~ /sleeps$/ { t += $2 - $1 }
-    FILENAME ~ /answers$/ { t += $5 }
-    FILENAME ~ /timeouts$/ && $3 == "yes" { t += $4 - $1 }
+  local end=${2:-$wait_end}
+  awk -F'\t' -v start="$1" -v end="$end" \
+    -v script="$(jq -s --argjson end "$end" 'map(select(.end <= $end + 0.0005) | .end - .entry) | add // 0' "$srv/replace-calls")" '
+    FILENAME ~ /sleeps$/ && $2 <= end + 0.0005 { t += $2 - $1 }
+    FILENAME ~ /answers$/ && $1 <= end + 0.0005 { t += $5 }
+    FILENAME ~ /timeouts$/ && $3 == "yes" && $4 <= end + 0.0005 { t += $4 - $1 }
+    FILENAME ~ /steps$/ && $2 <= end + 0.0005 { t += $2 - $1 }
     END { d = end - start - t - script; print (d < 0.01 && d > -0.01) ? "true" : "false" }
-  ' "$srv/sleeps" "$srv/answers" "$srv/timeouts"
+  ' "$srv/sleeps" "$srv/answers" "$srv/timeouts" "$srv/steps"
 }
+# spied <name> <jq condition>: the condition holds of the calls of <name> (ci-ok, ci-ok-hold or
+# ci-ok-reconcile) the spies of chain_copy logged, read as one JSON array.
+spied() { jq -e -s "$2" "$srv/$1-calls" > /dev/null 2>&1 && echo true || echo false; }
+# git_calls: the offset of each `git ls-remote` of the hold.
+git_calls() { awk -F'\t' -v t0="$T0" '{ printf "%.3f\n", $1 - t0 }' "$srv/git-calls" 2> /dev/null || true; }
 # needs_is <jq condition>: the condition holds of the needs the wait wrote.
 needs_is() { jq -e "$1" "$mg/needs" > /dev/null 2>&1 && echo true || echo false; }
 # no_refused: the wait wrote no refused.
 no_refused() { [ ! -e "$mg/refused" ] && echo true || echo false; }
 
-echo "case S1, S15, R11 (the wait's part): the scheduled full read at 60 is the last, one sleep in the tail"
+# The costs of the steps after the wait in the whole-chain rows R11 and R11h: ci-ok.sh judges in 1
+# fake second, and the reconcile step's list of the head's ci-ok check runs answers in 5, holding a
+# failing ci-ok that ci-ok-report.sh posted on the head, which the reconcile step sets to success.
+chain_rules='{route: "check-runs\\?check_name=ci-ok&", latency: 5}'
+chain_costs() {
+  echo 1 > "$srv/ci-ok-seconds"
+  jq '[.body.check_runs[] | select(.name == "ci-ok")][0]
+    | [.id = 880100 | .status = "completed" | .conclusion = "failure" | .external_id = "ci-ok-post:47066326538"]' \
+    "$data/commit-check-runs-29e7d6fb7b509fc2a441f8d99cca60cb925b9554-queued-1.json" > "$srv/check-runs-extra.json"
+}
+# chain_held <the last judged job's end> <the poll whose answer starts the last full read, or the
+# last full read's start>: the whole chain of R11 and R11h, through the end of the reconcile step:
+# R1's one sleep from the job's end to there, and no sleep from the given time on.
+chain_held() {
+  [ "$(one_tail_sleep "$1" "$(off "$job_end")")" = true ] && [ "$(sleeps | awk -v t="$2" '$1 >= t' | wc -l)" = 0 ] \
+    && echo true || echo false
+}
+
+echo "case S1, S15, R11: the scheduled full read at 60 is the last, then the verdict and the reconcile step, one sleep in the tail"
 r11_data() {
   gh_row r11 "$T0"
   serve_run 'pad(37)'
-  rules '[{route: "/actions/runs/[0-9]+/jobs\\?", latency: 5}]'
+  rules "[{route: \"/actions/runs/[0-9]+/jobs\\\\?\", latency: 5}, $chain_rules]"
   echo 1 > "$srv/replace-seconds"
+  chain_costs
 }
 r11_data
-run_wait r11
+run_wait --dir "$chain" r11
 check "R11: the wait exits 0, writes needs and no refused" "$([ "$wait_status" = 0 ] && [ -s "$mg/needs" ] && no_refused)"
 check "S1: it reads its run first, then every jobs page, four of 30, then calls the script once" \
   "$(is "$(lines "$(awk -F'\t' '$1 - '"$T0"' < 21 { sub(/\?.*/, "", $3); print $2 " " $3 }' "$srv/log")")" \
@@ -978,6 +1199,23 @@ check "R11: NEEDS is the captured toJSON(needs) of the run, changes' outputs amo
   "$(needs_is ". == $captured_needs")"
 check "R11: the wait ends at 81, and its whole time is its sleeps, its requests' latencies and its two script calls" \
   "$([ "$(off "$wait_end")" = 81.000 ] && whole_time "$T0")"
+job_after_wait r11
+check "R11: the verdict step runs ci-ok.sh once, at 81, over the wait's NEEDS and classes, with EVENT, HEAD_SHA and the run's bound, and it passes" \
+  "$([ "$verdict_status" = 0 ] && spied ci-ok "length == 1 and (.[0].at - $T0) == 81 and (.[0].env.NEEDS | fromjson) == $captured_needs
+    and (.[0].env.SELECTED_BY | fromjson) == $(sed -n 's/^selected_by=//p' "$mg/classes")
+    and .[0].env.EVENT == \"merge_group\" and .[0].env.HEAD_SHA == \"$head\" and .[0].env.GH_READ_DEADLINE == \"$(<"$mg/deadline")\"")"
+check "R11: the reconcile step runs ci-ok-reconcile.sh at 82 with the run's bound and CONCLUSION success, its list answers at 87, and it sets the posted ci-ok to success" \
+  "$([ "$reconcile_status" = 0 ] && [ "$(spied ci-ok-reconcile "length == 1 and (.[0].at - $T0) == 82 and .[0].env.CONCLUSION == \"success\"
+      and .[0].env.GH_READ_DEADLINE == \"$(<"$mg/deadline")\" and .[0].env.CHECK_RUN_ID == \"$own_check_run\"")" = true ] \
+    && [ "$(lines "$(answered 'check-runs\?check_name=ci-ok&')")" = "87.000 200" ] \
+    && [ "$(awk -F'\t' 'NF >= 3 { print $2 }' "$srv/patches")" = 880100 ] && grep -q '"conclusion": *"success"' "$srv/patches" \
+    && echo true || echo false)"
+check "R11: the job concludes success, and the reconcile step, 5 s, warns of nothing" \
+  "$([ "$job_conclusion" = success ] && [ "$hold_status" = skipped ] && ! grep -q '::warning::' <<<"$reconcile_out" && echo true || echo false)"
+check "R11: through the end of the reconcile step, one sleep overlaps the tail from 31, and none starts at or after 60" \
+  "$(chain_held 31 60)"
+check "R11: the chain ends at 87, and its whole time is its sleeps, its requests' latencies, its two script calls and ci-ok.sh's 1 s" \
+  "$([ "$(off "$job_end")" = 87.000 ] && whole_time "$T0" "$job_end")"
 
 # The mutations of the NC rows below, each one line of ci-ok-merge-group.sh or gh-read.sh.
 # A poll that finds no judged job unfinished starts no full read: the wait sleeps to the grid's next.
@@ -988,29 +1226,37 @@ split_sleep=(ci-ok-merge-group.sh '    sleep "$(mg_secs $((target - now)))"'
 # The next full read scheduled 60 s after a read ends rather than on the t0 grid.
 due_after_read=(ci-ok-merge-group.sh '    due_full_ms=$((t0_ms + (k + 1) * full_ms))' '    due_full_ms=$(($(mg_now_ms) + full_ms))')
 
-r11h_held() { [ "$(one_tail_sleep 61)" = true ] && [ "$(sleeps | awk '$1 >= 90' | wc -l)" = 0 ] && echo true || echo false; }
+r11h_held() { chain_held 61 90; }
 r11h_data() {
   gh_row r11h "$T0"
   serve_run 'pad(37) | last(24; 61)'
-  rules '[{route: "/actions/runs/[0-9]+/jobs\\?", attempts: [5, 6, 7, 8], latency: 0}, {route: "/actions/runs/[0-9]+/jobs\\?", latency: 5}]'
+  rules '[{route: "/actions/runs/[0-9]+/jobs\\?", attempts: [5, 6, 7, 8], latency: 0}, {route: "/actions/runs/[0-9]+/jobs\\?", latency: 5}, '"$chain_rules"']'
   printf '1\n0\n1\n' > "$srv/replace-seconds"
+  chain_costs
 }
-echo "case S3, R11h (the wait's part, +NC): the poll at 90 finds the job that ended at 61 gone, and the last full read starts at once"
+echo "case S3, R11h (+NC): the poll at 90 finds the job that ended at 61 gone, the last full read starts at once, then the verdict and the reconcile step"
 r11h_data
-run_wait r11h
+run_job r11h
 check "R11h: full reads start at 0, 60 and 90, polls at 30 and 90" \
   "$(is "$(lines "$(first_pages) | $(polls queued) | $(polls in_progress)")" "0.000 60.000 90.000 | 30.000 90.000 | 30.000 90.000")"
 check "S3, R11h: the last full read starts in the fake second the poll's answers arrive" \
   "$(is "$(lines "$(answered 'status=in_progress' | tail -n 1 | cut -d' ' -f1) $(first_pages | tail -n 1)")" "90.000 90.000")"
-check "R11h: one sleep, 60 to 90, overlaps the tail from 61, 29 s of it, and none comes after the poll at 90" "$(r11h_held)"
 check "R11h: the wait ends at 111, its whole time its sleeps, latencies and script calls" \
   "$([ "$(off "$wait_end")" = 111.000 ] && whole_time "$T0")"
+check "R11h: the verdict step runs ci-ok.sh at 111 and passes, and the reconcile step at 112 sets the posted ci-ok to success" \
+  "$([ "$job_conclusion" = success ] && [ "$(spied ci-ok "length == 1 and (.[0].at - $T0) == 111")" = true ] \
+    && [ "$(spied ci-ok-reconcile "length == 1 and (.[0].at - $T0) == 112 and .[0].env.CONCLUSION == \"success\"")" = true ] \
+    && [ "$(awk -F'\t' 'NF >= 3 { print $2 }' "$srv/patches")" = 880100 ] && echo true || echo false)"
+check "R11h: through the end of the reconcile step, one sleep, 60 to 90, overlaps the tail from 61, 29 s of it, and none comes after the poll at 90" \
+  "$(r11h_held)"
+check "R11h: the chain ends at 117, its whole time its sleeps, latencies, script calls and ci-ok.sh's 1 s" \
+  "$([ "$(off "$job_end")" = 117.000 ] && whole_time "$T0" "$job_end")"
 r11h_data
-run_wait --dir "$(mutant_copy "${poll_finds_none_sleeps[@]}")" r11h-nc1
+run_job --dir "$(chain_copy "${poll_finds_none_sleeps[@]}")" r11h-nc1
 check "R11h NC: a wait that sleeps to its next 60-second deadline after the poll records a sleep after it" \
   "$(fails_there "$(r11h_held)")"
 r11h_data
-run_wait --dir "$(mutant_copy "${split_sleep[@]}")" r11h-nc2
+run_job --dir "$(chain_copy "${split_sleep[@]}")" r11h-nc2
 check "R11h NC: a wait that sleeps from 60 to 75 and again from 75 to 90 records two sleeps in the tail" \
   "$(fails_there "$(r11h_held)")"
 
@@ -1298,6 +1544,17 @@ check "R22: every judged job is unread, and an ::error:: names the run's read" \
 # The rows of the run's 170-minute bound (10,200 s after its creation): each moves the run's creation
 # so that T0 falls at the run age it names.
 bound=10200
+# behind_front: the remote the hold's git ls-remote reads, the queue's branch at a commit that is
+# not the group's base and the group's branch at its head: the group stands behind the front.
+behind_front() { printf '%s %s\n' 1111111111111111111111111111111111111111 "$head" > "$srv/remote"; }
+# hold_on_bound <end>: the hold ran once the verdict failed, read the refs once at <end> (an offset),
+# found the group behind the front at its age bound, and let the failing verdict go up at once,
+# sleeping nothing, with the job failure.
+hold_on_bound() {
+  [ "$hold_status" = 0 ] && [ "$(lines "$(git_calls)")" = "$1" ] && [ "$(sleeps | awk -v t="$1" '$2 > t' | wc -l)" = 0 ] \
+    && [ "$(off "$job_end")" = "$1" ] && grep -q '^::warning::This group still stands behind the front of the queue after 0 s, at its deadline' <<<"$hold_out" \
+    && [ "$job_conclusion" = failure ] && echo true || echo false
+}
 no_deadline_export=(ci-ok-merge-group.sh '  export GH_READ_DEADLINE="$deadline"' '  :')
 r28_held() {
   [ "$(off "$wait_end")" = 8700.000 ] && [ ! -s "$srv/sleeps" ] && grep -q 'jobs page 1 of run 47066326538' "$mg/refused" \
@@ -1308,12 +1565,27 @@ r28_data() {
   serve_run 'last(-10; 100000)' $((T0 - 1200))
   rules '[{route: "/jobs\\?.*[?&]page=1$", attempts: [1], latency: 8700, answer: "spent", reset: ($t0 - 1200 + 10800)}]'
 }
-echo "case S11, R28 (the wait's part, +NC): a spent budget at run age 165 whose reset falls at 180 ends the wait at 165"
+echo "case S11, R28 (+NC): a spent budget at run age 165 whose reset falls at 180 ends the wait at 165, and the hold holds to 170:00"
 r28_data
-run_wait --worker r28 JOB_TIMEOUT_MINUTES=359 STEP_TIMEOUT_MINUTES=170
+run_wait --worker --dir "$chain" r28 JOB_TIMEOUT_MINUTES=359 STEP_TIMEOUT_MINUTES=170
 check "R28: the wait ends at run age 165:00 with no sleep, refused naming the page and the 170-minute bound" "$(r28_held)"
 check "R28: an ::error:: names the refused read and the bound" \
   "$(contains "$wait_out" "^::error::this verdict reached the run's 170-minute bound.*jobs page 1 of run 47066326538")"
+behind_front
+job_after_wait --worker r28
+check "R28: the verdict step fails on refused, naming the page and the bound, and never runs ci-ok.sh" \
+  "$([ "$verdict_status" = 1 ] && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*jobs page 1 of run 47066326538" <<<"$verdict_out" \
+    && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
+check "R28: the hold step runs ci-ok-hold.sh with today's env and no GH_READ_DEADLINE" \
+  "$(spied ci-ok-hold "length == 1 and (.[0].at - $T0) == 8700 and .[0].env.CI_OK_HOLD_AGE_SECONDS == \"10200\"
+    and .[0].env.CI_OK_HOLD_RUN_SECONDS == \"3330\" and .[0].env.GH_READ_DEADLINE == null and .[0].env.STEP_TIMEOUT_MINUTES == \"175\"")"
+check "R28: ci-ok-hold.sh enters the hold at 165:00 and reads the refs every 30 s until its own age bound ends it at 170:00, not at 165" \
+  "$([ "$hold_status" = 0 ] && [ "$(lines "$(git_calls)")" = "$(lines "$(seq -f '%.3f' 8700 30 9000)")" ] \
+    && [ "$(lines "$(sleeps)")" = "$(lines "$(seq 8700 30 8970 | awk '{ printf "%.3f %.3f\n", $1, $1 + 30 }')")" ] \
+    && [ "$(off "$job_end")" = 9000.000 ] && [ "$(grep -c '^This group stands behind the front' <<<"$hold_out")" = 1 ] \
+    && grep -q '^::warning::This group still stands behind the front of the queue after 300 s, at its deadline' <<<"$hold_out" \
+    && echo true || echo false)"
+check "R28: the job concludes failure" "$(is "$job_conclusion" failure)"
 r28_data
 run_wait --worker --dir "$(mutant_copy "${no_deadline_export[@]}")" r28-nc JOB_TIMEOUT_MINUTES=359 STEP_TIMEOUT_MINUTES=170
 check "R28 NC: without GH_READ_DEADLINE the wait sleeps to run age 180" \
@@ -1372,16 +1644,21 @@ r44_data() {
   serve_run 'last(-10; -5) | edit("typecheck / typecheck"; .conclusion = "skipped")' $((T0 - bound + 60))
   rules '[{route: "/artifacts\\?", latency: 45}, {route: "/zip$", answer: "hold", until: null}]'
 }
-echo "case S11, R44 (the wait's part, +NC): every job ended, and the outputs' download held open past 170:00 is cut there"
+echo "case S11, R44 (+NC): every job ended, and the outputs' download held open past 170:00 is cut there; the verdict fails and the hold runs"
 r44_data
-run_wait r44
+run_wait --dir "$chain" r44
 check "R44: the download is cut at 170:00, and refused names the artifact and the bound" "$(r44_held)"
+behind_front
+job_after_wait r44
+check "R44: the verdict step fails on refused, naming the artifact and the bound, before ci-ok.sh runs" \
+  "$([ "$verdict_status" = 1 ] && grep -q '^::error::this verdict fails without judging the jobs.*the changes-outputs artifact 900001 of run 47066326538 was cut' <<<"$verdict_out" \
+    && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
+check "R44: the hold runs, and ends at once on its age bound" "$(hold_on_bound 60.000)"
 r44_data
-run_wait --dir "$(mutant_copy "${bound_needs_alone[@]}")" r44-nc
-r44_nc_rc=0
-run_ci_ok "$wf/ci.yaml" "$mg/needs" merge_group "$work/r44-nc-ciok.out" || r44_nc_rc=$?
-check "R44 NC: a case 6 that writes needs alone lets ci-ok.sh pass the skipped typecheck, which the missing outputs selected" \
-  "$([ "$(fails_there "$(r44_held)")" = true ] && [ "$r44_nc_rc" = 0 ] && echo true || echo false)"
+run_job --dir "$(chain_copy "${bound_needs_alone[@]}")" r44-nc
+check "R44 NC: a case 6 that writes needs alone lets ci-ok.sh pass the skipped typecheck, which the missing outputs selected, and the job concludes success" \
+  "$([ "$(fails_there "$(r44_held)")" = true ] && [ "$(spied ci-ok 'length == 1')" = true ] && [ "$verdict_status" = 0 ] \
+    && [ "$job_conclusion" = success ] && echo true || echo false)"
 
 sleeps_past_bound=(ci-ok-merge-group.sh '  [ "$target" -le "$deadline_ms" ] || target=$deadline_ms' '  :')
 r16c_held() {
@@ -1392,14 +1669,22 @@ r16c_data() {
   gh_row r16c "$T0"
   serve_run 'last(-10; 100000)' $((T0 - bound + 45))
 }
-echo "case S11, R16b (the wait's part), R16c (+NC): a poll at 169:45 shows the job running, and the wait wakes at 170:00"
+echo "case S11, R16b, R16c (+NC), R28c: a poll at 169:45 shows the job running, the wait wakes at 170:00, the verdict fails, and the hold ends at once"
 r16c_data
-run_wait r16c
+run_wait --dir "$chain" r16c
 check "R16c: the wait sleeps to 170:00, not to the full read due at 170:15, and makes no request after the poll" "$(r16c_held)"
 check "R16b: exit case 6 writes needs, the unfinished job keeping its live status, and refused naming the bound and the job" \
   "$([ "$wait_status" = 0 ] && needs_is '.["envoy-go"].result == "in_progress" and .changes.result == "success"' | grep -q true \
     && grep -q "170-minute bound.*still unfinished: envoy-go" "$mg/refused" && contains "$wait_out" "^::error::this verdict reached the run's 170-minute bound" | grep -q true \
     && echo true || echo false)"
+behind_front
+job_after_wait r16c
+check "R16b: the verdict step fails naming the 170-minute bound, with zero calls of ci-ok.sh" \
+  "$([ "$verdict_status" = 1 ] && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*still unfinished: envoy-go" <<<"$verdict_out" \
+    && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
+check "R16b, R28c: the hold enters ci-ok-hold.sh at run age 170:00 with the run's creation readable and the group behind the front, makes its one git ls-remote, and exits 0 at once on its age bound with no sleep" \
+  "$([ "$(hold_on_bound 45.000)" = true ] && [ "$(requests "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$" | tail -n 1)" = 45.000 ] \
+    && grep -q '^This run was created at .*, so the hold ends at the latest at' <<<"$hold_out" && echo true || echo false)"
 r16c_data
 run_wait --dir "$(mutant_copy "${sleeps_past_bound[@]}")" r16c-nc
 check "R16c NC: a wait that sleeps to its next grid time wakes at 170:15" \
@@ -1546,18 +1831,268 @@ r49_held() {
     $c[0].env == ($c[0].env + ($e[0].merge_group | {BASE_SHA: .base_sha, BASE_REF: .base_ref, HEAD_SHA: .head_sha, HEAD_REF: .head_ref}))
     and $c[0].env.HEAD_SHA == "79db2b6d3e7d85379d067c633e805f5844d48734"' > /dev/null 2>&1 && echo true || echo false
 }
+# r49_hold_held: the hold step passed ci-ok-hold.sh the event's four fields, as parsed under
+# .merge_group, today's age and run bounds and no GH_READ_DEADLINE, and its git ls-remote read
+# those two refs.
+r49_hold_held() {
+  [ "$hold_status" = 0 ] && [ "$(spied ci-ok-hold "length == 1 and (.[0].env | {BASE_SHA, BASE_REF, HEAD_SHA, HEAD_REF})
+      == ($(jq -c '.merge_group | {BASE_SHA: .base_sha, BASE_REF: .base_ref, HEAD_SHA: .head_sha, HEAD_REF: .head_ref}' "$event47406532943"))
+    and .[0].env.HEAD_SHA == \"79db2b6d3e7d85379d067c633e805f5844d48734\" and .[0].env.CI_OK_HOLD_AGE_SECONDS == \"10200\"
+    and .[0].env.CI_OK_HOLD_RUN_SECONDS == \"3330\" and .[0].env.GH_READ_DEADLINE == null")" = true ] \
+    && [ "$(cut -f2 "$srv/git-calls")" = "ls-remote https://github.com/cybermonklabs/legion.git $(jq -r '.merge_group | "\(.base_ref) \(.head_ref)"' "$event47406532943")" ] \
+    && echo true || echo false
+}
+# The run with lint failed, so the verdict fails and the hold runs, and the group at the front.
 r49_data() {
   gh_row r49 "$T0"
-  serve_run 'last(-10; -5)'
+  serve_run 'last(-10; -5) | edit("lint / lint"; .conclusion = "failure")'
+  jq -r '.merge_group | "\(.base_sha) \(.head_sha)"' "$event47406532943" > "$srv/remote"
 }
-echo "case R49 (the wait's part, +NC): the event's four fields are read under .merge_group and reach the script"
+echo "case R49 (+NC): the event's four fields are read under .merge_group and reach the script and the hold"
 r49_data
-run_wait r49 GITHUB_EVENT_PATH="$event47406532943"
+run_job r49 GITHUB_EVENT_PATH="$event47406532943" GITHUB_SHA=79db2b6d3e7d85379d067c633e805f5844d48734
 check "R49: wait passes the exact BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF of the event to ci-ok-replace.sh" "$(r49_held)"
+check "R49: the verdict fails on lint, and hold passes the exact four fields, CI_OK_HOLD_AGE_SECONDS=10200 and CI_OK_HOLD_RUN_SECONDS=3330 to ci-ok-hold.sh" \
+  "$([ "$verdict_status" = 1 ] && [ "$(r49_hold_held)" = true ] && grep -q '^This group is the front of the queue after 0 s' <<<"$hold_out" \
+    && echo true || echo false)"
 r49_data
-run_wait --dir "$(mutant_copy "${top_level_head[@]}")" r49-nc GITHUB_EVENT_PATH="$event47406532943"
-check "R49 NC: parsing .head_sha at the top level leaves it empty and fails the row" \
-  "$([ "$(fails_there "$(r49_held)")" = true ] && [ "$wait_status" != 0 ] && echo true || echo false)"
+run_job --dir "$(chain_copy "${top_level_head[@]}")" r49-nc GITHUB_EVENT_PATH="$event47406532943" GITHUB_SHA=79db2b6d3e7d85379d067c633e805f5844d48734
+check "R49 NC: parsing .head_sha at the top level leaves it empty and fails the row, in the wait and in the hold" \
+  "$([ "$(fails_there "$(r49_held)")" = true ] && [ "$wait_status" != 0 ] && [ "$(fails_there "$(r49_hold_held)")" = true ] \
+    && echo true || echo false)"
+
+# --- The steps after the wait: the refusal, the verdict, the hold and the reconcile ---
+
+echo "case: the refusal step, and the verdict step of a re-run attempt"
+gh_row refuse "$T0"
+rm -rf -- "$work/runs/refuse"
+run_step refuse refuse GITHUB_RUN_ATTEMPT=2
+check "refuse prints today's refusal of ci.yaml's ci-ok job, naming attempt 2, as an ::error::, and exits 1" \
+  "$([ "$step_status" = 1 ] && [ "$step_out" = "::error::ci-ok is failure on attempt 2 of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on." ] \
+    && echo true || echo false)"
+run_step refuse verdict GITHUB_RUN_ATTEMPT=2
+check "the verdict step of attempt 2 fails at once, reading nothing and running no ci-ok.sh" \
+  "$([ "$step_status" = 1 ] && grep -q '^::error::this is attempt 2 of this merge-group run, not its first' <<<"$step_out" \
+    && [ ! -s "$srv/log" ] && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
+
+# The request of the reconcile step's list, and of runner-shutdown.sh's read of the check runs.
+reconcile_list='check-runs\?check_name=ci-ok&'
+shutdown_read='check-runs\?filter=all&'
+# cuts: `<entry> <duration> <end>` of each command the stand-in timeout cut, offsets from T0.
+cuts() { awk -F'\t' -v t0="$T0" '$3 == "yes" { printf "%.3f %s %.3f\n", $1 - t0, $2, $4 - t0 }' "$srv/timeouts"; }
+# reconcile_refused: the reconcile step took ci-ok-reconcile.sh's path for a refused list, a
+# warning and exit 0, and the job concluded success.
+reconcile_refused() {
+  [ "$reconcile_status" = 0 ] && grep -q "^::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made" <<<"$reconcile_out" \
+    && [ "$job_conclusion" = success ] && echo true || echo false
+}
+
+reconcile_fails_on_refusal=(ci-ok-reconcile.sh "is this attempt's verdict\"" "is this attempt's verdict\"; exit 1")
+r26_held() { [ "$(requests "$reconcile_list" | wc -l)" = 3 ] && [ "$(reconcile_refused)" = true ] && echo true || echo false; }
+r26_data() {
+  gh_row r26 "$T0"
+  serve_run 'last(-10; -5)'
+  rules '[{route: "check-runs\\?check_name=ci-ok&", answer: "502"}]'
+}
+echo "case R26 (+NC): every judged job green, and the reconcile step's list refused at every attempt: a warning, and success"
+r26_data
+run_job r26
+check "R26: ci-ok-reconcile.sh, unchanged, is refused three times, warns and exits 0, and the job concludes success" "$(r26_held)"
+r26_data
+run_job --dir "$(chain_copy "${reconcile_fails_on_refusal[@]}")" r26-nc
+check "R26 NC: a reconcile wired to fail the step on that refusal turns the job red" \
+  "$([ "$(fails_there "$(r26_held)")" = true ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
+
+echo "case R30: a passing verdict, and the reconcile step's list refused at 169:50 with a spent budget whose reset falls at 175:00"
+gh_row r30 "$T0"
+serve_run 'last(-10; -5)' $((T0 - bound + 60))
+rules '[{route: "check-runs\\?check_name=ci-ok&", latency: 50, answer: "spent", reset: ($t0 + 360)}]'
+run_job r30
+check "R30: given GH_READ_DEADLINE, the step waits for no reset past 170:00: one request, no sleep, gh-read.sh names the run's limit" \
+  "$([ "$(lines "$(answered "$reconcile_list")")" = "50.000 403" ] && [ ! -s "$srv/sleeps" ] && [ "$(off "$job_end")" = 50.000 ] \
+    && grep -q "^::error::the API budget is spent until .*, past this run's limit at" <<<"$reconcile_out" && echo true || echo false)"
+check "R30: ci-ok-reconcile.sh warns and exits 0, and the job concludes success" "$(reconcile_refused)"
+
+echo "case R31: every judged job green, and the reconcile step's list answers in 7 fake seconds"
+gh_row r31 "$T0"
+serve_run 'last(-10; -5)'
+rules '[{route: "check-runs\\?check_name=ci-ok&", latency: 7}]'
+run_job r31
+check "R31: the step prints one ::warning:: with its time, and the job concludes success" \
+  "$([ "$job_conclusion" = success ] && [ "$(grep -c '^::warning::' <<<"$reconcile_out")" = 1 ] \
+    && grep -q '^::warning::the reconcile step took 7.000 s, more than 5 s' <<<"$reconcile_out" && echo true || echo false)"
+
+echo "case R32: the reconcile step's list answers 502 once, then 200 after gh_read's 10-second pause"
+gh_row r32 "$T0"
+serve_run 'last(-10; -5)'
+rules '[{route: "check-runs\\?check_name=ci-ok&", attempts: [1], answer: "502"}]'
+run_job r32
+check "R32: the step prints one ::warning:: with its time, and the job concludes success" \
+  "$([ "$job_conclusion" = success ] && [ "$(lines "$(answered "$reconcile_list")")" = "0.000 502 10.000 200" ] \
+    && [ "$(grep -c '^::warning::' <<<"$reconcile_out")" = 1 ] \
+    && grep -q '^::warning::the reconcile step took 10.000 s, more than 5 s' <<<"$reconcile_out" && echo true || echo false)"
+
+# A gh_wait_reset that runs its command with no bound on the request.
+request_unbounded=(gh-read.sh '    set -- timeout "$left" "$@"' '    :')
+r36_held() {
+  [ "$(lines "$(answered "$reconcile_list" | awk '$2 != "-"')")" = "48.000 502" ] && [ "$(cuts)" = "58.000 2.000 60.000" ] \
+    && [ "$(off "$job_end")" = 60.000 ] && [ "$(reconcile_refused)" = true ] && echo true || echo false
+}
+r36_data() {
+  gh_row r36 "$T0"
+  serve_run 'last(-10; -5)' $((T0 - bound + 60))
+  rules '[{route: "check-runs\\?check_name=ci-ok&", attempts: [1], latency: 48, answer: "502"},
+    {route: "check-runs\\?check_name=ci-ok&", attempts: [2], latency: 4, answer: "slow"}]'
+}
+echo "case R36 (+NC): the reconcile step's list answers 502 at 169:48, and its retry, from 169:58, would take 4 s"
+r36_data
+run_job r36
+check "R36: the retry is cut at 170:00 by gh-read.sh's bound, ci-ok-reconcile.sh warns and exits 0, and the job concludes success" "$(r36_held)"
+r36_data
+run_job --dir "$(chain_copy "${request_unbounded[@]}")" r36-nc
+check "R36 NC: a gh_wait_reset with no bound on the request lets the retry end at 170:02" \
+  "$([ "$(fails_there "$(r36_held)")" = true ] && grep -qx '62.000 200' <<<"$(answered "$reconcile_list")" && echo true || echo false)"
+
+reconcile_unbounded=(ci-ok-merge-group.sh '    export GH_READ_DEADLINE="$bound"' '    :')
+# r36b_held <start>: the reconcile step started at <start> and made no request.
+r36b_held() {
+  [ "$(requests "$reconcile_list" | wc -l)" = 0 ] && [ "$(spied ci-ok-reconcile "length == 1 and (.[0].at - $T0) == $1")" = true ] \
+    && [ "$(reconcile_refused)" = true ] && echo true || echo false
+}
+# last_read_at <s>: run 47066326538 at run age 169:00 at T0, every judged job ended (with the
+# listing program given second, if any), and the wait's last read, the download of changes'
+# outputs, answering at T0 + <s>. A read made a second or two before the bound gets that long under
+# the stand-in timeout, 1/15 of it in real time, too short for gh to answer in, so a row whose wait
+# ends just short of the bound spends that time in its last read's answer.
+last_read_at() {
+  serve_run "last(-10; -5)${2:-}" $((T0 - bound + 60))
+  rules "[{route: \"/zip$\", latency: $1}]"
+}
+# r36b_data <name> <seconds>: the wait's last read ends at 169:59, and ci-ok.sh judges in <seconds>.
+r36b_data() {
+  gh_row "$1" "$T0"
+  last_read_at 59
+  echo "$2" > "$srv/ci-ok-seconds"
+}
+echo "case R36b (+NC): the wait's last read ends at 169:59, and the reconcile step starts at 170:00, or at 170:01"
+r36b_data r36b 1
+run_job r36b
+check "R36b: from 170:00, gh_read makes no request past GH_READ_DEADLINE, ci-ok-reconcile.sh warns and exits 0, and the job concludes success" \
+  "$(r36b_held 60)"
+r36b_data r36b-late 2
+run_job r36b-late
+check "R36b: from 170:01, the same" "$(r36b_held 61)"
+r36b_data r36b-nc 1
+run_job --dir "$(chain_copy "${reconcile_unbounded[@]}")" r36b-nc
+check "R36b NC: a reconcile whose reads ignore GH_READ_DEADLINE makes the request" \
+  "$([ "$(fails_there "$(r36b_held 60)")" = true ] && [ "$(requests "$reconcile_list" | wc -l)" = 1 ] && echo true || echo false)"
+
+# A wait for a spent budget refused at once, as one past every limit is.
+budget_wait_refused=(gh-read.sh '        if [ $((wake + GH_WAIT_MARGIN)) -gt "$deadline" ]; then' '        if :; then')
+r43_held() {
+  [ "$(lines "$(answered "$reconcile_list")")" = "0.000 403 121.000 200" ] \
+    && grep -q "^::warning::the API budget is spent until .*; waiting 121 s for it, within this .*'s limit" <<<"$reconcile_out" \
+    && grep -q '^::warning::the reconcile step took 121.000 s, more than 5 s' <<<"$reconcile_out" \
+    && [ "$reconcile_status" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false
+}
+r43_data() {
+  gh_row r43 "$T0"
+  serve_run 'last(-10; -5)' $((T0 - 6000))
+  rules '[{route: "check-runs\\?check_name=ci-ok&", attempts: [1], answer: "spent", reset: ($t0 + 120)}]'
+}
+echo "case R43 (+NC): a passing verdict at run age 100:00, and the reconcile step's list refused with a spent budget whose reset falls 2 minutes ahead"
+r43_data
+run_job --worker r43
+check "R43: one refused request, none before the reset, one after it that answers 200, gh_wait_reset's warning and the step's, and success" \
+  "$(r43_held)"
+r43_data
+run_job --worker --dir "$(chain_copy "${budget_wait_refused[@]}")" r43-nc
+check "R43 NC: a reconcile that warns and returns at once on a spent budget sends no request after the reset" \
+  "$([ "$(fails_there "$(r43_held)")" = true ] && [ "$(lines "$(answered "$reconcile_list")")" = "0.000 403" ] \
+    && [ "$(reconcile_refused)" = true ] && echo true || echo false)"
+
+r47_held() {
+  ! grep -q ' 200$' <<<"$(answered "$shutdown_read")" && [ "$(cuts)" = "58.000 2.000 60.000" ] \
+    && [ "$verdict_status" = 1 ] && grep -q '^::error::lint ended failure' <<<"$verdict_out" \
+    && [ "$hold_status" = 0 ] && [ "$job_conclusion" = failure ] && echo true || echo false
+}
+r47_data() {
+  gh_row r47 "$T0"
+  serve_run 'last(-10; -5) | edit("lint / lint"; .conclusion = "failure")' $((T0 - bound + 60))
+  rules '[{route: "/zip$", latency: 58}, {route: "check-runs\\?filter=all&", latency: 7, answer: "slow"}]'
+  behind_front
+}
+echo "case R47 (+NC): lint failed, and the verdict step, entered at 169:58, reads the check runs for a runner shutdown, which would answer at 170:05"
+r47_data
+run_job r47
+check "R47: the read is cut at 170:00 by gh-read.sh's bound, ci-ok.sh keeps the failure, the step fails, and the hold runs" "$(r47_held)"
+r47_data
+run_job --dir "$(chain_copy "${request_unbounded[@]}")" r47-nc
+check "R47 NC: a gh_wait_reset with no bound on the request gets that answer at 170:05, past 170:00" \
+  "$([ "$(fails_there "$(r47_held)")" = true ] && grep -qx '65.000 200' <<<"$(answered "$shutdown_read")" && echo true || echo false)"
+
+verdict_fails_past_bound=(ci-ok-merge-group.sh '  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"'
+  '  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"; _gh_read_left "$bound" > /dev/null || exit 1')
+r47b_held() {
+  [ "$verdict_status" = 0 ] && [ "$(spied ci-ok "length == 1 and (.[0].at - $T0) == 61")" = true ] \
+    && [ "$(requests . | awk '$1 > 0' | wc -l)" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false
+}
+# r47b_data <name> [<listing edit>]: every judged job ended (with the edit) when the wait's last
+# read ends at 169:59; the verdict step starts 2 s after the wait ends.
+r47b_data() {
+  gh_row "$1" "$T0"
+  last_read_at 59 "${2:-}"
+  behind_front
+}
+echo "case R47b (+NC): every judged job green, the wait ends at 169:59, and the verdict step starts at 170:01"
+r47b_data r47b
+run_job --gap verdict=2 r47b
+check "R47b: ci-ok.sh runs at 170:01, makes no request, and the job concludes success" "$(r47b_held)"
+r47b_data r47b-nc
+run_job --dir "$(chain_copy "${verdict_fails_past_bound[@]}")" --gap verdict=2 r47b-nc
+check "R47b NC: a step that fails whenever the bound has passed turns this green group red" \
+  "$([ "$(fails_there "$(r47b_held)")" = true ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
+r47b_data r47b-failed ' | edit("lint / lint"; .conclusion = "failure")'
+run_job --gap verdict=2 r47b-failed
+check "R47b: the same timing with lint failed: the runner-shutdown read makes no request, ci-ok.sh keeps the failure, and the hold runs" \
+  "$([ "$verdict_status" = 1 ] && [ "$(requests "$shutdown_read" | wc -l)" = 0 ] && grep -q '^::error::lint ended failure' <<<"$verdict_out" \
+    && [ "$hold_status" = 0 ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
+
+verdict_under_timeout=(ci-ok-merge-group.sh '  exec "$script_dir/ci-ok.sh"' '  exec timeout "$(_gh_read_left "$bound")" "$script_dir/ci-ok.sh"')
+r47c_held() {
+  [ "$verdict_status" = 0 ] && [ "$(awk -F'\t' -v t0="$T0" '/judging/ { printf "%.3f %.3f\n", $1 - t0, $2 - t0 }' "$srv/steps")" = "59.000 62.000" ] \
+    && [ "$(requests . | awk '$1 > 0' | wc -l)" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false
+}
+r47c_data() {
+  gh_row "$1" "$T0"
+  last_read_at 59
+  echo 3 > "$srv/ci-ok-seconds"
+  behind_front
+}
+echo "case R47c (+NC): every judged job green, the verdict step starts at 169:59, and its own judging, 3 s, crosses 170:00"
+r47c_data r47c
+run_job r47c
+check "R47c: ci-ok.sh judges from 169:59 to 170:02 with no request, and the job concludes success" "$(r47c_held)"
+r47c_data r47c-nc
+run_job --dir "$(chain_copy "${verdict_under_timeout[@]}")" r47c-nc
+check "R47c NC: a step that wraps ci-ok.sh in timeout of the seconds left kills it and turns the group red" \
+  "$([ "$(fails_there "$(r47c_held)")" = true ] && [ "$verdict_status" = 124 ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
+
+probe_fixed_30=(gh-read.sh '    [ "$((10#${left/./}))" -ge 30000 ] || bound=$left' '    :')
+r48_held() { [ "$(cuts)" = "59.000 1.000 60.000" ] && [ "$(reconcile_refused)" = true ] && echo true || echo false; }
+r48_data() {
+  gh_row r48 "$T0"
+  serve_run 'last(-10; -5)' $((T0 - bound + 60))
+  rules '[{route: "check-runs\\?check_name=ci-ok&", latency: 59, answer: "spent-no-reset"}, {route: "^GET /rate_limit", answer: "hold", until: null}]'
+}
+echo "case R48 (+NC): a passing verdict, and the reconcile step's list refused at 169:59 with a spent budget and no readable reset, rate_limit held open"
+r48_data
+run_job r48
+check "R48: the budget probe is cut at 170:00, ci-ok-reconcile.sh warns and exits 0, and the job concludes success" "$(r48_held)"
+r48_data
+run_job --dir "$(chain_copy "${probe_fixed_30[@]}")" r48-nc
+check "R48 NC: a _gh_read_reset with its fixed timeout 30 probes until 170:29" \
+  "$([ "$(fails_there "$(r48_held)")" = true ] && [ "$(cuts)" = "59.000 30 89.000" ] && echo true || echo false)"
 
 # zip_of <file name> <JSON>: a zip of one file holding the JSON, as changes-outputs.zip is built.
 zip_of() {
