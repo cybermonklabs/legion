@@ -33,19 +33,21 @@ func embeddedMigrations(t *testing.T) int {
 }
 
 // testLogin is a login of a test's own on a server (newLogin). Its fields are named, not embedded,
-// so a caller reaches testdb.DatabaseOn with the login's URL only through databaseOn, whose drop
-// of the database runs through the server's login.
+// so it has no String method: a call that hands testdb.DatabaseOn the login's URL as
+// login.String() does not compile, and a test makes a database as the login through databaseOn,
+// whose drop of the database runs through the server's login.
 type testLogin struct {
 	// url is the server's URL as the login: what the login connects with, and what its template is
 	// made through (template).
 	url url.URL
-	// role is the login's role name.
-	role string
 	// adminURL is the server's URL as the server's login, naming the empty database of the test's
 	// own (prefix_admin_<hex>) that newLogin's statements, and the drops of the databases the login
 	// owns, run in.
 	adminURL string
 }
+
+// role is the login's role name, the user of its URL.
+func (l testLogin) role() string { return l.url.User.Username() }
 
 // newLogin makes a login of the test's own on server, with CREATEDB and a random password, named
 // prefix, an underscore and 16 random hex digits, and returns it (testLogin). No template of the
@@ -121,7 +123,7 @@ func newLogin(t *testing.T, server url.URL, prefix string) testLogin {
 	}
 	login := server
 	login.User = url.UserPassword(role, password)
-	return testLogin{url: login, role: role, adminURL: adminURL}
+	return testLogin{url: login, adminURL: adminURL}
 }
 
 // databaseOn is testdb.DatabaseOn as the login: it makes a database of t's own as the login, which

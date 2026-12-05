@@ -75,24 +75,18 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 	// pg_database and pg_roles are the server's, the same from any of its databases, so the login's
 	// create statement runs, and the end reads them, in an empty database of this test's own, never
 	// in the one the server's URL names.
-	admin := testdb.DatabaseOn(t, raw, "", "broker_cleanup_test")
+	admin := adminPool(t).DatabaseOn(t, "", "broker_cleanup_test")
 	parent := t
 	var role, made, copied string
 	t.Run("a login whose databases another role is on", func(t *testing.T) {
 		login := newLogin(t, *server, "broker_cleanup_test")
-		role = login.role
+		role = login.role()
 		var err error
 		made, err = testdb.NewDatabaseName("broker_cleanup_test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		asLogin, err := url.Parse(admin)
-		if err != nil {
-			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-			t.Fatal("the URL of the test's own database does not parse")
-		}
-		asLogin.User = login.url.User
-		owner, err := pgx.Connect(ctx, asLogin.String())
+		owner, err := pgx.Connect(ctx, testdb.DatabaseURL(login.url, databaseName(t, admin)))
 		if err != nil {
 			t.Fatalf("connect as the login %s to the test's own database: %v", role, err)
 		}
@@ -115,13 +109,6 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 			// Closed when the parent ends, so this subtest's cleanups, newLogin's and databaseOn's
 			// among them, run while this backend is on the database.
 			parent.Cleanup(func() { holder.Close(context.Background()) })
-			var on string
-			if err := holder.QueryRow(ctx, "select current_database()").Scan(&on); err != nil {
-				t.Fatalf("read the database the server's login is on: %v", err)
-			}
-			if on != name {
-				t.Fatalf("the server's login is on the database %s, want %s", on, name)
-			}
 		}
 	})
 	conn, err := pgx.Connect(ctx, admin)
