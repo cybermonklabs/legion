@@ -9,11 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -503,12 +507,12 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
 }
 
-// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
-// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
-// websocket), and the line writes it as web_build, after the timings. The header wins over the
-// parameter; the parameter is read only on the live socket's route, so another route's query is
-// never parsed for it; a request that names neither carries no field and no other query parameter;
-// and the value, the caller's own text, is clipped to fieldBytes.
+// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its two
+// sockets' upgrades, the live socket's and a document's (contracts.LiveSocketWebBuildParam, since a
+// browser sets no header on a websocket), and the line writes it as web_build, after the timings.
+// The header wins over the parameter; the parameter is read only on the two sockets' routes, so
+// another route's query is never parsed for it; a request that names neither carries no field and
+// no other query parameter; and the value, the caller's own text, is clipped to fieldBytes.
 func TestTheLineNamesThePagesBuild(t *testing.T) {
 	long := strings.Repeat("b", 4*fieldBytes)
 	for _, row := range []struct {
@@ -520,9 +524,13 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
 			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+		{name: "a document socket's parameter", route: DocumentSocketRoute, target: "/ws/doc/room-1?schema_version=12&web_build=%2Fassets%2Findex-c.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-c.js`}, absent: []string{"schema_version"}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
+			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "the header over the document socket's parameter", route: DocumentSocketRoute, target: "/ws/doc/room-1?web_build=other", header: "/assets/index-a.js",
 			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
 		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
 		{name: "a long header", route: "/r", target: "/r", header: long,
@@ -544,4 +552,277 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// field is one key=value pair of a line slog's text handler wrote.
+type field struct{ key, value string }
+
+// fieldsOf is every key=value pair of line, in the order the line holds them, each value as the
+// line was given it: a value the handler quoted (one that holds a space, an = or a quote) is read
+// unquoted. A line it cannot read so fails t.
+func fieldsOf(t *testing.T, line string) []field {
+	t.Helper()
+	var fields []field
+	for rest := line; rest != ""; {
+		key, after, found := strings.Cut(rest, "=")
+		if !found || key == "" || strings.ContainsAny(key, ` "`) {
+			t.Fatalf("access-log line %q holds no key=value pair at %q", line, rest)
+		}
+		var value string
+		if strings.HasPrefix(after, `"`) {
+			quoted, err := strconv.QuotedPrefix(after)
+			if err != nil {
+				t.Fatalf("access-log line %q holds a quoted value it does not end at %q: %v", line, after, err)
+			}
+			value, _ = strconv.Unquote(quoted)
+			after = after[len(quoted):]
+		} else {
+			end := strings.IndexByte(after, ' ')
+			if end < 0 {
+				end = len(after)
+			}
+			value, after = after[:end], after[end:]
+		}
+		if after != "" && after[0] != ' ' {
+			t.Fatalf("access-log line %q runs on after the value of %s at %q", line, key, after)
+		}
+		fields = append(fields, field{key, value})
+		rest = strings.TrimPrefix(after, " ")
+	}
+	return fields
+}
+
+// keysOf is the keys of fields, in their order.
+func keysOf(fields []field) []string {
+	keys := make([]string, len(fields))
+	for index, field := range fields {
+		keys[index] = field.key
+	}
+	return keys
+}
+
+// valueOf is the value fields hold under key, and whether they hold key at all.
+func valueOf(fields []field, key string) (string, bool) {
+	at := slices.IndexFunc(fields, func(field field) bool { return field.key == key })
+	if at < 0 {
+		return "", false
+	}
+	return fields[at].value, true
+}
+
+// requireFieldsAfterTimings fails t unless line holds status, elapsed_ms and bytes next to each
+// other, as a production look reads them (accesslogtest.Timings), and, after roster_wait_ms, the
+// four timings' last, exactly the fields want names, in want's order, each with the value want
+// gives it; a want with no value takes any value.
+func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
+	t.Helper()
+	fields := fieldsOf(t, line)
+	keys := keysOf(fields)
+	status := slices.Index(keys, "status")
+	if status < 0 || !slices.Equal(keys[status:min(status+3, len(keys))], []string{"status", "elapsed_ms", "bytes"}) {
+		t.Errorf("access-log line %q holds its fields %v, want status, elapsed_ms and bytes next to each other", line, keys)
+	}
+	timings := slices.Index(keys, "roster_wait_ms")
+	if timings < 0 {
+		t.Fatalf("access-log line %q holds no roster_wait_ms", line)
+	}
+	after := fields[timings+1:]
+	if got, wanted := keysOf(after), keysOf(want); !slices.Equal(got, wanted) {
+		t.Errorf("access-log line %q holds %v after roster_wait_ms, want %v", line, got, wanted)
+		return
+	}
+	for index, wanted := range want {
+		if wanted.value != "" && after[index].value != wanted.value {
+			t.Errorf("access-log line %q holds %s=%q, want %q", line, wanted.key, after[index].value, wanted.value)
+		}
+	}
+}
+
+// A page names its browser, its tab and the purpose of each request it makes (Dispatch-Web-Browser,
+// Dispatch-Web-Tab and Dispatch-Web-Read) beside its build, and its two sockets' upgrades name the
+// browser and the tab in the query (web_browser and web_tab), since a browser sets no header on a
+// websocket. The line writes them as web_browser, web_tab and web_read, in that order, after
+// web_build and before started_at, which every line writes: nothing comes between the four timings
+// and web_build, and status, elapsed_ms and bytes stay next to each other. The header wins over the
+// parameter, on the live socket's route and on a document socket's alike; the parameters are read on
+// those two routes alone, so another route's query is never parsed for them, and the read is a
+// header alone, never a parameter; a request that names none of them carries none of the three; and
+// each value, the caller's own text, is clipped to fieldBytes.
+func TestTheLineNamesTheBrowserTheTabAndTheRead(t *testing.T) {
+	long := strings.Repeat("v", 4*fieldBytes)
+	clipped := strings.Repeat("v", fieldBytes)
+	started := field{key: "started_at"}
+	for _, row := range []struct {
+		name, route, target string
+		header              map[string]string
+		// want is every field the line holds after roster_wait_ms, in its order.
+		want   []field
+		absent []string
+	}{
+		{name: "a request's headers", route: "/api/v1/issues", target: "/api/v1/issues",
+			header: map[string]string{"Dispatch-Web-Build": "/assets/index-a.js", "Dispatch-Web-Browser": "browser-a", "Dispatch-Web-Tab": "tab-a", "Dispatch-Web-Read": "background"},
+			want:   []field{{"web_build", "/assets/index-a.js"}, {"web_browser", "browser-a"}, {"web_tab", "tab-a"}, {"web_read", "background"}, started}},
+		{name: "a read alone", route: "/api/v1/issues", target: "/api/v1/issues",
+			header: map[string]string{"Dispatch-Web-Read": "initial"},
+			want:   []field{{"web_read", "initial"}, started}},
+		{name: "the live socket's parameters", route: LiveSocketRoute,
+			target: "/ws/live?web_build=%2Fassets%2Findex-b.js&web_browser=browser-b&web_tab=tab-b",
+			want:   []field{{"web_build", "/assets/index-b.js"}, {"web_browser", "browser-b"}, {"web_tab", "tab-b"}, started}},
+		{name: "a document socket's parameters", route: DocumentSocketRoute,
+			target: "/ws/doc/room-1?schema_version=12&schema_creatable=12&web_build=%2Fassets%2Findex-c.js&web_browser=browser-c&web_tab=tab-c",
+			want:   []field{{"web_build", "/assets/index-c.js"}, {"web_browser", "browser-c"}, {"web_tab", "tab-c"}, started},
+			absent: []string{"schema_"}},
+		{name: "the headers over the live socket's parameters", route: LiveSocketRoute,
+			target: "/ws/live?web_browser=parameter-browser&web_tab=parameter-tab",
+			header: map[string]string{"Dispatch-Web-Browser": "header-browser", "Dispatch-Web-Tab": "header-tab"},
+			want:   []field{{"web_browser", "header-browser"}, {"web_tab", "header-tab"}, started},
+			absent: []string{"parameter-"}},
+		{name: "the headers over a document socket's parameters", route: DocumentSocketRoute,
+			target: "/ws/doc/room-1?web_browser=parameter-browser&web_tab=parameter-tab",
+			header: map[string]string{"Dispatch-Web-Browser": "header-browser", "Dispatch-Web-Tab": "header-tab"},
+			want:   []field{{"web_browser", "header-browser"}, {"web_tab", "header-tab"}, started},
+			absent: []string{"parameter-"}},
+		{name: "a read parameter on a socket", route: LiveSocketRoute, target: "/ws/live?web_read=background&web_browser=browser-d",
+			want:   []field{{"web_browser", "browser-d"}, started},
+			absent: []string{"web_read=", "background"}},
+		{name: "the parameters on another route", route: "/api/v1/issues",
+			target: "/api/v1/issues?web_build=build-e&web_browser=browser-e&web_tab=tab-e&web_read=write",
+			want:   []field{started},
+			absent: []string{"web_build=", "web_browser=", "web_tab=", "web_read=", "build-e", "browser-e", "tab-e"}},
+		{name: "none", route: "/r", target: "/r?q=hidden-query",
+			want:   []field{started},
+			absent: []string{"web_browser=", "web_tab=", "web_read=", "hidden-query"}},
+		{name: "long headers", route: "/r", target: "/r",
+			header: map[string]string{"Dispatch-Web-Browser": long, "Dispatch-Web-Tab": long, "Dispatch-Web-Read": long},
+			want:   []field{{"web_browser", clipped}, {"web_tab", clipped}, {"web_read", clipped}, started},
+			absent: []string{clipped + "v"}},
+		{name: "long socket parameters", route: DocumentSocketRoute, target: "/ws/doc/room-1?web_browser=" + long + "&web_tab=" + long,
+			want:   []field{{"web_browser", clipped}, {"web_tab", clipped}, started},
+			absent: []string{clipped + "v"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			for name, value := range row.header {
+				request.Header.Set(name, value)
+			}
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			requireFieldsAfterTimings(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+		})
+	}
+}
+
+// startedAtShape is started_at as the line writes it: RFC 3339 with its date and milliseconds, in
+// UTC.
+var startedAtShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+
+// The line names the commit of the process that answers the request as server_commit: the commit
+// cmd/dispatch registers in its server_processes row, which ServedBy, around the whole server, hands
+// every request it serves, so the line of a request refused before any route read it (Refused)
+// names it too. Nothing a request carries sets it: a commit a request names, in a header
+// (Dispatch-Server-Commit, or a plausible X-Server-Commit) or in a socket's query, is a commit no
+// process holds, and the line never names it. A process with no commit, a build the image did not
+// stamp, names none, as a handler ServedBy does not serve names none.
+//
+// Every line names started_at, the moment its request started on the clock its elapsed_ms is read
+// on, in UTC, with its date and its milliseconds: a request a fake clock starts at 09:30:15.123456789
+// in UTC+5 and holds for 1500 ms writes started_at=2026-12-05T04:30:15.123Z and elapsed_ms=1500, where
+// its end would be 04:30:16.623Z. server_commit and started_at come after the page's fields, in that
+// order, and only aborted after them.
+func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	const forged = "fedcba9876543210fedcba9876543210fedcba98"
+	start := time.Date(2026, time.December, 5, 9, 30, 15, 123_456_789, time.FixedZone("UTC+5", 5*60*60))
+	const startedAt = "2026-12-05T04:30:15.123Z"
+	if !startedAtShape.MatchString(startedAt) {
+		t.Fatalf("the started_at the rows want, %q, is not the shape the line writes", startedAt)
+	}
+	held := func(fake *clocktest.Fake) http.HandlerFunc {
+		return func(http.ResponseWriter, *http.Request) { fake.Advance(1500 * time.Millisecond) }
+	}
+	for _, row := range []struct {
+		name, target string
+		// serve is the server the row's request reaches, its line's clock a fake standing at start.
+		serve func(fake *clocktest.Fake) http.Handler
+		// want is every field the line holds after roster_wait_ms, in its order.
+		want []field
+	}{
+		{name: "the answering process's commit", target: "/api/v1/issues",
+			serve: func(fake *clocktest.Fake) http.Handler {
+				return ServedBy(commit, HandlerOn("/api/v1/issues", held(fake), fake))
+			},
+			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}}},
+		{name: "a socket whose query names a commit", target: "/ws/live?server_commit=" + forged,
+			serve: func(fake *clocktest.Fake) http.Handler {
+				return ServedBy(commit, HandlerOn(LiveSocketRoute, held(fake), fake))
+			},
+			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}}},
+		{name: "a process with no commit", target: "/api/v1/issues",
+			serve: func(fake *clocktest.Fake) http.Handler {
+				return ServedBy("", HandlerOn("/api/v1/issues", held(fake), fake))
+			},
+			want: []field{{"web_read", "interactive"}, {"started_at", startedAt}}},
+		{name: "a handler ServedBy does not serve", target: "/api/v1/issues",
+			serve: func(fake *clocktest.Fake) http.Handler { return HandlerOn("/api/v1/issues", held(fake), fake) },
+			want:  []field{{"web_read", "interactive"}, {"started_at", startedAt}}},
+		{name: "a handler that panics", target: "/api/v1/issues",
+			serve: func(fake *clocktest.Fake) http.Handler {
+				return ServedBy(commit, HandlerOn("/api/v1/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					fake.Advance(1500 * time.Millisecond)
+					panic(http.ErrAbortHandler)
+				}), fake))
+			},
+			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}, {"aborted", "true"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			request.Header.Set("Dispatch-Web-Read", "interactive")
+			request.Header.Set("Dispatch-Server-Commit", forged)
+			request.Header.Set("X-Server-Commit", forged)
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+						panic(recovered)
+					}
+				}()
+				row.serve(clocktest.New(start)).ServeHTTP(httptest.NewRecorder(), request)
+			}()
+			got := line(t, logged)
+			if strings.Contains(got, forged) {
+				t.Errorf("access-log line %q names %s, a commit no process holds, which the request named", got, forged)
+			}
+			requireFieldsAfterTimings(t, got, row.want...)
+			if elapsed, _ := valueOf(fieldsOf(t, got), "elapsed_ms"); elapsed != "1500" {
+				t.Errorf("access-log line %q holds elapsed_ms=%s, want the 1500 its clock moved while the request ran", got, elapsed)
+			}
+		})
+	}
+	// A request refused before any route read it is timed on the real clock (Refused), so its
+	// started_at is read against the real clock's moments around it.
+	t.Run("a request refused before any route", func(t *testing.T) {
+		logged := capture(t)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil)
+		request.Header.Set("Dispatch-Server-Commit", forged)
+		before := time.Now().Truncate(time.Millisecond)
+		ServedBy(commit, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
+		})).ServeHTTP(httptest.NewRecorder(), request)
+		after := time.Now()
+		got := line(t, logged)
+		fields := fieldsOf(t, got)
+		requireFieldsAfterTimings(t, got, field{"server_commit", commit}, field{key: "started_at"})
+		value, _ := valueOf(fields, "started_at")
+		at, err := time.Parse(time.RFC3339Nano, value)
+		if !startedAtShape.MatchString(value) || err != nil || at.Before(before) || at.After(after) {
+			t.Errorf("a refused request's line %q holds started_at=%q, want RFC 3339 in UTC with milliseconds, between %s and %s", got,
+				value, before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+		}
+	})
 }

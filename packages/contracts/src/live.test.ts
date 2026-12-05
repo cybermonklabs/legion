@@ -31,7 +31,11 @@ import {
   type DeliveryLiveSnapshot,
   type DeliveryLiveView,
   type DeliveryTimelineWithMeasures,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READ_KINDS,
+  DISPATCH_WEB_TAB_HEADER,
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
@@ -54,6 +58,8 @@ import {
   type LiveSubscribe,
   type LiveUnsubscribe,
   type LiveView,
+  WEB_SOCKET_BROWSER_PARAM,
+  WEB_SOCKET_TAB_PARAM,
 } from "./dispatch-api";
 
 // The frames Dispatch sends, in fixtures/live, are written by the Dispatch server's own diff and
@@ -475,6 +481,19 @@ test("a page names its build in Dispatch-Web-Build and web_build, and a retired 
   expect(DISPATCH_WEB_BUILD_HEADER).toBe("Dispatch-Web-Build");
   expect(LIVE_SOCKET_WEB_BUILD_PARAM).toBe("web_build");
   expect(LIVE_SOCKET_BUILD_RETIRED_CLOSE).toBe(4002);
+});
+
+// A page names its browser, its tab and the purpose of each request beside its build: in headers
+// on every request, and in query parameters on its two sockets, /ws/live and /ws/doc, since a
+// browser sets no header on a websocket. Dispatch writes each on the request's line and grants
+// nothing by it. The server, the page and the e2e rows read these.
+test("a page names its browser, its tab and its read in Dispatch-Web-* headers and its sockets' web_* parameters", () => {
+  expect(DISPATCH_WEB_BROWSER_HEADER).toBe("Dispatch-Web-Browser");
+  expect(DISPATCH_WEB_TAB_HEADER).toBe("Dispatch-Web-Tab");
+  expect(DISPATCH_WEB_READ_HEADER).toBe("Dispatch-Web-Read");
+  expect(DISPATCH_WEB_READ_KINDS).toEqual(["initial", "interactive", "background", "write"]);
+  expect(WEB_SOCKET_BROWSER_PARAM).toBe("web_browser");
+  expect(WEB_SOCKET_TAB_PARAM).toBe("web_tab");
 });
 
 // A page names its build by its entry chunk, the path the build registry records: one pattern,

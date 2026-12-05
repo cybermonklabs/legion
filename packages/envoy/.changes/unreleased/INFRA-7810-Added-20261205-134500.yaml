@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch's request line (`msg="dispatch: request"`) names the browser, the tab and the purpose of
+  each request a dashboard page makes, as `web_browser`, `web_tab` and `web_read`: from the page's
+  `Dispatch-Web-Browser`, `Dispatch-Web-Tab` and `Dispatch-Web-Read` headers, and on the upgrade of
+  the live socket and of a document's socket from the `web_browser` and `web_tab` query parameters.
+  A document socket's line now names its page's build (`web_build`) from its query too. Every line
+  also names `started_at`, when the request started on the server's clock, in UTC, and, where the
+  image stamped the process with a commit, `server_commit`, the commit the answering process
+  registers in `server_processes`. The new fields come right after `web_build`, so `status`,
+  `elapsed_ms` and `bytes` stay next to each other. None of them grants anything, and nothing a
+  request carries sets `server_commit`.
+time: 2026-12-05T13:45:00Z
+custom:
+    Issue: INFRA-7810

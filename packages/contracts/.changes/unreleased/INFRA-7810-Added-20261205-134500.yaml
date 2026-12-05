@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `DISPATCH_WEB_BROWSER_HEADER` (`Dispatch-Web-Browser`), `DISPATCH_WEB_TAB_HEADER`
+  (`Dispatch-Web-Tab`) and `DISPATCH_WEB_READ_HEADER` (`Dispatch-Web-Read`), the request headers a
+  dashboard page names its browser, its tab and the purpose of a request in;
+  `DISPATCH_WEB_READ_KINDS`, the four purposes (`initial`, `interactive`, `background` and
+  `write`); and `WEB_SOCKET_BROWSER_PARAM` (`web_browser`) and `WEB_SOCKET_TAB_PARAM` (`web_tab`),
+  the query parameters the page's `/ws/live` and `/ws/doc` sockets name the browser and the tab
+  in. `LIVE_SOCKET_WEB_BUILD_PARAM` (`web_build`) now names the build on both sockets. Each string
+  constant is generated into Go.
+time: 2026-12-05T13:45:00Z
+custom:
+  Issue: INFRA-7810

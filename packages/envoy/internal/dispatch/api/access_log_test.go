@@ -15,10 +15,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,11 +30,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -476,6 +483,183 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("access-log line %q does not carry %q", lines[0], want)
 		}
+	}
+}
+
+// pageFields are the fields a request's line names from what a page names on it: its build, its
+// browser, its tab and the read the request is.
+var pageFields = []string{"web_build", "web_browser", "web_tab", "web_read"}
+
+// requirePageFields fails t unless line names each page field want gives a value with that value,
+// and holds no other page field.
+func requirePageFields(t *testing.T, line string, want map[string]string) {
+	t.Helper()
+	held := strings.Fields(line)
+	for _, name := range pageFields {
+		value, wanted := want[name]
+		switch named := slices.ContainsFunc(held, func(field string) bool { return strings.HasPrefix(field, name+"=") }); {
+		case wanted && !slices.Contains(held, name+"="+value):
+			t.Errorf("access-log line %q does not carry %s=%s", line, name, value)
+		case !wanted && named:
+			t.Errorf("access-log line %q carries %s, which its request did not name", line, name)
+		}
+	}
+}
+
+// awaitSocketLine waits for the line of the socket route names, which the socket writes once it
+// has closed, and answers it.
+func awaitSocketLine(t *testing.T, logged *logBuffer, route string) string {
+	t.Helper()
+	return testwait.Until(t, "the line of the "+route+" socket, once it closed", func() (string, bool) {
+		for _, line := range accessLines(t, logged) {
+			if slices.Contains(strings.Fields(line), "route="+route) {
+				return line, true
+			}
+		}
+		return "", false
+	})
+}
+
+// The build, the browser, the tab and the read a page names on a request are text the caller wrote,
+// which the request's line names and nothing else reads: a signed-in person's request that names
+// another person's browser and build, one that names values past the line's cut, and one that names
+// none is each that person's request. Each row's whoami answers its own person, byte for byte as the
+// row that names none is answered, its write records that person as the creator of the issue it
+// answers, and both its lines name that person as their caller, of the kind user. Each line names
+// the values its row sent, so the row reads the very fields it holds to change nothing
+// (accesslog's TestTheLineNamesTheBrowserTheTabAndTheRead). A live socket whose upgrade names another
+// person's browser and build in its query is served as the person its credential names, and its
+// line names them too.
+func TestWebRequestHeadersDoNotChangeCaller(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	seedTestProject(t, rig.database)
+	const bobsBrowser, bobsBuild = "bob-browser-0123456789abcdef", "/assets/index-bob.js"
+	oversized := strings.Repeat("o", 1024)
+	var control []byte
+	for _, row := range []struct {
+		name   string
+		header http.Header
+		// want is each page field the row's lines name, with its value; they name no other.
+		want map[string]string
+	}{
+		{name: "no page values"},
+		{name: "another person's browser and build", header: http.Header{
+			contracts.DispatchWebBrowserHeader: {bobsBrowser}, contracts.DispatchWebBuildHeader: {bobsBuild},
+			contracts.DispatchWebTabHeader: {"bob-tab-0123456789abcdef"}, contracts.DispatchWebReadHeader: {"background"},
+		}, want: map[string]string{
+			"web_browser": bobsBrowser, "web_build": bobsBuild, "web_tab": "bob-tab-0123456789abcdef", "web_read": "background",
+		}},
+		{name: "values past the line's cut", header: http.Header{
+			contracts.DispatchWebBrowserHeader: {oversized}, contracts.DispatchWebBuildHeader: {oversized},
+		}, want: map[string]string{"web_browser": accesslog.Clip(oversized), "web_build": accesslog.Clip(oversized)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			named := func(request *http.Request) *http.Request {
+				for name, values := range row.header {
+					request.Header[name] = values
+				}
+				return request
+			}
+			whoami := httptest.NewRecorder()
+			rig.handler.ServeHTTP(whoami, named(newDispatchRequest(t, http.MethodGet, "/api/v1/whoami", nil, "alice")))
+			who := decodeBody[whoamiAnswer](t, whoami)
+			if whoami.Code != http.StatusOK || who.Kind != "user" || who.Login != "alice" {
+				t.Fatalf("GET /api/v1/whoami as alice = %d %s, want alice's 200", whoami.Code, whoami.Body.String())
+			}
+			if control == nil {
+				control = whoami.Body.Bytes()
+			} else if !bytes.Equal(whoami.Body.Bytes(), control) {
+				t.Errorf("GET /api/v1/whoami as alice answered %s, want %s, the answer of the request that names no page values", whoami.Body.Bytes(), control)
+			}
+			created := httptest.NewRecorder()
+			rig.handler.ServeHTTP(created, named(newDispatchRequest(t, http.MethodPost, "/api/v1/issues",
+				map[string]string{"project": "ACCESS", "title": "Created with " + row.name}, "alice")))
+			if created.Code != http.StatusCreated {
+				t.Fatalf("POST /api/v1/issues as alice = %d: %s", created.Code, created.Body.String())
+			}
+			issue := decodeBody[model.Issue](t, created)
+			if issue.CreatedBy == nil || issue.CreatedBy.Kind != "user" || issue.CreatedBy.ID != "alice" {
+				t.Errorf("the issue alice created is recorded as created by %+v, want the user alice", issue.CreatedBy)
+			}
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			for _, line := range lines {
+				held := strings.Fields(line)
+				if !slices.Contains(held, "caller_kind=user") || !slices.Contains(held, "caller=alice") {
+					t.Errorf("access-log line %q does not name the user alice as its caller", line)
+				}
+				requirePageFields(t, line, row.want)
+			}
+		})
+	}
+	t.Run("a live socket that names another person's browser and build", func(t *testing.T) {
+		logged := captureLog(t)
+		address := rig.url + "?" + url.Values{contracts.WebSocketBrowserParam: {bobsBrowser}, contracts.LiveSocketWebBuildParam: {bobsBuild}}.Encode()
+		client := openLiveSocketAt(t, gws.DefaultDialer, address, asUser("alice")).servedBy(rig.database).read()
+		// A served socket answers a frame it cannot read with an error frame and stays open.
+		client.sendText(t, []byte(`{"type":"unsubscribe"}`))
+		client.refusal(t, "", "INVALID_FRAME")
+		_ = client.conn.Close()
+		line := awaitSocketLine(t, logged, liveSocketPattern)
+		held := strings.Fields(line)
+		if !slices.Contains(held, "caller_kind=user") || !slices.Contains(held, "caller=alice") || !slices.Contains(held, "status=101") {
+			t.Errorf("the live socket's line %q does not name the upgrade alice's 101", line)
+		}
+		requirePageFields(t, line, map[string]string{"web_browser": bobsBrowser, "web_build": bobsBuild})
+	})
+}
+
+// A page's document socket names its build, its browser and its tab in its upgrade's query, beside
+// the socket's own parameters, the schema the page reads and creates (schema_version and
+// schema_creatable, which the Hocuspocus provider sends as its parameters), since a browser sets no
+// header on a websocket. The socket opens as before - its room admits the signed-in person
+// read-write - and its line, written once it closes, names the three values as web_build,
+// web_browser and web_tab and the person as its caller, and no other parameter of its query.
+func TestTheDocumentSocketNamesTheBuildBrowserAndTab(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _, cookie, request, _ := newCookieServerOn(t, storetest.Open(t), time.Hour)
+	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A page's document", "spec": "Before.\n"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	room := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created).PrimaryArtifactID
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	const build, browser, tab = "/assets/index-doc.js", "browser-0123456789abcdef", "tab-0123456789abcdef"
+	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
+	query := url.Values{
+		"schema_version":                  {schemaVersion},
+		"schema_creatable":                {strconv.Itoa(pmdoc.SchemaCreatable())},
+		contracts.LiveSocketWebBuildParam: {build},
+		contracts.WebSocketBrowserParam:   {browser},
+		contracts.WebSocketTabParam:       {tab},
+	}
+	logged := captureLog(t)
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?"+query.Encode(),
+		http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, room, crdt.New())
+	if scope, err := peer.AwaitAuthentication(t, schemaVersion); err != nil || scope != "read-write" {
+		t.Fatalf("the document socket is authenticated %q (%v), want read-write", scope, err)
+	}
+	peer.Close()
+	line := awaitSocketLine(t, logged, accesslog.DocumentSocketRoute)
+	held := strings.Fields(line)
+	for _, want := range []string{"status=101", "caller_kind=user", "caller=" + signedInLogin} {
+		if !slices.Contains(held, want) {
+			t.Errorf("the document socket's line %q does not carry %q", line, want)
+		}
+	}
+	requirePageFields(t, line, map[string]string{"web_build": build, "web_browser": browser, "web_tab": tab})
+	if strings.Contains(line, "schema_") {
+		t.Errorf("the document socket's line %q names a parameter of its query that is not the page's", line)
 	}
 }
 

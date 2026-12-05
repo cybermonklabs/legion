@@ -18,13 +18,19 @@
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
 // of one search apart from other searches and gives a reader no way back to the text. A dashboard
-// page's line carries the build the page names (web_build): its request header, or the one query
-// parameter its live socket names it in, since a browser sets no header on a websocket. The text in
+// page's line carries what the page names on the request (pageOf): its build (web_build), its
+// browser (web_browser), its tab (web_tab) and why it made the request (web_read), from the
+// request's headers, or, for all but the read, from the query parameters its two sockets' upgrades
+// name them in, since a browser sets no header on a websocket. Nothing grants by them. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
+// proxy forwarded, the user agent and what the page names - is each clipped to fieldBytes (Clip). A
 // search's record names the caller the line names (Caller), and keeps the same cut of the text it
 // shares with it where a database column can store that text; where it cannot, the record
 // replaces first and then cuts (searchorigin).
+//
+// Every line names when its request started (started_at), and the line of a process the image
+// stamped with a commit names that commit (server_commit), which the process hands every request
+// it serves (ServedBy) and no request can name.
 package accesslog
 
 import (
@@ -78,10 +84,34 @@ const Message = "dispatch: request"
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
-// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
-// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
-// Package api mounts the socket under it.
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live), one of the two routes
+// whose line reads what the page names off the query (pageOf), since a browser sets no header on
+// a websocket. Package api mounts the socket under it.
 const LiveSocketRoute = "/ws/live"
+
+// DocumentSocketRoute is the route of a document's socket (GET /ws/doc/{room}), the other route
+// whose line reads what the page names off the query (pageOf). Package api mounts the socket under
+// it.
+const DocumentSocketRoute = "/ws/doc/{room}"
+
+// commitKey carries the commit of the process that serves the request (ServedBy).
+type commitKey struct{}
+
+// ServedBy serves next with commit on every request's context, so each line next writes names it
+// as server_commit: commit is the commit the serving process registers in its server_processes row
+// (processes.Instance.Commit), and cmd/dispatch mounts ServedBy around its whole server, outside
+// every route's Handler and outside the middleware that refuses a request before any route reads
+// it (Refused), so both lines name it. The value is the process's own: nothing a request carries,
+// a header or a parameter, sets it. A process with no commit, "" for a build the image did not
+// stamp, names none, as a handler ServedBy does not serve names none.
+func ServedBy(commit string, next http.Handler) http.Handler {
+	if commit == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), commitKey{}, commit)))
+	})
+}
 
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
@@ -292,12 +322,12 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
 // (Note), and writes the request's line under route once next returns or panics, with the address
-// address reads from r and the time next took on clk.
+// address reads from r, the moment next started on clk and the time it took there.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	start := clk.Now()
 	rec := &recorder{ResponseWriter: w, kind: KindAnonymous, request: r.Context()}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() { rec.write(route, r, address(r), start, clk.Now().Sub(start), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	completed = true
 }
@@ -529,7 +559,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
+func (rec *recorder) write(route string, r *http.Request, address string, start time.Time, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
@@ -587,9 +617,30 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}
-	if build := pageBuild(route, r); build != "" {
-		attrs = append(attrs, "web_build", Clip(build))
+	// web_build keeps its place, and the rest of what the page names, the answering process's
+	// commit and the request's start follow it, so every field a reader found before them is where
+	// it was.
+	named := pageOf(route, r)
+	if named.build != "" {
+		attrs = append(attrs, "web_build", Clip(named.build))
 	}
+	if named.browser != "" {
+		attrs = append(attrs, "web_browser", Clip(named.browser))
+	}
+	if named.tab != "" {
+		attrs = append(attrs, "web_tab", Clip(named.tab))
+	}
+	if named.read != "" {
+		attrs = append(attrs, "web_read", Clip(named.read))
+	}
+	// The commit is the process's own, set on the request's context outside every route (ServedBy),
+	// never a value the request carries.
+	if commit, _ := r.Context().Value(commitKey{}).(string); commit != "" {
+		attrs = append(attrs, "server_commit", commit)
+	}
+	// slog writes a time.Time as RFC 3339 with its date and milliseconds, in the zone it is given:
+	// UTC, so every line names its start in one zone whatever the server's clock reads in.
+	attrs = append(attrs, "started_at", start.UTC())
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
 			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
@@ -616,15 +667,31 @@ func peerAddress(r *http.Request) string {
 	return Clip(r.RemoteAddr)
 }
 
-// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
-// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
-// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
-// query is parsed for it.
-func pageBuild(route string, r *http.Request) string {
-	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
-		return build
+// page is what a dashboard page names on a request (pageOf): its build, its browser, its tab and
+// why it made the request, each the caller's own text, unclipped.
+type page struct{ build, browser, tab, read string }
+
+// pageOf is what a dashboard page names on r, served under route: each value from its request
+// header, else, for the build, the browser and the tab on the two sockets' routes alone
+// (LiveSocketRoute and DocumentSocketRoute), from the query parameter the socket's upgrade names it
+// in, since a browser sets no header on a websocket. The read is a header's alone. A request that
+// names none of them, an agent's or a CLI's among them, names none, and no other route's query is
+// parsed for them.
+func pageOf(route string, r *http.Request) page {
+	named := page{
+		build:   r.Header.Get(contracts.DispatchWebBuildHeader),
+		browser: r.Header.Get(contracts.DispatchWebBrowserHeader),
+		tab:     r.Header.Get(contracts.DispatchWebTabHeader),
+		read:    r.Header.Get(contracts.DispatchWebReadHeader),
 	}
-	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if (route != LiveSocketRoute && route != DocumentSocketRoute) || (named.build != "" && named.browser != "" && named.tab != "") {
+		return named
+	}
+	query := r.URL.Query()
+	named.build = cmp.Or(named.build, query.Get(contracts.LiveSocketWebBuildParam))
+	named.browser = cmp.Or(named.browser, query.Get(contracts.WebSocketBrowserParam))
+	named.tab = cmp.Or(named.tab, query.Get(contracts.WebSocketTabParam))
+	return named
 }
 
 // Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's

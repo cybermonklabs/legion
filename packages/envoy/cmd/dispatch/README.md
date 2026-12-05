@@ -5820,7 +5820,7 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token server_commit=0123456789abcdef0123456789abcdef01234567 started_at=2026-10-25T05:55:15.436Z
 ```
 
 Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
@@ -5966,10 +5966,45 @@ Each item below names a field of the line, then what it holds.
 - `web_build`
 
   Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.
-  A request carries it in `Dispatch-Web-Build` (`contracts.DispatchWebBuildHeader`), on every read, write, upload and builds check the page makes; the live socket's upgrade carries it as the query parameter `web_build` (`contracts.LiveSocketWebBuildParam`), since a browser sets no header on a websocket, and the header wins where a request carries both.
-  The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
+  A request carries it in `Dispatch-Web-Build` (`contracts.DispatchWebBuildHeader`), on every read, write, upload and builds check the page makes; the upgrade of each of the page's two sockets, the live socket (`/ws/live`) and a document's (`/ws/doc/{room}`), carries it as the query parameter `web_build` (`contracts.LiveSocketWebBuildParam`), since a browser sets no header on a websocket, and the header wins where a request carries both.
+  The line reads that parameter on those two sockets' lines alone, and parses no other route's query for it.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
+
+- `web_browser`
+
+  Only on a dashboard page's line: the browser the page runs in, an identifier the page mints at random once and keeps in its origin's storage, so every tab of one browser names the same one and a reload names it again.
+  A request carries it in `Dispatch-Web-Browser` (`contracts.DispatchWebBrowserHeader`), and the upgrade of each of the page's two sockets as the query parameter `web_browser` (`contracts.WebSocketBrowserParam`), read as `web_build`'s is: the header wins where a request carries both, and no other route's query is parsed for it.
+  It grants nothing: authentication and permission never read it.
+
+- `web_tab`
+
+  Only on a dashboard page's line: the tab, an identifier each loaded document mints at random and never stores, so a reload and a duplicated tab each name their own.
+  A request carries it in `Dispatch-Web-Tab` (`contracts.DispatchWebTabHeader`), and the upgrade of each of the page's two sockets as the query parameter `web_tab` (`contracts.WebSocketTabParam`), read as `web_build`'s is.
+  It grants nothing: authentication and permission never read it.
+
+- `web_read`
+
+  Only on a dashboard page's line: why the page made the request, as the page names it in `Dispatch-Web-Read` (`contracts.DispatchWebReadHeader`).
+  `initial` is a read of the page's first load, `interactive` a read a person's own gesture started (a search, a hover, a further page, the read after their own write), `background` a refresh no one asked for at that moment, and `write` every write.
+  A socket names none, and the line reads no query for it.
+  The line writes the header as the request sent it, so a value that is none of the four is the caller's own text.
+  It grants nothing: authentication and permission never read it.
+
+  A request the browser makes on its own, a navigation or a download a link opens, carries no header of the page's, so its line names no build, browser, tab or read.
+
+- `server_commit`
+
+  The commit of the process that answered the request: the commit the image build stamped into its binary, which the process registers in its `server_processes` row (`processes.Instance.Commit`).
+  The process sets it on every request before any route or refusal reads the request (`accesslog.ServedBy`, outermost in `dispatchHandler`), so the line of a `refused` request names it too.
+  Nothing a request carries sets it.
+  A process whose build no image stamped names none, as its `/healthz` names its `commit` null.
+
+- `started_at`
+
+  On every line: the moment the request started, on the clock its `elapsed_ms` is read on, in UTC, as RFC 3339 with its date and milliseconds.
+  The line's own `time` is when it was written, once the request ended, so a websocket's `started_at` is its upgrade and its `time` its close.
+  A reader that counts the requests started in a window counts them by it.
 
 - `upload_source`
 
@@ -6003,8 +6038,8 @@ Each item below names a field of the line, then what it holds.
   The line is still written, and the panic still reaches the server.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a socket's line carries `web_build`, `web_browser` and `web_tab` from the query parameters that name them.
+The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent`, `web_build`, `web_browser`, `web_tab` and `web_read`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 

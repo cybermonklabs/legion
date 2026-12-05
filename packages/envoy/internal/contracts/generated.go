@@ -658,14 +658,27 @@ const LiveSocketMaxSubscriptions = 64
 // DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
 // build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
 // dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
-// parameter its live socket names it in, since a browser sets no header on a websocket; the
-// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
-// packages/contracts so the server and the dashboard name them once.
+// parameter its two sockets, GET /ws/live and GET /ws/doc/{room}, name it in, since a browser sets
+// no header on a websocket; the request's log line writes it as web_build. Generated from
+// LIVE_SOCKET_BUILD_RETIRED_CLOSE, DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and
+// LIVE_SOCKET_WEB_BUILD_PARAM in packages/contracts so the server and the dashboard name them once.
 const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of each request in, beside its build,
+// and WebSocketBrowserParam and WebSocketTabParam the query parameters its two sockets name the
+// browser and the tab in. The request's log line writes them as web_browser, web_tab and web_read,
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, WEB_SOCKET_BROWSER_PARAM and WEB_SOCKET_TAB_PARAM in packages/contracts
+// so the server and the dashboard name them once.
+const DispatchWebBrowserHeader = "Dispatch-Web-Browser"
+const DispatchWebTabHeader = "Dispatch-Web-Tab"
+const DispatchWebReadHeader = "Dispatch-Web-Read"
+const WebSocketBrowserParam = "web_browser"
+const WebSocketTabParam = "web_tab"
 
 // The direct session message header and the v1 session upload field are optional source
 // markers. These are generated from packages/contracts so the dashboard and server use
