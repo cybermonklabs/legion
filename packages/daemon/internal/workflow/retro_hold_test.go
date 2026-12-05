@@ -491,6 +491,33 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	}
 }
 
+// checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
+// heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
+// is true (walksTodaysLine) and else on the line of the retro beside the merge. The deployment
+// defines the checker: a plan of a role the deployment does not define stops its task at that step
+// (stopLostRole).
+func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	if child {
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if todaysLine {
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+	}
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
+	return pool, engine
+}
+
 // A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
 // that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
 // child's leave starts the retro with the task the pass into the retro would have started it with,
@@ -499,37 +526,16 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 // child, whose pass moves it into its retro at once.
 func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	t.Parallel()
-	// parent is LEGION-208 walking `implementer checker`, after the checker's pass, with
-	// heldParentChild in implementing beneath it where child is true.
-	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
-		t.Helper()
-		pool := migratedPool(t)
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
-		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
-			t.Fatalf("store the type of the checker: %v", err)
-		}
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		walksTodaysLine(t, pool, root.Key, root.Generation)
-		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
-		return pool, engine
-	}
 	const says = " Step 2 (checker) reported: pass. All clear."
 
-	pool, engine := parent(t, false)
+	pool, engine := checkerParent(t, false, true)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	control := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
 	if len(control) != 1 || !strings.Contains(control[0].Task, says) {
 		t.Fatalf("the control's retro starts = %+v, want one whose task says %q", control, says)
 	}
 
-	pool, engine = parent(t, true)
+	pool, engine = checkerParent(t, true, true)
 	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 	}
@@ -556,28 +562,6 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 // child, whose pass moves it into merging at once and starts both.
 func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	t.Parallel()
-	// parent is LEGION-208 walking `implementer checker`, after the checker's pass, with
-	// heldParentChild in implementing beneath it where child is true.
-	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
-		t.Helper()
-		pool := migratedPool(t)
-		// The deployment defines the checker, as main's twin above reads it: a plan of a role the
-		// deployment does not define stops its task at that step (stopLostRole).
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
-		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
-			t.Fatalf("store the type of the checker: %v", err)
-		}
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
-		return pool, engine
-	}
 	const (
 		says  = " Step 2 (checker) reported: pass. All clear."
 		steps = " Task: a. Steps: 1 implementer, 2 checker then Legion's merge, with Legion's retro beside it."
@@ -599,11 +583,11 @@ func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		return mergers[0], retros[0]
 	}
 
-	pool, engine := parent(t, false)
+	pool, engine := checkerParent(t, false, false)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	controlMerger, controlRetro := started(t, pool, "the control")
 
-	pool, engine = parent(t, true)
+	pool, engine = checkerParent(t, true, false)
 	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) || held.Hold.From != phase.Merging {
 		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
 	}

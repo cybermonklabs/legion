@@ -563,11 +563,11 @@ func heldParentReaders() []heldParentReader {
 			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
 				record.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
-		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (at the place the workflow hands it, mergeForwardPlace) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
+		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (at the place the workflow hands it, placeIn of PlacedAt) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
 			pr.ConflictingHead = pr.HeadSHA
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
-			place := readOnlyWalk(t, h.r.pool, h.r.engine, key).mergeForwardPlace(issue)
+			place, _ := readOnlyWalk(t, h.r.pool, h.r.engine, key).placeIn(record.PlacedAt(issue))
 			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue, h.line, &pr, nil, rules, nil),
 				classify.MergeComesNext(issue, h.line), classify.MergeForwardStands(h.line, place), classify.ConflictDefersForRound(issue))
 		}},
