@@ -155,7 +155,7 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 // shows that the replica released the request despite the stalled write. The row with a
 // refusing bound of one would run out of room if even one refusal kept its place.
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -167,7 +167,6 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 		"past the waiting bound, with a refusing bound of one": {0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
 			server, url := startDebugCalloutServer(t, keys)
 			log, service := startWithStalledLog(t, url, keys, Deps{}, replicaWaitingBound(row.waitingBound), replicaRefusingBound(row.refusingBound))
@@ -189,7 +188,7 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 // checks that the hub read a second refusal promptly. A live session admitted within half a
 // second proves that the second refusal released the slot while the log was still stalled.
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce), which missed under -race in this family of tests beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

@@ -60,7 +60,7 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 // must then read another refusal, a live session must be admitted within half a second, and
 // the replica must return to holding nothing while the scrape is still blocked.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce), which missed under -race in this family of tests beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
