@@ -1,9 +1,10 @@
 /**
  * The node views and plugins a host installs over the document's typed blocks that need nothing of
- * the host's own: the slot under the block a thread is anchored to (`AnchoredBlockView`), the mark
- * on the decision block the caret is inside (`askBlockEditingPlugin`), and the refusal of a reading
- * in an ask the server reads open (`readingsInOpenAsksPlugin`). Dispatch installs them with its own
- * decision-block and typed-block views (`features/doc/ask-block.ts`).
+ * the host's own: the node view a block with slots for React takes (`SlottedBlockView`), the slot
+ * under the block a thread is anchored to (`AnchoredBlockView`), the mark on the decision block the
+ * caret is inside (`askBlockEditingPlugin`), and the refusal of a reading in an ask the server
+ * reads open (`readingsInOpenAsksPlugin`). Dispatch installs them with its own decision-block,
+ * requirement and typed-block views (`features/doc/ask-block.ts`).
  */
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -52,24 +53,63 @@ function renderBlockSpec(
 }
 
 /**
+ * A node view drawn by its block's spec, with slots a React portal fills and ProseMirror never
+ * reads back: `AnchoredBlockView`, and Dispatch's requirement block's view. A slot needs a node
+ * view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
+ * a spec-rendered node as a suspect edit and redraws the node from its state, which would wipe a
+ * portal, so `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks
+ * in them out of the editor's keymaps. The slots stay mounted, and the portals in them with them,
+ * while the block's own text changes; a changed id, type or attribute is another block, which
+ * ProseMirror redraws (`update`).
+ */
+export abstract class SlottedBlockView implements NodeView {
+  abstract readonly dom: HTMLElement;
+  abstract readonly contentDOM: HTMLElement | undefined;
+  /** The view's slots, or none where it holds none. */
+  protected abstract readonly slots: readonly HTMLElement[];
+  private node: ProseMirrorNode;
+
+  constructor(node: ProseMirrorNode) {
+    this.node = node;
+  }
+
+  update(node: ProseMirrorNode): boolean {
+    if (!node.sameMarkup(this.node)) {
+      return false;
+    }
+    this.node = node;
+    return true;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    if (this.slots.some((slot) => slot.contains(mutation.target))) {
+      return true;
+    }
+    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
+    return this.contentDOM === undefined && mutation.type !== "selection";
+  }
+
+  stopEvent(event: Event): boolean {
+    const { target } = event;
+    return target instanceof Node && this.slots.some((slot) => slot.contains(target));
+  }
+}
+
+/**
  * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
  * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
- * that drawing beside a slot a React portal fills, so the thread is drawn inside the document
- * column directly below its block without a line of DOM being injected into the editor's own
- * tree. A slot needs a node view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror
- * reads a DOM change inside a spec-rendered node as a suspect edit and redraws the node from its
- * state, which would wipe the portal, so `ignoreMutation` excludes the slot and `stopEvent` keeps
- * the composer's keystrokes out of the editor's keymaps.
+ * that drawing beside a slot a React portal fills (`SlottedBlockView`), so the thread is drawn
+ * inside the document column directly below its block without a line of DOM being injected into
+ * the editor's own tree, and the composer's keystrokes stay out of the editor's keymaps.
  *
  * Every other block of the type draws its spec and nothing else, which is what the default view
  * does: one node view per type is installed, and only the anchored block takes a slot.
  */
-export class AnchoredBlockView implements NodeView {
+export class AnchoredBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
-  private readonly slot: HTMLElement | undefined;
-  private node: ProseMirrorNode;
 
   constructor(
     node: ProseMirrorNode,
@@ -78,11 +118,12 @@ export class AnchoredBlockView implements NodeView {
     private readonly registry: Map<number, AnchoredBlockHost>,
     private readonly publish: () => void
   ) {
-    this.node = node;
+    super(node);
     const drawn = renderBlockSpec(node, document);
     this.contentDOM = drawn.contentDOM;
     if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
       this.dom = drawn.dom;
+      this.slots = [];
       return;
     }
     const slot = document.createElement("div");
@@ -95,37 +136,13 @@ export class AnchoredBlockView implements NodeView {
     frame.dataset.dispatchThreadAnchor = blockId;
     frame.append(drawn.dom, slot);
     this.dom = frame;
-    this.slot = slot;
+    this.slots = [slot];
     this.registry.set(this.key, { blockId, key: this.key, slot });
     this.publish();
   }
 
-  update(node: ProseMirrorNode): boolean {
-    // The slot stays mounted, and the portal in it with it, while the block's own text changes;
-    // a changed id, type or attribute is another block, which ProseMirror redraws.
-    if (!node.sameMarkup(this.node)) {
-      return false;
-    }
-    this.node = node;
-    return true;
-  }
-
-  ignoreMutation(mutation: ViewMutationRecord): boolean {
-    if (this.slot?.contains(mutation.target) === true) {
-      return true;
-    }
-    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
-    return this.contentDOM === undefined && mutation.type !== "selection";
-  }
-
-  stopEvent(event: Event): boolean {
-    return (
-      this.slot !== undefined && event.target instanceof Node && this.slot.contains(event.target)
-    );
-  }
-
   destroy(): void {
-    if (this.slot === undefined) {
+    if (this.slots.length === 0) {
       return;
     }
     this.registry.delete(this.key);

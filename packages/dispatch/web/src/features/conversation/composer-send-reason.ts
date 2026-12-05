@@ -51,23 +51,23 @@ export function resolveDeletedReply(
   return COMPOSER_WORDS.deletedReply[parentKind] + (standing ? "" : ` ${DELETED_REPLY_WAY}`);
 }
 
+/** The words of Send's refusal of a draft kept for another address than the box shows, in its
+ *  host's words (`OutlineAnswers`): an address, around `addressWords`; a reply whose post is
+ *  gone, by its kind and what became of it; or a reply whose post stands. */
+export interface ElsewhereWords {
+  readonly address: { readonly after: string; readonly before: string };
+  readonly gone: Readonly<
+    Record<ReplyTarget["parentKind"], Readonly<Record<Exclude<ReplyListing, "standing">, string>>>
+  >;
+  readonly reply: string;
+}
+
 /** Why Send refuses a draft kept for another address. */
 export function elsewhereReasonOf(
   elsewhere: string | undefined,
   held: SentRequest | undefined,
   listingOf: (reply: ReplyTarget) => ReplyListing,
-  words:
-    | {
-        readonly address: { readonly after: string; readonly before: string };
-        readonly gone: Readonly<
-          Record<
-            ReplyTarget["parentKind"],
-            Readonly<Record<Exclude<ReplyListing, "standing">, string>>
-          >
-        >;
-        readonly reply: string;
-      }
-    | undefined
+  words: ElsewhereWords | undefined
 ): string | undefined {
   if (elsewhere === undefined || held === undefined || words === undefined) return elsewhere;
   if (held.replyTo === null) {

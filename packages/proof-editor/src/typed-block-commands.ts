@@ -205,6 +205,18 @@ function insert(
   return true;
 }
 
+/** The body `source` gives a `typedNode` block it is retyped into: its own node without its id,
+ *  or null where the typed node's content does not take it, so no block is retyped into a block
+ *  it cannot be. */
+function retypedBody(typedNode: NodeType, source: LocatedBlock): ProseMirrorNode | null {
+  const body = source.node.type.create(
+    { ...source.node.attrs, [BLOCK_ID_ATTR]: null },
+    source.node.content,
+    source.node.marks
+  );
+  return typedNode.contentMatch.matchType(body.type)?.validEnd ? body : null;
+}
+
 function retype(
   context: TypedBlockCommandContext,
   schema: BlockSchema,
@@ -217,12 +229,8 @@ function retype(
   if (source === null) return false;
   const type = findCreatableType(schema, typeName);
   const typedNode = nodeType(state, type);
-  const body = source.node.type.create(
-    { ...source.node.attrs, [BLOCK_ID_ATTR]: null },
-    source.node.content,
-    source.node.marks
-  );
-  if (!typedNode.contentMatch.matchType(body.type)?.validEnd) return false;
+  const body = retypedBody(typedNode, source);
+  if (body === null) return false;
   const replacement = typedNode.createChecked(
     {
       ...clientAttributes(schema, type, attrs),
@@ -275,12 +283,8 @@ function canRetype(
 ): boolean {
   try {
     const typedNode = nodeType(state, type);
-    const body = source.node.type.create(
-      { ...source.node.attrs, [BLOCK_ID_ATTR]: null },
-      source.node.content,
-      source.node.marks
-    );
-    if (!typedNode.contentMatch.matchType(body.type)?.validEnd) return false;
+    const body = retypedBody(typedNode, source);
+    if (body === null) return false;
     typedNode.createChecked({ [BLOCK_ID_ATTR]: blockIdOf(source.node) }, body);
     return true;
   } catch {

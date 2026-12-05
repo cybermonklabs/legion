@@ -88,6 +88,19 @@ export function ComponentDetails({
   };
   const issues = component.issues ?? [];
   const { done, open } = splitWork(issues);
+  /** The rows of one Work list, open or done. */
+  const workRows = (list: readonly ArchitectureTreeIssue[]): ReactNode =>
+    list.map((issue) => (
+      <WorkRow
+        component={component.id}
+        componentLink={componentLink}
+        expanded={expanded.includes(issue.key)}
+        issue={issue}
+        key={issue.key}
+        onToggle={() => toggleExpanded(issue.key)}
+        tree={tree}
+      />
+    ));
   const headingId = `component-details-${component.id}`;
   const dependencies = (component.depends_on ?? []).map((id) => ({
     id,
@@ -135,17 +148,7 @@ export function ComponentDetails({
             <p className={`mt-1 text-sm ${textMutedOnSurface}`}>Every issue here is done.</p>
           ) : (
             <ul aria-label={`Open work on ${component.title}`} className="mt-1 space-y-1">
-              {open.map((issue) => (
-                <WorkRow
-                  component={component.id}
-                  componentLink={componentLink}
-                  expanded={expanded.includes(issue.key)}
-                  issue={issue}
-                  key={issue.key}
-                  onToggle={() => toggleExpanded(issue.key)}
-                  tree={tree}
-                />
-              ))}
+              {workRows(open)}
             </ul>
           )}
           {done.length === 0 ? null : (
@@ -158,17 +161,7 @@ export function ComponentDetails({
               />
               {showDone ? (
                 <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
-                  {done.map((issue) => (
-                    <WorkRow
-                      component={component.id}
-                      componentLink={componentLink}
-                      expanded={expanded.includes(issue.key)}
-                      issue={issue}
-                      key={issue.key}
-                      onToggle={() => toggleExpanded(issue.key)}
-                      tree={tree}
-                    />
-                  ))}
+                  {workRows(done)}
                 </ul>
               ) : null}
             </div>

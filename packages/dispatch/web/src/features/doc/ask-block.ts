@@ -10,6 +10,7 @@ import {
   type NodeViewConstructor,
   type ProseMirrorNode,
   readingsInOpenAsksPlugin,
+  SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
 
@@ -81,20 +82,15 @@ export interface RequirementSlots {
 /**
  * The node view of a requirement on the live spec, whose block carries the coverage read's marks
  * of it: `typedBlockView`'s drawing, the same DOM under the same `data-block-id`, with two slots a
- * React portal fills, the gaps in `marks`, the last child of the block's header, and the
- * Referenced-by toggle in `references`, after its content hole. Its hosts go to a registry, which
- * tells `RequirementSlots` of every live one. `AskBlockView` below says why a slot needs a node
- * view: ProseMirror reads a DOM change inside a spec-rendered node as a suspect edit and redraws
- * the node from its state, which would wipe the portals, so `ignoreMutation` excludes the slots,
- * and `stopEvent` keeps the toggle's keystrokes and clicks out of the editor's keymaps.
+ * React portal fills (`SlottedBlockView` says why they need a node view), the gaps in `marks`, the
+ * last child of the block's header, and the Referenced-by toggle in `references`, after its
+ * content hole. Its hosts go to a registry, which tells `RequirementSlots` of every live one.
  */
-class RequirementBlockView implements NodeView {
+class RequirementBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
-  private readonly marks: HTMLElement;
-  private readonly references: HTMLElement;
-  private node: ProseMirrorNode;
 
   constructor(
     node: ProseMirrorNode,
@@ -103,47 +99,23 @@ class RequirementBlockView implements NodeView {
     private readonly registry: Map<number, RequirementBlockHost>,
     private readonly publish: () => void
   ) {
-    this.node = node;
+    super(node);
     const drawn = typedBlockView(node, document, type);
     this.dom = drawn.dom as HTMLElement;
     this.contentDOM = drawn.contentDOM ?? undefined;
-    this.marks = portalSlot(document, "requirementSlot", "marks");
-    this.references = portalSlot(document, "requirementSlot", "references");
-    this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(this.marks);
-    this.contentDOM?.after(this.references);
+    const marks = portalSlot(document, "requirementSlot", "marks");
+    const references = portalSlot(document, "requirementSlot", "references");
+    this.slots = [marks, references];
+    this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(marks);
+    this.contentDOM?.after(references);
     const blockId = node.attrs.blockId;
     this.registry.set(this.key, {
       blockId: typeof blockId === "string" ? blockId : "",
       key: this.key,
-      marks: this.marks,
-      references: this.references,
+      marks,
+      references,
     });
     this.publish();
-  }
-
-  update(node: ProseMirrorNode): boolean {
-    // The slots stay mounted, and the portals in them with them, while the block's own text
-    // changes; a changed id or attribute is another block, which ProseMirror redraws.
-    if (!node.sameMarkup(this.node)) {
-      return false;
-    }
-    this.node = node;
-    return true;
-  }
-
-  ignoreMutation(mutation: ViewMutationRecord): boolean {
-    if (this.marks.contains(mutation.target) || this.references.contains(mutation.target)) {
-      return true;
-    }
-    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
-    return this.contentDOM === undefined && mutation.type !== "selection";
-  }
-
-  stopEvent(event: Event): boolean {
-    return (
-      event.target instanceof Node &&
-      (this.marks.contains(event.target) || this.references.contains(event.target))
-    );
   }
 
   destroy(): void {

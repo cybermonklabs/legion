@@ -239,6 +239,7 @@ export {
   editingAskBlockPos,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
+  SlottedBlockView,
 } from "./typed-block-views";
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:

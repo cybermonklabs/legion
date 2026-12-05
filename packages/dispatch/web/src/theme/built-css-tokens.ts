@@ -69,6 +69,12 @@ function addRootColorTokens(css: string, tokens: Set<string>): void {
   }
 }
 
+/** The `--color-*` tokens a style sheet declares, by scheme: `light` and `dark`. */
+export interface SchemeTokenNames {
+  readonly light: ReadonlySet<string>;
+  readonly dark: ReadonlySet<string>;
+}
+
 /**
  * The `--color-*` tokens the built stylesheet `css` declares. `light`: each declared in a `:root`
  * or `:root,:host` rule directly inside `@layer theme`, where Tailwind writes every `@theme` token
@@ -76,10 +82,7 @@ function addRootColorTokens(css: string, tokens: Set<string>): void {
  * dark)`. The build's top-level `:root` rules declare no colour token (they read two), so neither
  * set reads them, and a token the dark block alone declares is no light token.
  */
-export function rootTokenNames(css: string): {
-  readonly light: ReadonlySet<string>;
-  readonly dark: ReadonlySet<string>;
-} {
+export function rootTokenNames(css: string): SchemeTokenNames {
   const light = new Set<string>();
   const dark = new Set<string>();
   for (const block of topLevelBlocks(withoutComments(css))) {

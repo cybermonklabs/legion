@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { linkedStylesheets, rootTokenNames, themeTokenDeclarations } from "./built-css-tokens";
+import {
+  linkedStylesheets,
+  rootTokenNames,
+  type SchemeTokenNames,
+  themeTokenDeclarations,
+} from "./built-css-tokens";
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
 
@@ -111,10 +116,7 @@ function escapeClassName(token: string): string {
 /** The `--color-*` tokens `styles.css` declares (`themeTokenDeclarations`): `light`, each of a
  *  top-level `@theme` or `@theme static` block; `dark`, each of the `:root` of a top-level
  *  dark-scheme block. */
-function sourceTokenNames(css: string): {
-  readonly light: ReadonlySet<string>;
-  readonly dark: ReadonlySet<string>;
-} {
+function sourceTokenNames(css: string): SchemeTokenNames {
   const light = new Set<string>();
   const dark = new Set<string>();
   for (const { block, property } of themeTokenDeclarations(css)) {

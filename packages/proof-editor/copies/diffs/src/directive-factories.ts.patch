@@ -327,17 +327,22 @@
      if (
        code === null ||
        code === 60 ||
-@@ -387,7 +421,7 @@ export function factoryAttributes(
+@@ -386,8 +420,9 @@ export function factoryAttributes(
+     return valueUnquoted;
    }
  
++  // jscpd:ignore-start: micromark repeats `shortcut` here, and check:copies holds this file to it
    /** @type {State} */
 -  function valueUnquoted(code) {
 +  function valueUnquoted(code: Code): State | undefined {
      if (
        code === null ||
        code === 34 ||
-@@ -410,7 +444,7 @@ export function factoryAttributes(
+@@ -408,9 +443,10 @@ export function factoryAttributes(
+     effects.consume(code);
+     return valueUnquoted;
    }
++  // jscpd:ignore-end
  
    /** @type {State} */
 -  function valueQuotedStart(code) {
@@ -345,7 +350,7 @@
      if (code === marker) {
        effects.enter(attributeValueMarker);
        effects.consume(code);
-@@ -424,7 +458,7 @@ export function factoryAttributes(
+@@ -424,7 +460,7 @@ export function factoryAttributes(
    }
  
    /** @type {State} */
@@ -354,7 +359,7 @@
      if (code === marker) {
        effects.exit(attributeValueType);
        return valueQuotedStart(code);
-@@ -443,7 +477,7 @@ export function factoryAttributes(
+@@ -443,7 +479,7 @@ export function factoryAttributes(
    }
  
    /** @type {State} */
@@ -363,7 +368,7 @@
      if (code === marker || code === null || markdownLineEnding(code)) {
        effects.exit(attributeValueData);
        return valueQuotedBetween(code);
-@@ -453,12 +487,12 @@ export function factoryAttributes(
+@@ -453,12 +489,12 @@ export function factoryAttributes(
    }
  
    /** @type {State} */

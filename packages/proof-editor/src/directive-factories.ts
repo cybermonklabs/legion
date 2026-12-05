@@ -420,6 +420,7 @@ export function factoryAttributes(
     return valueUnquoted;
   }
 
+  // jscpd:ignore-start: micromark repeats `shortcut` here, and check:copies holds this file to it
   /** @type {State} */
   function valueUnquoted(code: Code): State | undefined {
     if (
@@ -442,6 +443,7 @@ export function factoryAttributes(
     effects.consume(code);
     return valueUnquoted;
   }
+  // jscpd:ignore-end
 
   /** @type {State} */
   function valueQuotedStart(code: Code): State | undefined {

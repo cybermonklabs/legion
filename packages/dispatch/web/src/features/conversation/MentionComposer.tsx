@@ -139,6 +139,7 @@ import type {
 import { composeRequest, sentRequestOf } from "./composer-request";
 import {
   composerDiscardLabel,
+  type ElsewhereWords,
   elsewhereReasonOf,
   resolveDeletedReply,
   resolveOutlineReason,
@@ -339,13 +340,7 @@ export interface OutlineAnswers {
       readonly instead: ComposerWords["delivery"]["unsupported"]["instead"];
     };
   };
-  readonly elsewhere: {
-    readonly address: { readonly after: string; readonly before: string };
-    readonly gone: Readonly<
-      Record<ReplyTarget["parentKind"], Readonly<Record<Exclude<ReplyListing, "standing">, string>>>
-    >;
-    readonly reply: string;
-  };
+  readonly elsewhere: ElsewhereWords;
   readonly goneReply: GoneReplyWords;
   readonly keptReply: KeptReplyWords;
   readonly late: string;
