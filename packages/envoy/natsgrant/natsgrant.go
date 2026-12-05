@@ -957,6 +957,89 @@ func StepDown() Permissions {
 	}
 }
 
+// OSSVFindInbox is the OSS Verify find-index runner's inbox prefix (nats.CustomInboxPrefix), the
+// one subscribe of its grant (OSSVFind), as the deployment's runner names it. It is outside
+// ReplyRoot: the runner only sends requests, its pulls among them, and a request's reply needs no
+// export. It is one subject token with no trailing dot, which nats.go's CustomInboxPrefix refuses,
+// and a wildcard matches whole tokens, so its subscribe reaches no other prefix that begins with
+// the same characters: OSSVFindConsumersInbox's replies do not reach the runner.
+const OSSVFindInbox = "_INBOX_ossv_find"
+
+// OSSVFindConsumersInbox is the inbox prefix (nats.CustomInboxPrefix) of the Job that creates or
+// updates the OSS Verify find-index runner's durables, the one subscribe of its grant
+// (OSSVFindConsumers), as the deployment's Job names it. It is outside ReplyRoot: the Job only
+// sends requests, and a request's reply needs no export. It is one subject token of its own, so
+// OSSVFindInbox's subscribe does not reach it, and its own subscribe does not reach OSSVFindInbox.
+const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
+
+// OSSVFindDurables are the durable consumers of the notification stream (bus.Stream) that the OSS
+// Verify find-index runner reads, the builder's and the test's, in that order: OSSVFindConsumers
+// creates and updates them, and OSSVFind reads, pulls and acknowledges them. Both grants name these
+// two alone, so a holder of either reaches no other consumer of the stream. Each call returns a
+// slice of its own, so a caller may change it without changing another's.
+func OSSVFindDurables() []string {
+	return []string{"ossv-find-builder", "ossv-find-test"}
+}
+
+// OSSVFind is the grant of the OSS Verify find-index runner, a BROKER_NATS_SERVICES entry of kind
+// ossv-find, which reads the notifications its two durables of the notification stream
+// (OSSVFindDurables) admit and acknowledges each. Publish, for each durable in order: its info
+// (CONSUMER.INFO), its pull (CONSUMER.MSG.NEXT) and its acknowledgements
+// ($JS.ACK.<stream>.<durable>.>). Every other grant that reads consumers of the notification
+// stream reaches every consumer of it (Daemon, sessionConsumerCalls), and that stream carries
+// Slack, Dispatch and agent traffic; this one names its two durables whole, so the runner pulls
+// from no other consumer. It holds no consumer create: a create carries any filter subject in its
+// body, and a push consumer's deliver subject, so a holder could read every message of the
+// stream; the runner cannot change what its durables read, and OSSVFindConsumers, which the
+// deployment runs in a Job of its own, makes them. It holds no stream info either, so a client
+// binds a durable by its name alone (nats.go's jetstream Consumer, which reads the consumer's info
+// and not the stream's). It holds no stored-message get (STREAM.MSG.GET), no direct get
+// (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API. As every
+// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
+// reply subject of its choosing, a pull's messages among them; operatorReleased's comment says
+// what that reaches. Subscribe: its own inbox prefix alone (OSSVFindInbox), never _INBOX.>, where
+// other clients' replies arrive. It has no deny list.
+func OSSVFind() Permissions {
+	var publish []string
+	for _, durable := range OSSVFindDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+			jsAck+bus.Stream+"."+durable+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{OSSVFindInbox + ".>"}}
+}
+
+// OSSVFindConsumers is the grant of the Job that creates or updates the OSS Verify find-index
+// runner's two durables of the notification stream (OSSVFindDurables), a BROKER_NATS_SERVICES
+// entry of kind ossv-find-consumers. Publish, for each durable in order: its create
+// ($JS.API.CONSUMER.CREATE.<stream>.<durable>) and its info (CONSUMER.INFO). The create subject
+// carries no filter token: it is the one the JetStream API uses for a durable of more than one
+// filter subject, whose filters are in the request's body, and it also updates a durable that
+// exists. A create carries any filter subject in its body, and a push consumer's deliver subject
+// under the creator's own inbox prefix, and NATS authorizes subjects alone, so a holder can read
+// every message of the stream that a filter it names admits, as the comments on Operator and JSRead
+// say of a create: the deployment runs this kind only in the Job of its apply, and the runner
+// holds OSSVFind, which creates nothing. It names its two durables whole, so it creates, updates
+// and reads no other consumer of the stream. It holds no pull (CONSUMER.MSG.NEXT), no
+// acknowledgement, no consumer delete, no stored-message get (STREAM.MSG.GET), no direct get
+// (DIRECT.GET), no stream info, and publishes nothing outside the JetStream API. As every grant
+// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
+// inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where other clients' replies
+// arrive. It has no deny list.
+func OSSVFindConsumers() Permissions {
+	var publish []string
+	for _, durable := range OSSVFindDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{OSSVFindConsumersInbox + ".>"}}
+}
+
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
 // JetStream into an account of its own exports one reply root to the clients' account rather than
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
