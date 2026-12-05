@@ -12,14 +12,12 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/access/buckettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // removalRow is a people row as TestAnAdminRemovesARegistration reads it: its kind, and its
@@ -140,34 +138,9 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 		t.Helper()
 		call(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key, "default_assignee": colleague}, colleague, http.StatusCreated, "")
 	}
-	// limitedMembers is the bucket's limited-members entry as the hub holds it, with its bytes and
-	// its revision: the zero LimitedMembers at revision 0 while the hub holds no bucket or no key.
-	limitedMembers := func(t *testing.T) (privatebucket.LimitedMembers, []byte, uint64) {
-		t.Helper()
-		kv, err := writer.JS().KeyValue(privatebucket.Bucket)
-		if errors.Is(err, natsgo.ErrBucketNotFound) {
-			return privatebucket.LimitedMembers{}, nil, 0
-		}
-		if err != nil {
-			t.Fatalf("open the bucket %s: %v", privatebucket.Bucket, err)
-		}
-		entry, err := kv.Get(privatebucket.LimitedMembersKey)
-		if errors.Is(err, natsgo.ErrKeyNotFound) {
-			return privatebucket.LimitedMembers{}, nil, 0
-		}
-		if err != nil {
-			t.Fatalf("read the key %s: %v", privatebucket.LimitedMembersKey, err)
-		}
-		value, err := privatebucket.Decode(privatebucket.LimitedMembersKey, entry.Value())
-		limited, ok := value.(privatebucket.LimitedMembers)
-		if err != nil || !ok {
-			t.Fatalf("the key %s holds %s, no limited-members record: %v", privatebucket.LimitedMembersKey, entry.Value(), err)
-		}
-		return limited, entry.Value(), entry.Revision()
-	}
 	limitedProjects := func(t *testing.T, email string) ([]string, bool) {
 		t.Helper()
-		entry, _, _ := limitedMembers(t)
+		entry, _, _ := buckettest.LimitedMembers(t, writer)
 		return entry.Projects(email)
 	}
 	read := func(t *testing.T, email string) removalState {
@@ -182,7 +155,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 		case !errors.Is(err, pgx.ErrNoRows):
 			t.Fatalf("read the people row of %s: %v", email, err)
 		}
-		_, entry, revision := limitedMembers(t)
+		_, entry, revision := buckettest.LimitedMembers(t, writer)
 		state.Entry, state.Revision = string(entry), revision
 		return state
 	}

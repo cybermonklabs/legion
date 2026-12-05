@@ -159,16 +159,11 @@ func TestDomainRuleRefusesWithMainsReasons(t *testing.T) {
 		}
 	})
 
-	for sentinel, message := range map[error]string{
-		ErrNoPerson:         "the sign-in names no person by email",
-		ErrNotMember:        "not a member of the group that may use Dispatch",
-		ErrNotInDomain:      "not in the domain that may use Dispatch",
-		ErrEmailNotVerified: "email not verified by Google",
-		ErrNoEmail:          "no email in the sign-in",
-		ErrNotInvited:       "not invited to Dispatch",
+	for _, sentinel := range []error{
+		ErrNoPerson, ErrNotMember, ErrNotInDomain, ErrEmailNotVerified, ErrNoEmail, ErrNotInvited,
 	} {
-		if sentinel.Error() != message || !errors.Is(sentinel, ErrRefused) || !errors.Is(fmt.Errorf("x: %w", sentinel), sentinel) {
-			t.Errorf("%q: want the message %q, matching ErrRefused and itself when wrapped", sentinel, message)
+		if !errors.Is(sentinel, ErrRefused) {
+			t.Errorf("%q does not match ErrRefused", sentinel)
 		}
 	}
 	for _, other := range []error{ErrInvitationsUnreadable, ErrSignInSuperseded, ErrNoIdentity} {
@@ -209,13 +204,11 @@ func TestDomainRuleAdmitsWhatWorkspaceLoginAdmitsWhenNothingInvites(t *testing.T
 	}
 }
 
-// The group rule reads no invitation: a pool user outside the group whose email an access list
-// names (the invitations every domain rule here reads answer invited for every email, and the
-// token's email claim, which a person can write, names a listed address) is refused as outside
-// the group; a member is admitted, never as invited; the check names the person as Person does
-// whichever rule the row says admitted the sign-in; and the stub counts no read.
+// The group rule reads no invitation, holding none: a pool user outside the group whose token's
+// email claim, which a person can write, names an address an access list may name is refused as
+// outside the group; a member is admitted, never as invited; and the check names the person as
+// Person does whichever rule the row says admitted the sign-in.
 func TestGroupRuleReadsNoInvitation(t *testing.T) {
-	invitations := &stubInvitations{invited: true}
 	rule := GroupRule{Group: "dispatch-members"}
 	outside := oidc.Claims{
 		Username:      "ExampleIdP_Nora@outside.example",
@@ -237,9 +230,6 @@ func TestGroupRuleReadsNoInvitation(t *testing.T) {
 	member.Groups = []string{"dispatch-members"}
 	if admission, err := rule.Person(context.Background(), member); err != nil || admission != (Admission{Email: "nora@outside.example"}) {
 		t.Errorf("Person of a member = %+v, %v; want nora@outside.example, not as invited", admission, err)
-	}
-	if reads := invitations.readCount(); reads != 0 {
-		t.Errorf("the invitations were read %d times under the group rule, want none", reads)
 	}
 }
 

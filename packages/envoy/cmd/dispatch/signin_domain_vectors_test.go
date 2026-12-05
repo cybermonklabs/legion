@@ -76,7 +76,7 @@ func TestCheckDomainShapeTakesTheSharedSignInDomainVectors(t *testing.T) {
 // entry taken is held as its A-labels, the form the sign-in rule compares an address's domain in;
 // an entry refused refuses the boot naming "entry 2 of 2", and never the entry. A vector holding a
 // comma, which the component's rule refuses, is no single entry of a list the boot splits at each
-// comma: the boot reads its pieces as entries of their own.
+// comma: the boot takes its pieces as entries of their own.
 func TestTheWorkspaceDomainsTakeTheSharedVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readSignInDomainVectors(t)
@@ -99,9 +99,9 @@ func TestTheWorkspaceDomainsTakeTheSharedVectors(t *testing.T) {
 	for _, entry := range vectors.WorkspaceDomains.Refused {
 		resolved, err := boot(entry)
 		if strings.Contains(entry, ",") {
-			// Its pieces lengthen the list, so the boot reads no entry 2 of 2 in it, taken or not.
-			if (err == nil && len(resolved.SignInWorkspaceDomains) == 2) || (err != nil && strings.Contains(err.Error(), position)) {
-				t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry %q: SignInWorkspaceDomains = %q, err = %v, want its pieces read as entries of their own", entry, resolved.SignInWorkspaceDomains, err)
+			// Its pieces lengthen the list, and the boot takes each as an entry of its own.
+			if want := []string{first, "example.net", "example.org"}; err != nil || !slices.Equal(resolved.SignInWorkspaceDomains, want) {
+				t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry %q: SignInWorkspaceDomains = %q, err = %v, want %q, its pieces read as entries of their own", entry, resolved.SignInWorkspaceDomains, err, want)
 			}
 			continue
 		}

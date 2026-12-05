@@ -52,12 +52,19 @@ func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// signInAt runs the Google sign-in a browser starts at host on rig: GET /auth/start there, the
-// issuer's sign-in, and the callback at the redirect_uri the start sent the issuer, where the
-// browser follows it. It answers that redirect_uri and the session cookie the callback set.
+// signInAt is signInAtAs as the Workspace person googleClaims names under google-subject.
 func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) {
 	t.Helper()
-	rig.issuer.SignInAs(googleClaims("google-subject"))
+	return signInAtAs(t, rig, host, googleClaims("google-subject"))
+}
+
+// signInAtAs runs the Google sign-in a browser starts at host on rig as the person claims names:
+// GET /auth/start there, the issuer's sign-in, and the callback at the redirect_uri the start sent
+// the issuer, where the browser follows it. It answers that redirect_uri and the session cookie the
+// callback set.
+func signInAtAs(t *testing.T, rig *signInRig, host string, claims map[string]any) (string, *http.Cookie) {
+	t.Helper()
+	rig.issuer.SignInAs(claims)
 	location, state := rig.start(t, "https://"+host+"/auth/start")
 	redirectURI := location.Query().Get("redirect_uri")
 	code, returned := rig.issuer.Authorize(t, location.String())

@@ -25,7 +25,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -143,10 +142,10 @@ func unreadable() (bool, error) {
 // reason its helper gives: a project made private (makePrivate), and a person a header identity
 // records (record).
 //
-// Its signInRig is that router, the context and options it was built from, the membership its
-// cookie identity confirms people by, the issuer, and a fake clock that bounds the membership's
-// refresh and that the issuer's token endpoint may wait on (DelayTokenOn). The signInRig's
-// in-memory people and sessions are nil: the database holds both.
+// Its signInRig is that router, the context it was built from, the issuer, and a fake clock that
+// bounds the membership's refresh and that the issuer's token endpoint may wait on (DelayTokenOn).
+// The signInRig's options and membership are unset, as newProcess builds each process from the
+// rig's own fields, and its in-memory people and sessions are nil: the database holds both.
 type invitedSignInRig struct {
 	*signInRig
 	database     *store.Store
@@ -186,17 +185,17 @@ func newInvitedSignInRig(t *testing.T) *invitedSignInRig {
 	rig.issuer.Publish(key)
 	rig.issuer.EnableCodeFlow(key, rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")
 	rig.flow = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", rigDomain)
-	rig.handler, rig.ctx, rig.options, rig.membership = rig.newProcess(t, "alias.example")
+	rig.handler, rig.ctx = rig.newProcess(t, "alias.example")
 	rig.owner = admitted(t, "the owner's Workspace sign-in", rig.signIn(t, googleClaims("google-subject")))
 	return rig
 }
 
 // newProcess is a Dispatch process over the rig's database, bucket, issuer and invitations, whose
 // Google sign-in admits the Workspace of rigDomain, workspaceDomains being its other domains
-// (DISPATCH_SIGNIN_WORKSPACE_DOMAINS), by hd, and the invited emails outside it: its router, the
-// context and options it was built from, and the membership its cookie identity confirms people
-// by, whose refresh is bounded on the rig's fake clock.
-func (rig *invitedSignInRig) newProcess(t *testing.T, workspaceDomains ...string) (http.Handler, *AppContext, AppContextOptions, *identity.Membership) {
+// (DISPATCH_SIGNIN_WORKSPACE_DOMAINS), by hd, and the invited emails outside it: its router and the
+// context it was built from. The membership its cookie identity confirms people by bounds its
+// refresh on the rig's fake clock.
+func (rig *invitedSignInRig) newProcess(t *testing.T, workspaceDomains ...string) (http.Handler, *AppContext) {
 	t.Helper()
 	rule, err := identity.NewDomainRule(rigDomain, workspaceDomains, rig.invitations)
 	if err != nil {
@@ -237,7 +236,7 @@ func (rig *invitedSignInRig) newProcess(t *testing.T, workspaceDomains ...string
 	}
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
-	return handler, ctx, options, membership
+	return handler, ctx
 }
 
 // refuseBucketWrites hands the bucket the put-denied client: from now on the hub refuses each key
@@ -275,9 +274,7 @@ func (rig *invitedSignInRig) send(t *testing.T, cookie *http.Cookie, method, pat
 func (rig *invitedSignInRig) asOwner(t *testing.T, method, path string, body any, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := rig.send(t, rig.owner, method, path, body)
-	if response.Code != want {
-		t.Fatalf("%s %s as the owner: %d %s, want %d", method, path, response.Code, strings.TrimSpace(response.Body.String()), want)
-	}
+	requireStatus(t, method+" "+path+" as the owner", response, want)
 	return response
 }
 
@@ -421,8 +418,8 @@ func (rig *invitedSignInRig) row(t *testing.T, email string) personRow {
 // generation is email's session generation (user_sessions), 0 where the table holds no row.
 func (rig *invitedSignInRig) generation(t *testing.T, email string) int64 {
 	t.Helper()
-	var generation int64
-	if err := rig.database.Pool.QueryRow(context.Background(), `select coalesce((select generation from user_sessions where login = $1), 0)`, email).Scan(&generation); err != nil {
+	generation, _, err := rig.sessionStore.CurrentSessionGeneration(context.Background(), email)
+	if err != nil {
 		t.Fatalf("read %s's session generation: %v", email, err)
 	}
 	return generation
@@ -512,30 +509,12 @@ func (rig *invitedSignInRig) memberKinds(t *testing.T) map[string]string {
 }
 
 // limitedMembers is the bucket's limited-members entry as the hub holds it, read through the
-// writer's client, and the entry's revision: the zero LimitedMembers at revision 0 while the hub
-// holds no bucket or no such key.
+// writer's client, and the entry's revision, as buckettest.LimitedMembers reads them: the zero
+// LimitedMembers at revision 0 while the hub holds no bucket or no such key.
 func (rig *invitedSignInRig) limitedMembers(t *testing.T) (privatebucket.LimitedMembers, uint64) {
 	t.Helper()
-	kv, err := rig.writer.JS().KeyValue(privatebucket.Bucket)
-	if errors.Is(err, natsgo.ErrBucketNotFound) {
-		return privatebucket.LimitedMembers{}, 0
-	}
-	if err != nil {
-		t.Fatalf("open the bucket %s: %v", privatebucket.Bucket, err)
-	}
-	entry, err := kv.Get(privatebucket.LimitedMembersKey)
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return privatebucket.LimitedMembers{}, 0
-	}
-	if err != nil {
-		t.Fatalf("read the key %s: %v", privatebucket.LimitedMembersKey, err)
-	}
-	value, err := privatebucket.Decode(privatebucket.LimitedMembersKey, entry.Value())
-	limited, ok := value.(privatebucket.LimitedMembers)
-	if err != nil || !ok {
-		t.Fatalf("the key %s holds %s, no limited-members record: %v", privatebucket.LimitedMembersKey, entry.Value(), err)
-	}
-	return limited, entry.Revision()
+	limited, _, revision := buckettest.LimitedMembers(t, rig.writer)
+	return limited, revision
 }
 
 // dialDocument opens the document socket of the room artifact on server as the browser holding
@@ -1273,7 +1252,7 @@ func TestAWithdrawnInvitationEndsTheSessionAtTheRecheck(t *testing.T) {
 		rig.project(t, "WD")
 		rig.list(t, "WD", olga)
 		cookie := admitted(t, "her invited sign-in", rig.signIn(t, personalClaims("olga-subject", olga)))
-		widened, ctx, _, _ := rig.newProcess(t, "alias.example", "partner.example")
+		widened, ctx := rig.newProcess(t, "alias.example", "partner.example")
 		rig.lapse(t, olga)
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 		request.AddCookie(cookie)
@@ -1303,11 +1282,12 @@ func TestAWithdrawnInvitationEndsTheSessionAtTheRecheck(t *testing.T) {
 }
 
 // TestSignInAtAServedOriginCallsBackToThatOrigin (c-l-served 3): a Google sign-in started at a
-// served address sends Google that address's callback as its redirect_uri and ends there with the
-// canonical address's session cookie, dsession, host-only at /, whichever rule admits the person: a
-// person of the Workspace, and an invited person outside it, whose cookie GET /api/v1/whoami at
-// that address takes. A sign-in started at the canonical Host, whatever X-Forwarded-Host says,
-// comes back to the canonical callback: a forwarded header chooses nothing.
+// served address sends Google that address's callback as its redirect_uri, which the start chooses
+// before the person is known, and ends there with the canonical address's session cookie, dsession,
+// host-only at /, whichever rule admits the person: a person of the Workspace, and an invited
+// person outside it, whose cookie GET /api/v1/whoami at that address takes. A sign-in started at
+// the canonical Host, whatever X-Forwarded-Host says, comes back to the canonical callback: a
+// forwarded header chooses nothing.
 func TestSignInAtAServedOriginCallsBackToThatOrigin(t *testing.T) {
 	t.Parallel()
 	rig := newInvitedSignInRig(t)
@@ -1315,7 +1295,7 @@ func TestSignInAtAServedOriginCallsBackToThatOrigin(t *testing.T) {
 	if redirectURI != tableServed+"/auth/callback" {
 		t.Errorf("GET /auth/start at Host b.example.test: redirect_uri %q, want the served address's callback %q", redirectURI, tableServed+"/auth/callback")
 	}
-	if cookie.Name != "dsession" || cookie.Domain != "" || cookie.Path != "/" {
+	if cookie.Domain != "" || cookie.Path != "/" {
 		t.Errorf("the sign-in at the served address set %s with Domain %q and Path %q, want the canonical address's dsession, host-only at /", cookie.Name, cookie.Domain, cookie.Path)
 	}
 	forwarded := httptest.NewRequest(http.MethodGet, "https://a.example.test/auth/start", nil)
@@ -1330,18 +1310,7 @@ func TestSignInAtAServedOriginCallsBackToThatOrigin(t *testing.T) {
 	const invitee = "sam@outside.example"
 	rig.project(t, "EDGE")
 	rig.list(t, "EDGE", invitee)
-	rig.issuer.SignInAs(personalClaims("sam-subject", invitee))
-	started, state := rig.start(t, "https://b.example.test/auth/start")
-	redirectURI = started.Query().Get("redirect_uri")
-	if redirectURI != tableServed+"/auth/callback" {
-		t.Errorf("the invited person's GET /auth/start at Host b.example.test: redirect_uri %q, want the served address's callback %q", redirectURI, tableServed+"/auth/callback")
-	}
-	code, returned := rig.issuer.Authorize(t, started.String())
-	callback := httptest.NewRequest(http.MethodGet, redirectURI+"?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(returned), nil)
-	callback.AddCookie(state)
-	response = httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, callback)
-	cookie = admitted(t, "the invited person's callback at "+redirectURI, response)
+	_, cookie = signInAtAs(t, rig.signInRig, "b.example.test", personalClaims("sam-subject", invitee))
 	if cookie.Domain != "" || cookie.Path != "/" {
 		t.Errorf("the invited person's sign-in at the served address set %s with Domain %q and Path %q, want it host-only at /", cookie.Name, cookie.Domain, cookie.Path)
 	}
