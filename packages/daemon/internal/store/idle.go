@@ -928,9 +928,11 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
-// idleIssueSQL is readIdleView's read of the issue and its tree root.
+// idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
+// reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
+// a root's next change raises the root's own generation and ends no member's pod.
 var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.generation, root.linger_until,
+		root.phase, root.status, root.tree_generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
 
@@ -948,12 +950,15 @@ var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status,
 // which this project's outbox never runs (record's DueRows), under a mark that would never
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
-// is this project's too. Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is
-// read in the same statement (retroHoldsPod, idleIssueSQL), and so are the view's running steps,
-// the read record.issueColumns makes of them (pods.RunningColumn), beside the phase its hold is
-// from, so the workflow reads them as the issue's own record reads them (record.IssueStanding).
-// The issue's phases rows are read beside its claims (phasesOf), so a reader of the view reads the
-// claim that works each role's step as the record gives it (pods.IdleView.Phases).
+// is this project's too. The root's generation the view carries is the tree's run (its
+// tree_generation), which fences the release and the close it decides: a root's next change raises
+// the root's own generation and ends no member's pod. Whether a retro after a close holds the pod
+// (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
+// the view's running steps, the read record.issueColumns makes of them (pods.RunningColumn), beside
+// the phase its hold is from, so the workflow reads them as the issue's own record reads them
+// (record.IssueStanding). The issue's phases rows are read beside its claims (phasesOf), so a
+// reader of the view reads the claim that works each role's step as the record gives it
+// (pods.IdleView.Phases).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
