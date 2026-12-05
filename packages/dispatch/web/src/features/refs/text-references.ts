@@ -1,5 +1,6 @@
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
+import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
@@ -180,17 +181,7 @@ const mentionOpeners = "([\"'*_>`~|";
 /** The character ending at `at`, read whole where a surrogate pair writes it; `""` at the start
  *  of the text. */
 function characterBefore(text: string, at: number): string {
-  if (at <= 0) {
-    return "";
-  }
-  const low = text.charCodeAt(at - 1);
-  if (at >= 2 && low >= 0xdc00 && low <= 0xdfff) {
-    const high = text.charCodeAt(at - 2);
-    if (high >= 0xd800 && high <= 0xdbff) {
-      return text.slice(at - 2, at);
-    }
-  }
-  return text.charAt(at - 1);
+  return text.slice(stepCharacters(text, at, -1), at);
 }
 
 /** The character starting at `at`, read whole where a surrogate pair writes it; `""` at the end
