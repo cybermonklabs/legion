@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -239,15 +240,21 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	// Every generation is told the TMPDIR the runtime tells a pod's roles, on the issue's volume
-	// (sandbox.roleEnvironment's scratch), after the stage's own, so that one is the one it reads;
-	// nothing makes it before the reviewer, the first role, starts.
+	// (sandbox.roleEnvironment's scratch), and no other scratch variable: the stage's own are the
+	// machine's, and the reviewer's role-init makes the directories its environment names
+	// (podsafety.EnsureScratch). Nothing makes that TMPDIR before the reviewer, the first role,
+	// starts.
 	tmp := filepath.Join(state, "scratch", "tmp")
 	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", review, located.Dir, first, presence(tmp))
+	roleBase := slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return slices.Contains(podsafety.ScratchVariables, name)
+	})
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
 	generation := func(role, label, workspaceDir, head string) error {
-		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
+		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
 			"TMPDIR="+tmp, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
 			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)

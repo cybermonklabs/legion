@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -38,7 +39,9 @@ func init() {
 
 // reviewProbe is the copy that stands for git and jj: it records where it runs, and on a second
 // line whether it could write a file in its TMPDIR, and fails, so the provisioning that started it
-// stops there.
+// stops there. The file it writes has a name of its own (os.CreateTemp) and is the one it removes:
+// with no TMPDIR in the plan, its TMPDIR is the machine's shared /tmp, where a fixed name could be
+// another process's.
 func reviewProbe() {
 	uidMap, _ := os.ReadFile("/proc/self/uid_map")
 	status, _ := os.ReadFile("/proc/self/status")
@@ -48,7 +51,14 @@ func reviewProbe() {
 			capabilities = strings.TrimSpace(strings.TrimPrefix(line, "CapEff:"))
 		}
 	}
-	record := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\ntmpdir " + writable(os.TempDir()) + "\n"
+	tmp := "writable"
+	if file, err := os.CreateTemp("", "probe-*"); err != nil {
+		tmp = strings.ReplaceAll(err.Error(), "\n", " ")
+	} else {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}
+	record := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\ntmpdir " + tmp + "\n"
 	if file, err := os.OpenFile(os.Getenv(reviewProbeEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_, _ = file.WriteString(record)
 		_ = file.Close()
@@ -184,6 +194,15 @@ func TestReviewRunnerHelper(t *testing.T) {
 	if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
+	}
+	// The reviewer's role-init makes the scratch its environment names (podsafety.EnsureScratch),
+	// so the helper is told the plan's and none of this process's own, which are the machine's:
+	// role-init would make those directories and clear the set-group-ID bit of its TMPDIR.
+	for _, name := range podsafety.ScratchVariables {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Println("helper error:", err)
+			os.Exit(2)
+		}
 	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
