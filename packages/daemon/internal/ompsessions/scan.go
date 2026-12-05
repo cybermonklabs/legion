@@ -28,10 +28,10 @@ type Description struct {
 	ID        string
 	Timestamp string
 	Cwd       string
-	// ParentSession is the header's parentSession. The Oh My Pi release in .omp-pin sets it for
-	// a new subagent transcript (task/executor.ts:4833-4838, session-manager.ts:8719-8725,5082-5088,4334-4344),
-	// a fork (session-manager.ts:5673-5697,8537-8545), a branch into a new file (8244-8258),
-	// and a move to a sibling file (3137-3144). A non-empty value alone does not identify a subagent.
+	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
+	// subagent transcript (task/executor.ts:4854-4863 and SessionManager.open). It also sets it
+	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
+	// moving to a sibling (session-manager.ts:3132-3145). This field alone does not identify a subagent.
 	ParentSession string
 	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
 	// has none or that entry handed the role back.
