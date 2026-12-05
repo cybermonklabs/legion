@@ -2026,10 +2026,8 @@ These arrive as messages on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. And it enqueues nothing on a merge-queue base whose
-  `squash_merge_commit_message` still joins the branch's commit messages, since the enqueue can
-  carry no message of its own: it tells the architect, and only a person can change that
-  repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
+  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
   for a change to the change's own logic, or tell the architect what only a person can change. A pull
