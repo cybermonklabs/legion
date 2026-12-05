@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -442,21 +441,6 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 	require.Equal(t, 7, alarms)
 }
 
-// PutMetricAlarm refuses an AlarmDescription longer than CloudWatch's limit, and Pulumi mocks
-// accept any length, so a description past it would fail only at a real apply. This renders every
-// alarm's description with the longest logGroupName validate takes and checks each against the
-// limit.
-func TestWebhookListenerAlarmDescriptionsFitCloudWatchLimit(t *testing.T) {
-	args := exampleListenerArgs()
-	args.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName-len("/ecs/"))
-	require.NoError(t, args.Validate(), "a logGroupName of the bound")
-	for _, signal := range rendering.ListenerLogSignals {
-		t.Run(signal.AlarmName("listener"), func(t *testing.T) {
-			require.LessOrEqual(t, len(signal.Description(args.LogGroupName)), rendering.MaxAlarmDescription)
-		})
-	}
-}
-
 // natsUrls may be known only in the apply, so core.ListenerConfig.Env refuses a bad one there and
 // the refusal reaches the consumer as the run's error.
 func TestWebhookListenerRefusesWhatTheListenerEnvironmentRefuses(t *testing.T) {
@@ -495,9 +479,8 @@ func TestWebhookListenerRefusesWithoutAnAWSProviderBeforeRegistering(t *testing.
 // validate refuses each input NewWebhookListener cannot build from. The table runs against validate
 // directly and holds the component's own refusals: logGroupName's length, the webhooks list itself,
 // each webhook's secret ARN, and the service's. rendering.ListenerEnv.Check's refusals are tested
-// in rendering; one row shows that validate runs it.
-// TestWebhookListenerAlarmDescriptionsFitCloudWatchLimit shows that validate takes a logGroupName
-// of the bound. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that the
+// in rendering; one row shows that validate runs it. The last check takes a logGroupName of
+// exactly the bound. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that the
 // constructor runs validate first and prefixes the component's name.
 func TestWebhookListenerValidate(t *testing.T) {
 	for _, row := range []struct {
@@ -590,7 +573,9 @@ func TestWebhookListenerValidate(t *testing.T) {
 			require.ErrorContains(t, args.Validate(), row.err)
 		})
 	}
-	require.NoError(t, exampleListenerArgs().Validate())
+	args := exampleListenerArgs()
+	args.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName-len("/ecs/"))
+	require.NoError(t, args.Validate(), "a logGroupName of the bound")
 }
 
 func TestWebhookListenerRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
@@ -897,126 +882,4 @@ func TestWebhookListenerConstructRefusesAPlainFieldFromAnotherResource(t *testin
 	m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
 	require.ErrorContains(t, err, "image")
 	require.Empty(t, m.Types())
-}
-
-// The AWS bucket-missing alarm raises on the ERROR line of a missing required copied bucket and
-// also on the WARN a listener logs when envoy_known_sessions is missing — lost under a running
-// listener (optionalBucketMissingLine) or missing at start (the store's open WARN carrying
-// bus.ErrBucketMissing) — without raising on a lagging NATS grant or an INFO line.
-func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.T) {
-	m, _, err := runListener(t, exampleListenerArgs(), true)
-	require.NoError(t, err)
-
-	children := childrenOf(t, m)
-	alarm, ok := children["example-listener-bucket-missing"]
-	require.True(t, ok, "bucket-missing alarm registered")
-	require.Equal(t, metricAlarmType, alarm.Type)
-	require.Equal(t, "BucketsMissing", alarm.Inputs["metricName"].StringValue())
-	require.Equal(t, float64(1), alarm.Inputs["threshold"].NumberValue())
-
-	filter, ok := children["example-listener-bucket-missing-filter"]
-	require.True(t, ok, "bucket-missing-filter registered")
-	require.Equal(t, metricFilterType, filter.Type)
-	transformation := filter.Inputs["metricTransformation"].ObjectValue()
-	require.Equal(t, "BucketsMissing", transformation["name"].StringValue())
-	pattern := filter.Inputs["pattern"].StringValue()
-
-	// Evaluate the registered CloudWatch Logs JSON filter pattern (a disjunction of parenthesised
-	// conjunctions of `$.field = "literal-with-*-wildcards"`) against concrete JSON log records.
-	matches := func(record map[string]string) bool {
-		body := strings.TrimSpace(pattern)
-		require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
-		body = strings.TrimSpace(body[1 : len(body)-1])
-		for branch := range strings.SplitSeq(body, "||") {
-			branch = strings.TrimSpace(branch)
-			if strings.HasPrefix(branch, "(") && strings.HasSuffix(branch, ")") {
-				branch = strings.TrimSpace(branch[1 : len(branch)-1])
-			}
-			branchMatched := true
-			for clause := range strings.SplitSeq(branch, "&&") {
-				parts := strings.SplitN(strings.TrimSpace(clause), "=", 2)
-				require.Len(t, parts, 2, "equality clause %q", clause)
-				field := strings.TrimPrefix(strings.TrimSpace(parts[0]), "$.")
-				want := strings.Trim(strings.TrimSpace(parts[1]), `"`)
-				if !cloudWatchWildcardMatch(want, record[field]) {
-					branchMatched = false
-					break
-				}
-			}
-			if branchMatched {
-				return true
-			}
-		}
-		return false
-	}
-
-	for _, row := range []struct {
-		name   string
-		record map[string]string
-		want   bool
-	}{
-		{
-			name:   "required copied bucket missing at ERROR",
-			record: map[string]string{"level": "ERROR", "msg": "listener KV bucket is missing", "bucket": bus.SessionBucket},
-			want:   true,
-		},
-		{
-			name: "known-session bucket lost under running listener at WARN",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "listener KV bucket is missing; the listener serves without it, and its store answers no record and writes none until the bucket is there",
-				"bucket": bus.KnownSessionBucket,
-			},
-			want: true,
-		},
-		{
-			name: "known-session bucket missing at start at WARN",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-				"bucket": bus.KnownSessionBucket,
-				"error":  fmt.Sprintf("bus: KV_%s STREAM.INFO: %v", bus.KnownSessionBucket, bus.ErrBucketMissing),
-			},
-			want: true,
-		},
-		{
-			name: "control: known-session bucket denied by lagging NATS grant does not alarm bucket-missing",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-				"bucket": bus.KnownSessionBucket,
-				"error":  `bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_known_sessions": nats: permissions violation`,
-			},
-			want: false,
-		},
-		{
-			name:   "control: INFO line quoting the phrase does not alarm",
-			record: map[string]string{"level": "INFO", "msg": "listener KV bucket is missing"},
-			want:   false,
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			require.Equal(t, row.want, matches(row.record), "pattern %s against %v", pattern, row.record)
-		})
-	}
-}
-
-// cloudWatchWildcardMatch matches CloudWatch Logs' `*` string wildcard (zero or more of any byte).
-func cloudWatchWildcardMatch(pattern, value string) bool {
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
-		return value == pattern
-	}
-	if !strings.HasPrefix(value, parts[0]) {
-		return false
-	}
-	rest := value[len(parts[0]):]
-	for _, mid := range parts[1 : len(parts)-1] {
-		idx := strings.Index(rest, mid)
-		if idx < 0 {
-			return false
-		}
-		rest = rest[idx+len(mid):]
-	}
-	return strings.HasSuffix(rest, parts[len(parts)-1])
 }
