@@ -113,6 +113,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     (".github/ci-tools.yaml", "`.github/actions/install-uv/action.yml#ci_tools_fetch uv` installs the uv row's binary"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-uv/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads the uv row's two sources"),
+    (".github/scripts/install-pgdg-key.sh", f"{at(DAEMON_RACE_LEGS_JOB, 'Install PostgreSQL 18 and pgvector (the launcher\'s TestPGDisk tests)', DAEMON_FILE)} runs it"),
     (".github/actions/pull-test-images/**", at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)),
     (f"{DAEMON}/internal/testnats/nats.go", f"{at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)} "
                                             f"const Image, "

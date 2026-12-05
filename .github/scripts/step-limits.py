@@ -262,11 +262,33 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "case": "other work",
         "note": "#6900's install-zsh: two 22-s capped package fetches + dpkg",
     },
+    # ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time
+    # 120` started its last attempt at about 127 s against a local server that refused at once
+    # (measured 2026-12-05), so a ladder's new attempts take 130 s, then that last attempt runs to
+    # the call's `--max-time`.
     "install-omp": {
         "kind": "action",
-        "bound_seconds": 75 + 5,
+        "bound_seconds": 130 + 60,
         "case": "other work",
-        "note": "install-omp at base: timeout -k 5s 75s curl (80 s max) + sha256/tar unpack",
+        "note": "install-omp.sh (ci_tools_curl): 130 s of new attempts + 60 s last attempt + sha256/tar unpack",
+    },
+    "install-pgdg-key.sh": {
+        "kind": "command",
+        "bound_seconds": 130 + 30,
+        "case": "other work",
+        "note": "install-pgdg-key.sh (ci_tools_curl): 130 s of new attempts + 30 s last attempt + sha256/apt",
+    },
+    "go-install-archive.sh": {
+        "kind": "command",
+        "bound_seconds": (130 + 15) + (130 + 45),
+        "case": "other work",
+        "note": "go-install-archive.sh (ci_tools_curl): listing (130 + 15 s) + archive (130 + 45 s) + sha256/tar unpack",
+    },
+    "registry-read": {
+        "kind": "command",
+        "bound_seconds": 120,
+        "case": "other work",
+        "note": "registry read (120 s ladder window) + surrounding step work",
     },
 }
 
@@ -274,6 +296,17 @@ _INSTALL_FROZEN_BUN_CMD_RE = re.compile(
     r"^\s*(?:\./)?(?:\$\{\{[^}]*\}\}/|\$GITHUB_WORKSPACE/)?\.github/scripts/install-frozen-bun\.sh\s+(\d+)(?:\s.*)?$"
 )
 _INSTALL_FROZEN_BUN_ANY_RE = re.compile(r"\binstall-frozen-bun\.sh\s+(\d+)\b")
+_INSTALL_OMP_CMD_RE = re.compile(r"\binstall-omp\.sh\b")
+_INSTALL_PGDG_KEY_CMD_RE = re.compile(r"\binstall-pgdg-key\.sh\b")
+_GO_INSTALL_ARCHIVE_CMD_RE = re.compile(r"\bgo-install-archive\.sh\b")
+_REGISTRY_READ_CMD_RE = re.compile(
+    r"\bregistry_read\b"
+    r"|release-push\.sh[\"']?\s+registry-read\b"
+    r"|\bskopeo\s+inspect\s+--raw\b[^\n]*inspect\.err"
+    r"|\bdocker\s+buildx\s+imagetools\s+inspect\b[^\n]*inspect\.err"
+    r"|\bmirror-ci-images\.sh\b"
+    r"|\bcheck-ci-images\.sh\s+package\b"
+)
 
 
 def match_bound(uses: str, run: str) -> BoundSpec | None:
@@ -316,8 +349,22 @@ def match_bound(uses: str, run: str) -> BoundSpec | None:
                     note=entry["note"] + " (with other commands in step)",
                     attempt_bound=b,
                 )
+        joined = "\n".join(lines)
+        for name, pat in (
+            ("install-omp", _INSTALL_OMP_CMD_RE),
+            ("install-pgdg-key.sh", _INSTALL_PGDG_KEY_CMD_RE),
+            ("go-install-archive.sh", _GO_INSTALL_ARCHIVE_CMD_RE),
+            ("registry-read", _REGISTRY_READ_CMD_RE),
+        ):
+            if pat.search(joined):
+                entry = BOUNDS[name]
+                return BoundSpec(
+                    name=name,
+                    bound_seconds=int(entry["bound_seconds"]),
+                    case=entry["case"],
+                    note=entry["note"],
+                )
     return None
-
 
 # ---------------------------------------------------------------------------
 # NETWORK_CLIENTS and fetch classification tables (W1, D8, D9)
@@ -363,29 +410,41 @@ ACTION_SELF_RETRIES: dict[str, str] = {
 # A message naming a client passes ONLY because its row is in this table.
 FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
     # --- Section 4.2 fetch implementations ---
-    (".github/scripts/ci-tools.sh", r"^\s*curl\s+-fsSL\s+--retry\b", "read:impl:ci_tools_curl",
+    (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-sSL\s+--retry\b", "read:impl:ci_tools_curl",
      "ci_tools_curl implementation (section 4.2)"),
-    (".github/scripts/ci-tools.sh", r"^\s*curl\s+-q\s+-fsS\s+--retry\b", "read:impl:ci_tools__curl_held",
+    (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-q\s+-sS\s+--retry\b", "read:impl:ci_tools__curl_held",
      "ci_tools__curl_held implementation (section 4.2)"),
     (".github/scripts/ci-tools.sh", r"^\s*curl\s+-q\s+-sS\s+-o\s+/dev/null\s+-D\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head HEAD probe in ci-tools.sh"),
     (".github/scripts/ci-tools.sh", r"^\s*status=\$\(curl\s+-sS\s+--proto\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head redirected HEAD probe in ci-tools.sh"),
-    (".github/actions/install-omp/action.yml", r"timeout\s+-k\s+5s\s+75s\s+curl\b", "read:impl:install-omp",
-     "install-omp release archive download (section 4.2; W5 migrates to ci_tools_curl)"),
     (".github/actions/pull-test-images/action.yml", r"^\s*docker\s+pull\s+\"\$image\"", "read:impl:pull-test-images",
      "pull-test-images action retry loop (section 4.2)"),
     (".github/scripts/pull-test-images.sh", r"^\s*docker\s+pull\b", "read:impl:pull-test-images",
      "pull-test-images.sh retry loop (section 4.2)"),
-    (".github/scripts/go-install-archive.sh", r"^\s*fetch\(\)\s*\{\s*curl\b", "read:impl:go-install-archive",
-     "go-install-archive.sh fetch helper (section 4.2; W5 migrates to ci_tools_curl)"),
-    (".github/scripts/release-push.sh", r"^\s*curl\s+--fail\s+--silent\s+--show-error\s+--location\s+--retry\b",
+    (".github/scripts/release-push.sh", r"^\s*code=\$\(curl\s+--silent\s+--show-error\s+--location\s+--retry\b",
      "read:impl:release-push-leak-engine",
      "release-push.sh leak-engine download (section 4.2)"),
-    (".github/scripts/dispatch-browser-fetch-artifact.sh", r"^\s*curl\s+-sS\s+--fail\b",
+    (".github/scripts/dispatch-browser-fetch-artifact.sh",
+     r"^\s*(?:code=\$\()?curl\s+-sS\s+(?:--connect-timeout|--location)\b",
      "read:impl:dispatch-browser-fetch-artifact",
      "dispatch-browser-fetch-artifact.sh download/list curl (section 4.2)"),
-    # --- Calls through gh_read / report_read ---
+    (".github/workflows/image-candidate.yaml",
+     r'^\s*if\s+skopeo\s+inspect\s+--raw\s+"docker://\$IMAGE@\$digest"\s+>\s+"\$RUNNER_TEMP/pushed-manifest\.json"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
+     "read:impl:skopeo-inspect",
+     "image-candidate.yaml R1 skopeo inspect --raw retry loop (section 4.2)"),
+    (".github/workflows/release-envoy-listener.yaml",
+     r'^\s*if\s+skopeo\s+inspect\s+--raw\s+"docker://\$IMAGE@sha256:\$hex"\s+>\s+"\$RUNNER_TEMP/pushed-manifest\.json"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
+     "read:impl:skopeo-inspect",
+     "release-envoy-listener.yaml R1 skopeo inspect --raw retry loop (section 4.2)"),
+    (".github/workflows/release-envoy-listener.yaml",
+     r'^\s*if\s+docker\s+buildx\s+imagetools\s+inspect\s+"\$IMAGE@\$digest"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
+     "read:impl:buildx-inspect",
+     "release-envoy-listener.yaml R1 buildx imagetools inspect retry loop (section 4.2)"),
+    (".github/scripts/check-ci-images.sh",
+     r'^\s*(?:CRANE_CONFIG\s*=\s*\("crane",\s*"config"|with\s+urllib\.request\.urlopen\()',
+     "read:impl:registry_read_py",
+     "check-ci-images.sh registry_read_py implementation (section 4.2)"),
     (".github/scripts/cancel-started-act.sh", r"^\s*timeout\s+30\s+git\s+ls-remote\b", "read:call:gh_read",
      "continuation line of report_read (which invokes gh_read) in cancel-started-act.sh"),
     # --- Registry writes (pushes) ---
@@ -442,6 +501,10 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
     (".github/scripts/check-ci-images.sh", r"that says why\. An image's labels|answers one: the read MIRROR_SCRIPT",
      "no-fetch:docstring",
      "check-ci-images.sh Python docstring mentioning crane config"),
+    (".github/scripts/check-ci-images.sh",
+     r"Run one registry read \(`urlopen` or `crane config`\)|non-permanent crane failure; permanent 4xx and crane permanent answers",
+     "no-fetch:docstring",
+     "check-ci-images.sh registry_read_py docstring"),
     (".github/scripts/check-ci-images.sh", r"is what puts crane on PATH", "no-fetch:message",
      "check-ci-images.sh diagnostic message naming install-crane"),
     (".github/scripts/check-image-trigger-paths.sh",

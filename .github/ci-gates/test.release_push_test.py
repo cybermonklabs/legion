@@ -20,4 +20,5 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
     (".github/private-names.toml", "`.github/scripts/release-push.sh#leak_guard` finds it beside itself and runs gitleaks "
                                    "with it, and `.github/scripts/release-push.test.sh#leak_rules_into` copies it into each "
                                    "fixture checkout"),
+    (f"{SCRIPTS}/testdata/setup-fetch/**", "release-push.test.sh's registry-read case replays captured buildx stderr fixtures"),
 ])

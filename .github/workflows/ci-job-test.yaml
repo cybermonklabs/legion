@@ -266,6 +266,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"step_limits_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/step-limits.test.sh .github/scripts/step-limits.test.sh
 
+      - name: Test the setup fetches
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"setup_fetch_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/setup-fetch.test.sh .github/scripts/setup-fetch.test.sh
+
       - name: Test the Postgres service settings and their read-back
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"postgres_service_settings_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/postgres-service-settings.test.sh .github/scripts/postgres-service-settings.test.sh

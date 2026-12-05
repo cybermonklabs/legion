@@ -67,8 +67,21 @@ state=${CRANE_STATE:?CRANE_STATE names the stand-in registry}
 case "${1:-}" in
   digest)
     printf '%s\n' "$2" >> "$state/references"
-    awk -F'\t' -v reference="$2" '$1 == reference { digest = $2 } END { if (digest == "") exit 1; print digest }' \
-      "$state/tags"
+    if [ -s "$state/digest-plan" ]; then
+      action=$(head -n 1 "$state/digest-plan")
+      tail -n +2 "$state/digest-plan" > "$state/digest-plan.next"
+      mv "$state/digest-plan.next" "$state/digest-plan"
+      if [[ $action == err:* ]]; then
+        cat "${action#err:}" >&2
+        exit 1
+      fi
+    fi
+    found=$(awk -F'\t' -v reference="$2" '$1 == reference { digest = $2 } END { print digest }' "$state/tags")
+    if [ -z "$found" ]; then
+      printf 'Error: GET https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/%s: MANIFEST_UNKNOWN: manifest unknown\n' "$2" >&2
+      exit 1
+    fi
+    printf '%s\n' "$found"
     ;;
   copy)
     printf '%s\n%s\n' "$2" "$3" >> "$state/references"
@@ -138,6 +151,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/state"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/gh-read.sh" "$root/.github/scripts/gh-read.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -198,7 +212,7 @@ YAML
 run_mirror() {
   local root=$1
   set +e
-  out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" \
+  out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" GH_RETRY_SECONDS=0 \
     "$root/.github/scripts/mirror-ci-images.sh" 2>&1)
   status=$?
   set -e
@@ -427,7 +441,7 @@ check "naming the row the package lacks" "$(contains "$out" "($held_back, the co
 check "and the status it answered" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 
 set +e
-out=$(PATH="$work/bin:$PATH" CRANE_STATE="$state" "$mirror_script" 2>&1)
+out=$(PATH="$work/bin:$PATH" CRANE_STATE="$state" GH_RETRY_SECONDS=0 "$mirror_script" 2>&1)
 status=$?
 set -e
 check "the copy runs" "$(is "$status" 0)"
@@ -439,5 +453,21 @@ status=$?
 set -e
 check "the gate passes after the copy" "$(is "$status" 0)"
 check "with every row in the package" "$(contains "$out" "holds .* row(s), .* of them in the package")"
+
+echo "case: a crane digest that fails with a 502 is read again and the copy is not made again"
+root=$(fixture digest-502)
+# Row 1 (nats, held): probe fails with 502 once, then succeeds -> still held, no copy.
+# Row 2 (bun, absent): probe gets MANIFEST_UNKNOWN (1 call), crane copy runs once, then
+# post-copy crane digest fails with 502 once, then succeeds -> crane copy is not made again.
+printf 'err:%s\nok\nok\nerr:%s\nok\n' \
+  "$script_dir/testdata/setup-fetch/crane-digest-502.stderr" \
+  "$script_dir/testdata/setup-fetch/crane-digest-502.stderr" > "$root/state/digest-plan"
+run_mirror "$root"
+check "exits 0 after retrying both 502 digest reads" "$(is "$status" 0)"
+check "holds the first row without copying it" "$(contains "$out" "^held   $REGISTRY:nats-2\.10-0a1b2c3d $NATS$")"
+check "copies the second row exactly once" \
+  "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
+check "accounted for 1 held and 1 copied" \
+  "$(contains "$out" '^1 row(s) already in the package, 1 copied, 0 built by this repository$')"
 
 summary "mirror-ci-images.sh"

@@ -160,6 +160,12 @@
 #     ShellCheck step (its base) and of ci-job-dispatch-two-builds.yaml;
 #   writes: the check-run post of post-check-run.sh, each PATCH of ci-ok-reconcile.sh, and the
 #     label post and delete of large-pr-lanes.sh.
+#
+# registry_read <command>...: gh_read for a container-registry read (crane, docker buildx
+# imagetools inspect): the same read ladder and deadline, with gh_read_registry_answer reading
+# the failed command's stderr. Its callers: browser-image.yaml's decide and record steps,
+# mirror-ci-images.sh's crane config and digest reads, and release-push.sh's registry-read
+# command (release-envoy-listener.yaml's Determine latest and release.yaml's worker_image_release).
 # GitHub refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is
 # posted from what one call answered.
 
@@ -347,6 +353,12 @@ gh_read() {
   [ "$status" -ne 75 ] || return 75
   return 1
 }
+# registry_read <command>...: gh_read for a container-registry read (crane, docker buildx
+# imagetools inspect), on the read ladder and deadline with gh_read_registry_answer.
+registry_read() {
+  local _GH_READ_ANSWER=gh_read_registry_answer
+  gh_read "$@"
+}
 
 # gh_read_class <command>...: `read` or `write`, the class gh_read's ladder gives the command, from
 # its words alone (gh_read's header): through `timeout …`, a gh command's class, a git command's,
@@ -376,6 +388,23 @@ gh_read_git_answer() {
     echo network
   fi
 }
+# gh_read_registry_answer <stderr file>: `permanent` or `network`, what a failed registry read's
+# stderr (crane, docker buildx imagetools inspect, skopeo) says of the registry's answer. Manifest,
+# name or blob unknown, not found, denied, unauthorized, a 400/401/403/404 status, or a digest that
+# does not match (captured from real tools in testdata/setup-fetch/) are permanent; a 5xx, a 408, a
+# 429, a connection reset, an EOF or a timeout is a fault of the network.
+gh_read_registry_answer() {
+  if grep -q -i -E \
+    -e 'MANIFEST_UNKNOWN|NAME_UNKNOWN|BLOB_UNKNOWN|manifest unknown|name unknown|blob unknown' \
+    -e ': not found("|$)|: denied("|$)|DENIED:|UNAUTHORIZED|unauthorized' \
+    -e 'invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' \
+    -e 'does not match requested digest|verification failed for digest' \
+    -- "$1" 2> /dev/null; then
+    echo permanent
+  else
+    echo network
+  fi
+}
 
 # _gh_read_verdict <status> <dir> <command>...: `<class> <kind>` of a failed run, for gh_read's
 # ladder. The class is the command's own words' (_gh_read_named_class), else the class the
@@ -385,7 +414,7 @@ gh_read_git_answer() {
 # kind (_gh_read_code_kind); else, where no gh status was printed, what git's stderr says
 # (gh_read_git_answer), which reads any other failure as a fault of the network.
 _gh_read_verdict() {
-  local status=$1 dir=$2 class code
+  local status=$1 dir=$2 class code answer=${_GH_READ_ANSWER:-gh_read_git_answer}
   shift 2
   if ! class=$(_gh_read_named_class "$@"); then
     class=$(sed -n 1p "$dir/answer")
@@ -395,12 +424,16 @@ _gh_read_verdict() {
     echo "$class network"
     return
   fi
+  if [ "$answer" = gh_read_registry_answer ]; then
+    echo "$class $(gh_read_registry_answer "$dir/err")"
+    return
+  fi
   code=$(sed -n 2p "$dir/answer")
   [[ $code =~ ^[0-9][0-9][0-9]$ ]] || code=$(_gh_read_stderr_code "$dir/err")
   if [ -n "$code" ]; then
     echo "$class $(_gh_read_code_kind "$code")"
   else
-    echo "$class $(gh_read_git_answer "$dir/err")"
+    echo "$class $("$answer" "$dir/err")"
   fi
 }
 

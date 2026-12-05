@@ -5,8 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `release-section`, `restart`, `push-tag` and `git-fetch` the
-# publish job's; `tag`, `tagged`, `pair-version`, `handed` and
+# `release`, `release-section`, `restart`, `push-tag`, `git-fetch` and
+# `registry-read` the publish job's; `tag`, `tagged`, `pair-version`, `handed`
 # `legion-targets` serve both; `fold-orphans`, `fold-check` and
 # `version-paths` are a pull request's.
 #
@@ -169,6 +169,13 @@
 #            holding a credential, which runs no script but this one
 #            (.github/scripts/check-release-credentials.sh), fetches main and
 #            the tags in its "Determine latest" step.
+# registry-read: `<command>...` for a container-registry read (`docker buildx
+#            imagetools inspect`), through gh-read.sh's registry_read: a fault
+#            of the network is read again within 2 minutes, and a permanent
+#            answer (manifest unknown, not found, denied, unauthorized) fails
+#            at once, 1. It is how release-envoy-listener.yaml's release_publish
+#            and release.yaml's worker_image_release inspect images while
+#            running no script but this one.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
 #            with the deploy key in $DEPLOY_KEY, for a job whose checkout keeps
 #            no credential. The key and GitHub's host keys, pinned below, go
@@ -440,6 +447,49 @@ leak_engine=''
 # scanner. In GitHub Actions the first successful fetch keeps the verified archive
 # in that job's runner temp directory, so later writes do not need the network.
 # Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
+# leak_engine_fetch <url> <dest>: downloads the pinned leak-engine archive under R1's curl rule
+# (inline because check-release-credentials.sh lets credentialed jobs run no other script): no
+# --fail, --retry 7 --retry-all-errors --retry-max-time 120, permanent 4xx stops after one request
+# and removes <dest>, non-curl-retried 5xx (501, 505, ...) is tried again within the 120-s window.
+leak_engine_fetch() {
+  local url=$1 dest=$2
+  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 left=120 wait before status code
+  while :; do
+    before=$SECONDS
+    status=0
+    code=$(curl --silent --show-error --location --retry 7 --retry-all-errors \
+      --retry-max-time "$left" --max-time 120 --write-out '%{http_code}' \
+      --output "$dest" "$url") || status=$?
+    elapsed=$((elapsed + SECONDS - before))
+    if [ "$status" -ne 0 ]; then
+      rm -f -- "$dest"
+      return "$status"
+    fi
+    case $code in
+      2??) return 0 ;;
+      408 | 429 | 500 | 502 | 503 | 504)
+        rm -f -- "$dest"
+        return 22
+        ;;
+      5??)
+        rm -f -- "$dest"
+        wait=${waits[retry]:-${waits[-1]}}
+        retry=$((retry + 1))
+        if [ $((elapsed + wait)) -ge "$window" ]; then
+          return 22
+        fi
+        sleep "$wait"
+        elapsed=$((elapsed + wait))
+        left=$((window - elapsed))
+        ;;
+      *)
+        rm -f -- "$dest"
+        return 22
+        ;;
+    esac
+  done
+}
+
 leak_guard() {
   local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
   local setup="the leak guard could not run, so $write is refused and nothing was written:"
@@ -470,8 +520,7 @@ leak_guard() {
           fail_error "$setup the job's scanner archive could not be read"
         reused=true
       else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-          --output "$archive" "$leak_engine_url" ||
+        leak_engine_fetch "$leak_engine_url" "$archive" ||
           fail_error "$setup $leak_engine_url could not be fetched"
       fi
       printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
@@ -1389,6 +1438,12 @@ case "$command" in
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
     gh_read git fetch "${@:2}"
+    ;;
+  registry-read)
+    [ $# -ge 2 ] || fail_error "usage: release-push.sh registry-read <command>..."
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    registry_read "${@:2}"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

@@ -65,6 +65,8 @@
 # copy path. Its tests are in ci.yaml's test job.
 set -euo pipefail
 
+# shellcheck source=.github/scripts/gh-read.sh
+source "$(dirname "$0")/gh-read.sh"
 cd "$(dirname "$0")/../.."
 
 if ! command -v crane >/dev/null 2>&1; then
@@ -130,7 +132,7 @@ fi
 # image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
 # build writes there. Prints nothing where the config carries no such entry.
 image_go() {
-  crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  registry_read crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
 import sys
 
@@ -170,7 +172,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     built=$((built + 1))
     continue
   fi
-  have=$(crane digest "$registry:$tag" 2>/dev/null || true)
+  have=$(registry_read crane digest "$registry:$tag" 2>/dev/null || true)
   if [ "$have" = "$digest" ]; then
     # The Go check on the package's own copy: `crane copy` kept the manifest digest, so those
     # are this row's bytes under this row's digest, and a run that copies nothing — the common
@@ -189,7 +191,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   fi
   echo "copy   $source -> $registry:$tag"
   crane copy "$source" "$registry:$tag"
-  have=$(crane digest "$registry:$tag")
+  have=$(registry_read crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
     echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1

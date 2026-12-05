@@ -35,7 +35,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-images.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+reg_server_pid=''
+trap '[ -z "$reg_server_pid" ] || kill "$reg_server_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -990,5 +991,216 @@ check "the real tree passes the package mode, with every row held" "$(is "$statu
 check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 check "and compared its built row" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+# R1 registry_read_py cases: local HTTP registry stand-in + stand-in clock + stand-in crane.
+reg_state="$work/reg-state"
+mkdir -p "$reg_state" "$work/reg-clockbin" "$work/reg-cranebin"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$reg_state"
+  cat <<'SH'
+offset=$(cat "$state/clock-offset" 2>/dev/null || echo 0)
+echo "$1" >> "$state/pauses"
+echo "$((offset + ${1%%.*}))" > "$state/clock-offset.next"
+mv "$state/clock-offset.next" "$state/clock-offset"
+SH
+} > "$work/reg-clockbin/sleep"
+{
+  printf '#!/usr/bin/env bash\nstate=%q\nreal_date=%q\n' "$reg_state" "$(command -v date)"
+  cat <<'SH'
+if [ "$*" = +%s ] || [ "$*" = +%s%N ]; then
+  now=$(cat "$state/clock-frozen")
+  now=$((now + $(cat "$state/clock-offset" 2>/dev/null || echo 0)))
+  if [ "$*" = +%s ]; then echo "$now"; else echo "${now}000000000"; fi
+else
+  exec "$real_date" "$@"
+fi
+SH
+} > "$work/reg-clockbin/date"
+chmod +x "$work/reg-clockbin/sleep" "$work/reg-clockbin/date"
+
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nfixtures=%q\n' "$reg_state" "$script_dir/testdata/setup-fetch"
+  cat <<'SH'
+printf '%s\n' "$*" >> "$state/crane.log"
+mode=$(cat "$state/crane-mode")
+case $mode in
+  unknown)
+    cat "$fixtures/crane-config-unknown.stderr" >&2
+    exit 1
+    ;;
+  label:*)
+    printf '{"config":{"Labels":{"legion.browser-image.source-sha256":"%s"}}}\n' "${mode#label:}"
+    ;;
+  *)
+    echo "unknown crane mode: $mode" >&2
+    exit 2
+    ;;
+esac
+SH
+} > "$work/reg-cranebin/crane"
+chmod +x "$work/reg-cranebin/crane"
+
+cat > "$work/reg-server.py" <<'PY'
+import http.server, json, os, sys
+
+state_dir, port_file = sys.argv[1:3]
+counts = {}
+outage_start = {}
+
+
+def clock_now() -> int:
+    base = int(open(f"{state_dir}/clock-frozen").read().strip())
+    off_path = f"{state_dir}/clock-offset"
+    off = int(open(off_path).read().strip()) if os.path.isfile(off_path) else 0
+    return base + off
+
+
+def plan_answer(plan_file: str, key: str) -> int:
+    path = f"{state_dir}/{plan_file}"
+    if not os.path.isfile(path):
+        return 200
+    parts = open(path).read().split()
+    if not parts:
+        return 200
+    if parts[0] == "outage":
+        secs = int(parts[1])
+        code = int(parts[2])
+        now = clock_now()
+        start = outage_start.setdefault(key, now)
+        return code if (now - start) < secs else 200
+    idx = counts.get(key, 0)
+    counts[key] = idx + 1
+    return int(parts[idx] if idx < len(parts) else parts[-1])
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def record(self, method: str):
+        with open(f"{state_dir}/log", "a") as fh:
+            fh.write(f"{clock_now()} {method} {self.path}\n")
+
+    def do_GET(self):
+        self.record("GET")
+        if self.path.startswith("/token"):
+            code = plan_answer("token-plan", "token")
+            if code != 200:
+                body = f"HTTP {code}\n".encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = json.dumps({"token": "stand-in-token"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_HEAD(self):
+        self.record("HEAD")
+        digest = self.path.rsplit("/", 1)[-1]
+        # Match digest-specific plan if present, else shared head-plan.
+        plan = f"head-{digest}" if os.path.isfile(f"{state_dir}/head-{digest}") else "head-plan"
+        code = plan_answer(plan, f"head:{self.path}")
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+httpd.daemon_threads = True
+with open(port_file + ".tmp", "w") as fh:
+    fh.write(str(httpd.server_address[1]))
+os.rename(port_file + ".tmp", port_file)
+httpd.serve_forever()
+PY
+
+reg_start() {
+  if [ -n "$reg_server_pid" ]; then
+    kill "$reg_server_pid" 2>/dev/null || true
+    wait "$reg_server_pid" 2>/dev/null || true
+    reg_server_pid=''
+  fi
+  rm -rf "${reg_state:?}"/*
+  date +%s > "$reg_state/clock-frozen"
+  echo 0 > "$reg_state/clock-offset"
+  : > "$reg_state/log"
+  : > "$reg_state/crane.log"
+  : > "$reg_state/pauses"
+  python3 "$work/reg-server.py" "$reg_state" "$work/reg.port" &
+  reg_server_pid=$!
+  rm -f "$work/reg.port"
+  for _ in $(seq 50); do [ -s "$work/reg.port" ] && break; sleep 0.05; done
+  reg_base="http://127.0.0.1:$(<"$work/reg.port")"
+}
+
+run_pkg_real() {
+  local root=$1
+  set +e
+  out=$(cd "$root" && env -u CI_IMAGES_MANIFEST_HEAD \
+    CI_IMAGES_REGISTRY_BASE="$reg_base" \
+    PATH="$work/reg-cranebin:$work/reg-clockbin:$PATH" \
+    "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: the package mode's manifest read answered 502 reads again"
+root=$(fixture pkg-502)
+reg_start
+printf '502 200\n' > "$reg_state/head-$NATS"
+printf 'label:%s\n' "$(recipe "$root")" > "$reg_state/crane-mode"
+run_pkg_real "$root"
+check "exits 0 after retrying the 502 manifest HEAD" "$(is "$status" 0)"
+check "read the NATS manifest twice (502 then 200)" \
+  "$(is "$(grep -c "HEAD /v2/cybermonklabs/legion/ci/manifests/$NATS$" "$reg_state/log")" 2)"
+
+echo "case: its token read answered 404 makes one request"
+root=$(fixture pkg-token-404)
+reg_start
+printf '404\n' > "$reg_state/token-plan"
+run_pkg_real "$root"
+check "exits 1 on token 404" "$(is "$status" 1)"
+check "makes exactly one token request and sleeps nothing" \
+  "$(is "$(grep -c 'GET /token' "$reg_state/log")|$(cat "$reg_state/pauses")" '1|')"
+
+echo "case: its crane config answered manifest unknown makes one call"
+root=$(fixture pkg-crane-unknown)
+browser_row "$root"
+reg_start
+printf 'unknown\n' > "$reg_state/crane-mode"
+run_pkg_real "$root"
+check "exits 1 when crane config answers manifest unknown" "$(is "$status" 1)"
+check "calls crane config exactly once with no sleep" \
+  "$(is "$(wc -l < "$reg_state/crane.log" | tr -d ' ')|$(cat "$reg_state/pauses")" '1|')"
+check "names MANIFEST_UNKNOWN in the failure" "$(contains "$out" 'MANIFEST_UNKNOWN')"
+
+echo "case: the package mode outlasts a 60-s outage of the registry"
+root=$(fixture pkg-outage-60s)
+reg_start
+printf 'outage 60 502\n' > "$reg_state/head-$NATS"
+printf 'label:%s\n' "$(recipe "$root")" > "$reg_state/crane-mode"
+run_pkg_real "$root"
+check "exits 0 after outlasting 60 stand-in seconds of 502s" "$(is "$status" 0)"
+check "sent five HEAD requests across 75 stand-in seconds" \
+  "$(is "$(grep -c "HEAD /v2/cybermonklabs/legion/ci/manifests/$NATS$" "$reg_state/log")|$(tr '\n' ' ' < "$reg_state/pauses")" '5|5 10 20 40 ')"
+
+echo "case: a row it still cannot read is reported as today"
+root=$(fixture pkg-unreadable)
+reg_start
+printf '502\n' > "$reg_state/head-$GOLANG"
+printf 'label:%s\n' "$(recipe "$root")" > "$reg_state/crane-mode"
+run_pkg_real "$root"
+check "exits 1 after exhausting the 120-s window" "$(is "$status" 1)"
+check "sent six HEAD requests across the 120-s window" \
+  "$(is "$(grep -c "HEAD /v2/cybermonklabs/legion/ci/manifests/$GOLANG$" "$reg_state/log")|$(tr '\n' ' ' < "$reg_state/pauses")" '6|5 10 20 40 40 ')"
+check "reports the unreadable row as today" \
+  "$(contains "$out" 'is not in the package: a manifest HEAD answered 502\.')"
 
 summary "check-ci-images.sh"

@@ -4,4 +4,5 @@ GATE = harness("check_ci_images_test", "Test the CI image check", f"{SCRIPTS}/ch
     (f"{SCRIPTS}/workflow_paths.py", "`.github/scripts/check-ci-images.test.sh#fixture` symlinks in the path model its sweep walks the tree with"),
     (f"{SCRIPTS}/ci_images.py", "`.github/scripts/check-ci-images.test.sh#fixture` symlinks in the reference grammar it reads a reference with"),
     (".github/ci-images.yaml", "its last case runs the package mode over this repository's own rows"),
+    (f"{SCRIPTS}/testdata/setup-fetch/**", "check-ci-images.test.sh's crane config case replays the captured crane-config-unknown.stderr fixture"),
 ])

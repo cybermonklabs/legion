@@ -595,43 +595,82 @@ ci_tools__tempfile() {
 # the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
 # reads them under. A request that carries one goes through ci_tools__curl_held below, this same
 # ladder less `-L`.
-# `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
-# flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
-# code that sends the caller to the second source. Exit 23 is the one exit that sends it
-# nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
-# refuses where it stands.
 #
-# `--retry-max-time 60` bounds the ladder as a whole, and it is the bound on when a new attempt
-# may start: an attempt already running when the minute is over still finishes under
-# `--max-time`, and curl starts no attempt after it.
-# What it buys is the hang. Without it a host that accepts and sends nothing costs the whole
-# ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
-# which is about ten minutes for one row, while many jobs of .github/workflows/ci.yaml carry
-# `timeout-minutes: 10`.
-# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
-# nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
-# This issue's tester measured both shapes at the manifest's `max_time` of 60. Against a source
-# that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
-# 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
-# which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408 of
-# .github/workflows/ci.yaml the two kinds of step are apart by a factor of two: seven of the
-# eight negative controls each drive two ladders, because their primary meets the fault and
-# their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
-# installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
-# The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
-# through this function: its negative control drives one ladder, against the dead port, after
-# that action's own failed download, and measured 104 s, while its head install and its
-# second-source case drive none, because npm answers, and measured 23 s and 30 s.
-# The hang is the other shape. It costs 124 s with the bound, where the ladder without the
-# bound costs about ten minutes. So a row's primary costs about one minute before the second
-# source is read against a source that refuses at once, and about two minutes against a host
-# that hangs. Both are inside every ci.yaml budget.
+# No `--fail`: with `--fail --retry-all-errors`, curl repeats a 404 or a 403 too. Without `--fail`,
+# `--retry 7 --retry-all-errors --retry-max-time 120` makes curl try again after a drop, a timeout,
+# a 408, a 429 or a 500/502/503/504 within the 2-minute window (outlasting a 60-s outage), while a
+# 404 or a 403 makes one request and ends with its status in `-w`. After curl ends:
+#   * 2xx is success (and 3xx in held mode, which follows no redirect and prints `<code> <url>`).
+#   * Any other 5xx (501, 505, ...), which curl does not repeat once it has the whole answer, is
+#     tried again here with waits of 5, 10, 20, 40 s while the same 120-s window lasts.
+#   * Any other status (4xx other than 408/429, or a 5xx/408/429 once the window is spent) removes
+#     what curl wrote and returns 22, curl's own status for an HTTP error, so every caller keeps
+#     its handling.
+#   * Exit 23 (local write error) or any other non-zero exit of curl returns that status as it is.
+#
+# `--max-time` bounds one attempt, and `--retry-max-time 120` bounds when a new attempt may start:
+# an attempt already running when the 2 minutes are up still finishes under `--max-time`, and curl
+# starts no attempt after it. Self-contained so `export -f ci_tools_curl` needs no second helper.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+  local held=${_ci_tools_held:-} body_in=''
+  if [ -n "$held" ]; then
+    IFS= read -r -d '' body_in || true
+  fi
+  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 left=120 wait before
+  local answer status code
+  while :; do
+    before=$SECONDS
+    status=0
+    if [ -n "$held" ]; then
+      answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code} %{redirect_url}' -o "$file" "$@" "$url" <<<"$body_in") || status=$?
+    else
+      answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code}' -o "$file" "$@" "$url") || status=$?
+    fi
+    elapsed=$((elapsed + SECONDS - before))
+    if [ "$status" -ne 0 ]; then
+      return "$status"
+    fi
+    code=${answer%% *}
+    case $code in
+      2??)
+        if [ -n "$held" ]; then
+          printf '%s' "$answer"
+        fi
+        return 0
+        ;;
+      3??)
+        if [ -n "$held" ]; then
+          printf '%s' "$answer"
+          return 0
+        fi
+        rm -f -- "$file"
+        return 22
+        ;;
+      408 | 429 | 500 | 502 | 503 | 504)
+        rm -f -- "$file"
+        return 22
+        ;;
+      5??)
+        rm -f -- "$file"
+        wait=${waits[retry]:-${waits[-1]}}
+        retry=$((retry + 1))
+        if [ $((elapsed + wait)) -ge "$window" ]; then
+          return 22
+        fi
+        sleep "$wait"
+        elapsed=$((elapsed + wait))
+        left=$((window - elapsed))
+        ;;
+      *)
+        rm -f -- "$file"
+        return 22
+        ;;
+    esac
+  done
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
@@ -641,23 +680,22 @@ ci_tools_curl() {
 # fetch that leans on it still hands the other origin a request, takes that origin's answer as
 # the package's, and is only as safe as the curl a runner has.
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
-# is no redirect. `--fail` makes a 4xx or 5xx curl exit 22 as before, so exit 0 is a 2xx or a 3xx,
-# and a 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token
-# request refuses a redirect, and the blob request follows it in a request handed no credential.
+# is no redirect. A 4xx or 5xx deletes <file> and returns 22, so exit 0 is a 2xx or a 3xx, and a
+# 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token request
+# refuses a redirect, and the blob request follows it in a request handed no credential.
 # For a `Location` that is a path, curl writes the address against the request's own, and with a
 # `-u` credential it writes that user and password into it (curl 8.5.0, measured 2026-11-17), so
 # the token request's line can hold the push credential. That is no leak: the token request
 # refuses every 3xx and prints the address through ci_tools__redirect_target, which keeps its
 # scheme, host and port and drops the user part, and the line goes nowhere else. The blob request
 # carries its bearer as a header, which no address holds.
+# Its standard input (a curl config or a header) is read once and handed to each attempt.
 # `-q` comes first because curl reads ~/.curlrc before its command line and `-q` there is the one
 # way to read none: a .curlrc that names `location` or `location-trusted` would make this call
 # follow the redirect, and location-trusted would send it the credential.
 ci_tools__curl_held() {
-  local file=$1 max_time=$2 url=$3
-  shift 3
-  curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" \
-    -w '%{http_code} %{redirect_url}' "$@" "$url"
+  local _ci_tools_held=1
+  ci_tools_curl "$@"
 }
 
 # ci_tools__redirect_target <address>: what a line names of the address a redirect points at, its

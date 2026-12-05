@@ -408,8 +408,10 @@ def install_jj(job, workflow=""):
 def install_omp(job, workflow=""):
     return reads(
         (".github/actions/install-omp/**", at(job, "./.github/actions/install-omp", workflow)),
-        (".omp-pin", "`.github/actions/install-omp/action.yml#pin=$(<.omp-pin)`"),
-        (f"{DAEMON}/docker/worker.Dockerfile", "`.github/actions/install-omp/action.yml#s/^ARG OMP_SHA256=//p` reads ARG OMP_SHA256, the "
+        (".github/scripts/install-omp.sh", "`.github/actions/install-omp/action.yml#install-omp.sh` runs it"),
+        (".github/scripts/ci-tools.sh", "`.github/scripts/install-omp.sh#ci-tools.sh` sources it for ci_tools_curl and ci_tools_github_url"),
+        (".omp-pin", "`.github/scripts/install-omp.sh#pin=$(<.omp-pin)`"),
+        (f"{DAEMON}/docker/worker.Dockerfile", "`.github/scripts/install-omp.sh#s/^ARG OMP_SHA256=//p` reads ARG OMP_SHA256, the "
                                                "sha256 the release archive is held to"),
     )
 

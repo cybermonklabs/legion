@@ -90,14 +90,20 @@ jobs:
               fi
               sleep "$attempt"
             done
-            for attempt in 1 2 3; do
-              if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"; then
+            started=$(date +%s); wait=5
+            while :; do
+              if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
                 break
               fi
-              if [ "$attempt" -eq 3 ]; then
+              cat "$RUNNER_TEMP/inspect.err" >&2
+              if grep -q -i -E 'manifest unknown|name unknown|blob unknown|: not found("|$)|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' "$RUNNER_TEMP/inspect.err"; then
                 exit 1
               fi
-              sleep "$attempt"
+              if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
+                exit 1
+              fi
+              sleep "$wait"
+              wait=$((wait < 40 ? wait * 2 : 40))
             done
             pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
             if [ "sha256:${pushed%% *}" != "$digest" ]; then

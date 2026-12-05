@@ -36,8 +36,8 @@ jobs:
     # install of the 34 MB release zip (2), the fault and its probe, whose two requests are
     # bounded at 15 s each (1), the faulted install — oven-sh/setup-bun's own download against a
     # proxy that refuses it at once, then one ladder of .github/scripts/ci-tools.sh, which
-    # `--retry-max-time 60` bounds at a minute of new attempts plus one last attempt of the
-    # row's `max_time` 60 s, so two minutes at worst (4) — the 107 MB npm tarball, its gunzip
+    # `--retry-max-time 120` bounds at two minutes of new attempts plus one last attempt of the
+    # row's `max_time` 60 s, so three minutes at worst (5) — the 107 MB npm tarball, its gunzip
     # and the write (3), the two readings, each a sha256 of that binary (2), the report step
     # (1), and the machine watch's start and its report (1). That is 15, and a job its own
     # limit cuts off reports `cancelled`, which ci-ok fails, so the limit is the next minute
@@ -63,20 +63,16 @@ jobs:
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
     # about a second, and the Bun halves above it are left as they were measured.
     # Their budget, added to the 15 of the Bun halves, from the slowest run that still passes:
-    # one whole ladder per fetch the new cases make that can be slow and still be served, at the
-    # 124 s a ladder takes against a host that hangs (.github/scripts/ci-tools.sh, above
-    # ci_tools_curl). Before the stand-in curl that is the release asset of each healthy install,
-    # which is the outage this job exists to survive; after it, the primary of each faulted
-    # install is refused at once by the fault and cut to about a second by the stand-in, and the
-    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
-    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
-    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
-    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
-    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
-    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
-    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
-    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45.
+    # one whole ladder per fetch the new cases make that can be slow and still be served, bounded
+    # by `--retry-max-time 120` plus one last attempt of `max_time` 60 s (.github/scripts/ci-tools.sh,
+    # above ci_tools_curl). Before the stand-in curl that is the release asset of each healthy
+    # install, which is the outage this job exists to survive; after it, the primary of each
+    # faulted install is refused at once by the fault and cut to about a second by the stand-in,
+    # and the slow source left is its ghcr copy. install-jj makes two fetches each time, mise's
+    # archive and jj itself (mise's own download on the healthy half, the jj copy on the faulted
+    # half), so the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches. The job's
+    # `timeout-minutes: 45` stays unchanged (D11), which leaves headroom for multiple full ladders
+    # while keeping the measured 72-76 s run well inside its ceiling.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.

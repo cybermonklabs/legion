@@ -279,6 +279,17 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
+REGISTRY_BASE = os.environ.get("CI_IMAGES_REGISTRY_BASE", "https://ghcr.io").rstrip("/")
+REGISTRY_READ_WAITS = (5, 10, 20, 40)
+REGISTRY_READ_WINDOW = 120.0
+REGISTRY_PERMANENT_RE = re.compile(
+    r"MANIFEST_UNKNOWN|NAME_UNKNOWN|BLOB_UNKNOWN|manifest unknown|name unknown|blob unknown"
+    r"|: not found(?:\"|$)|: denied(?:\"|$)|DENIED:|UNAUTHORIZED|unauthorized"
+    r"|invalid status code from registry 40[0134]"
+    r"|unexpected status (?:code |from [A-Z]+ request to .*: )40[0134]\b"
+    r"|does not match requested digest|verification failed for digest",
+    re.IGNORECASE,
+)
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "ci.yaml's ci-images job"
@@ -637,6 +648,51 @@ class PackageRead(NamedTuple):
     trouble: str
 
 
+def _registry_clock() -> float:
+    """Clock in seconds via `date +%s%N`, so a stand-in date+sleep controls the clock in tests."""
+    out = subprocess.run(["date", "+%s%N"], capture_output=True, text=True, check=True).stdout.strip()
+    return int(out) / 1_000_000_000.0
+
+
+def _registry_sleep(seconds: int) -> None:
+    """Pause `seconds` via `sleep`, matching gh-read.sh's stand-in clock pattern."""
+    subprocess.run(["sleep", str(seconds)], check=False)
+
+
+def _http_retryable(error: urllib.error.HTTPError) -> bool:
+    if error.code == 408 or 500 <= error.code < 600:
+        return True
+    if error.code == 429:
+        headers = error.headers
+        has_reset = bool(headers and (headers.get("x-ratelimit-reset") or headers.get("retry-after")))
+        return not has_reset
+    return False
+
+
+def registry_read_py(fn):
+    """Run one registry read (`urlopen` or `crane config`) on R1's read ladder: growing waits
+    (5, 10, 20, 40, 40 s) within 120 s on a 5xx, 408, 429 without a reset, timeout, URLError or
+    non-permanent crane failure; permanent 4xx and crane permanent answers make one request."""
+    started = _registry_clock()
+    credit = 0.0
+    reads = 0
+    while True:
+        retry, result, exc = fn()
+        if not retry:
+            if exc is not None:
+                raise exc
+            return result
+        wait = REGISTRY_READ_WAITS[reads] if reads < len(REGISTRY_READ_WAITS) else REGISTRY_READ_WAITS[-1]
+        reads += 1
+        if (_registry_clock() - started + credit + wait) >= REGISTRY_READ_WINDOW:
+            if exc is not None:
+                raise exc
+            return result
+        before = _registry_clock()
+        _registry_sleep(wait)
+        credit += wait - (_registry_clock() - before)
+
+
 def source_label(digest: str) -> tuple[str, str]:
     """The SOURCE_LABEL the image at one digest carries, and, where it gives none, the clause
     that says why. An image's labels are written in its config, and `crane config` is what
@@ -647,10 +703,24 @@ def source_label(digest: str) -> tuple[str, str]:
     of an image no build of this repository pushed."""
     reference = f"{REGISTRY}@{digest}"
     call = " ".join((*CRANE_CONFIG, reference))
+
+    def _run_crane():
+        try:
+            done = subprocess.run(
+                [*CRANE_CONFIG, reference], capture_output=True, text=True, check=False, timeout=120
+            )
+        except subprocess.TimeoutExpired as error:
+            return True, None, error
+        except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
+            return False, None, error
+        if done.returncode == 0:
+            return False, done, None
+        if REGISTRY_PERMANENT_RE.search(done.stderr or ""):
+            return False, done, None
+        return True, done, None
+
     try:
-        done = subprocess.run(
-            [*CRANE_CONFIG, reference], capture_output=True, text=True, check=False, timeout=120
-        )
+        done = registry_read_py(_run_crane)
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         return "", (
             f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
@@ -703,12 +773,25 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
                 ),
             )
         return out
+
+    def _fetch_token():
+        try:
+            with urllib.request.urlopen(
+                f"{REGISTRY_BASE}/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io",
+                timeout=30,
+            ) as answer:
+                return False, json.load(answer)["token"], None
+        except urllib.error.HTTPError as error:
+            retryable = _http_retryable(error)
+            error.close()
+            return retryable, None, error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            return True, None, error
+        except Exception as error:  # noqa: BLE001
+            return False, None, error
+
     try:
-        with urllib.request.urlopen(
-            f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io",
-            timeout=30,
-        ) as answer:
-            token = json.load(answer)["token"]
+        token = registry_read_py(_fetch_token)
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         problems.append(
             f"{CI_IMAGES}:1: ghcr.io would not issue a pull token for {REPOSITORY} "
@@ -718,18 +801,26 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
         return {}
     out = {}
     for row in rows:
-        request = urllib.request.Request(
-            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{row.digest}", method="HEAD"
-        )
-        request.add_header("Authorization", f"Bearer {token}")
-        request.add_header("Accept", ACCEPT)
-        try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
-                status = str(answer.status)
-        except urllib.error.HTTPError as error:
-            status = str(error.code)
-        except Exception as error:  # noqa: BLE001
-            status = f"{type(error).__name__}: {one_line(error)}"
+        def _head_manifest(digest: str = row.digest):
+            request = urllib.request.Request(
+                f"{REGISTRY_BASE}/v2/{REPOSITORY}/manifests/{digest}", method="HEAD"
+            )
+            request.add_header("Authorization", f"Bearer {token}")
+            request.add_header("Accept", ACCEPT)
+            try:
+                with urllib.request.urlopen(request, timeout=30) as answer:
+                    return False, str(answer.status), None
+            except urllib.error.HTTPError as error:
+                retryable = _http_retryable(error)
+                code = str(error.code)
+                error.close()
+                return retryable, code, None
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                return True, f"{type(error).__name__}: {one_line(error)}", None
+            except Exception as error:  # noqa: BLE001
+                return False, f"{type(error).__name__}: {one_line(error)}", None
+
+        status = registry_read_py(_head_manifest)
         # The label is read for a `built` row alone, and only where the package holds the
         # digest: rule 9 already names a digest the package lacks, and an image that is not
         # there has no config to read.
