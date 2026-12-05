@@ -1148,7 +1148,7 @@ func (c *captureRun) getRaw(ctx context.Context, path string) (int, http.Header,
 	if err != nil {
 		return 0, nil, nil, errors.New("the read failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header, body, err
 }
