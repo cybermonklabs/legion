@@ -277,6 +277,13 @@ itself, whose tests import its sources by relative path.
   default (`requireStartedAtDefault` in the same file). A skip there would leave `go test` green
   with nothing proved, since CI runs it without `-v`.
 
+- A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
+  gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
+  A wait that tries a lock at each tick (`workspace.CloneLocker.LockContext`, and the wait for the lock of a task's working copy, `workspace.lockTaskCopy`) never waits in the kernel, so `/proc/locks` never lists it.
+  The line a waiter logs before such a wait shows only that it found the lock held, not that it waited.
+  A test of such a wait proves the wait by what the waiter does not do while the lock is held: in `TestTwoProvisionsOfOneCloneTakeTurns` (`packages/daemon/internal/workspace`), the waiter runs no git and no jj while another process holds the clone's lock, and wrappers of git and jj log each run.
+  `TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpNoOther`, beside it, proves the wait for the lock of a task's working copy the same way, and first proves that the other process holds the lock jj takes: a `jj status` in that working copy has not ended within its bound.
+
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the
   container. Remove it with `docker rm -f
@@ -582,6 +589,10 @@ printed an act message, naming each message with its component and the frames th
   under a refused reply says what its box can do" failed 1 run in 20 that way. A row that reads
   what the timer does lets it run out inside `act` instead (`settleRefPickerSearch` in
   `web/src/features/refs/ref-picker-fixture.ts`).
+
+- A draft pill can queue a batched `getKnownSessions` request before the dialog unmounts.
+  Keep the per-test API stub installed until `afterEach`, as `web/src/features/inbox/ComposeDialog.test.tsx` does.
+  If the row restores the stub in the `finally` that unmounts the dialog, the batch can reach the network in the turn before `afterEach`.
 
 - Bun drops the frame of an arrow whose whole body is the call that sets the state, as in
   `setTimeout(() => setValue(next), ms)`: JavaScriptCore runs that call as a tail call. The act
@@ -1250,10 +1261,11 @@ run, and of every later run of the same migrations on that server as that login,
 binary owns it. It is the login's because Postgres copies a database only for its owner, a
 superuser, or where the database is marked a template, and a copy keeps its template's owner of
 schema and tables: another login's template would refuse the copy, or hand it a schema and tables
-that login owns. A test drops its own copy in its own cleanup (`testdb.DatabaseOn` with the
-template) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would
-wait for drops left running. And each create and drop opens a connection of its own, so no pool
-outlives a test. CI gives each job a server of its own; on a server that outlives runs, as a dev
+that login owns.
+A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
+The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
+Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
+CI gives each job a server of its own; on a server that outlives runs, as a dev
 box's does, each login and set of migrations leaves one template, and a change to how `Migrate`
 applies the files that leaves them as they are reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the
@@ -1804,7 +1816,8 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
 The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
-So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
+The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
+`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
@@ -1839,6 +1852,8 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
+`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
+The docstring in [`.github/scripts/go_cpu_record.py`](../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
