@@ -59,7 +59,7 @@ var table = []Class{
 	{Name: "config", Reason: "A settings file that its own program parses."},
 	{Name: "generated", Reason: "A program writes it. Its owner regenerates and compares."},
 	{Name: "link", Reason: "A symbolic link. Its target has its own class."},
-	{Name: "history", Reason: "A dated record that no change edits for style (AGENTS.md, \"Documentation\")."},
+	{Name: "history", Reason: "A dated record that no change edits for style (AGENTS.md, \"Tools and documents\")."},
 	{Name: "research", Reason: "A study kept as a record."},
 	{Name: "vendored", Reason: "An upstream copy that this repository does not edit."},
 	{Name: "test-data", Reason: "Bytes that a test reads as written."},

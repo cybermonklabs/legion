@@ -112,7 +112,8 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 /** A whole project key, as the Dispatch server creates them, generated into Go as
- *  `contracts.ProjectKeyPattern` (and held by the `projects.key` check constraint). */
+ *  `contracts.ProjectKeyPattern` (and held by the `projects.key` check constraint). Its length is
+ *  part of the URL budget in `SEARCH_QUERY_MAX`'s doc comment: lengthening it redoes that sum. */
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 
 /**

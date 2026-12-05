@@ -557,7 +557,9 @@ func threadPageDescription(entries, filters string) string {
 // this answers and refuses a table whose facts it cannot decide (undecidableWrites,
 // shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses an approve
 // list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
-// table, with each fault, which names its kind and its route.
+// table, with each fault, which names its kind and its route. A route whose answer carries a
+// credential is in answerHoldsSecret too, or the keyed-write layer keeps that answer for a day
+// under its Idempotency-Key.
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)

@@ -27,10 +27,10 @@ EOF
 - The controller replies under your comment with what it ran and the daemon's answer, or why it ran nothing.
   Wait for nothing: the rest of your tree's work goes on.
 
-- `provider-errors`: six turns of the agent in a row ended in a provider error, and the daemon keeps the task.
+- `provider-errors`: `turns` (six) turns of the agent in a row ended in a provider error; with `retry_every`, the daemon keeps the task and sends it again; with `last_turn_unprompted: true` instead, the last turn ran no prompt of the daemon's, so it sends no task again.
   The daemon tells the controller too, which compacts the agent or starts it in a fresh session: ask it for nothing.
   For a rate limit or an overload, do nothing.
-  For a refusal of the content, ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`.
+  For `code: cyber_policy` (a refusal of the content), ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`; for `code: cost_cap`, ask a person to raise the cap.
 
 - An agent that the operator or the controller suspended starts again only when one of them resumes the agent:
   the operator's resume lifts either suspension, and the controller's resume of the agent only its own.

@@ -36,8 +36,9 @@ import (
 //	  "priority", "resolved_priority", "priority_from", "labels", "last_seq", "resolved_repo",
 //	  "blocked_by", "claim")))'
 //
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
-// issue keeps its number, and the repository the issue resolves to became acme/widgets; every
+// Then, in every string, the project's key became the neutral ACME, as
+// .github/scripts/check-private-names.sh requires, so each issue keeps its number, and the
+// repository the issue resolves to became acme/widgets; every
 // other value is as the filter left it, and the files were then formatted with
 // `bunx biome format --write`. patch-acme-1549.json is no capture: it is detail-acme-1549.json with
 // the `advice` key a PATCH answer adds after the issue (patchIssue in

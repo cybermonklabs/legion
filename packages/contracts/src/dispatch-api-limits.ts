@@ -2,15 +2,16 @@
  * Closed lists, caps, codes and header names of the Dispatch API: values the server enforces, the
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. Other readers take some of them:
- * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
- * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
- * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
- * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
- * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * `packages/envoy-client`, `packages/pi-envoy` and `packages/proof-editor`, and
+ * `dispatch-tools.ts`, which reads `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`.
+ * The dashboard reads five of them: `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`,
+ * `DISPATCH_WEB_BUILD_HEADER`, `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and
+ * `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the dashboard reads are in
+ * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
+ * ones it derives from that module's constants. The dashboard takes a value of this module
+ * through its own subpath, `@legion/contracts/dispatch-api-limits`, never through
+ * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
+ * schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -25,6 +26,25 @@ export type AskTurn = (typeof ASK_TURNS)[number];
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 
 export type MessageDeliveryMode = DeliveryCapability;
+
+/**
+ * How many blocks a document may open inside one another: a quote, a list, a list item, a typed
+ * block and a footnote definition each count one. Generated into Go as
+ * `contracts.DocumentBlockNestingMax`, past which the document service refuses a document, and
+ * read by the editor's parser (`@legion/proof-editor`'s `maxBlockNesting`), which reads a list or
+ * quote opener past it as the text it is, so a document the service refuses is one the editor
+ * draws as text.
+ */
+export const DOCUMENT_BLOCK_NESTING_MAX = 100;
+
+/**
+ * How many typed blocks a document may open inside one another; each also counts toward
+ * `DOCUMENT_BLOCK_NESTING_MAX`. Generated into Go as `contracts.DocumentTypedBlockNestingMax`, past
+ * which the document service refuses a typed block, and read by the editor's parser
+ * (`@legion/proof-editor`'s `maxDirectiveNesting`), which reads a `:::` opener past it as the text
+ * it is.
+ */
+export const DOCUMENT_TYPED_BLOCK_NESTING_MAX = 32;
 
 /**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.

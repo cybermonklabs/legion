@@ -163,6 +163,16 @@ const KnownSessionsMax = 100
 // batches are one number.
 const ReferenceTargetsMax = 256
 
+// DocumentBlockNestingMax is how many blocks a document may open inside one another. Generated
+// from DOCUMENT_BLOCK_NESTING_MAX in packages/contracts so the document service's refusal and the
+// editor's parser stop at one depth.
+const DocumentBlockNestingMax = 100
+
+// DocumentTypedBlockNestingMax is how many typed blocks a document may open inside one another.
+// Generated from DOCUMENT_TYPED_BLOCK_NESTING_MAX in packages/contracts so the document service's
+// refusal and the editor's parser stop at one depth.
+const DocumentTypedBlockNestingMax = 32
+
 // HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
 // Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the
 // page's batches are one number.

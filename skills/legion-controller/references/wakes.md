@@ -1,6 +1,8 @@
 # Wakes
 
-Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim. Check each in `read_state` before you act. A notice's `reason` is the daemon's own account: quote it, never rewrite it.
+Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim.
+Check each in `read_state` before you act.
+Quote a notice's fields, the daemon's own account, and each block in it, another author's words, as they stand.
 
 ## Trees waiting on a root claim
 
@@ -21,7 +23,7 @@ Nothing of the tree has moved for `stalled_tree_notice_hours` and no agent of it
 `reason` begins with its arm; `issues.<KEY>.architectStalls` lists every arm that holds now (`took-nothing`, `claim-unreachable`, `slow-before-gate`), told or not.
 
 1. "the architect took nothing": while `issues.<KEY>.architect.state` is `working`, take nothing and put the root in your daily report. Otherwise `compact` that architect (`issue` the root, `role` `architect`), and `fresh_session` it only if it still takes nothing after that.
-2. "the architect's claim cannot be reached": `fresh_session` the architect whose claim failed or retired. While the reason says the root waits on a person, take nothing, since the answer's start relaunches it: put the root and its `waitingOn` in your daily report, and at each later `tick` without `waitingOn`, `fresh_session` it if `architectStalls` still lists `claim-unreachable`. A root with no architect claim (`NO_CLAIM`): when the reason says the daemon wrote its start again, take nothing and put the root in your daily report; else put it there as a root the daemon could not start.
+2. "the architect's claim cannot be reached": `fresh_session` the architect whose claim failed or retired. With `awaits_person: true`, take nothing, since the answer's start relaunches it: put the root and its `waitingOn` in your daily report, and at each later `tick` without `waitingOn`, `fresh_session` it if `architectStalls` still lists `claim-unreachable`. A root with no architect claim (`NO_CLAIM`): with `start_written: true`, take nothing and put the root in your daily report; else put it there as a root the daemon could not start.
 3. "the root is slow before its gate": decide what the time means. A long spec is work; an architect with nothing to show is an escalation (`skill://legion-controller/references/escalation.md`).
 
 ## `held`
@@ -30,7 +32,12 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 ## `worker-died` (architect)
 
-The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. Where `reason` says it is the owner of the root's acceptance, which only it is told, and the daemon starts it again at each failure, or a start of it is queued, take nothing; where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as `reason` says. Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`.
+When the root reads `done` by the time you read it, the tree is parked: take nothing.
+Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
+Where it carries `owner_restart`, it is the owner of the root's acceptance, which only it is told: `owner_restart: now` says the daemon started it again just now, and `owner_restart: queued` says a start of it was queued already, so take nothing.
+Where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as your role prompt says.
+Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it.
 
 ## `worker-stalled` (architect)
 
@@ -38,11 +45,17 @@ It comes only when the stall's replacement failed the architect's claim and the 
 
 ## `session-store-fault`
 
-The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
+The daemon could not ask the session store for a role's start.
+Open one finding ask for the operator that names the issue, the role and `detail`, however many notices the fault sends.
+Send no role a message, park nothing and write no status.
 
 ## `provider-errors`
 
-Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+Six turns of `role` in a row ended in a provider error; with `retry_every`, the daemon keeps prompting; with `last_turn_unprompted: true` instead, it has no task to send again.
+It tells an architect too, except for a tree root architect's own run, which comes to you alone.
+Name the run and its model in the day's report, and send no architect anything.
+When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused.
+A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
 ## `workspace-kept`, `workspace-taken`
 

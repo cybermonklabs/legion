@@ -328,6 +328,14 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * Dispatch can request for a message. Every other spelling of this set —
  * `MessageDeliveryMode`, the delivery event payload schema, the envoy-client
  * targeted-frame schema — derives from this constant.
+ *
+ * A new mode joins this list before any server, adapter or UI accepts
+ * it: the readings of a bus frame parse its delivery mode against this
+ * list, the tolerant ones included, so a frame carrying a mode the
+ * reader's release does not list fails to parse. Go spells the list by
+ * hand, in the listener's `isDeliveryMode` and the Dispatch server's
+ * `validDelivery`, so a mode added here is accepted there only once a
+ * later change adds it to both.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 

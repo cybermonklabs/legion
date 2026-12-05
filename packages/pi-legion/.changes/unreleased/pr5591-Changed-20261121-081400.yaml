@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The Legion skills read each structured notice by its fields, and say which notices are `low` to an architect or a worker.'
+time: 2026-11-21T08:14:00.151187335Z
+custom:
+    Issue: pr5591

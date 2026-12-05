@@ -103,7 +103,7 @@ import {
  * the outline the body slot draws (`IssueTree`), or of a view's rows where a view is on. Each
  * case presses what a reader presses - a row's `r` and `a`, the box's own controls and keys - and
  * reads what the box draws and what it sends. Every read and write a case makes is answered by the
- * case (`packages/dispatch/AGENTS.md`): the reads below from `reads`, the writes by each case.
+ * case (`__tests__/network.ts`): the reads below from `reads`, the writes by each case.
  */
 
 /** When the reader answered ask-2, the answer a change of it is measured against. */

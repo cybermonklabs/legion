@@ -112,8 +112,8 @@ const (
 	defaultDispatchGraceSeconds   = defaultDispatchPreStopSeconds + dispatchStopGraceSeconds
 
 	// dispatchStopGraceSeconds is the seconds envoy-dispatch's shutdown takes once the kubelet
-	// signals it: stopGrace in packages/envoy/cmd/dispatch/shutdown.go, copied because this module
-	// imports no package main (AGENTS.md). That package's TestDispatchPodGracePeriodCoversStopGrace
+	// signals it: stopGrace in packages/envoy/cmd/dispatch/shutdown.go, copied because no package
+	// imports a package main. That package's TestDispatchPodGracePeriodCoversStopGrace
 	// reads this constant from this file and holds it to stopGrace, so a change to either fails
 	// there until the other follows. The app pod's grace period must cover the preStop wait and
 	// this (newDispatchDrain).
@@ -181,7 +181,8 @@ func isSecretKey(key string) bool {
 
 // DispatchArgs are the inputs of an envoy-infra:gcp:Dispatch. Every field of a plain Go type is a
 // value the consumer's program knows when it runs; the pulumi.*Input fields may come from another
-// resource or stack.
+// resource or stack. A new plain string field joins dispatchSeededInput, with a row in
+// TestDispatchRefusesAnNKeySeedInAPlainInput: no test walks these fields for one.
 type DispatchArgs struct {
 	Region   string `pulumi:"region"`
 	Hostname string `pulumi:"hostname"`

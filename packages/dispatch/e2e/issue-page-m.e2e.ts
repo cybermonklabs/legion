@@ -2797,8 +2797,8 @@ const rowNameSelector = (sessionId: string) =>
   `[data-collaborator] [data-agent-name="${sessionId}"]`;
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
-// itself, so under `iphone` it would start from the wrong layout (packages/dispatch/AGENTS.md,
-// "Phone acceptance").
+// itself, so under `iphone` it would start from the wrong layout (packages/dispatch/README.md,
+// "Projects").
 test("the panel lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
@@ -6733,8 +6733,8 @@ function newestFirst(runs: readonly SeededRun[]): string[] {
 // none, as labelled values and never as a table, and no Steps section beside it. At 1440 px and
 // at 390 px every value is whole: Details' box scrolls no way but down, and no value is wider
 // than its own box, stands out of Details or of its entry, or is cut. It carries `@phone` for
-// that width claim, a layout claim "Phone acceptance" in `packages/dispatch/AGENTS.md` tags
-// `@phone` for; the phone reads 390 px alone.
+// that width claim, a layout claim `packages/dispatch/README.md`'s "Projects" tags `@phone` for;
+// the phone reads 390 px alone.
 // SLOW(>=2s): five step records written, and the issue loaded and Details opened at two widths.
 test("the history draws each run of each task as its record holds it, whole at every width @phone", async ({
   browser,

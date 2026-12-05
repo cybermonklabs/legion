@@ -31,6 +31,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
+  DOCUMENT_BLOCK_NESTING_MAX,
   DOCUMENT_BUSY_CLOSE_CODE,
   DOCUMENT_BUSY_CLOSE_REASON,
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
@@ -44,6 +45,7 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
+  DOCUMENT_TYPED_BLOCK_NESTING_MAX,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
@@ -470,6 +472,16 @@ const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
 // batches are one number.
 const ReferenceTargetsMax = ${REFERENCE_TARGETS_MAX}
+
+// DocumentBlockNestingMax is how many blocks a document may open inside one another. Generated
+// from DOCUMENT_BLOCK_NESTING_MAX in packages/contracts so the document service's refusal and the
+// editor's parser stop at one depth.
+const DocumentBlockNestingMax = ${DOCUMENT_BLOCK_NESTING_MAX}
+
+// DocumentTypedBlockNestingMax is how many typed blocks a document may open inside one another.
+// Generated from DOCUMENT_TYPED_BLOCK_NESTING_MAX in packages/contracts so the document service's
+// refusal and the editor's parser stop at one depth.
+const DocumentTypedBlockNestingMax = ${DOCUMENT_TYPED_BLOCK_NESTING_MAX}
 
 // HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
 // Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the

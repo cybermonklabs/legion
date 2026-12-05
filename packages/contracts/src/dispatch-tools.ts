@@ -59,7 +59,9 @@ export interface DispatchToolSpec {
   readonly dryRunHelp?: string;
 }
 
-/** Builds a host-owned schema and applies any tool-level cross-field validation. */
+/** Builds a host-owned schema and applies any tool-level cross-field validation. A host validates a
+ *  call with this, over `zodSchemaApi(hostZod)`: an object built from `spec.arguments` alone skips
+ *  `validation` and `strict`. */
 export function dispatchToolSchema<E extends SchemaNode<E>>(
   spec: DispatchToolSpec,
   z: SchemaApi<E>,
@@ -2997,6 +2999,8 @@ export const dispatchToolSpecs = [
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched.",
+    // Every argument rides in the request's URL: a new one, or a longer bound on one, redoes the
+    // URL budget in `SEARCH_QUERY_MAX`'s doc comment.
     arguments: (z) => ({
       query: z
         .string({

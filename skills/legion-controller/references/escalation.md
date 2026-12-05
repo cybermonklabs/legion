@@ -40,21 +40,21 @@ The architect decided against its own retry, so the issue stays at `phase: held`
 ## An update round that is not finishing (`update-stalled`)
 
 An `update-stalled` notice can name a hold on an open round or report that a round kept the pod and ended.
-Read `reason` before acting.
+Read `holds` before acting.
 
-If a pause-held pod was kept after the launcher found work or could not read its disk, the notice names the waiting launches.
+With `holds: pod-kept` (`held_by_pause: true`), a pause-held pod was kept after the launcher found work or could not read its disk (`read_error`), and `update.waiting` names the waiting launches.
 The daemon did not replace the pod, even if its drift breaks the pod.
 If the read found work, ask what to do with that work only if the answer needs a person.
 If the launcher still cannot read the disk, follow “Carrying unpushed work out of an issue's pod” in cybermonklabs/legion's `docs/kubernetes.md`.
 Do not use `replace_pod` to retry an unchanged permanent read failure.
 
-If the round is still open, act on each hold that `reason` names:
+If the round is still open, act on `holds`:
 
-- The operator's suspension: open a finding ask that names the issue and each role the operator suspended.
+- `holds: operator`: open a finding ask that names the issue, the round and each claim in `update.waiting` with `suspended_by: operator` and no `left_round`.
 
-- Your own suspension: `resume_agent` the agent once its cause is gone, or keep the agent held.
+- `holds: controller`: `resume_agent` the agent once its cause is gone, or keep the agent held.
   Open no ask.
 
-- Anything else (a refused pod replacement, no process in the pod, two pods): open a finding ask naming the issue, the round and `reason`, so an operator acts on it.
+- Anything else (`replacement-failed` with its `refusal`, `no-process`, `two-pods`, `no-pod`, `pod-unread`): open a finding ask naming the issue, the round, `holds` and any `refusal`, so an operator acts on it.
 
 For an open round, send no role a message about it, park nothing and write no status.

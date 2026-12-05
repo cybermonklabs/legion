@@ -36,8 +36,9 @@ import (
 //	  "blocked_by", "rank", "priority", "claim", "created_at", "updated_at", "id", "issue_key",
 //	  "artifact_id", "name", "resolved_priority", "priority_from"))))'
 //
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
-// issue keeps its number, and the two sessions that wrote the events became
+// Then, in every string, the project's key became the neutral ACME, as
+// .github/scripts/check-private-names.sh requires, so each issue keeps its number, and the two
+// sessions that wrote the events became
 // 00000000-0000-7000-8000-000000000001 and 00000000-0000-7000-8000-000000000002; every other value
 // is as the filter left it, and the file was then formatted with `bunx biome format --write`.
 //
