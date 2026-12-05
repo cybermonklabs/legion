@@ -8,8 +8,10 @@ import (
 	"time"
 )
 
-// cloneTiming covers the per-test database alone, from its first admin Acquire through
-// store.Open (or through the JIT statement for Empty, which opens no pool).
+// cloneTiming covers the per-test database alone, from its first admin Acquire or stock take
+// through store.Open (through the JIT statement for Empty, which opens no pool). A take's wait
+// counts in wait, with zero create time; the producer's creation is not on the test's clock and
+// is excluded from the summary.
 type cloneTiming struct {
 	start, end         time.Time
 	wait, create, open time.Duration
@@ -27,7 +29,7 @@ var clones cloneStats
 
 func (s *cloneStats) record(c *cloneTiming) {
 	if c.end.IsZero() {
-		return // The create statement never ran.
+		return // Neither a create nor a take completed.
 	}
 	s.Lock()
 	defer s.Unlock()

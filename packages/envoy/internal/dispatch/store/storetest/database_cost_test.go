@@ -30,24 +30,31 @@ func spanLines(t *testing.T, dir string) []map[string]any {
 	}
 	var lines []map[string]any
 	for _, file := range files {
-		f, err := os.Open(file)
-		if err != nil {
-			t.Fatalf("open %s: %v", file, err)
+		lines = append(lines, spanFileLines(t, file)...)
+	}
+	return lines
+}
+
+// spanFileLines is every line of one span file, each as its JSON object.
+func spanFileLines(t *testing.T, file string) []map[string]any {
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatalf("open %s: %v", file, err)
+	}
+	defer f.Close()
+	var lines []map[string]any
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 1<<16), 1<<20)
+	for scanner.Scan() {
+		var line map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+			t.Fatalf("%s holds a line that is no JSON object (%v): %s", file, err, scanner.Bytes())
 		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 0, 1<<16), 1<<20)
-		for scanner.Scan() {
-			var line map[string]any
-			if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
-				t.Fatalf("%s holds a line that is no JSON object (%v): %s", file, err, scanner.Bytes())
-			}
-			lines = append(lines, line)
-		}
-		err = scanner.Err()
-		f.Close()
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read %s: %v", file, err)
 	}
 	return lines
 }
@@ -266,12 +273,54 @@ func readServerSettings(t *testing.T, conn *pgx.Conn) serverSettings {
 	return reading
 }
 
+// adminSessionSettings reads the settings set by SET on each connection the admin pool keeps.
+// A SET on the producer's connection is not visible in reader's pg_settings; a connection keeps
+// it for its next borrower. Holding each connection until all have been read visits each once.
+func adminSessionSettings(t *testing.T) []string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	count := max(1, shared.admin.Stat().TotalConns())
+	var release []func()
+	defer func() {
+		for _, done := range release {
+			done()
+		}
+	}()
+	settings := map[string]bool{}
+	for range count {
+		conn, err := shared.admin.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire an admin connection to read its session settings: %v", err)
+		}
+		release = append(release, conn.Release)
+		rows, err := conn.Query(ctx, `select name || '=' || setting from pg_settings where source = 'session' order by name`)
+		if err != nil {
+			t.Fatalf("read an admin connection's session settings: %v", err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read an admin connection's session settings: %v", err)
+		}
+		for _, value := range values {
+			settings[value] = true
+		}
+	}
+	var values []string
+	for value := range settings {
+		values = append(values, value)
+	}
+	slices.Sort(values)
+	return values
+}
+
 // The harness changes no setting of the server (the package comment says why): what its login may
 // read of the server's settings (serverSettings) is the same before and after a lifecycle of the
 // harness, Open's template and a clone of it, Empty, a filled template and a clone of it, and the
 // drops of all of them, while each database it made carries its own setting, jit = off, which the
-// clone's row of pg_db_role_setting shows. The filled template is dropped here, as Run drops it at
-// the binary's end, and taken out of the templates Run drops.
+// clone's row of pg_db_role_setting shows. It takes a stocked key's three clones, including one
+// made by the producer, and leaves a spare to the same teardown Run uses. The admin pool keeps
+// no session-wide SET from the producer either. The filled template is dropped here, as Run drops
+// it at the binary's end, and taken out of the templates Run drops.
 func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 	// Not parallel: it reads settings of the whole server, which it holds equal across a lifecycle.
 	ready(t)
@@ -282,19 +331,37 @@ func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 	}
 	defer reader.Close(context.Background())
 	before := readServerSettings(t, reader)
+	beforeSessions := adminSessionSettings(t)
+	stocked := stockOn(t, 1)
 	t.Run("a lifecycle", func(t *testing.T) {
 		clone := Open(t).Pool.Config().ConnConfig.Database
 		Empty(t)
 		OpenFilled(t, settingsFilled)
-		var jitOff bool
-		if err := reader.QueryRow(ctx, `select exists (select from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase
-			where d.datname = $1 and s.setrole = 0 and 'jit=off' = any (s.setconfig))`, clone).Scan(&jitOff); err != nil {
-			t.Fatalf("read the clone's own settings: %v", err)
+		const key = "the settings' stocked key (TestTheHarnessChangesNoSettingOfTheServer)"
+		clones := []string{
+			OpenFrom(t, key, noMigration).Pool.Config().ConnConfig.Database,
+			OpenFrom(t, key, noMigration).Pool.Config().ConnConfig.Database,
 		}
-		if !jitOff {
-			t.Errorf("pg_db_role_setting holds no jit=off row of the clone %s, the one setting the harness gives a database it makes", clone)
+		ahead := nextStocked(t, stocked, key)
+		third := OpenFrom(t, key, noMigration).Pool.Config().ConnConfig.Database
+		if third != ahead {
+			t.Errorf("the third clone is %s, want the producer's %s", third, ahead)
+		}
+		clones = append(clones, third)
+		nextStocked(t, stocked, key) // A spare, left for the teardown.
+		for _, name := range append(clones, clone) {
+			var jitOff bool
+			if err := reader.QueryRow(ctx, `select exists (select from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase
+				where d.datname = $1 and s.setrole = 0 and 'jit=off' = any (s.setconfig))`, name).Scan(&jitOff); err != nil {
+				t.Fatalf("read the clone's own settings: %v", err)
+			}
+			if !jitOff {
+				t.Errorf("pg_db_role_setting holds no jit=off row of the clone %s, the one setting the harness gives a database it makes", name)
+			}
 		}
 	})
+	stopStock()
+	testwait.Returns(t, "the settings lifecycle's producer to stop", stock.producer.Wait)
 	templates.Lock()
 	filled := templates.byKey[settingsFilled.Key]
 	delete(templates.byKey, settingsFilled.Key)
@@ -311,6 +378,7 @@ func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 		{"pg_settings (every context but user)", before.settings, after.settings},
 		{"pg_db_role_setting of no database", before.roleSettings, after.roleSettings},
 		{"pg_file_settings", before.fileSettings, after.fileSettings},
+		{"admin connections' session-wide settings", beforeSessions, adminSessionSettings(t)},
 	} {
 		if !slices.Equal(part.before, part.after) {
 			t.Errorf("%s changed across the harness's lifecycle:\nbefore: %q\nafter:  %q", part.what, part.before, part.after)
