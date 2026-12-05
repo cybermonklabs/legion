@@ -1,7 +1,8 @@
 # The database_cost_test filter's gate: what job test reads. The reader of database-cost.md runs
 # over artifacts captured from run 47304795518 and in the pod, served by a stand-in gh, and over
 # the workflows, gates, scripts and test files of this checkout, which it reads at --repo; the step
-# runs test_assertions.go's harness too, as the reader's row M5ab. It reaches no network.
+# runs test_assertions.go's harness too, as the reader's row M5ab, and list_corpus_census.py's, as
+# C5d. It reaches no network.
 GATE = harness("database_cost_test", "Test the database cost reader", f"{SCRIPTS}/database_cost.test.sh", [
     (f"{SCRIPTS}/database_cost.py", "the script under test"),
     (f"{SCRIPTS}/go_cpu_record.py", "the reader imports its gh, read_log and read_rows from it"),
@@ -9,6 +10,9 @@ GATE = harness("database_cost_test", "Test the database cost reader", f"{SCRIPTS
     (f"{SCRIPTS}/go_build_tags.py", "go_cpu_record.py imports go_skips_dir from it"),
     (f"{SCRIPTS}/test_assertions.go", "the program of row M5ab, which test_assertions.test.sh builds and runs"),
     (f"{SCRIPTS}/test_assertions.test.sh", "row M5ab's harness, which database_cost.test.sh runs"),
+    (f"{SCRIPTS}/list_corpus_census.py", "the script of C5d, which list_corpus_census.test.sh runs"),
+    (f"{SCRIPTS}/list_corpus_census.test.sh", "C5d's harness, which database_cost.test.sh runs"),
+    (f"{SCRIPTS}/testdata/list-corpus-census/**", "C5d's fixtures: the go test events of one list corpus test at the head before C5 and at C5's head"),
     (f"{SCRIPTS}/testdata/database-cost/**", "the fixtures: the artifacts, jobs pages and log of run 47304795518, the pod's captures, the two attempts of run 47502597145 (packed), the span file of a scratch Dispatch's first start, the golden files and test_assertions.go's files"),
     (".github/workflows/*.yaml", "the reader reads ci.yaml's jobs and needs and every workflow a job of it calls: each job's steps, working directories and services"),
     (".github/ci-gates/pi-legion.py", "the reader reads the packages its mode=\"test\" row names"),

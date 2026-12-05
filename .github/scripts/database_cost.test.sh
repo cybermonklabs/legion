@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for database_cost.py, the reader of what the Go tests' databases cost in one CI run: the
-# rows M5 of the db-cost plan of INFRA-7830 (its S4 and its Trace table), and, as its last row,
-# M5ab, the harness of test_assertions.go (test_assertions.test.sh), which this step runs too.
+# rows M5 of the db-cost plan of INFRA-7830 (its S4 and its Trace table), and, as its last rows,
+# M5ab, the harness of test_assertions.go (test_assertions.test.sh), and C5d, the harness of
+# list_corpus_census.py (list_corpus_census.test.sh), which this step runs too.
 #
 # The reader reads GitHub only through gh. Here gh is a stand-in on PATH that answers collect's
 # reads from a directory: `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` (its
@@ -1626,5 +1627,13 @@ assertions_code=$?
 set -e
 check "test_assertions.test.sh passes" "$(is "$assertions_code" 0)"
 [ "$assertions_code" = 0 ] || tail -n 20 <<<"$assertions_out" | sed 's/^/    /'
+
+echo "C5d: list_corpus_census.py's harness"
+set +e
+census_out=$(bash "$script_dir/list_corpus_census.test.sh" 2>&1)
+census_code=$?
+set -e
+check "list_corpus_census.test.sh passes" "$(is "$census_code" 0)"
+[ "$census_code" = 0 ] || tail -n 20 <<<"$census_out" | sed 's/^/    /'
 
 summary "database_cost.py: the reader of database-cost.md"
