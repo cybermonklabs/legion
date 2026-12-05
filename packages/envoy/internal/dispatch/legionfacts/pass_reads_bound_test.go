@@ -75,13 +75,6 @@ const baseFiledIssuesStatement = `
 		order by events.created_at, events.id
 	`
 
-// filedIssuesIndex is the partial index on events of the `issue.created` events a session wrote,
-// by their issue, which dispatch://INFRA-7958's plan adds for readFiledIssues and whose
-// predicate that statement's own literals name. The control of that read runs the base's
-// statement with it dropped, in a transaction it rolls back, so the control reads the events as
-// the base did once the index exists; where it does not exist the drop does nothing.
-const filedIssuesIndex = "events_issue_created_by_session"
-
 // growingTables is every table a bounded read of a pass reads whose rows grow with the history of
 // every project: the tables R1 holds each read to reading through an index keyed by the scope's
 // issues, nodes or sessions, and within its row of the bound.
@@ -139,7 +132,7 @@ func (page tracedPage) namedIssues() []string {
 }
 
 // baseRun is a control: one base statement frozen at fa1a7917, with the arguments it runs with on
-// the page's data, and whether it runs with filedIssuesIndex dropped.
+// the page's data, and whether it runs with all three branch indexes dropped.
 type baseRun struct {
 	statement string
 	args      []any
@@ -476,12 +469,15 @@ type planMode struct {
 
 var planModes = []planMode{{"under the plan for its values", false}, {"under the generic plan", true}}
 
-// explainer explains a statement with its arguments under a plan mode, with sequential scans off
-// as every small fixture's plan is read (explaintest.AnalyzedPlan), and names each prepared
-// statement of a generic plan apart.
+// explainer explains a statement with its arguments under a plan mode and names each prepared
+// statement of a generic plan apart. Small fixtures disable sequential scans; farm measurements
+// set ownSettings to observe the production-shaped planner's own choice.
 type explainer struct {
 	t        *testing.T
 	prepared int
+	// ownSettings leaves the planner's settings unchanged for the seeded farm measurements.
+	// Its zero value keeps the small-fixture tests' sequential scans disabled.
+	ownSettings bool
 }
 
 // explain is statement's analyzed plan with args under mode, in a transaction of db that is rolled
@@ -490,12 +486,18 @@ type explainer struct {
 func (e *explainer) explain(mode planMode, db explaintest.Beginner, session explaintest.Session, statement string, args []any) json.RawMessage {
 	e.t.Helper()
 	if !mode.generic {
+		if e.ownSettings {
+			return explaintest.AnalyzedPlanUnder(e.t, e.t.Context(), db, statement, nil, args...)
+		}
 		plan, _ := explaintest.AnalyzedPlan(e.t, e.t.Context(), db, statement, args...)
 		return plan
 	}
 	e.prepared++
 	name := fmt.Sprintf("pass_read_%d", e.prepared)
 	parameters, literals := benchtime.PreparedArguments(e.t, name, args...)
+	if e.ownSettings {
+		return explaintest.AnalyzedGenericPlan(e.t, e.t.Context(), session, name, statement, parameters, literals)
+	}
 	return explaintest.AnalyzedGenericPlan(e.t, e.t.Context(), session, name, statement, parameters, literals, "set local enable_seqscan = off")
 }
 
@@ -530,8 +532,8 @@ const (
 //
 // Each read but runs has a control, its statement at fa1a7917 on the same data
 // (explaintest.RequireControlFails): it must fail the check for plans, sessionIssues and
-// readFiledIssues, readFiledIssues' with filedIssuesIndex dropped. The observations control runs
-// at the admission page alone, and only where the base's plan there takes
+// readFiledIssues, readFiledIssues' with all three branch indexes dropped. The observations
+// control runs at the admission page alone, and only where the base's plan there takes
 // legion_observations_project_observed_at, the plan production takes for that page's values;
 // otherwise the test logs which plan the base took and why the control cannot tell.
 func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
@@ -912,9 +914,11 @@ func checkRead(t *testing.T, explain *explainer, pool *store.Pool, connection ex
 	}
 }
 
-// explainControl is the control's plan under mode: on pool and connection, or, for a control that
-// runs without filedIssuesIndex, in a transaction that drops it and is rolled back, so no other
-// statement of the test reads events while the drop holds the table.
+// explainControl is the control's plan under mode: on pool and connection, or, for an
+// unindexed control, inside a rolled-back transaction with all three branch indexes removed:
+// events_issue_created_by_session, events_session_issue_created and issue_sessions_session.
+// Both custom and generic EXPLAIN run inside that transaction, so no other statement reads
+// events or issue_sessions while the drops hold the tables.
 func explainControl(t *testing.T, explain *explainer, pool *store.Pool, connection explaintest.Session, mode planMode, control baseRun) json.RawMessage {
 	t.Helper()
 	if !control.unindexed {
@@ -926,8 +930,9 @@ func explainControl(t *testing.T, explain *explainer, pool *store.Pool, connecti
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `drop index if exists `+filedIssuesIndex); err != nil {
-		t.Fatalf("drop %s for the control: %v", filedIssuesIndex, err)
+	if _, err := tx.Exec(ctx, `
+		drop index if exists events_issue_created_by_session, events_session_issue_created, issue_sessions_session`); err != nil {
+		t.Fatalf("drop all three branch indexes for the control: %v", err)
 	}
 	return explain.explain(mode, tx, tx, control.statement, control.args)
 }
