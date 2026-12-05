@@ -34,6 +34,14 @@ var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
 // that Dispatch serves its other callers meanwhile.
 const DefaultConcurrency = 8
 
+// The merges a collection's git phase makes (Config.Merges): each one it has to make, which is
+// what a collection given no value makes, and none at all, which leaves each of them an input
+// the window lacks (raw.GitMergeDeferred).
+const (
+	MergesAll  = "all"
+	MergesNone = "none"
+)
+
 // Config is one collection of a recorded window into a raw directory (Collect).
 type Config struct {
 	// Project is the Dispatch project key of the daemon the lines are from.
@@ -118,8 +126,9 @@ type Config struct {
 	// Resume carries on the collection the output directory holds: every file of it that is
 	// whole is reused, and no request is sent for what one of them holds (resume.go). A
 	// collection that finished is carried on too, and reads again what git failed to give,
-	// each repository a clone is given for now and each commit a clone holds now that none
-	// held then; a directory whose marker is another collection's is refused.
+	// each merge a collection that made none left (Merges), each repository a clone is given
+	// for now and each commit a clone holds now that none held then; a directory whose marker
+	// is another collection's is refused.
 	Resume bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
@@ -131,6 +140,15 @@ type Config struct {
 	// on Stderr by repository: what a resume of that directory has left to merge. It needs Raw,
 	// which the merges rest on the reading of.
 	MergesLeft bool
+	// Merges says which merges the git phase makes: MergesAll, what a collection given no value
+	// makes, is every merge it has to make, and MergesNone none at all. Under MergesNone each
+	// head a run reads the merge state at gets its reading — the paths it changes, its merge
+	// base and the tip its verdicts run to — with the verdicts the records this collection
+	// takes hold and no others, and every merge left is an input the window lacks of the reason
+	// raw.GitMergeDeferred, of a head with a base commit of its chain and of a pair of heads
+	// alike. The window is then built and run while those merges are made beside it, each read
+	// that wants one decided by the model, and a resume with the merges on makes them.
+	Merges string
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
 	// timer. OnGit, where set, is told the command line of each git command before it runs.
@@ -327,6 +345,13 @@ func (c *collection) in() string { return cmp.Or(c.out, c.cfg.Raw) }
 // of a git phase in it are the blocks it carries on from.
 func (c *collection) resumes() bool { return c.cfg.Raw != "" || c.cfg.Resume && c.out != "" }
 
+// defersMerges says whether this collection's git phase makes no merge (Config.Merges): each
+// head a run reads the merge state at keeps the verdicts the records this collection takes
+// hold and no others, every merge left is an input the window lacks of the reason
+// raw.GitMergeDeferred, and a resume that makes merges reads each of those lines again
+// (gitread.go's makesAgain).
+func (c *collection) defersMerges() bool { return c.cfg.Merges == MergesNone }
+
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
 // to be written into.
 func newCollection(cfg Config) (*collection, error) {
@@ -376,8 +401,8 @@ func (c *collection) read(ctx context.Context) error {
 // GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
 // collection writes, the merges a git phase has left asked for with no raw directory to count
-// them of, and an output directory that holds files already, which only a resume carries on
-// (readEarlier).
+// them of, the merges a git phase makes given as neither all nor none, and an output directory
+// that holds files already, which only a resume carries on (readEarlier).
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -406,6 +431,9 @@ func (cfg Config) check() error {
 	case cfg.MergesLeft && cfg.Raw == "":
 		return errors.New("collect: which merges a git phase still has to make rests on the window's own reading " +
 			"of the work the record holds: give --raw the raw directory whose merges left are counted")
+	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone:
+		return fmt.Errorf("collect: the merges the git phase makes are given as %q; name %q, which makes each "+
+			"merge it has to make, or %q, which makes none and names each one it leaves", cfg.Merges, MergesAll, MergesNone)
 	}
 	for _, part := range cfg.Parts {
 		if part.Rule == "" || part.Start.IsZero() {

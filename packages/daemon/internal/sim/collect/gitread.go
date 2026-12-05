@@ -15,6 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
+// mergeDeferredDetail is what a missing input of a merge a collection that makes none left says
+// (raw.GitMergeDeferred), of a head with a base commit of its chain and of a pair of heads
+// alike: the window is built and run while those merges are made beside it, and the resume that
+// makes them reads every line of this reason again.
+const mergeDeferredDetail = "the collection was told to make no merge, and a resume of its directory makes this one"
+
 // readGit reads, for each repository the window's inputs name, git's reading of each head of its
 // pull requests against the base commits it meets and git's verdict of each pair of pull
 // requests whose stretches from their first approval to their merge or close overlap and whose
@@ -574,8 +580,8 @@ func (c *collection) writeCommits(ctx context.Context, r *repoReads, git *cloneR
 // so that reading costs no merge the file already holds. Such a file is one whose blocks name
 // another rule than this collection's, which a collector that merged every head wrote; one a
 // collection with no clone of the repository wrote where this collection was given one
-// (readsGitAgain); one holding a reading git failed to give, which is a failure of the
-// collection that wrote it and no fact of the window; and one naming a commit as one no clone
+// (readsGitAgain); one holding a merge this collection makes (makesAgain), a reading git failed
+// to give or one a collection that made no merge left; and one naming a commit as one no clone
 // held that the clone given holds now, which an operator fetched by its sha since
 // (holdsUnreachable).
 func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit) (bool, error) {
@@ -590,9 +596,10 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads
 			"past its byte %d: %s", r.name, whole, gitLineRefusal(content[whole:]))
 	}
 	why := c.readsGitAgain(r, blocks, pulls, git.given())
-	if failed := gitBlockErrors(blocks); why == "" && failed > 0 {
-		why = fmt.Sprintf("%d of its inputs are ones git failed to give (%s), which are failures of the collection "+
-			"that wrote it and no facts of the window", failed, raw.GitError)
+	if again := c.blockMergesToMake(blocks); why == "" && again > 0 {
+		why = fmt.Sprintf("%d of its inputs are merges this collection makes and no facts of the window: a reading "+
+			"git failed to give (%s) is a failure of the collection that wrote it, and a merge a collection that "+
+			"made none left (%s) is one this collection makes", again, raw.GitError, raw.GitMergeDeferred)
 	}
 	if why == "" {
 		if now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, pullMerges(pulls))); len(now) > 0 {
@@ -680,8 +687,8 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, git *cloneRea
 			return fmt.Errorf("collect: the pair verdicts of %s of the collection before this one hold no whole "+
 				"verdict past their byte %d", r.name, len(whole))
 		}
-		failed := pairErrors(verdicts)
-		if failed == 0 || !git.given() {
+		again := c.pairMergesToMake(verdicts)
+		if again == 0 || !git.given() {
 			for _, verdict := range verdicts {
 				if verdict.Kind != raw.GitPairKind {
 					continue
@@ -693,13 +700,13 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, git *cloneRea
 			}
 			return c.took(name, content)
 		}
-		fmt.Fprintf(c.stderr(), "collect: %d of the pair verdicts of %s are ones git failed to give (%s), which are "+
-			"failures of the collection that wrote them and no facts of the window, so the file is read again from "+
-			"the first of them; git's verdict of every pair before it stands.\n", failed, r.name, raw.GitError)
-		// The verdicts before the first git failed to give go into the record this collection
+		fmt.Fprintf(c.stderr(), "collect: %d of the pair verdicts of %s are merges this collection makes (%s or %s) "+
+			"and no facts of the window, so the file is read again from the first of them; git's verdict of every "+
+			"pair before it stands.\n", again, r.name, raw.GitError, raw.GitMergeDeferred)
+		// The verdicts before the first merge this collection makes go into the record it
 		// carries the repository on from, cut back to them where the directory holds one
 		// already: a stop between the pairs file and the manifest leaves the two alike.
-		_, cut := pairsBeforeAGitError(whole, verdicts)
+		_, cut := c.pairsBeforeAMergeToMake(whole, verdicts)
 		if err := c.cutRecord(rawPath(CollectGitPairsDir, raw.RepoDir(r.name)+".jsonl"), whole[:cut]); err != nil {
 			return err
 		}
@@ -751,26 +758,42 @@ func gitHadClone(blocks []gitBlock) bool {
 	return !lacking
 }
 
-// gitErrors is how many inputs of the lines git failed to give (raw.GitError): failures of the
-// collection that wrote them and no facts of the window, which a resume reads again. Every
-// other reason is a fact of the clone or a bound the collection states, and stands.
-func gitErrors(lines []raw.GitLine) int {
-	failed := 0
-	for _, line := range lines {
-		if line.Kind == raw.GitMissingLine && line.Missing.Reason == raw.GitError {
-			failed++
-		}
+// makesAgain says whether a missing input of this reason is a merge this collection makes
+// rather than a fact of the window that stands: one git failed to give (raw.GitError), which is
+// a failure of the collection that met it and no fact of the window, and one a collection that
+// made no merge left (raw.GitMergeDeferred), which this collection makes where it makes merges
+// at all. Every other reason is a fact of the clone or a bound the collection states, and
+// stands.
+func (c *collection) makesAgain(reason string) bool {
+	switch reason {
+	case raw.GitError:
+		return true
+	case raw.GitMergeDeferred:
+		return !c.defersMerges()
+	default:
+		return false
 	}
-	return failed
 }
 
-// gitBlockErrors is how many inputs of the blocks git failed to give.
-func gitBlockErrors(blocks []gitBlock) int {
-	failed := 0
-	for _, block := range blocks {
-		failed += gitErrors(block.lines)
+// mergesToMake is how many inputs of the lines are merges this collection makes rather than
+// facts that stand (makesAgain), each of which a resume reads the block of again.
+func (c *collection) mergesToMake(lines []raw.GitLine) int {
+	again := 0
+	for _, line := range lines {
+		if line.Kind == raw.GitMissingLine && c.makesAgain(line.Missing.Reason) {
+			again++
+		}
 	}
-	return failed
+	return again
+}
+
+// blockMergesToMake is how many inputs of the blocks are merges this collection makes.
+func (c *collection) blockMergesToMake(blocks []gitBlock) int {
+	again := 0
+	for _, block := range blocks {
+		again += c.mergesToMake(block.lines)
+	}
+	return again
 }
 
 // gitUnreachable is each commit the lines name as one no clone held, sorted and each once: the
@@ -938,9 +961,10 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 // those blocks record are made no more all the same, since their verdicts are git's own
 // (takeVerdictLines).
 //
-// A block holding an input git failed to give is read again by itself: such a reading is a
-// failure of the collection that made it and no fact of the window, and the verdicts of the
-// block stand in the memo, so only the merges git failed to give are made again. So is one
+// A block holding a merge this collection makes is read again by itself (makesAgain): a
+// reading git failed to give is a failure of the collection that made it and no fact of the
+// window, and a merge a collection that made none left is one this collection makes; the
+// verdicts of the block stand in the memo, so only the merges it lacks are made. So is one
 // naming a commit as one no clone held that the clone given holds now, which an operator
 // fetched by its sha since that collection ran (holdsUnreachable); a block whose commit the
 // clone still lacks stands as it is, that being a fact of the clone. The blocks the record
@@ -966,11 +990,11 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 	}
 	merges := pullMerges(pulls)
 	now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, merges))
-	failed, again, prefix := 0, 0, 0
+	toMake, again, prefix := 0, 0, 0
 	for _, block := range blocks {
-		switch errs := gitErrors(block.lines); {
-		case errs > 0:
-			failed, again = failed+errs, again+1
+		switch left := c.mergesToMake(block.lines); {
+		case left > 0:
+			toMake, again = toMake+left, again+1
 		case len(c.holdsUnreachable(ctx, git, gitUnreachable(block.lines, merges))) > 0:
 			again++
 		default:
@@ -990,11 +1014,11 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 			return nil, err
 		}
 	}
-	if failed > 0 {
-		fmt.Fprintf(c.stderr(), "collect: %d inputs of the git record of %s are ones git failed to give (%s), which "+
-			"are failures of the collection that wrote them and no facts of the window, so each block holding one is "+
-			"read again; git's verdict of every merge the record holds stands, so only the merges git failed to give "+
-			"are made again.\n", failed, r.name, raw.GitError)
+	if toMake > 0 {
+		fmt.Fprintf(c.stderr(), "collect: %d inputs of the git record of %s are merges this collection makes (%s or "+
+			"%s) and no facts of the window, so each block holding one is read again; git's verdict of every merge "+
+			"the record holds stands, so only the merges it lacks are made.\n",
+			toMake, r.name, raw.GitError, raw.GitMergeDeferred)
 	}
 	if len(now) > 0 {
 		fmt.Fprintf(c.stderr(), "collect: the clone of %s holds %d of the commits its git record names as ones no "+
@@ -1175,7 +1199,9 @@ func (c *collection) windowRepository(r *repoReads, pulls []prGit) *window.Repos
 // verdict at all.
 //
 // A merge base, paths or chain git does not give leave the head unread; a verdict git does not
-// give ends its verdicts and is a missing input of its own.
+// give ends its verdicts and is a missing input of its own. A collection that makes no merge
+// (Config.Merges) keeps the verdicts the records it takes hold, names each merge it leaves as
+// a missing input of its own (raw.GitMergeDeferred), and runs on to the end of the chain.
 func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit, head raw.GitHead,
 	reaches bool, paths map[string][]string,
 ) (*raw.GitHead, []raw.GitMissingFields, error) {
@@ -1219,12 +1245,21 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 	for _, base := range bases {
 		pair := commitPair{one: base, two: head.SHA}
 		verdict, given := c.verdicts[pair]
-		if !given {
+		if given {
+			read.Verdicts = append(read.Verdicts, verdict.verdictOf(base))
+			continue
+		}
+		if !c.defersMerges() {
+			// Git's reading of the chain ended at this merge, and the head's verdicts end
+			// with it.
 			missing = append(missing, missingLine(pull.number, head.SHA, base, raw.GitError, refused[pair],
 				"git merge-tree of the head with the base commit"))
 			break
 		}
-		read.Verdicts = append(read.Verdicts, verdict.verdictOf(base))
+		// A merge this collection makes none of: every one it leaves is named, and the
+		// verdicts the records it takes hold run on past them.
+		missing = append(missing, raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pull.number,
+			Head: head.SHA, Base: base, Reason: raw.GitMergeDeferred, Detail: mergeDeferredDetail})
 	}
 	return &read, missing, nil
 }
@@ -1244,6 +1279,10 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 // read are fetched, since what a merge gives changes none of the merges that follow it. It
 // takes the verdicts of the collections beside it as the phase does, so a pair one of them has
 // merged while the naming ran is no merge it names.
+//
+// A collection that makes no merge (Config.Merges) makes none here either, and reads none as
+// anything: the verdicts the records it takes hold stand, and each pair it leaves is a missing
+// input of the reading or the pair line that asked for it.
 func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []commitPair,
 	endAtFirstRefusal bool,
 ) (map[commitPair]gitRun, error) {
@@ -1256,6 +1295,10 @@ func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []co
 			c.verdicts[pair] = mergeVerdict{}
 			c.listing.add(pair)
 		}
+		return nil, nil
+	}
+	if c.defersMerges() {
+		c.takeVerdicts()
 		return nil, nil
 	}
 	refused := map[commitPair]gitRun{}
@@ -1433,8 +1476,9 @@ func askedPairs(pulls []prGit, headPaths map[string][]string) []pairRead {
 }
 
 // pairVerdict is one pair of pull requests as a line of the repository's pairs file: git's
-// verdict of the merge of their heads, the reason git gave none, or the pair-bound of a
-// repository of more pairs than a collection merges. It counts each verdict it writes.
+// verdict of the merge of their heads, the reason git gave none, the reason a collection that
+// makes no merge left it, or the pair-bound of a repository of more pairs than a collection
+// merges. It counts each verdict it writes.
 func (c *collection) pairVerdict(r *repoReads, pair pairRead,
 	refusals map[commitPair]pairRefusal,
 ) (json.RawMessage, error) {
@@ -1442,14 +1486,19 @@ func (c *collection) pairVerdict(r *repoReads, pair pairRead,
 	line := raw.PairVerdictLine{Kind: raw.GitPairKind, PR1: one.number, Head1: one.stretchHead,
 		PR2: two.number, Head2: two.stretchHead}
 	verdict, given := c.verdicts[pair.heads]
+	refusal, refused := refusals[pair.heads]
 	switch {
 	case pair.past:
 		line.Kind, line.Reason = raw.GitPairMissingKind, raw.GitPairBoundReason
 		line.Detail = fmt.Sprintf("the repository has more than the %d pairs a collection merges", pairBound)
-	case !given:
-		refusal := refusals[pair.heads]
+	case !given && refused:
 		line.Kind = raw.GitPairMissingKind
 		line.Reason, line.Detail = cmp.Or(refusal.reason, raw.GitError), refusal.detail
+	case !given && c.defersMerges():
+		line.Kind, line.Reason = raw.GitPairMissingKind, raw.GitMergeDeferred
+		line.Detail = mergeDeferredDetail
+	case !given:
+		line.Kind, line.Reason = raw.GitPairMissingKind, raw.GitError
 	default:
 		line.Conflict, line.PathCount = verdict.conflict, verdict.paths
 		c.counts.Pairs++
@@ -1485,10 +1534,11 @@ type pairKept struct {
 // configuration writes, is left out whole and every pair is merged.
 //
 // A pair git failed to give a verdict of is a failure of the collection that asked and no fact
-// of the window: the record is kept up to the first of them, and every line from there is
-// written again. Of those pairs only the ones git gave no verdict of are merged again, since
-// the verdicts the record holds past that line stand in the memo, and a refusal of another
-// reason — the memory cap, the time limit — stands with them.
+// of the window, and so is one a collection that made no merge left: the record is kept up to
+// the first of them, and every line from there is written again. Of those pairs only the ones
+// the memo holds no verdict of are merged again, since the verdicts the record holds past that
+// line stand in it, and a refusal of another reason — the memory cap, the time limit — stands
+// with them.
 func (c *collection) takePairs(r *repoReads, asked []pairRead) (*pairKept, error) {
 	kept := &pairKept{refusals: map[commitPair]pairRefusal{}}
 	name := rawPath(CollectGitPairsDir, raw.RepoDir(r.name)+".jsonl")
@@ -1500,7 +1550,7 @@ func (c *collection) takePairs(r *repoReads, asked []pairRead) (*pairKept, error
 	if !fitsPairs(verdicts, asked) {
 		whole, verdicts = nil, nil
 	}
-	takes, cut := pairsBeforeAGitError(whole, verdicts)
+	takes, cut := c.pairsBeforeAMergeToMake(whole, verdicts)
 	whole = whole[:cut]
 	if len(whole) < len(content) {
 		if err := c.cutRecord(name, whole); err != nil {
@@ -1519,39 +1569,39 @@ func (c *collection) takePairs(r *repoReads, asked []pairRead) (*pairKept, error
 					c.counts.PairConflicts++
 				}
 			}
-		case verdict.Reason != raw.GitPairBoundReason && verdict.Reason != raw.GitError:
+		case !c.makesAgain(verdict.Reason) && verdict.Reason != raw.GitPairBoundReason:
 			kept.refusals[pair] = pairRefusal{reason: verdict.Reason, detail: verdict.Detail}
 		}
 	}
-	if failed := pairErrors(verdicts); failed > 0 {
-		fmt.Fprintf(c.stderr(), "collect: %d pairs of the pairs record of %s are ones git failed to give a verdict "+
-			"of (%s), which are failures of the collection that asked and no facts of the window, so its %d lines "+
-			"from the first of them are written again; git's verdict of every pair it holds stands, so only those "+
-			"git failed to give are merged again.\n", failed, r.name, raw.GitError, len(verdicts)-takes)
+	if again := c.pairMergesToMake(verdicts); again > 0 {
+		fmt.Fprintf(c.stderr(), "collect: %d pairs of the pairs record of %s are merges this collection makes (%s "+
+			"or %s) and no facts of the window, so its %d lines from the first of them are written again; git's "+
+			"verdict of every pair it holds stands, so only the merges it lacks are made.\n",
+			again, r.name, raw.GitError, raw.GitMergeDeferred, len(verdicts)-takes)
 	}
 	return kept, nil
 }
 
-// pairErrors is how many of the pair verdicts git failed to give (raw.GitError). A pair past
-// the bound a collection merges, and one the guard killed the merge of, are the collection's
-// own bounds and stand.
-func pairErrors(verdicts []raw.PairVerdictLine) int {
-	failed := 0
+// pairMergesToMake is how many of the pair verdicts are merges this collection makes rather
+// than facts that stand (makesAgain). A pair past the bound a collection merges, and one the
+// guard killed the merge of, are the collection's own bounds and stand.
+func (c *collection) pairMergesToMake(verdicts []raw.PairVerdictLine) int {
+	again := 0
 	for _, verdict := range verdicts {
-		if verdict.Kind == raw.GitPairMissingKind && verdict.Reason == raw.GitError {
-			failed++
+		if verdict.Kind == raw.GitPairMissingKind && c.makesAgain(verdict.Reason) {
+			again++
 		}
 	}
-	return failed
+	return again
 }
 
-// pairsBeforeAGitError is how many of the whole pair verdicts stand before the first git failed
-// to give, and how many bytes those lines take: the lines a resume keeps as they are, which the
-// lines it writes again follow.
-func pairsBeforeAGitError(whole []byte, verdicts []raw.PairVerdictLine) (int, int) {
+// pairsBeforeAMergeToMake is how many of the whole pair verdicts stand before the first that is
+// a merge this collection makes, and how many bytes those lines take: the lines a resume keeps
+// as they are, which the lines it writes again follow.
+func (c *collection) pairsBeforeAMergeToMake(whole []byte, verdicts []raw.PairVerdictLine) (int, int) {
 	at := 0
 	for took, verdict := range verdicts {
-		if verdict.Kind == raw.GitPairMissingKind && verdict.Reason == raw.GitError {
+		if verdict.Kind == raw.GitPairMissingKind && c.makesAgain(verdict.Reason) {
 			return took, at
 		}
 		// Each verdict is one line of whole, which ends at the line break after it.

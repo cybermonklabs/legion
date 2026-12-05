@@ -402,8 +402,8 @@ func TestTwoHeadsThatChangeNoPathInCommonAreCleanWithNoMerge(t *testing.T) {
 
 // A read the window's git verdicts cannot answer goes to the model fitted on the window's own
 // recorded conflicts, which names why git could not answer: the window holds no reading of the
-// head, the merges the base took are not the merges git read the head against, a merge landed
-// after the pull request's own, or the record holds no pull request of the issue at all.
+// head, no verdict of it at the base commit the read stands at, a merge landed after the pull
+// request's own, or the record holds no pull request of the issue at all.
 func TestTheModelDecidesAReadGitCannotAnswer(t *testing.T) {
 	t.Parallel()
 	unread := window.PRHead{SHA: "h1", At: at(t, "09:30"), PathSet: -1}
@@ -418,14 +418,6 @@ func TestTheModelDecidesAReadGitCannotAnswer(t *testing.T) {
 			// paths and no verdict.
 			name: "git never read the head", heads: []window.PRHead{unread}, conflict: true,
 			want: []string{"12:10:00 #10 base c2 conflict the-model (missing)"},
-		},
-		{
-			// Git read the head against c1 alone, and by 12:10 the base has taken c2 as well,
-			// which changes a path of the head: the merges the run's base holds are not the
-			// first of the merges git read.
-			name:  "the merges are not the ones git read",
-			heads: []window.PRHead{readHead(t, "h1", verdict(1, false))}, conflict: true,
-			want: []string{"12:10:00 #10 base c2 conflict the-model (order)"},
 		},
 		{
 			// A window whose recorded stretches hold no conflict gives a chance of none, so the
@@ -447,6 +439,62 @@ func TestTheModelDecidesAReadGitCannotAnswer(t *testing.T) {
 			requireDecisions(t, got, row.want)
 			if counts := got.Conflicts.Counts[FromModel]; counts != 1 {
 				t.Errorf("the window's model decided %d conflicts; want 1", counts)
+			}
+		})
+	}
+}
+
+// Git answers a read of a merge state by its verdict at the last commit of the head's chain, at
+// or before the base in force, that touches the head: that verdict is git's merge with the base
+// in force, the base the decision names, since every earlier commit of the chain is in it. So a
+// window missing the verdict of an earlier touching base — a merge a collection left to a resume,
+// or one a cap skipped — is answered by git all the same.
+//
+// Where the window holds no verdict at that last touching base itself, whether the merges it
+// holds stand before it or after it, the model decides the read: the verdict of an earlier
+// touching base is the merge with a base the read does not stand at, and no answer to what the
+// run asked.
+func TestGitAnswersAReadByTheVerdictAtItsLastTouchingBase(t *testing.T) {
+	t.Parallel()
+	// At 12:10 the base branch stands at c2, and the head's chain touches c1 and c2: c2 is the
+	// last touching base at or before it, and c3 is past it.
+	for _, row := range []struct {
+		name   string
+		heads  []window.PRHead
+		source ConflictSource
+		want   []string
+	}{
+		{
+			name:   "the verdict at the last touching base, with an earlier merge left",
+			heads:  []window.PRHead{readHead(t, "h1", verdict(2, true))},
+			source: FromGitBase,
+			want:   []string{"12:10:00 #10 base c2 conflict git-with-the-base"},
+		},
+		{
+			name:   "the last touching base left, and a later one merged",
+			heads:  []window.PRHead{readHead(t, "h1", verdict(3, false))},
+			source: FromModel,
+			want:   []string{"12:10:00 #10 base c2 conflict the-model (no-verdict)"},
+		},
+		{
+			name:   "the last touching base left, and an earlier one merged",
+			heads:  []window.PRHead{readHead(t, "h1", verdict(1, false))},
+			source: FromModel,
+			want:   []string{"12:10:00 #10 base c2 conflict the-model (no-verdict)"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := withPulls(
+				conflictWindow(t, 1,
+					ahead(t, "11:00", true),
+					reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+				pull(firstPull, "ACME-1", row.heads),
+			)
+			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+			requireDecisions(t, got, row.want)
+			if counts := got.Conflicts.Counts[row.source]; counts != 1 {
+				t.Errorf("%d conflicts were decided by %s; want the one read of the merge state", counts, row.source)
 			}
 		})
 	}
@@ -634,6 +682,7 @@ func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
 	noClone := "no clone of " + conflictRepo + " was given, so git read nothing of it"
 	noCommit := "the clone does not hold the commit, and a collection asks the remote for nothing"
 	tooMany := "the repository holds more pairs than a collection merges"
+	noMerge := "the collection was told to make no merge, and a resume of its directory makes this one"
 	// A read of a merge state of a head no clone held: the collection records the input it
 	// lacks under that pull request and that head.
 	readWindow := func(t *testing.T) window.Window {
@@ -643,6 +692,17 @@ func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
 				ahead(t, "11:00", true),
 				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
 			pull(firstPull, "ACME-1", []window.PRHead{{SHA: "h1", At: at(t, "09:30"), PathSet: -1}}),
+		)
+	}
+	// A head git read and merged with no base commit of its chain: the collection that read it
+	// made no merge, and named each one it left for a resume.
+	deferredWindow := func(t *testing.T) window.Window {
+		t.Helper()
+		return withPulls(
+			conflictWindow(t, 1,
+				ahead(t, "11:00", true),
+				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+			pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")}),
 		)
 	}
 	// Two pull requests of one queue whose heads the window holds no merge of: the rule asks
@@ -690,6 +750,21 @@ func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
 			want: []UnansweredRead{{
 				Repo: conflictRepo, PullRequest: firstPull, Head: "h1", Base: "c2",
 				Reason: "missing", Lacks: "base-unreachable", Detail: noCommit,
+			}},
+		},
+		{
+			// A merge the collection left for a resume: git read the head, and the window
+			// holds no verdict of it at the base commit the read stands at.
+			name:  "a merge the collection left to a resume",
+			build: deferredWindow,
+			lacking: []window.UnreadableInput{{
+				Kind: "git", Subject: fmt.Sprintf("%s#%d@h1", conflictRepo, firstPull),
+				Reason: "merge-deferred", Detail: noMerge,
+			}},
+			merge: "recorded", cap: "test-cap+cap=1",
+			want: []UnansweredRead{{
+				Repo: conflictRepo, PullRequest: firstPull, Head: "h1", Base: "c2",
+				Reason: "no-verdict", Lacks: "merge-deferred", Detail: noMerge,
 			}},
 		},
 		{

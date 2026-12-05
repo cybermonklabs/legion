@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 27 the ones the simulator adds of its own.
+	// order, and 19 to 28 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -42,7 +42,7 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the nine the simulator adds of its own. A run names the
+// the spec's Design in its order, then the ten the simulator adds of its own. A run names the
 // ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -327,6 +327,17 @@ var Assumptions = []Assumption{
 			{Measure: "done", Moves: "An issue whose last segment the edge cuts is counted as work left and not as done."},
 		},
 		Reading: "Read the length of the segments cut at a window's edge against the same work in the window beside it.",
+	},
+	{
+		Number:   28,
+		Text:     "A base commit whose paths share none of a head's merges clean with it.",
+		Evidence: "The collection merges a head with each commit of its chain that changes a path the head changes and reads the paths of the rest, and git's own merge of two sides that change no path in common has nothing to conflict over; git conflicts all the same where the base commit adds p/x and the head adds the file p, which share no path.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A conflict of a path one side adds as a file and the other as a directory is one no run answers, so git's answers can only understate the conflicts, which favours a rule that lets a head wait longer for its base."},
+			{Measure: "loops", Moves: "The rounds of the conflict loops are understated by each such conflict."},
+		},
+		Reading: "Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 	},
 }
 

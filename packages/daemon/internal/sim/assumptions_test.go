@@ -58,7 +58,7 @@ func TestEveryAssumptionOfTheDesignIsListed(t *testing.T) {
 		}
 	}
 	if len(Assumptions) <= len(designAssumptions) {
-		t.Errorf("the list holds %d assumptions; the Design's eighteen and the nine of the plan are 27",
+		t.Errorf("the list holds %d assumptions; the Design's eighteen and the ten of the plan are 28",
 			len(Assumptions))
 	}
 	for _, assumption := range Assumptions {

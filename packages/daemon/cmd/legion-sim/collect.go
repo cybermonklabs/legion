@@ -17,9 +17,10 @@ import (
 // collectFlags is what `legion-sim collect` and `legion-sim collect git-wants` are told: the
 // window, where each system is read from, the files and clones an operator gathered, and what
 // the raw directory records beside its inputs. Both commands take the same flags, since
-// git-wants reads the same window to say what the clones given do not answer; git-wants takes
-// --raw besides, the raw directory it reads and never writes, and --merges-left, what the git
-// phase of that directory has left to merge.
+// git-wants reads the same window to say what the clones given do not answer; collect takes
+// --merges besides, which merges its git phase makes, and git-wants --raw, the raw directory it
+// reads and never writes, and --merges-left, what the git phase of that directory has left to
+// merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -52,6 +53,7 @@ type collectFlags struct {
 
 	out        string
 	resume     bool
+	merges     string
 	raw        string
 	mergesLeft bool
 }
@@ -101,8 +103,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds. What git "+
-			"failed to give, each commit the clone did not hold and holds now, and each repository a clone is given "+
-			"for now, is read again. The --collector of the run "+
+			"failed to give, each merge a collection run with --merges none left, each commit the clone did not hold "+
+			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
 			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
 }
 
@@ -117,7 +119,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume, Raw: f.raw, MergesLeft: f.mergesLeft,
+		Collector: f.collector, Out: f.out, Resume: f.resume, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -278,6 +280,12 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		},
 	}
 	flags.bind(cmd)
+	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
+		"which merges the git phase makes: all of them, or none, under which each head a run reads the merge "+
+			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+
+			"input the window lacks of the reason merge-deferred: the window is built and run while those merges "+
+			"are made beside it, each read that wants one decided by the model, and a resume with the merges on "+
+			"makes them")
 	wants := &cobra.Command{
 		Use:   "git-wants",
 		Short: "print what the window needs of git that the clones given do not answer",

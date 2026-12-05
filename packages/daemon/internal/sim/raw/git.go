@@ -47,8 +47,15 @@ const (
 // The reasons a git line gives for an input the collector could not get (GitMissing.Reason):
 // GitHub has no such pull request; GitHub still refuses to read it after the reader's tries;
 // GitHub's timeline of it does not read, or names a head it gives no commit of; the clone holds no
-// such head, or no such base commit; git failed; or the guard killed git past its memory cap or
-// its time.
+// such head, or no such base commit; git failed; the guard killed git past its memory cap or
+// its time; or the collector was told to make no merge and left this one.
+//
+// A collection told to make no merge writes GitMergeDeferred for each merge its git phase would
+// have made and no record holds the verdict of, of a head with a base commit of its chain here
+// and of a pair of heads in the pair verdicts: the window is then built and run while those
+// merges are made beside it, each read that wants one decided by the model, and a resume of the
+// directory with the merges on makes them. It is the reason of a merge left and of no fact of
+// the clone, so a resume reads each line of it again as it does one git failed to give.
 const (
 	GitPullNotFound    = "pull-not-found"
 	GitPullUnread      = "pull-unread"
@@ -58,10 +65,11 @@ const (
 	GitError           = "git-error"
 	GitMemoryCap       = "memory-cap"
 	GitTimeout         = "timeout"
+	GitMergeDeferred   = "merge-deferred"
 )
 
 // gitReasons is every reason a missing line may give.
-var gitReasons = []string{GitPullNotFound, GitPullUnread, GitTimelineUnread, GitHeadUnreachable, GitBaseUnreachable, GitError, GitMemoryCap, GitTimeout}
+var gitReasons = []string{GitPullNotFound, GitPullUnread, GitTimelineUnread, GitHeadUnreachable, GitBaseUnreachable, GitError, GitMemoryCap, GitTimeout, GitMergeDeferred}
 
 // GitCommit is a first-parent commit of the base branch and the paths it changes against its first
 // parent (git diff-tree -r --no-commit-id --name-only <sha>^1 <sha>), sorted.
@@ -89,8 +97,11 @@ type GitPull struct {
 // --name-only <mergeBase> <head>, sorted): the head's profile. Verdicts is git's verdict at each
 // first-parent commit of the base after the merge base up to the tip whose paths share one with
 // Paths, oldest first: git's merge of the head with the base as it stands at that commit, so the
-// first one that conflicts is the cause and each later one holds the earlier commits. A verdict git
-// could not give is a missing line of the head and that base, and the verdicts stop before it.
+// first one that conflicts is the cause and each later one holds the earlier commits. A verdict
+// git could not give is a missing line of the head and that base, and the verdicts stop before
+// it; a merge the collector was told not to make is such a line too (GitMergeDeferred), and the
+// verdicts of the head run on past it, so a reading of them answers at the base commit it holds
+// the verdict of and nowhere else.
 //
 // A head no run reads the merge state at holds no verdict however many base commits touch it:
 // a run decides each read of a merge state on the head of the read itself, so the collector

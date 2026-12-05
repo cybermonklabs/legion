@@ -47,7 +47,7 @@ to: given apart from the slots (assumption 11).
 - **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: against the same work in the window beside it.
+to: over a window's own heads.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
@@ -212,3 +212,9 @@ to: against the same work in the window beside it.
   If it is wrong, every measure: A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges.
   If it is wrong, `done`: An issue whose last segment the edge cuts is counted as work left and not as done.
   The reading that would test it: Read the length of the segments cut at a window's edge against the same work in the window beside it.
+
+- **28.** A base commit whose paths share none of a head's merges clean with it.
+  Evidence: The collection merges a head with each commit of its chain that changes a path the head changes and reads the paths of the rest, and git's own merge of two sides that change no path in common has nothing to conflict over; git conflicts all the same where the base commit adds `p/x` and the head adds the file `p`, which share no path.
+  If it is wrong, every measure: A conflict of a path one side adds as a file and the other as a directory is one no run answers, so git's answers can only understate the conflicts, which favours a rule that lets a head wait longer for its base.
+  If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
+  The reading that would test it: Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.

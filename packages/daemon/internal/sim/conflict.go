@@ -63,13 +63,13 @@ const (
 // Why git's verdicts could not answer a question, which sends it to the model: the record
 // holds no pull request of the issue; the window holds no git reading of the head, of a commit
 // of the base branch or of the other head; the base branch took a commit after the pull
-// request's own merge; and the merges the run's base holds are not the first of the merges git
-// read the head against.
+// request's own merge; and the window holds no verdict of the head at the last commit of its
+// chain that touches it at or before the base in force, a merge the collection did not make.
 const (
 	reasonNeverRan   = "never-ran"
 	reasonMissing    = "missing"
 	reasonAfterMerge = "after-merge"
-	reasonOrder      = "order"
+	reasonNoVerdict  = "no-verdict"
 )
 
 // The words GitHub answers a read of a pull request's merge state with, as the daemon's log
@@ -974,10 +974,18 @@ func recordedOutcome(read window.MergeStateRead) (conflict, known bool) {
 // gitVerdict is git's verdict of merging head with the base branch as it stands at base, from
 // the verdicts the window holds, and the reason it holds none ("" for a verdict).
 //
-// The window holds one verdict of the head at each commit after its merge base that changes a
-// path the head changes, oldest first, so the verdicts answer where the merges the base holds
-// now are the first n of them: the verdict at the nth, and a clean merge at none (the prefix
-// test of the record's own git reading).
+// The verdict that answers is the one at T, the last commit of the head's chain at or before
+// the base in force that changes a path the head changes: git's merge of the head with the
+// base as it stands at T holds every earlier commit of the chain, and the base in force
+// changes no path of the head since T, so that merge is the merge with the base in force,
+// which the decision names. A head no commit of the chain touches merges clean with no merge
+// at all.
+//
+// Where the window holds no verdict at T itself, the model decides: a merge the collection
+// left to a resume, one a cap skipped before or after the merges it made, or any other gap
+// leaves the question unanswered, and the verdict at an earlier touching base is the merge
+// with a base the read does not stand at. The verdicts the window holds elsewhere are no
+// answer to it, and none is given.
 func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullRequest, head string, last int) (bool, string) {
 	if repo == nil || pull == nil {
 		return false, reasonNeverRan
@@ -990,7 +998,7 @@ func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullReque
 	own := slices.IndexFunc(repo.BaseCommits, func(commit window.BaseCommit) bool {
 		return pull.MergeCommit != "" && commit.SHA == pull.MergeCommit || pull.Number > 0 && commit.PR == pull.Number
 	})
-	var touching []int
+	touching := -1
 	for at := from + 1; at <= last; at++ {
 		commit := repo.BaseCommits[at]
 		if at == own {
@@ -1005,20 +1013,16 @@ func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullReque
 		if own >= 0 && at > own {
 			return false, reasonAfterMerge
 		}
-		touching = append(touching, at)
+		touching = at
 	}
-	if len(touching) > len(read.Verdicts) {
-		return false, reasonOrder
-	}
-	for i, at := range touching {
-		if read.Verdicts[i].Base != at {
-			return false, reasonOrder
-		}
-	}
-	if len(touching) == 0 {
+	if touching < 0 {
 		return false, ""
 	}
-	return read.Verdicts[len(touching)-1].Conflict, ""
+	at := slices.IndexFunc(read.Verdicts, func(verdict window.HeadVerdict) bool { return verdict.Base == touching })
+	if at < 0 {
+		return false, reasonNoVerdict
+	}
+	return read.Verdicts[at].Conflict, ""
 }
 
 // addsConflict answers whether merging the pull request pull would add a conflict to the pull

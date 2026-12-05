@@ -285,6 +285,9 @@ What each flag of the window means:
 
 - `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.
 
+- `--merges none` has the git phase make no merge at all, for a window wanted before the hours of its merges are; the default, `--merges all`, makes each of them.
+  What such a collection writes, and the `--resume` that makes those merges, is below.
+
 The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
@@ -333,6 +336,14 @@ So a resume asks the clone of each repository, in one batch for the repository, 
 It reads again every block of `collect-git/` naming one of those, and reads a whole `git/<owner>__<repo>.jsonl` naming one again whole, with the pair verdicts that rest on it, saying on its standard error which repository and why; git's verdict of every merge those blocks hold stands in its memo, so the reading again makes none of them.
 A commit the clone still lacks keeps its block as it stands, and so do the memory cap, the time limit and the bound of twenty thousand pairs, which are bounds the collection states.
 A merge that fails for the same reason each time — a blobless clone that lacks a blob among them — is read again by each resume and recorded as `git-error` again.
+
+A collection run with `--merges none` makes no merge of its git phase.
+Each head a run reads the merge state at is read as it is under `--merges all` — the paths it changes, its merge base and the tip its verdicts run to, which the pair verdicts and the model's features are chosen by — and holds the verdicts the records it takes already hold and no others.
+Every merge it leaves is an input the window lacks of the reason `merge-deferred`: one for each commit of a head's chain that touches it and whose verdict no record holds, and one for each pair of pull requests whose stretches and paths meet.
+A head no run reads the merge state at is written as it is under `--merges all`, with its paths and no verdict, and every other phase of the collection is unchanged.
+So the window is built and run while those merges are made beside it: a run decides each read that wants one of them by the model, counts it under `the-model` and names it among the reads git could not answer, with that reason.
+A `--resume` without the flag reads again every block of `collect-git/` and every pair of `collect-git-pairs/` holding that reason, and a whole `git/<owner>__<repo>.jsonl` or `git-pairs/<owner>__<repo>.jsonl` holding one, as it does one of `git-error`.
+It keeps in its memo the verdicts those records hold, so it makes the merges that collection left and no others, and the directory it leaves is the one an uninterrupted collection leaves.
 
 A file of a repository that a collector before this one left under a part name is taken the same way, up to the last `done` line that ends, and then removed: such a file was written through a buffer of a megabyte, so the stop cut it wherever that buffer stood.
 A resume takes `collect-verdicts/<owner>__<repo>.jsonl`, the record the section after this one describes, in the same way: git's verdict of every merge the run that stopped made stands, the batches it had made past the last block it finished among them, and none of those merges is made again.
@@ -705,3 +716,9 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, every measure: A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges.
   If it is wrong, `done`: An issue whose last segment the edge cuts is counted as work left and not as done.
   The reading that would test it: Read the length of the segments cut at a window's edge against the same work in the window beside it.
+
+- **28.** A base commit whose paths share none of a head's merges clean with it.
+  Evidence: The collection merges a head with each commit of its chain that changes a path the head changes and reads the paths of the rest, and git's own merge of two sides that change no path in common has nothing to conflict over; git conflicts all the same where the base commit adds `p/x` and the head adds the file `p`, which share no path.
+  If it is wrong, every measure: A conflict of a path one side adds as a file and the other as a directory is one no run answers, so git's answers can only understate the conflicts, which favours a rule that lets a head wait longer for its base.
+  If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
+  The reading that would test it: Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.
