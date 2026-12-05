@@ -23,6 +23,7 @@ import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { GITHUB_REFERENCE } from "../web/src/lib/external-href";
 import { expectTimeout } from "./expect-timeout";
+import { openDisplayMenu } from "./filters";
 import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
 import { marginResizeHandle, marginShell } from "./issue-page";
@@ -641,14 +642,13 @@ const createIssueOpen: LayoutState = {
   name: "create-issue-dialog",
 };
 
-// The Inbox's View panel: the shared display menu (`components/DisplayMenu.tsx`), whose trigger is
-// found by its `data-control` and whose panel is a dialog portalled to the body. On a phone the
-// trigger stands under Inbox options.
+// The Inbox's View panel: the shared display menu (`components/DisplayMenu.tsx`), opened from the
+// bar's line or from among More's items (`openDisplayMenu`). On a phone the bar stands under
+// Inbox options, which opens first.
 const inboxViewOpen: LayoutState = {
   act: async (page) => {
     await showPhoneOptions(page);
-    await page.locator('[data-control="display-menu"]').filter({ visible: true }).click(STATE_WAIT);
-    await page.getByRole("dialog", { exact: true, name: "View" }).waitFor(STATE_WAIT);
+    await openDisplayMenu(page);
   },
   name: "view-menu",
 };
@@ -786,6 +786,7 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
 const additions: Readonly<
   Record<string, Pick<LayoutRoute, "minElements" | "requiredGroups" | "setup" | "states">>
 > = {
+  "agent-workspace": { minElements: shortPage(7) },
   agents: {
     requiredGroups: ["roles"],
     states: [peekDrawer, allAgentsSelected, groupsExpanded],

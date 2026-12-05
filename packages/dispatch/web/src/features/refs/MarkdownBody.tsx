@@ -4,17 +4,13 @@ import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import {
-  ATTACH_BATCH,
-  type PaintMarkdown,
-  type SliceYield,
-  useRenderedMarkdown,
-} from "./useRenderedMarkdown";
+import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** The first textblock's own inline content (marks intact), plus the flattened plain text of
@@ -81,12 +77,7 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
   }
 };
 
-/**
- * The two passes over a whole painted body, after its nodes are in it and before anything reads
- * it: a task item's checkbox drawn, and a tight list item's paragraph unwrapped so the item
- * reads as one line rather than a paragraph of its own. One function, so the sliced painter and
- * the whole-body one cannot drift apart - a pass added to either reaches both.
- */
+/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
 function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
@@ -121,7 +112,7 @@ function* appendNode(
   parent: Node,
   node: ProseMirrorNode,
   engine: MarkdownEngine
-): Generator<SliceYield> {
+): Generator<undefined> {
   const { renderSpec, serializer } = engine;
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
@@ -151,22 +142,20 @@ function* appendNode(
   }
 }
 
-/** How many nodes `node` holds, itself included, counted no further than `limit`: a subtree
- *  bigger than a batch answers `limit` or a little more, which is all a batch needs to know. */
-function nodeCount(node: Node, limit: number): number {
-  let count = 1;
-  for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
-    count += nodeCount(child, limit - count);
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
+function* buildBlockInSlices(
+  parsed: ProseMirrorNode,
+  engine: MarkdownEngine
+): Generator<undefined, HTMLElement> {
+  const element = document.createElement("div");
+  for (let block = 0; block < parsed.childCount; block += 1) {
+    yield* appendNode(element, parsed.child(block), engine);
   }
-  return count;
+  finishBlock(element);
+  return element;
 }
 
-/**
- * One built node into the page, batch by batch: a node no bigger than a batch goes in whole,
- * and a bigger one - the `<ul>` of an 8,000-item list - goes in as its own empty shell, its
- * children following it. The batch is shared across the whole attach, so a body of many blocks
- * fills as few tasks as a body of one, and a batch that is full ends its task (`"page"`).
- */
+/** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */
 function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
   const size = nodeCount(node, ATTACH_BATCH + 1);
   if (size <= ATTACH_BATCH) {
@@ -178,9 +167,6 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
     }
     return;
   }
-  // `appendChild` would carry the children in with it, so they wait off the page in a fragment
-  // and follow one at a time; each one leaves the fragment as it is put in, which is what walks
-  // the loop below.
   const waiting = document.createDocumentFragment();
   while (node.firstChild !== null) {
     waiting.appendChild(node.firstChild);
@@ -196,37 +182,15 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
   }
 }
 
-/**
- * `paintBlock`, a piece at a time (`PaintMarkdownInSlices`), for a body of more nodes than one
- * task puts into the page (`paintsAcrossTasks`): the 16,000 elements of an 8,000-item list are
- * built across several tasks rather than in one, and then put into the page a batch at a time
- * (`ATTACH_BATCH`), so no single task holds the reader's thread while the body lands.
- *
- * The build is off the page, exactly as `paintBlock` serializes a body off the page: a tree
- * built in the page would be styled and laid out again for every piece, and everything watching
- * the document - a `MutationObserver`, the DOM recorder a browser test runs under - would pay
- * for each of the 16,000 changes. What reaches the page is the finished tree, and the body's
- * finishing pass (`finishBlock`, the same one `paintBlock` runs) runs on it before it does, so
- * it costs one off-page walk rather than thousands of live mutations. Only the attach itself is
- * split, and by node count rather than by time: putting a node in is a pointer's work, and what
- * it costs is paid by the engine afterwards, where no clock of this module's can see it.
- */
-function* paintBlockInSlices(
+/** Replace the body in batches. If a newer paint interrupts the attach, restore the whole
+ *  body that was there before it, not the partially attached replacement. */
+function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
 ): Generator<SliceYield> {
-  const built = document.createElement("div");
-  for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(built, parsed.child(block), engine);
-  }
-  finishBlock(built);
+  const built = yield* buildBlockInSlices(parsed, engine);
   yield;
-  // The reader's own text goes as the first batch of the body arrives, so the element holds one
-  // or the other at every moment the engine draws, and the batches fill it from there. What it
-  // held waits off the page meanwhile and goes back if this paint is stopped before its last
-  // batch, so a paint the next answer takes over from leaves the whole body the reader was
-  // reading, never the prefix of one that was still arriving (sjawhar/legion#2519).
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
     held.appendChild(element.firstChild);
@@ -250,13 +214,14 @@ function* paintBlockInSlices(
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
-   *  element as its literal characters where neither the tree nor the markdown could be drawn -
-   *  no engine, a tree the schema refuses, a parse the parser refuses (`useRenderedMarkdown`).
+   *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
   onRendered?: () => void;
+  /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
+  preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
    *  field a caller is drawing one block of. The references belong to the field - a link's
    *  target and the backticks that end a key are in its markdown, and a block of it holds
@@ -309,16 +274,14 @@ interface MarkdownBodyProps {
  * as Proof renders it.
  *
  * Once the schema and Proof's headless engine are loaded (the first body on the page loads
- * them), a body of at most `markdownWorkerThreshold` characters renders synchronously in the
- * layout phase of the commit that mounts it (`useRenderedMarkdown`); only the very first render
- * on a page, or a schema that failed to load, takes the asynchronous path. A longer body is
- * parsed off the page's own thread, so it holds its own text, marked `data-markdown-pending`,
- * until the parse worker answers (`markdown-engine.ts`). A stored text waits for neither: its
- * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
- * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
- * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A body is not a document, so raw HTML in one
- * is read as the text it shows (`rawHtml: "text"`): an HTML comment - the `<!-- legion: … -->`
+ * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
+ * layout phase of the commit that mounts it (`useRenderedMarkdown`). A longer body is parsed off
+ * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
+ * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
+ * The block variant builds and attaches large bodies in slices so the 16,000 elements of an
+ * 8,000-item list never reach the page in one task. Repaints replace the previous body unless
+ * `preservePaintedNodes` is set. Raw HTML in a body is read as the text it shows (`rawHtml: "text"`):
+ * an HTML comment - the `<!-- legion: … -->`
  * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
  * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
  * ever. A preview that must clamp its rendered line is `MarkdownPreview`, which draws the same
@@ -361,6 +324,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 function PaintedBody({
   markdown,
   onRendered,
+  preservePaintedNodes = false,
   referenceText = markdown,
   softBreaks = "space",
   source,
@@ -372,6 +336,11 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const sliceOptions = inline
+    ? {}
+    : preservePaintedNodes
+      ? { buildInSlices: buildBlockInSlices }
+      : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
@@ -381,7 +350,7 @@ function PaintedBody({
     {
       pictures: variant,
       onRendered,
-      paintInSlices: inline ? undefined : paintBlockInSlices,
+      ...sliceOptions,
       rawHtml: "text",
       references,
       softBreaks,
