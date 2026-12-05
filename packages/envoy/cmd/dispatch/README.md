@@ -999,7 +999,8 @@ The ordinary Dispatch client continues to mint only read tokens.
 The production App needs Checks write and, for merge-group deliveries, Merge queues read and the `merge_group` event.
 The deployment and GitHub ruleset stay unchanged until those changes are approved for the App and installations that will run the window.
 GitHub holds each merge-group commit to every required check for 180 minutes (the ruleset's `check_response_timeout_minutes`), so once the check is required a Dispatch down that long fails every merge group; a merge group's success needs no read and no worker.
-Until a ruleset requires `merge-window`, the window runs in shadow: its runs show on every approved pull request and hold nothing.
+Until a ruleset requires `merge-window`, GitHub shows the check on approved pull requests but does not block a merge on its result.
+In this shadow mode, a Legion merger still waits before adding a pull request to the merge queue if the window holds it.
 
 ## CI reconcile
 
@@ -1105,6 +1106,29 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`recordSuite`), so it voids no claim of that listener and starts no read loop.
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
+- **A CI-results run an event missed.**
+  Dispatch records the results of a completed push run of `.github/workflows/ci-results-push.yaml`, and of a completed run of `.github/workflows/ci-results.yaml` on a schedule at the branch `main`, of a project's default repository: its own GitHub App reads the run and the report each of its jobs uploaded, and it writes every result of the run, or the run's refusal, once (`delivery.CIResults.Read`; `/api/v1/projects/{key}/results` under Routes, below, gives its conditions and codes).
+  It hears of such a run from GitHub's `workflow_run` event, which the listener relays whatever pull requests the run names (`contracts.GithubEnvelopes`) and the GitHub intake hands to that reader (Background loops, below), so the pass's is a run whose event was lost, or whose read the intake found pending or failed.
+  A pass that took up its heads with no rate limit ending it then lists, for each repository a project defaults to, under the name the repository has now, the runs of each of the two workflows (`cireconcile.readCIResultsRuns`), in windows of creation time of at most 10 runs, one page each, oldest first (`delivery.ListWorkflowRuns`).
+  It reads each completed run whose latest attempt no read is recorded of (`spec_check_run_reads`, migration `20261201131239`, Database migrations, below), for the first project by key that defaults to the repository; a run whose read is recorded costs no request, and a pass that binds no CI record writer reads no run either.
+  A read is several requests (the run, a push run's caller file, the spec files at the run's commit, the attempt's jobs, and each reporting job's artifacts, its zip and the workflow file it ran), so a pass reads at most 100 runs (`cireconcile.CIResultsReadsPerPass`), lists nothing more once it has, and leaves the runs past the cap to the next pass.
+  A repository that holds no such workflow file (GitHub's 404 for the listing), or whose owner the App is installed on no repository of, lists nothing, and that is no failure.
+  A listing or a read that fails otherwise is named at WARN, `ci reconcile listed no CI-results runs of a workflow` or `ci reconcile did not read a CI-results run; the next pass reads it again`, and noted on the pass's GitHub read (`githubreads`), and the pass goes on with the next.
+  Each page and each read is held as a head's read is: the pass's bound ends it where it stands, a limit in force on the App or one GitHub answers with ends the pass at the listing or the run it reached, and the pass leaves `cireconcile.RequestPace` before each.
+  Their calls count under the CI reconcile's caller kind, `ci_reconcile`, in the rate reading, as the heads' do.
+
+- **Where a listing of CI-results runs starts.**
+  A listing of one workflow's runs of one repository starts at its watermark, and after each window it finished it moves the watermark on: to the creation time of the oldest run it saw and did not finish (one not completed, one whose read was pending or failed, one the cap left), so the next pass lists that run again; and where it finished every run it saw, to the start of that window, so the next pass lists the newest window again and a run GitHub lists late in it is not missed.
+  A window the pass's bound or a rate limit cut short moves nothing, and the window in which the cap first left a run unread is the last the listing reads.
+  The watermark is never before 7 days ago (`cireconcile.CIResultsRetention`), the time each job of `ci-results.yaml` keeps its report artifact after it uploads it, past which a read of a run no attempt re-ran finds no report to record.
+  Once a day (`cireconcile.CIResultsSweepInterval`) a listing sweeps: it starts at 72 days ago (`cireconcile.CIResultsSweepReach`) whatever its watermark.
+  A run can hold a fresh report to record until 72 days after its creation: GitHub lets a run be re-run up to 30 days after its creation (`cireconcile.CIResultsRerunLimit`), cancels a run that reaches 35 days of run time without saying whether a re-run starts that count again, so an attempt may last 35 days (`cireconcile.CIResultsRunTimeLimit`), and the re-run's report is kept 7 days from its upload.
+  The listing filters runs by their creation time, and a re-run keeps its run's, so a later attempt of a run created before the watermark, or more than 7 days ago, whose `workflow_run` event was lost, is listed by such a sweep alone.
+  A sweep keeps a resume position of its own, which it moves on after each window it finished as the watermark moves: to the oldest run it saw and did not finish, or, where it finished every run, to the end of that window; the position is never before 72 days ago, so a sweep that saw a re-run still running past its run's 30 days goes on listing it until it completes.
+  A sweep that the pass's bound, a rate limit or the cap cut short, or that left a run pending or unread after a failed read, goes on in the next pass from that position, before the runs from the watermark; the sweep is done only once its position reaches the watermark, and the next sweep is due a day after that.
+  A sweep keeps the pass's pace, its bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
+  The watermark, the sweep's position and the time of the last sweep are the process's memory alone, so a process's first pass, a new holder's of the lease among them, sweeps the 72 days: a restart costs a listing of 72 days of runs, and no read of a run whose read is recorded.
+
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
 
 - Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record and publishes no settlement.
@@ -1177,17 +1201,20 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
 
-- The shared GitHub rate limits in `github_rate_limits` are read before the pass and before each head it reads from GitHub, and the first limit — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads it did not reach left for the pass after it.
+- The shared GitHub rate limits in `github_rate_limits` are read before the pass, before each head it reads from GitHub, and before each page of a listing of CI-results runs and each read of such a run, and the first limit — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads and the runs it did not reach left for the pass after it.
   Reads are held under the App's scope and the installation's.
   The pass records no limit of its own beyond that: the App client records GitHub's own answer, as every process's App call does.
 
-- A pass is bound at the interval its loop runs it on, so it always ends before the pass after it is due and always logs its one line; a pass its bound ends leaves the heads it did not reach for the next.
+- A pass is bound at the interval its loop runs it on, so it always ends before the pass after it is due and always logs its one line; a pass its bound ends leaves the heads and the CI-results runs it did not reach for the next.
 
-- Every pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `read_requests_read` and `read_request_requests`.
+- Every pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `read_requests_read` and `read_request_requests`.
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
   `requests` is the GitHub requests the pass sent for those heads, and `records` the records it changed, one for each head whose record a write of the pass changed: a head's runs, its suites and its statuses all write the one record of that head (`cistore.Key`).
   `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, or it holds no check run), both left to read again, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
   `listener_marks` says whether the pass ran beside a listener that marks records (`true`) or beside one of the release before (`false`), as it stood once its read of the marks ended, which decides whether a head whose record carries nothing waits or is read at the next pass (A head the pass reads again, above); `marks_read` says whether that read succeeded.
+  `ci_results_run_pages` is the pages of the listings of CI-results runs the pass asked GitHub for, `ci_results_runs_listed` the completed runs those listed, and `ci_results_runs_read` those of them it read because no read of their latest attempt was recorded; `requests` counts none of their requests.
+  Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
+  `ci_results_runs_failed` counts the runs whose read failed and those whose record of a read the pass could not ask Postgres for, and `ci_results_runs_capped` the runs no read was recorded of that the pass left unread once it had read 100; each waits for a later pass.
   `read_requests_read` and `read_request_requests` are the read requests this process's verify loop answered with a whole read since the line before, and the GitHub requests those reads sent.
   A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted only in the rate reading, under `ci_reconcile`.
   `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it; it is the pass's bound as well as the loop's period.
@@ -1195,6 +1222,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
   The pass writes its row when it starts, with its process's `server_processes` instance id and the moment it started, and fills the rest in when it ends: the end time, four counts its line carries (`rest_requests`, the line's `requests`; `records`; `heads`; and `heads_known`, the line's `heads_unread`) and how it ended (`complete`, `deadline`, `rate_limit` or `cancelled`, which are the whole set the column's check allows).
   `heads_known` keeps its name and now counts the heads a pass took up, the line's `heads_unread`, where the release before counted the open heads its listing knew.
+  The CI-results counts are on the line alone, and the table has no column for them: each read is recorded once, with its outcome, in `spec_check_run_reads`, and a column would change both OpenAPI documents' `PassCounts` for counts the line carries already.
   The columns the release before this one also filled — the GraphQL queries and points, the REST reads answered `304`, the heads read over REST and the cursor — belong to the open pull request listing that release walked, and this release leaves them null: the release before still writes them while the two serve side by side, and no answer reads them.
   The start and end writes both run on a bounded context of their own, never the pass's, exactly as a lease's own statements do (`duty.LeaseCall`): the pass's context is the thing that has just expired for the pass this record matters most for, a write made on it would land nowhere, and a shutdown that cancelled the start write's read of the row's id would part the pass from a row Postgres had already committed.
   A pass whose process is not registered yet writes no row at all, which is the first pass or two of a process: the loops start before `processes.Register` returns, since registration waits out a live peer whose signing keys do not match.
@@ -1207,6 +1235,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - Two builds at once: the listener deploys before Dispatch.
   A Dispatch of the release before read requests lists the verify requests alone (`verify.*.*.*.*`), so it never sees a read request, which waits in the bucket for this release or its seven-day TTL; a listener of the release before decodes a read request as a record stored under another key than its own and keeps none of it (`decodeState`).
+  A listener of the release before publishes no workflow run that names a pull request, a CI-results run's included, so until the listener deploys, a push run of a branch an open pull request has as its head reaches Dispatch only by the pass's listing.
 
 ## Moving uploaded files to the bucket
 
@@ -1712,8 +1741,9 @@ What the two processes share, and what each keeps to itself:
 - One process publishes the events outbox at a time.
   Each process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while the other holds it;
   `/healthz` says which (`outbox_publisher`).
-  A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once;
-  a graceful stop waits for that before it closes the database pool, up to `outboxStopBudget` after its shutdown starts.
+  A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
+  Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
+  If the outbox is still stopping when Dispatch gives up waiting, the warning includes that deadline.
   One that is killed is replaced once its hold lapses, six seconds after its last renewal;
   one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy, in a scan batch or the fallback pass, fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, releases the hold too.
   One that finds its hold lost releases it as well, which stops its renewal and deletes the row only while the row still names it.
@@ -2107,8 +2137,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 14, so it refuses a write that adds any of those three to a document not already holding that element.
-  It reads the typed block `plan_role` from version 13 and creates it from version 14, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 15, so it refuses a write that adds any of those three to a document not already holding that element.
+  It reads the typed block `plan_role` from version 13 and creates it from version 15, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 15, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15 (The type migrations of the block schema, below).
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -2419,12 +2451,13 @@ A process that finds it held tries again
   Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh and the close step, if enabled, run.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
-  It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub.
+  It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub for heads.
+  After the heads it lists the runs of the two CI-results workflows of each repository a project defaults to, created since the listing's watermark, never before 7 days ago, and at a process's first pass and once a day after, those created since 72 days ago, the longest a run can hold a fresh report after a re-run, and reads each completed run whose latest attempt no read is recorded of, at most 100 a pass (CI reconcile, above).
   It needs NATS, whose `envoy_ci_state` bucket it binds and never creates, and the App private key; without either it is off and says so at start.
   Configure its verdict App to match the listener, as described in “CI reconcile” above.
   It records only the check suites whose App can hold a head, GitHub Actions' or one naming no App (`contracts.GithubSuiteCanHold`), whatever that App setting holds.
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.
-  That interval is the pass's own bound too: a pass that cannot take up every head it set out to take up within it ends there, logs its line and leaves the rest for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
+  That interval is the pass's own bound too: a pass that cannot take up every head it set out to take up and read every CI-results run within it ends there, logs its line and leaves the rest for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.
@@ -2570,7 +2603,7 @@ only `notifications.github.<owner>.<repo>.pr.<n>`, with nothing after the number
 — checks, comments, issues, a push of a tag, job events, `pr.<n>.review` — is acknowledged with no decode.
 A wanted message runs under its key: a pull request under its repository and number, read from the subject, a push of a branch under its repository, read from the subject, and a workflow run under its payload's `repo` and `run_id`.
 The intake hands a push of a branch to the architecture importer, which imports every enabled component source on that repository and branch at once rather than at its next five-minute pass (`delivery.PushImports`, `architecture.Importer.Pushed`).
-The intake binds its durable and runs whether or not `delivery_settings` holds a row (`Intake.Run`): a `pull_request` envelope's head row and a push of a branch read no setting, and only the delivery timeline's own work, a merged pull request's row and a workflow run, waits for the settings (`Intake.route`).
+The intake binds its durable and runs whether or not `delivery_settings` holds a row (`Intake.Run`): a `pull_request` envelope's head row, a push of a branch and a completed CI-results run (below) read no setting, and only the delivery timeline's own work, a merged pull request's row and every other workflow run, waits for the settings (`Intake.route`).
 It binds only once the settings cache's first read of `delivery_settings` has answered, whatever it found (`SettingsCache.Read`), so a deployment with settings never routes an envelope by the nothing the cache holds before that read.
 Its durable asks for new messages only (`DeliverNewPolicy`), and a take-over that creates it with no start recorded creates it at the stream's next sequence, as an explicit start, so a first bind hands the intake none of the stream's retained history.
 A take-over of a durable that exists starts it right after its ack floor, by the rule the session consumers read the floor with (`bus.AckFloor`), and a durable that delivers from the stream's first message (`DeliverAll`), has no start of its own and whose own delivered and acknowledged counts are 0 starts at the stream's next sequence too (`takeOverStart`, which says why each start is what it is).
@@ -2578,6 +2611,11 @@ A start past the stream's end, after the stream was cut or created again, is mov
 A durable lost while the intake delivers from it, deleted or gone with the stream's data, is logged at `ERROR` and created again right after the last ack floor the intake read of it, a start recorded in the hold's token so another holder creates it there too, and the envelopes published before the new create are delivered (`heldDurable.check`).
 A push is no delivery fact: a push of a branch calls the importer once, a push of a tag calls nothing, and neither records an `issue.deployed` or moves the Delivery page's event freshness, `last_event_at` (`TestTheIntakeHandsABranchPushToItsImporter`).
 A hand-off that fails is logged at `WARN` (`process event`) and the envelope acknowledged, as `Intake.deliver` does for a handler's error other than `ErrHeadNotStored`, since the importer's five-minute pass imports the source all the same.
+The intake hands a completed run of `.github/workflows/ci-results-push.yaml` or `.github/workflows/ci-results.yaml` (an envelope whose `action` is `completed`) of a repository a project defaults to, under the name it has now, to the reader of CI-results runs, before it reads the delivery settings, for the first project by key that defaults to the repository (`Intake.readCIResultsRun`, `delivery.CIResults.Read`, CI reconcile above); the read writes no fact of the delivery timeline.
+The listener relays the `workflow_run` of such a run whatever pull requests it names, where it publishes no other workflow run that names one (`contracts.GithubEnvelopes`), so a push run of a branch an open pull request has as its head reaches the intake too.
+The envelope names the run and its attempt alone, and the reader reads every fact it records from GitHub, so a forged envelope can have Dispatch read a run, and never record one GitHub does not hold.
+A recorded or a refused read is logged at INFO, `dispatch delivery: read a CI-results run`, with its `outcome`, `results` and `code`; a read that is pending, an attempt GitHub has not completed, and one that failed are logged at `WARN` (`process event`) and the envelope acknowledged with no read stored, since the CI reconcile pass lists each completed run no read is recorded of and reads it.
+The hand-off and that recovery come in the same release, so no such envelope is acknowledged without a pass that reads its run: the pass's next listing stores the read of a run created since its watermark, and the next sweep, which goes on from where it stopped (CI reconcile, above), stores that of a later attempt of an older run.
 Messages of one key run in delivery order, each after the one before has finished, since each fetches its pull request's or run's current state from GitHub and writes it, and run at once an older fetch could be written over a newer one;
 messages of different keys run at once, at most 4, the durable's `MaxAckPending`.
 Its durable's `AckWait`, `MaxAckPending` and filter subject are unchanged.
@@ -3932,13 +3970,13 @@ Nothing updates a row — another run is another row — and a table check refus
 `check_results_check` serves the Verification tab's read of one check's results newest first, and `check_results_issue` an issue's own reads.
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
-Migration `20261116094741_spec_check_results` creates `spec_check_results`, one row per result a CI job wrote for a check of the spec files at the commit it tested (`POST /api/v1/projects/{key}/results`).
+Migration `20261116094741_spec_check_results` creates `spec_check_results`, one row per result of a check of the spec files at the commit a CI run tested, which a CI job wrote with its results token (`POST /api/v1/projects/{key}/results`) or Dispatch's own read of a CI-results run wrote (`20261201131239`, below).
 A row names the project, the repository, the check, the commit, the check's procedure digest, the job and the leg read from the run's check run, the check run, the workflow run and its attempt, the verdict (`pass`, `fail` or `could_not_run`), the in-toto statement the read answers, the session of the token (`dispatch:ci-results-read` on a result Dispatch's own read of the run wrote, `20261201131239` below) and `recorded_at`, and `seq`, Dispatch's record order, which the read orders by.
 Nothing updates or deletes a row: another run, attempt or leg is another row, and the table has no foreign key, so no delete of another table removes one.
 `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one project's results at one commit.
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
-Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, one row for each attempt of a CI-results run Dispatch read with its own GitHub App to record the results of the checks of the spec files its job's report holds.
+Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, one row for each attempt of a CI-results run Dispatch read with its own GitHub App to record the results of the checks of the spec files its jobs' reports hold.
 A row names the run's repository (`owner/name` in lower case), the run and its attempt, which are its primary key, the project whose default repository the run is of, the path of the run's workflow file and its event as GitHub names them, the commit the run ran at, the outcome (`recorded`, the read wrote the run's results, or `refused`, the run failed a condition of the read and it wrote none), a refusal's code and words (null on a recorded read, and a table check holds the pair to the outcome), how many results the read wrote (0 on a refusal) and `read_at`.
 The one writer (`specresults.RecordRead` and `specresults.RefuseRead`) inserts the row first in the transaction that writes the read's results, with `on conflict (repository, run_id, attempt) do nothing`: a second read of the same run and attempt finds the row and writes nothing, and of two readers at once the second's insert waits on the first's uncommitted row and writes nothing once the first commits.
 A result such a read writes names the read as its recorder (`specresults.ReadSession`, the principal of the run's workflow, and the run and attempt read, `model.SpecCheckRecorder.Read`), a member a release before it does not know and a reader of the session and the principal alone reads past.
@@ -3947,6 +3985,12 @@ A new table: nothing existing is read, locked or rewritten, the previous release
 Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again.
+
+Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below); the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because each read of a CI-results run writes the table: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it.
+A failed build leaves an INVALID index of that name on `spec_check_run_reads`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
+Its census answers `0`: an ordinary index refuses and rewrites no row.
+By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index concurrently and keeps the version row, so no boot builds it again; its `.up.sql` statement run by hand does.
 
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
@@ -4320,7 +4364,7 @@ The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`
 Except for that fold, it writes no other column, including `updated_at`.
 It appends no event.
 It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
-Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
+Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token, or GitHub's record of the run Dispatch read, named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
 Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
 It does write `spec_check_run_reads.repository`, the record of Dispatch's own read of a CI-results run, since the repository is part of the record's key: a read recorded under the old name is the read of the run that GitHub lists under the new one, and left behind, the run would be read again and its results written twice.
 After its writes it counts the rows of those fields that still name an old name.
@@ -5141,7 +5185,11 @@ Migration `20261201075933` requires `20261129151022` to be applied first.
 It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute nodes, read from version 13 and created from version 14, and moves every block type from 12 to 13, writing on each type node the attributes `20261129151022` left on it but the version.
 It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
 It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
-`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where it is the one pending type migration.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the census judges it alone among the type migrations numbered through it, and the runner then applies `20261201081635` after it.
+Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the versions: it moves every block type from 13 to 14, writing on each type node the attributes `20261201075933` left on it but the version.
+It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
+It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
+It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
 
 ### The view over the store
 
@@ -5815,6 +5863,17 @@ It is written at INFO when the request ends, through the process's own logger:
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
 ```
 
+Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
+After the relay result and any withdrawal write attempt, Dispatch reads the listener registry and logs the result in separate work that the HTTP response does not wait for.
+The listener client's call window bounds the lookup.
+The line names the target session, caller kind, person, acting session, registered plugin and version, turn, outcome, and withdrawal counts (`withdrawn_recorded`, `withdrawn_skipped`).
+`elapsed_ms` ends when the relay answers or the HTTP wait ends, before database writes or the registry lookup.
+The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
+It carries no message body.
+While serving, Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
+It has the same correlation fields and withdrawal counts.
+Its `elapsed_ms` ends when Dispatch accepts the late answer.
+
 Each item below names a field of the line, then what it holds.
 
 - `method`
@@ -5951,6 +6010,32 @@ Each item below names a field of the line, then what it holds.
   The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
+
+- `upload_source`
+
+  `file-picker` on a signed-in person's successful `201` from `POST /api/v1/agents/{session_id}/artifacts`.
+  The multipart body must contain exactly one `upload_source` value equal to `file-picker`.
+  No other upload route logs this source.
+  A replay logs it only if Dispatch kept the upload metadata and writes the kept response without error.
+
+- `artifact_id`
+
+  The committed artifact's ID, present with `upload_source`.
+
+- `artifact_version`
+
+  The number of the committed version, present with `upload_source`.
+  A replay names the original version, even if a newer version exists.
+
+- `dispatch_message_id`
+
+  The stored message ID on a signed-in person's successful `201` from a direct session send on v1 or v2.
+  A replay names the same message ID.
+
+- `message_source`
+
+  `live-view` on a direct send's line if the request carries exactly one `Dispatch-Message-Source` value equal to `live-view`.
+  A replay logs it only if both the original request and the retry carry that value.
 
 - `aborted`
 
@@ -6279,6 +6364,35 @@ It makes the merge itself, so do not merge first: it refuses a tree that is mid-
 Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
+
+**Stopping an agent turn.**
+`POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
+They require a session UUID and `{turn_id}` from the live view.
+Dispatch sends a request for that turn on the session's core NATS control subject.
+Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
+A Stop that Dispatch has already admitted keeps its five-second reply window during graceful shutdown.
+Stop and replay do not wait for the NATS connection lock or reply subscription cleanup past their own deadlines.
+
+`200` echoes `turn_id` and the session's outcome.
+`stopped` always includes `withdrawn`, even when empty.
+The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
+Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
+Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+Dispatch commits these writes before replying `200`, including during graceful shutdown.
+The receipt reaches the browser feed but is not sent to Envoy.
+A previously marked attempt still appears in the answer but receives no new write.
+
+`nothing_to_stop` changes nothing.
+`cannot_stop` includes the session's reason.
+No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
+A timeout warns that the turn may still stop.
+Dispatch cannot recall a publish already in progress.
+While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
+Dispatch skips late collection if shutdown is already in progress.
+Shutdown cancels the late wait, any late withdrawal write and the registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
+Dispatch gives the withdrawal write its own deadline and logs late replies separately from the HTTP result.
+An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.
@@ -6820,6 +6934,52 @@ Each item below names a path with its method and identity, then its purpose.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.
 
+- `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)
+
+  The results of the checks of the spec files at a commit of the project's default repository (`spec_check_results`, migration `20261116094741`, Database migrations, above), each an in-toto statement whose recorder (`attestation.predicate.recorder`) names who wrote it, and no person.
+  Two writers write them:
+
+  - A CI job, through `POST`, with the results token the secrets broker minted for its run (Required configuration, above): the recorder is the run's `session` and `principal`, as the token proved them; the route's description in `GET /api/v1` gives the body and every refusal the route answers.
+
+  - Dispatch's own read of a completed CI-results run, with its own GitHub App and no request (CI reconcile, above): the recorder is the `session` `dispatch:ci-results-read` (`specresults.ReadSession`), the `principal` of the run's workflow in the broker's spelling, the one a results token of that workflow proves, and `read`, the run's `repository` (`owner/name`, lower case), its `run_id` and the `attempt` read, which no result a token wrote carries.
+
+  `GET ?commit=<sha>[&check=<id>]` reads what Dispatch holds of the checks of the project's spec files at one commit, `commit` 40 lowercase hex characters (`400 INVALID_QUERY` otherwise): `{results, run_reads}`.
+  `results` is every result of both writers alike for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
+  `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
+  Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
+  They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
+  Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
+  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
+  A results token is refused the `GET` (`403 RESULTS_ONLY_TOKEN`).
+  Dispatch's own read of a CI-results run records each attempt of a run once in `spec_check_run_reads` (migration `20261201131239`, Database migrations, above): `recorded`, with every result of the run written in the same transaction, or `refused`, with the first of its conditions the run fails, as a code and words that name what GitHub showed, and no result; a second read of the same run and attempt writes nothing.
+  It reads a run's latest attempt alone, since GitHub's record of a run, its status and its artifacts are the latest attempt's, and holds the attempt to its conditions in one order (`delivery.CIResults.Read` gives it).
+  A failure that is no fact of the run, such as GitHub answering anything but 200 for the run, its jobs or its artifacts, a file the App cannot read, a download GitHub refuses, a timeout or Postgres not answering, writes nothing and leaves the run to a later read.
+  No route answers the read's codes, and each is declared in `apicode` beside the results route's own, at the status that route answers a refusal of its kind with:
+
+  - `REPOSITORY_NOT_THE_PROJECTS`: GitHub names the run by another repository than the one read, or that repository is not the project's default under the name it has now, or is a second project's default too.
+
+  - `RUN_NOT_THE_PAIRS`: the run is neither a push run of `.github/workflows/ci-results-push.yaml` nor a scheduled run of `.github/workflows/ci-results.yaml` at the branch `main`.
+
+  - `CALL_NOT_MAINS`: a push run's referenced workflows name no call of its own repository's `ci-results.yaml` at `refs/heads/main` at a commit, the commit Dispatch reads the run's jobs at.
+
+  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 27 (p) of `check-ci-filters.sh` holds main's own caller to that shape with no `with:`.
+
+  - `SPEC_FILES_REFUSED`: the graph logic refuses the spec files at the run's commit.
+
+  - `ARTIFACT_MISSING`: a job of the attempt that reports, one a check of the files names that GitHub did not skip, has no artifact `spec-report--<job id>`.
+
+  - `ARTIFACT_NOT_THE_RUNS`: GitHub names an artifact of that name, listed among the run's, an artifact of another run.
+
+  - `ARTIFACT_EXPIRED`: GitHub lists the newest artifact of that name as expired, or no longer holds it.
+
+  - `ARTIFACT_NOT_ITS_DIGEST`: the artifact's bytes are not its `sha256` digest, or its digest is no `sha256`.
+
+  - `ARTIFACT_SHAPE_REFUSED`: the artifact is no zip of the one file `report.jsonl` within 8 MiB that reads as a `go test -json` report.
+
+  - `CHECK_NOT_IN_FILES`: the job's report holds a test that is the test of no check of the files at the run's commit that names the job.
+
+  - `CHECK_NOT_THIS_JOBS`: two jobs of the attempt carry the name of a reporting job's check run, GitHub names no check run of the job, or the workflow file the job ran (`ci-results.yaml` at the commit of its call) does not show its check run to be a run of the job a result's check names.
+
 - `/api/v1/projects/{key}/legion/daemon` (GET, PUT, DELETE; cookie, trusted header, or bearer)
 
   The Legion daemon this project's state is read from: GET reads it, with the actor that first named it and when it was last written, or `null` when the project names none; PUT names it, `{state_url}`, and, when Dispatch has NATS, has the Legion state intake take a starting point from that daemon by a whole read of its state, at the time [The Legion state intake](#the-legion-state-intake) gives; DELETE stops reading it, what Dispatch already recorded staying.
@@ -6831,8 +6991,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/legion/board` (GET; cookie, trusted header, or bearer)
 
   The Legion board of the project its path names, from what Dispatch recorded of that project's daemon (the Legion state intake, Background loops above) and from the per-issue Legion facts the facts consumer stored; the `/ws/live` `legion` view carries the same body and pushes each change, and no page draws it.
-  Thirteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds and what that slot is used for (`slot_use`: `working`, `between_turns`, `held_children`, `held_person` or `held_idle`, null for an issue holding no slot of its own), the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, why it waits (`waiting`: `ready`, `slot`, `blocked` or `person`, with the time since and the blocking issues) with its place in the daemon's line (`waiting_place`), its tree root and the children of its tree that have not started; both rules and the line are the `legion` package's (`SlotUse`, `CardWaiting`, `WaitingLine`), which the stored facts read too.
-  The `step` column holds an issue at a step of a role the Legion deployment defines.
+  Fourteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `verifying`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds and what that slot is used for (`slot_use`: `working`, `between_turns`, `held_children`, `held_person` or `held_idle`, null for an issue holding no slot of its own), the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, why it waits (`waiting`: `ready`, `slot`, `blocked` or `person`, with the time since and the blocking issues) with its place in the daemon's line (`waiting_place`), its tree root and the children of its tree that have not started; both rules and the line are the `legion` package's (`SlotUse`, `CardWaiting`, `WaitingLine`), which the stored facts read too.
+  The `step` column holds an issue at a step of a role the Legion deployment defines, and the `verifying` column a merged issue whose close waits for the checks of its Verification document.
 
   - Beside them `issues`, a map keyed by issue key of the stored facts of every open issue with Legion phase work and of every issue the board shows: each card's issue and every issue of a tree a card stands in, those on no card included; a closed issue is in the map only through such a tree.
     Each entry holds its hours by column (an issue's hours in retro under `retro`, beside merging's), its work time, its review rounds, its root and depth in the tree, the hours it held a slot, why it waits, and when the row was written; an open issue's hours, work time and last moment of work are given at the moment of the read, each grown from the newest input the row was closed at by the rate the row stores.
@@ -7229,7 +7389,7 @@ Each item below names a path with its method and identity, then its purpose.
   A spec whose ask block breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`, and a spec whose markdown makes more than 65,536 elements (weighed as Element weights below lists) is `413 CAP_EXCEEDED`, naming the line that passes the limit;
   so is one whose markdown as stored (what `.../text` answers) would be longer than 1 MiB or make more than 65,536 elements.
-  A spec holding a check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A spec holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
   With `DISPATCH_PARENT_STATUS_RULE` on, a create under a `done` parent is `409 PARENT_STATUS_CONFLICT` `{code, error, issues}`, with `issues` naming the parent (`POST /api/v1/issues/{key}/status-change`, below).
   A create under a parent and a close of that parent at the same moment never both go through: the one that reaches the parent's row second is refused.
   When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
@@ -7739,7 +7899,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/results` (GET; cookie, trusted header, or bearer)
 
   GET lists the Verification document's `check` blocks in document order as `{issue, verification_artifact_id, checks}`.
-  Each check carries its attributes (`when`, `surface`, `run`, `negative_control`, `ci_check`, `subject`, `program`).
+  Each check carries its attributes (`when`, `surface`, `run`, `negative_control`, `ci_check`, `ci_repo`, `subject`, `program`).
+  `ci_repo`, the repository whose CI runs the check's `ci_check`, is served as written, and left out where the block names none.
   It also carries the version its words last changed in, their digest, and every recorded result, newest first.
   A check whose block's `serves` attribute names statements carries `serves`, those references each as the block writes it, in the block's order; a check whose block names none carries no `serves`.
 
@@ -7766,7 +7927,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - A `before_merge` check compares results with every open or merged head attributed or linked to its issue.
     Each result can stand only at a head in its own repository.
-    Required heads are selected globally, not separately for each repository.
+    Required heads are selected globally, not separately for each repository, but for a check CI proves that carries `ci_repo` (below).
     If any pull request is open, every open head is required.
     With none open, only the final head of the pull request that merged last is required.
     Merged heads remain comparison bases while open heads exist, but are not required.
@@ -7893,18 +8054,24 @@ Each item below names a path with its method and identity, then its purpose.
   With none open, it checks the final head of the last pull request to merge.
   A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below), and an issue with no open or merged pull request head at all reads `no_head` instead.
   A merged set without an order reads unknown.
-  The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
+  The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
   Of the runs named exactly as `ci_check` says, the one of the highest id decides.
   An issue holding no such check makes no read of check runs at all.
+
+  - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
+    Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (`delivery.AttributedHead.NewestMergedInRepo`), and `read_failed` where those merges cannot be ordered.
+    Those heads alone are the check's bases and its required heads, and no check run of another repository is read for it.
+    A check that carries no `ci_repo` reads the heads of every repository, as above.
 
   - Such a check carries `ci`, `{run, state, case, detail, line}`.
     With several required heads, the top-level `ci` describes the first selected head, not all head verdicts.
     Each required head keeps its own CI reading among the check's subjects.
-    With `?at=<commit>`, the top-level `ci` is the reading at the first head that commit is, which Dispatch reads where the commit heads an open or a merged pull request of the issue; where the commit heads none, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at: Dispatch reads no check run at that commit, and never answers with another head's run.
+    With `?at=<commit>`, the top-level `ci` is the reading at the first head that commit is, which Dispatch reads where the commit heads an open or a merged pull request of the issue, of the repository the check's `ci_repo` names alone where it names one; where the commit is none of the check's heads, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at and no other: Dispatch reads no check run at that commit, and never answers with another head's run.
     Where pull requests in several repositories head that commit, Dispatch reads it in each, and the check's `pass_stands`, not its `ci`, is the verdict there: a fail or a failed read in any of them keeps it from `yes`.
+    A check that carries `ci_repo` is read at that commit in its own repository alone, so a run of another repository there neither decides it nor keeps it from `yes`.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
     `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.
@@ -7970,6 +8137,9 @@ Each item below names a path with its method and identity, then its purpose.
   The result is appended as `result.recorded` on the check's own issue, naming the recording issue.
   A closed issue, the recording one or the check's, takes a result only for a check whose `when` is `after_merge` or `default_branch` — the production check after the merge
   — and refuses every other with `409 ISSUE_CLOSED`; every other write on a closed issue stays refused.
+  A pass of a `before_merge` check states the negative control that would have caught its failure:
+  one whose `negative_control` is empty or whitespace alone is `400 NEGATIVE_CONTROL_REQUIRED`, naming the field and the check's block id, asked after the closed-issue refusal, so a closed issue still answers `409 ISSUE_CLOSED` first.
+  A pass of an `after_merge` or `default_branch` check and any fail may leave the field empty, and a row stored with an empty one reads back as it was stored.
   The answer is `{result, line, role_notice?, role_not_taken?}`.
   `role_notice` is set where the request named a role: `This call named the role <r>. Dispatch records the role that the session holds, and that is <r>.` where the session holds it, and `Dispatch did not take the role <named> that this call named. It recorded the role that the session holds on <key>: <role, or no role>.` where it does not, each followed by `A later release refuses a result that names a role.`;
   it is set too, named role or not, where a session's result is stored with no role, and says why: `Project <P> records proven sessions, and the credential of this call does not prove session <s>, so Dispatch took no role of <key> for this call. A credential that proves the session, such as its broker token, records the role that the session holds.` (which takes the place of the `It recorded…` sentence), else `Session <s> is not among the role holders of <key> that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
@@ -7989,7 +8159,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/results/dry-run` (POST; cookie, trusted header, or bearer)
 
-  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
+  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`, `400 NEGATIVE_CONTROL_REQUIRED`).
   Otherwise it answers `200 {line}`, the line the record would answer, with the role that the session holds now, and records nothing: no row and no event.
   A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone, since the record judges them under its locks.
   The dry run is a path of its own, not a flag on the record: a release that does not serve it answers `404`, where it would drop a flag it did not know and record the result.
@@ -8130,7 +8300,7 @@ Each item below names a path with its method and identity, then its purpose.
   an upload under an existing artifact's name, one stored longer included, is never refused for its length.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
-  A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
@@ -8157,7 +8327,7 @@ Each item below names a path with its method and identity, then its purpose.
   List non-primary project artifacts (or only unlinked documents with `?unlinked=true`), or create an unlinked project artifact, its kind read, and a new artifact's name held to 2692 bytes, as an issue upload's are.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
-  A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
@@ -8181,7 +8351,7 @@ Each item below names a path with its method and identity, then its purpose.
   a live room is `409 DOCUMENT_LIVE`; a healthy, non-resident document is `409 DOCUMENT_LOADS`;
   supplied markdown on a closed issue's document is `409 ISSUE_CLOSED`;
   supplied markdown held to a new document's limits - more than 65,536 elements, or stored as markdown longer than 1 MiB or making more than 65,536 elements - is `413 CAP_EXCEEDED`.
-  Supplied markdown holding a check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  Supplied markdown holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
   The latest saved version rebuilds whatever it weighs, except a document whose tree is more items than ygo decodes in one update (1,048,576), which no document can hold and which is `413 CAP_EXCEEDED` naming the count, from either source.
   A refused or failed rebuild leaves the document unchanged.
   It answers the report, whose `source_version` is the version the rebuilt document holds: its latest saved version, or the version supplied markdown wrote.
@@ -8220,7 +8390,7 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   An edit is `400 INVALID_ASK_BLOCK` when an ask it writes or changes breaks its content rule (`paragraph+ bullet_list?`) or holds what settlement cannot read;
   an ask it carries through unchanged is not its to refuse.
-  A check block it adds or changes that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check block it adds or changes that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
@@ -8975,10 +9145,15 @@ Each item below names a status and code, then its meaning.
   A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
   The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
   and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
-  Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
+  A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
+  Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
+  and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
+  A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
+  Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
-  A blank `ci_check` names no run.
-  A browser's edit is never refused: settlement removes such a block's `ci_check` and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
+  A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
+  This build creates no `ci_repo`, which block schema version 15 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+  A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`
 
