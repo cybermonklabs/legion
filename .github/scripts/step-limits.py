@@ -20,15 +20,18 @@ The inventories:
                            `packages/*/scripts/`), classed as `wrapped-frozen`, `lockfile-only`,
                            `not-hosted`, or `unwrapped-frozen` (fails).
   retries                  Every retry construct in .github/workflows, .github/actions (their action
-                           files and scripts) and .github/scripts with the command it repeats. Fails
-                           when that command runs a test (`bun test`, `go test`, `*.test.sh`,
-                           `harness-pool.sh`). A loop of any counter, or none (a shell `for`,
-                           `while` or `until` where a command can start: at its line's start or
-                           after `&&`, `||`, `;`, `|`, `&`, `(`, `{`, `then`, `do` or `else` on it,
-                           and in a `bash -c` or `sh -c` script, never in another quoted string or
-                           a comment; a Python `for` or `while`), repeats a test when its condition
-                           runs one, or its body runs one and then breaks or continues; a
-                           `for attempt` loop is listed whatever it repeats.
+                           files and scripts), .github/scripts and every script a step reaches, with
+                           the command it repeats. Fails when that command runs a test (`bun test`,
+                           `go test`, `playwright test`, `*.test.sh`, `vitest` outside a path or a
+                           package name, the `harness-pool.sh` script, or `gotestsum` where a command starts,
+                           also after `timeout`, `env`, `nice`, `xargs` or `time`, through `bunx` or
+                           `npx` or not). A loop of any counter, or none (a shell `for`, `while` or
+                           `until` where a command can start: at its line's start or after `&&`,
+                           `||`, `;`, `|`, `&`, `(`, `{`, `then`, `do` or `else` on it, and in a
+                           `bash -c` or `sh -c` script, never in another quoted string or a comment;
+                           a Python `for` or `while`), repeats a test when its condition runs one, or
+                           its body runs one and then breaks or continues; a `for attempt` loop is
+                           listed whatever it repeats.
 
 The reading:
   read --end <T0> --days <n> --cache <dir> [--files <file>...]
@@ -2045,8 +2048,6 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
 # Subcommand: retries
 # ---------------------------------------------------------------------------
 
-TEST_COMMAND_RE = re.compile(r"\bbun\s+test\b|\bgo\s+test\b|[^\s\"']*\.test\.sh\b|\bharness-pool\.sh\b")
-
 _CURL_RETRY_RE = re.compile(r"\bcurl\b[^\n]*--retry\b")
 _FOR_ATTEMPT_SH_RE = re.compile(r"^\s*for\s+attempt\s+in\b")
 _FOR_ATTEMPT_PY_RE = re.compile(r"^\s*for\s+attempt\s+in\s+range\b")
@@ -2060,6 +2061,25 @@ _SH_HIDDEN_RE = re.compile(
 # Where a command can start on a line of shell as _sh_parts shows it: the line's start, after `&&`, `||`, `;`, `|`,
 # `&`, `(` or a `{` that opens no `${`, or after the word `then`, `do` or `else`.
 _SH_COMMAND_START = r"(?:^|[;&|(]|(?<!\$)\{|(?<![^\s;&|(])(?:then|do|else)\b)\s*"
+# A command that runs the command after its own options and arguments: `timeout` after its duration, `env` after its
+# variables, `nice`, `xargs` and `time`. An option that takes its value as the next word is named, as
+# workflow_paths._extract_clause_scripts names `env`'s and `timeout`'s.
+_TEST_WRAPPER = (r"(?:timeout(?:\s+(?:-[ks]|--kill-after|--signal)\s+[^\s-]\S*|\s+-\S+)*\s+[^\s-]\S*"
+                 r"|env(?:\s+-[uC]\s+[^\s-]\S*|\s+-\S+|\s+[A-Za-z_]\w*=\S*)*"
+                 r"|nice(?:\s+-n\s+[^\s-]\S*|\s+-\S+)*"
+                 r"|xargs(?:\s+-[adEILnPs]\s+[^\s-]\S*|\s+-\S+)*"
+                 r"|time(?:\s+-[fo]\s+[^\s-]\S*|\s+-\S+)*)\s+")
+# A command that runs a test: `bun test`, `go test`, `playwright test`, a `*.test.sh`, `vitest` outside a path or a
+# package name (`@vitest/…`), the `harness-pool.sh` script, and `gotestsum` where it starts a command: after any variable
+# assignments and any of _TEST_WRAPPER's commands, through `bunx` or `npx` or not. A command starts where
+# _SH_COMMAND_START reads one, after `!`, a backquote or a quote that opens a script, and after `if`, `elif`, `while`,
+# `until`, `exec` or `sudo`. A `gotestsum` in a word (`install-gotestsum`, `gotestsum-aarch64`), in a path, among a
+# list's words or as another command's argument names a tool, and runs none.
+TEST_COMMAND_RE = re.compile(
+    r"\bbun\s+test\b|\bgo\s+test\b|[^\s\"']*\.test\.sh\b|\bharness-pool\.sh\b|\bplaywright\s+test\b"
+    r"|(?<![\w@/.-])vitest(?![\w/.-])"
+    r"|(?:" + _SH_COMMAND_START + r"|[!`]\s*|(?<![^\s;&|(!])(?:if|elif|while|until|exec|sudo)\b\s*|[\"'])"
+    r"(?:[A-Za-z_]\w*=\S*\s+)*(?:" + _TEST_WRAPPER + r")*(?:(?:bunx|npx)\s+)?gotestsum(?![\w.:/\"'-])")
 # A loop's first line, whatever its counter: a shell `for`, `while` or `until` where a command can start (its `do` on
 # that line or the next, which a Python loop inside a heredoc has not), and a Python `for` or `while`. A shell loop
 # ends at a `done` where a command can start.
@@ -2073,10 +2093,12 @@ _LOOP_CONDITION_RE = re.compile(r"^\s*(?:while|until)\b(.*?)(?:;\s*do\b|:\s*(?:#
 # Python `:` (an `if` of one line) or the start of a line (the body's lines are joined with " ; ").
 _LOOP_LEAVE_RE = re.compile(r"(?:^|[;&|({:]\s*|\b(?:then|else|do)\s+)(?:break|continue)\b")
 # Where Python runs a command: a call of subprocess's or os's that starts a process. A test among its arguments is
-# TEST_COMMAND_RE's text, or the words of one as a list's items ("go", "test").
+# TEST_COMMAND_RE's text, or the words of one as a list's items: ("go", "test"), ("playwright", "test"), or a list
+# whose first item is "gotestsum", or whose "bunx" or "npx" item it follows.
 _PY_PROCESS_RE = re.compile(
     r"\b(?:subprocess\.(?:run|call|check_call|check_output|Popen)|os\.(?:system|popen|exec\w*|spawn\w*))\s*\(")
-_PY_TEST_WORDS_RE = re.compile(r"""["'](?:go|bun)["']\s*,\s*["']test["']""")
+_PY_TEST_WORDS_RE = re.compile(r"""["'](?:go|bun|playwright)["']\s*,\s*["']test["']"""
+                               r"""|(?:[\[(]\s*|["'](?:bunx|npx)["']\s*,\s*)["']gotestsum["']""")
 _GH_READ_CALL_RE = re.compile(r"\bgh_read\s+(.+)$")
 _PULL_IMAGES_USES_RE = re.compile(r"uses:\s+\./(?:[^/]+/)*\.github/actions/pull-test-images\b")
 
@@ -2188,20 +2210,23 @@ def _extract_py_loop_body(lines: list[str], start_idx: int) -> str:
 
 def cmd_retries(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    reached = _collect_all_reached(root)
     # (path, its lines, the lines of its steps' uses: and run: where it is a workflow or an action file)
     targets: list[tuple[Path, list[str], frozenset[int] | None]] = []
     act_dir = root / ".github/actions"
-    yaml_files = _workflow_files(root) + (sorted(af for af in act_dir.rglob("action.y*ml") if af.is_file())
-                                          if act_dir.is_dir() else [])
+    yaml_files = reached.workflows + (sorted(af for af in act_dir.rglob("action.y*ml") if af.is_file())
+                                      if act_dir.is_dir() else [])
     for path in yaml_files:
-        y = _read_yaml(path)
+        y = reached.yamls.get(path) or _read_yaml(path)
         targets.append((path, y.lines, y.step_lines))
+    # Each shell and Python script under .github/actions and .github/scripts, and each script a step reaches, once.
+    scripts = {sp for scripts_dir in (act_dir, root / ".github/scripts") if scripts_dir.is_dir()
+               for sp in scripts_dir.rglob("*") if sp.is_file() and sp.suffix in {".sh", ".bash", ".py"}}
+    scripts.update(root / rel for rel in reached.scripts)
     self_path = Path(__file__).resolve()
-    for scripts_dir in (act_dir, root / ".github/scripts"):
-        for sp in sorted(scripts_dir.rglob("*")) if scripts_dir.is_dir() else []:
-            if (sp.is_file() and sp.suffix in {".sh", ".bash", ".py"} and sp.resolve() != self_path
-                    and not is_test_script(sp.relative_to(root))):
-                targets.append((sp, sp.read_text(errors="replace").splitlines(), None))
+    for sp in sorted(scripts):
+        if sp.resolve() != self_path and not is_test_script(sp.relative_to(root)):
+            targets.append((sp, sp.read_text(errors="replace").splitlines(), None))
     found: list[tuple[str, str, int, str, bool]] = []  # (kind, rel, line_no, cmd_text, is_test)
 
     for path, lines, covered in targets:

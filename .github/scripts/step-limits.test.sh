@@ -936,6 +936,71 @@ check "flags the loop after cd in a script" \
 check "passes the loop that runs each test once and the fetch retry" \
   "$(is "$(grep -c -E "^FAIL:.*ci\.yaml${colon}(13|14)	" <<<"$out" || true)" 0)"
 
+echo "case: a loop that repeats gotestsum, playwright test or vitest on its status fails retries, and one that names gotestsum as a tool passes"
+# The three test commands beside go test, bun test and a *.test.sh, each repeated on a step's
+# one-line run: until it passes, or until it passes and breaks, and gotestsum also under timeout.
+# A gotestsum among a list's words or as another command's argument names a tool and runs no test.
+root=$(fixture retry-test-runners)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Test
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: until gotestsum --format testname -- ./...; do sleep 1; done
+      - run: for n in 1 2 3; do bunx playwright test && break; done
+      - run: while ! bunx vitest run; do sleep 1; done
+      - run: until timeout 600 gotestsum -- ./...; do sleep 1; done
+YAML
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the until loop whose condition is gotestsum" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}7	")"
+check "flags the for loop that breaks when playwright test passes" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}8	")"
+check "flags the while loop whose condition is vitest" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}9	")"
+check "flags the until loop whose condition is gotestsum under timeout" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}10	")"
+root=$(fixture retry-tool-name)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Install
+on: push
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: for t in crane gotestsum jj; do install_tool "$t" && break; done
+      - run: for t in crane jj; do install_tool gotestsum && break; done
+      - run: until download gotestsum; do sleep 1; done
+YAML
+run_tool "$root" retries
+check "passes the loops that name gotestsum as a list's word or another command's argument" \
+  "$(is "$status|$(has_text "$out" FAIL)" '0|false')"
+
+echo "case: a test retry in a script outside .github that a step runs fails retries"
+# The audit reads such a script because a step reaches it, as fetches does.
+root=$(fixture retry-reached-script)
+mkdir -p "$root/scripts"
+cat > "$root/scripts/again.sh" <<'SH'
+#!/usr/bin/env bash
+until go test ./...; do sleep 1; done
+SH
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Test
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: scripts/again.sh
+YAML
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the until loop of the reached script" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	scripts/again\.sh${colon}2	")"
+
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
 # ---------------------------------------------------------------------------
