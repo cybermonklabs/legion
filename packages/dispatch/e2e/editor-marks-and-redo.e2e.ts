@@ -144,6 +144,12 @@ test("Mod-i and Mod-b over a paragraph holding a footnote reference mark its wor
     // The person selects the whole paragraph as a keyboard does: from its end to its start.
     await placeCaret(person, "after", "here");
     await person.keyboard.press("Shift+Home");
+    // ProseMirror takes a selection the keyboard moved from the native selectionchange, which the
+    // browser fires after the key; a loaded machine can deliver Mod-i first, onto the collapsed
+    // caret, where it only stores a mark (3 of 10 runs in the pod at 2d08a8f3 drew no em). The
+    // event its DOMObserver reads makes it take the selection now, as setEditorRange does
+    // (e2e/editor.ts).
+    await person.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
     await person.keyboard.press("ControlOrMeta+i");
     await person.keyboard.press("ControlOrMeta+b");
 
