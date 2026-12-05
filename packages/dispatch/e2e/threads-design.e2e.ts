@@ -21,6 +21,7 @@ import { expandedState, settledState, settledValue } from "./settled";
 import { expect, test } from "./test";
 import { auditThreads, findingLines } from "./threads-audit";
 import {
+  ADDRESS,
   type AddressQuery,
   AGE_COLUMN_FROM,
   APPROVAL_STATE_WORDS,

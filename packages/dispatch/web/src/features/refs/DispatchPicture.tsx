@@ -99,8 +99,8 @@ export function layOutPictureRuns(root: HTMLElement): void {
     while (before !== null && isRunBreak(before)) before = before.previousSibling;
     if (isPicture(before)) continue;
     const run = [first];
-    const between: Node[] = [];
-    let gap: Node[] = [];
+    const between: ChildNode[] = [];
+    let gap: ChildNode[] = [];
     for (let next = first.nextSibling; next !== null; next = next.nextSibling) {
       if (isRunBreak(next)) {
         gap.push(next);

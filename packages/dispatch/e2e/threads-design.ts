@@ -4001,7 +4001,7 @@ export async function watchReadMarks(page: Page): Promise<void> {
     const logged = window as Window & { threadsReadLog?: typeof log };
     logged.threadsReadLog = log;
     const send = window.fetch.bind(window);
-    window.fetch = (input, init) => {
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       const address =
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
@@ -4012,7 +4012,7 @@ export async function watchReadMarks(page: Page): Promise<void> {
         log.marks.push({ at: Date.now(), id: decodeURIComponent(read[1] ?? "") });
       }
       return send(input, init);
-    };
+    }) as typeof window.fetch;
     const onScreen = new IntersectionObserver(
       (records) => {
         for (const record of records) {
