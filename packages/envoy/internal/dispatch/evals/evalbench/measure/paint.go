@@ -256,11 +256,11 @@ func paint(ctx context.Context, r *report, o options) error {
 	if _, err := pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
 		return fmt.Errorf("create pg_stat_statements: %w", err)
 	}
-	if err := setStatementLog(ctx, pool, true); err != nil {
+	if err := legionbench.SetStatementLog(ctx, pool, true); err != nil {
 		return err
 	}
 	defer func() {
-		if err := setStatementLog(context.WithoutCancel(ctx), pool, false); err != nil {
+		if err := legionbench.SetStatementLog(context.WithoutCancel(ctx), pool, false); err != nil {
 			r.fail("statement-log %v", err)
 		}
 	}()
@@ -301,7 +301,7 @@ func paint(ctx context.Context, r *report, o options) error {
 	case "base-delivery":
 		cases = mainCases(today)
 	}
-	firstLog, err := fileSize(o.pgLog)
+	firstLog, err := legionbench.FileSize(o.pgLog)
 	if err != nil {
 		return fmt.Errorf("read the statement log %s: %w", o.pgLog, err)
 	}
@@ -421,11 +421,11 @@ func calls(statements []statement) int64 {
 // with the reads made back to back beside it.
 func measure(ctx context.Context, pool *store.Pool, client *http.Client, o options, one paintCase, catalog map[int64]bool) (measuredCase, error) {
 	got := measuredCase{paintCase: one, serverMs: -1}
-	serverFrom, err := fileSize(o.serverLog)
+	serverFrom, err := legionbench.FileSize(o.serverLog)
 	if err != nil {
 		return got, fmt.Errorf("read the server log %s: %w", o.serverLog, err)
 	}
-	logFrom, err := fileSize(o.pgLog)
+	logFrom, err := legionbench.FileSize(o.pgLog)
 	if err != nil {
 		return got, fmt.Errorf("read the statement log %s: %w", o.pgLog, err)
 	}

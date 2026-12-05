@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -402,21 +400,6 @@ func cacheSettings(ctx context.Context, pool *store.Pool) (sharedBuffers, effect
 	return sharedBuffers, effectiveCacheSize, err
 }
 
-// setStatementLog turns Postgres's log of every statement, with its parameters, on or off.
-func setStatementLog(ctx context.Context, pool *store.Pool, on bool) error {
-	change := `alter system reset log_min_duration_statement`
-	if on {
-		change = `alter system set log_min_duration_statement = 0`
-	}
-	if _, err := pool.Exec(ctx, change); err != nil {
-		return fmt.Errorf("set the statement log (the role must be a superuser): %w", err)
-	}
-	if _, err := pool.Exec(ctx, `select pg_reload_conf()`); err != nil {
-		return fmt.Errorf("reload Postgres's configuration: %w", err)
-	}
-	return nil
-}
-
 // logged is one execution the statement log holds: when it ended, the backend that ran it (its
 // pid), the transaction it ran in (vxid, its virtual transaction id, procNumber/localXid, which
 // every statement of one transaction carries, with a local id of 0 once the transaction has ended),
@@ -450,111 +433,45 @@ func transactionOf(one logged) (transaction, bool) {
 	return transaction{pid: one.pid, vxid: one.vxid}, true
 }
 
-// executed reads a duration line's statement: an extended-protocol execute or a simple query.
-var executed = regexp.MustCompile(`(?s)^duration: [0-9.]+ ms  (?:execute [^:]*|statement): (.*)$`)
-
-// fileSize is how long path is now, where a later read of what was appended starts.
-func fileSize(path string) (int64, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return 0, err
-	}
-	return info.Size(), nil
-}
-
-// readStatementLog reads every execution the jsonlog file at path holds after offset.
+// readStatementLog reads every execution the jsonlog file at path holds after offset
+// (legionbench.ScanExecutions) that names a query id and a time: one with no query id, which no
+// statement of pg_stat_statements names, and one whose timestamp does not parse, which no read's
+// span can hold, are left out before their parameters are read.
 func readStatementLog(path string, offset int64) ([]logged, error) {
-	file, err := os.Open(path)
+	var all []logged
+	err := legionbench.ScanExecutions(path, offset, func(execution legionbench.Execution) error {
+		if execution.QueryID == 0 {
+			return nil
+		}
+		at, err := time.Parse("2006-01-02 15:04:05.000 MST", execution.Timestamp)
+		if err != nil {
+			return nil
+		}
+		params, err := legionbench.ParseParameters(execution.Detail)
+		if err != nil {
+			return fmt.Errorf("read the parameters of query %d at %s: %w", execution.QueryID, execution.Timestamp, err)
+		}
+		all = append(all, logged{at: at.UTC(), pid: execution.PID, vxid: execution.VXID, xid: execution.TxID, queryID: execution.QueryID,
+			text: execution.Text, params: params})
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("open the statement log: %w", err)
-	}
-	defer file.Close()
-	if _, err := file.Seek(offset, 0); err != nil {
 		return nil, err
 	}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 1<<20), 64<<20)
-	var all []logged
-	for scanner.Scan() {
-		var line struct {
-			Timestamp string `json:"timestamp"`
-			PID       int64  `json:"pid"`
-			VXID      string `json:"vxid"`
-			TxID      int64  `json:"txid"`
-			Message   string `json:"message"`
-			Detail    string `json:"detail"`
-			QueryID   int64  `json:"query_id"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &line) != nil || line.QueryID == 0 {
-			continue
-		}
-		match := executed.FindStringSubmatch(line.Message)
-		if match == nil {
-			continue
-		}
-		at, err := time.Parse("2006-01-02 15:04:05.000 MST", line.Timestamp)
-		if err != nil {
-			continue
-		}
-		params, err := parseParameters(line.Detail)
-		if err != nil {
-			return nil, fmt.Errorf("read the parameters of query %d at %s: %w", line.QueryID, line.Timestamp, err)
-		}
-		all = append(all, logged{at: at.UTC(), pid: line.PID, vxid: line.VXID, xid: line.TxID, queryID: line.QueryID, text: match[1], params: params})
-	}
-	return all, scanner.Err()
-}
-
-// parseParameters reads a statement log's detail, `Parameters: $1 = '…', $2 = NULL`, into the
-// parameters' literals in order, each as SQL writes it: quoted, or NULL.
-func parseParameters(detail string) ([]string, error) {
-	rest, found := strings.CutPrefix(detail, "Parameters: ")
-	if !found {
-		return nil, nil
-	}
-	var params []string
-	for index := 1; rest != ""; index++ {
-		head := "$" + strconv.Itoa(index) + " = "
-		if !strings.HasPrefix(rest, head) {
-			return nil, fmt.Errorf("parameter %d does not start %q", index, head)
-		}
-		rest = rest[len(head):]
-		var literal string
-		switch {
-		case strings.HasPrefix(rest, "NULL"):
-			literal, rest = "NULL", rest[len("NULL"):]
-		case strings.HasPrefix(rest, "'"):
-			end := 1
-			for {
-				next := strings.IndexByte(rest[end:], '\'')
-				if next < 0 {
-					return nil, fmt.Errorf("parameter %d has no closing quote", index)
-				}
-				end += next + 1
-				if end < len(rest) && rest[end] == '\'' {
-					end++
-					continue
-				}
-				break
-			}
-			literal, rest = rest[:end], rest[end:]
-		default:
-			return nil, fmt.Errorf("parameter %d is neither quoted nor NULL", index)
-		}
-		params = append(params, literal)
-		rest = strings.TrimPrefix(rest, ", ")
-	}
-	return params, nil
+	return all, nil
 }
 
 // explainer runs `explain (analyze, buffers)` on a connection of its own, in the simple protocol,
-// so its prepared statements are its own and nothing else on the connection caches one.
+// so its prepared statements are its own and nothing else on the connection caches one. The
+// connection carries the session settings every connection Dispatch opens sends at its start
+// (store.ConnConfig), jit = off among them, so a plan is timed as the server's own reads run it
+// whatever the server's default.
 type explainer struct {
 	conn *pgx.Conn
 }
 
 func newExplainer(ctx context.Context, url string) (*explainer, error) {
-	config, err := pgx.ParseConfig(url)
+	config, err := store.ConnConfig(url)
 	if err != nil {
 		return nil, err
 	}

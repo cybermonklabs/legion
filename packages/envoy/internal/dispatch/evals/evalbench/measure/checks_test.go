@@ -42,7 +42,7 @@ func printed(t *testing.T, fn func()) string {
 func TestAStaleCutsReadAfterItsFirstPaintIsHeldToTheBudget(t *testing.T) {
 	t.Parallel()
 	read := func(name string, ms, budget float64, painted, equal bool) staleRead {
-		return staleRead{name: name, line: "k16 fallback case=" + name, dbMs: ms, budgetMs: budget, painted: painted, equal: equal}
+		return staleRead{name: name, line: "k16 fallback case=" + name, dbMs: ms, budgetMs: budget, statements: 12, painted: painted, equal: equal}
 	}
 	for _, row := range []struct {
 		name  string
@@ -127,7 +127,7 @@ func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T)
 func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *testing.T) {
 	before := func(name string, ms, budget, serverMs float64, equal bool) staleRead {
 		return staleRead{check: "k16 held", name: name, line: "k16 held case=" + name, node: "node-7", against: name + "-ready",
-			dbMs: ms, budgetMs: budget, serverMs: serverMs, serverBudgetMs: budgetServerMs, staged: true, equal: equal}
+			dbMs: ms, budgetMs: budget, serverMs: serverMs, serverBudgetMs: budgetServerMs, statements: 12, staged: true, equal: equal}
 	}
 	for _, row := range []struct {
 		name string
@@ -216,7 +216,7 @@ func TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside(
 		}
 		return staleRead{check: "k16 fallback", name: name, node: "node-2", against: "the read of the stored figures with no mark",
 			line: "k16 fallback case=" + name + " marked_evals=all", dbMs: 166.51, budgetMs: budget84Ms,
-			serverMs: serverMs, serverBudgetMs: budgetServerMs, painted: painted, equal: true}
+			serverMs: serverMs, serverBudgetMs: budgetServerMs, statements: 12, painted: painted, equal: true}
 	}
 	for _, painted := range []bool{false, true} {
 		when := "a read made before the fold"
@@ -253,7 +253,7 @@ func TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds(t *testing.
 	bootLeft := func(dbMs, serverMs float64) staleRead {
 		return staleRead{check: "k16 fallback", name: "list-84d-compare-stale-all", node: "node-1", against: "the read of the stored figures with no mark",
 			line: "k16 fallback case=list-84d-compare-stale-all marked_evals=all", dbMs: dbMs, budgetMs: budget84Ms,
-			serverMs: serverMs, serverBudgetMs: budgetServerMs, equal: true}
+			serverMs: serverMs, serverBudgetMs: budgetServerMs, statements: 12, equal: true}
 	}
 	for _, row := range []struct {
 		name            string
@@ -273,6 +273,50 @@ func TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds(t *testing.
 		judgeStaleReads(judged, false, []staleRead{row.read})
 		judgedOne(t, "a served read that meets the boot's mark of every eval "+row.name, "judged", judged.fails, row.fails)
 		judgedOne(t, "a served read that meets the boot's mark of every eval "+row.name, "recorded", judged.records, row.recorded)
+	}
+}
+
+// TestAMarkedCutsReadThatCountedNoStatementOfItsOwnFails: a read of a marked cut's first paint
+// whose every statement the attribution set in the background counts no statement of its own, and
+// its 0 ms of database time measures nothing. So it fails once, naming its check, the read and the
+// node, at the stated rate and at ten times it, whether the fallback made it before its cut's
+// first paint was folded (-stale) or after (-ready), or a held write made it before the merge of
+// its cut's staged first paint (-held) or after (-held-ready). The same read with its own
+// statements counted, within every bound, is judged and recorded nothing at either rate, and the
+// information round judges neither.
+func TestAMarkedCutsReadThatCountedNoStatementOfItsOwnFails(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []struct {
+		name, check     string
+		staged, painted bool
+	}{
+		{"list-84d-compare-repo-stale", "k16 fallback", false, false},
+		{"list-84d-compare-repo-stale-ready", "k16 fallback", false, true},
+		{"list-84d-compare-repo-held", "k16 held", true, false},
+		{"list-84d-compare-repo-held-ready", "k16 held", true, true},
+	} {
+		for _, statements := range []int{0, 12} {
+			dbMs := 0.0
+			var fails []string
+			if statements == 0 {
+				fails = []string{kind.check, kind.name, "node-3"}
+			} else {
+				dbMs = 20
+			}
+			read := staleRead{check: kind.check, name: kind.name, line: kind.check + " case=" + kind.name, node: "node-3", against: kind.name + "'s pair",
+				dbMs: dbMs, budgetMs: budget84Ms, serverMs: 120, serverBudgetMs: budgetServerMs, statements: statements,
+				staged: kind.staged, painted: kind.painted, equal: true}
+			for _, tenTimes := range []bool{false, true} {
+				what := fmt.Sprintf("%s with %d statements of its own (ten times %t)", kind.name, statements, tenTimes)
+				judged := &report{prefix: "RESULT", tenTimes: tenTimes}
+				judgeStaleReads(judged, false, []staleRead{read})
+				judgedOne(t, what, "judged", judged.fails, fails)
+				judgedOne(t, what, "recorded", judged.records, nil)
+			}
+			informed := &report{prefix: "INFO"}
+			judgeStaleReads(informed, true, []staleRead{read})
+			judgedOne(t, fmt.Sprintf("%s with %d statements of its own in the information round", kind.name, statements), "judged", informed.fails, nil)
+		}
 	}
 }
 

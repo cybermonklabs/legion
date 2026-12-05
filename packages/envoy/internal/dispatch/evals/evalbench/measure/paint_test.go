@@ -187,14 +187,14 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	}
 	judged = &report{prefix: "RESULT", tenTimes: true}
 	judgeStaleReads(judged, false, []staleRead{{name: "list-84d-compare-repo-stale-ready", line: "k16 fallback case=list-84d-compare-repo-stale-ready",
-		dbMs: 150.01, budgetMs: budget84Ms, serverMs: 300, serverBudgetMs: budgetServerMs, painted: true, equal: true}})
+		dbMs: 150.01, budgetMs: budget84Ms, serverMs: 300, serverBudgetMs: budgetServerMs, statements: 12, painted: true, equal: true}})
 	if len(judged.fails) != 0 || len(judged.records) != 1 || !strings.Contains(judged.records[0], "150.01 ms of database time") {
 		t.Errorf("at ten times a stale cut's read of 150.01 ms and 300 ms of server time after its first paint was judged %q and recorded %q; want one record and no failure",
 			judged.fails, judged.records)
 	}
 	judged = &report{prefix: "RESULT", tenTimes: true}
 	judgeStaleReads(judged, false, []staleRead{{name: "list-84d-compare-repo-stale-ready", line: "k16 fallback case=list-84d-compare-repo-stale-ready",
-		dbMs: 40, budgetMs: budget84Ms, serverMs: 401, serverBudgetMs: budgetServerMs, painted: true, equal: true}})
+		dbMs: 40, budgetMs: budget84Ms, serverMs: 401, serverBudgetMs: budgetServerMs, statements: 12, painted: true, equal: true}})
 	if len(judged.fails) != 1 || !strings.Contains(judged.fails[0], "401 ms of server time") || len(judged.records) != 0 {
 		t.Errorf("at ten times a stale cut's read of 401 ms of server time after its first paint was judged %q and recorded %q; want one failure", judged.fails, judged.records)
 	}
@@ -757,6 +757,38 @@ func TestTheStatementLogNamesEachExecutionsTransaction(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("readStatementLog read\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// TestTheStatementLogLeavesOutAnExecutionWithNoQueryIDOrNoTime: readStatementLog keeps only an
+// execution that names a query id, by which a statement of pg_stat_statements names it, and a
+// timestamp it reads, which places it in a read's span. An execution whose query id is 0, one with
+// no query id, one with no timestamp and one whose timestamp is no jsonlog's are left out, before
+// their parameters are read, so one whose parameters do not parse fails nothing; the one execution
+// left keeps its time, in UTC, its parameters and its query id.
+func TestTheStatementLogLeavesOutAnExecutionWithNoQueryIDOrNoTime(t *testing.T) {
+	t.Parallel()
+	log := strings.Join([]string{
+		`{"timestamp":"2026-11-29 17:07:46.150 UTC","pid":41405,"vxid":"1/2","txid":0,"message":"duration: 0.014 ms  execute <unnamed>: select 1 where $1 = 'a'","detail":"Parameters: $1 = 'a'","query_id":0}`,
+		`{"timestamp":"2026-11-29 17:07:46.151 UTC","pid":41405,"vxid":"1/3","txid":0,"message":"duration: 0.014 ms  statement: select 2"}`,
+		`{"pid":41405,"vxid":"1/4","txid":0,"message":"duration: 0.014 ms  statement: select 3","query_id":11}`,
+		`{"timestamp":"2026-11-29T17:07:46Z","pid":41405,"vxid":"1/5","txid":0,"message":"duration: 0.014 ms  execute <unnamed>: select 4 where $1 = 1","detail":"Parameters: $1 = 1","query_id":12}`,
+		`{"timestamp":"2026-11-29 17:07:46.152 UTC","pid":41405,"vxid":"1/6","txid":0,"message":"duration: 0.014 ms  execute <unnamed>: select 5 where $1 = 2","detail":"Parameters: $1 = 2","query_id":0}`,
+		`{"timestamp":"2026-11-29 17:07:46.153 UTC","pid":41406,"vxid":"2/7","txid":0,"message":"duration: 0.020 ms  execute <unnamed>: select count(*) from eval_days where project_key = $1","detail":"Parameters: $1 = 'INFRA'","query_id":802010206175301301}`,
+	}, "\n") + "\n"
+	path := filepath.Join(t.TempDir(), "postgres.json")
+	if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+		t.Fatalf("write the log: %v", err)
+	}
+	executions, err := readStatementLog(path, 0)
+	if err != nil {
+		t.Fatalf("readStatementLog of a log whose left-out executions hold parameters that do not parse: %v", err)
+	}
+	want := logged{at: time.Date(2026, 11, 29, 17, 7, 46, 153_000_000, time.UTC), pid: 41406, vxid: "2/7", queryID: 802010206175301301,
+		text: "select count(*) from eval_days where project_key = $1", params: []string{"'INFRA'"}}
+	if len(executions) != 1 || !executions[0].at.Equal(want.at) || executions[0].at.Location() != time.UTC || executions[0].pid != want.pid ||
+		executions[0].vxid != want.vxid || executions[0].queryID != want.queryID || executions[0].text != want.text || !slices.Equal(executions[0].params, want.params) {
+		t.Errorf("readStatementLog read %+v; want the one execution with a query id and a time, %+v", executions, want)
 	}
 }
 

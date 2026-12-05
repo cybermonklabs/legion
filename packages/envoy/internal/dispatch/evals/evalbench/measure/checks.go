@@ -48,7 +48,7 @@ type headChecks struct {
 // captured runs fn with pg_stat_statements reset before it and answers the plan of each statement
 // it ran whose text holds marker, explained with the parameters the statement log holds for it.
 func (c *headChecks) captured(ctx context.Context, name, marker string, fn func() error) []string {
-	from, err := fileSize(c.o.pgLog)
+	from, err := legionbench.FileSize(c.o.pgLog)
 	if err != nil {
 		c.r.fail("%s: read the statement log: %v", name, err)
 		return nil
@@ -440,7 +440,7 @@ func (c *headChecks) k2() {
 				c.r.block("PLAN k2 "+statement.name, plan)
 			}
 		}
-		medians[statement.name] = median(times)
+		medians[statement.name] = legionbench.Median(times)
 		c.r.result("k2 statement=%s eval=%s row_kind=%s window=%s execution_ms=%s", statement.name, evalID, rowKind, w28, formatMs(times))
 	}
 	for _, name := range []string{"2-window", "3-items", "4-compare-window", "4-compare-range", "5-window-replaces-dropped"} {
@@ -554,7 +554,7 @@ var orOfWindows = regexp.MustCompile(`(?is)\bmeasured_at\b.*\bor\b.*\bmeasured_a
 // as the server sends them (R2, k2). It fails where the server ran other than two of them, two over
 // one range, or one that reads both ranges in one statement (orOfWindows).
 func (c *headChecks) compareStatements(ctx context.Context, slug, rowKind string, w, compare window) ([]k2Statement, error) {
-	from, err := fileSize(c.o.pgLog)
+	from, err := legionbench.FileSize(c.o.pgLog)
 	if err != nil {
 		return nil, fmt.Errorf("read the statement log: %w", err)
 	}
@@ -931,7 +931,7 @@ func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool,
 			equal := sameItems(got.body, one.stored.body)
 			reads = append(reads, staleRead{check: "k16 fallback", name: run.name, node: cmp.Or(c.o.node, "unnamed"),
 				against: "the read of the stored figures with no mark", dbMs: dbMs(got.own), budgetMs: run.budgetMs,
-				serverMs: got.serverMs, serverBudgetMs: run.serverBudgetMs, painted: painted, equal: equal,
+				serverMs: got.serverMs, serverBudgetMs: run.serverBudgetMs, statements: len(got.own), painted: painted, equal: equal,
 				line: fmt.Sprintf("k16 fallback case=%s marked_evals=%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d stored_db_ms=%.2f items_equal=%t node=%s",
 					run.name, names, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), dbMs(one.stored.own), equal, cmp.Or(c.o.node, "unnamed"))})
 		}
@@ -976,15 +976,17 @@ func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool,
 // under a write's own (holdWrite), made before or after the merge of the first paint the write's
 // publishing commit folded and staged. check names the check its FAIL lines are of, name the read,
 // line its RESULT line and node the node it ran on; dbMs and serverMs are its database and server
-// time (serverMs below 0 where the server logged none); budgetMs is the paint's budget of the read
-// it repeats (budget84Ms for an 84-day read with a compare range, the current window's and the one
-// a window back, budget28Ms for the 28-day read) and serverBudgetMs the first paint's server budget
+// time (serverMs below 0 where the server logged none), and statements how many statements of its
+// own its database time counts (measuredCase.own); budgetMs is the paint's budget of the read it
+// repeats (budget84Ms for an 84-day read with a compare range, the current window's and the one a
+// window back, budget28Ms for the 28-day read) and serverBudgetMs the first paint's server budget
 // (budgetServerMs), none where zero; staged is whether it is a held write's read, painted whether
 // the cut's first paint was folded before it or, where staged, merged into the stored figures, and
 // equal whether its items equal those of the read against names.
 type staleRead struct {
 	check, name, line, node, against         string
 	dbMs, budgetMs, serverMs, serverBudgetMs float64
+	statements                               int
 	staged, painted, equal                   bool
 }
 
@@ -1002,9 +1004,10 @@ type staleRead struct {
 // fallback's mark naming every eval stands for: only a read made before Serve is not timed, and
 // the bench makes none. A read whose items differ from those of the read it is set beside fails at
 // either rate, made before the fold or after it, since the day rows and the stored figures answer
-// the same values (sameItems). Each FAIL or RECORD line names the read, whether it was made before
-// or after the fold (a held write's: the merge of its cut's staged first paint), its time, its
-// bound and the node.
+// the same values (sameItems). A read with no statement of its own counted fails at either rate,
+// since its database time then measures nothing. Each FAIL or RECORD line names the read, whether
+// it was made before or after the fold (a held write's: the merge of its cut's staged first
+// paint), its time, its bound and the node.
 func judgeStaleReads(r *report, info bool, reads []staleRead) {
 	for _, read := range reads {
 		when := "before its cut's first paint was folded"
@@ -1022,6 +1025,10 @@ func judgeStaleReads(r *report, info bool, reads []staleRead) {
 		}
 		if info {
 			continue
+		}
+		if read.statements == 0 {
+			r.fail("%s: %s, made %s, counted no statement of its own, so its database time measures nothing, on node %s",
+				read.check, read.name, when, read.node)
 		}
 		if read.budgetMs > 0 && read.dbMs > read.budgetMs {
 			r.overStated(false, "%s: %s, made %s, costs %.2f ms of database time, over its bound of %.0f ms at the stated run rate, on node %s",
@@ -1389,11 +1396,11 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // database time over 20 to 23 statements where its own server time was 33 to 90 ms over 12; after
 // the wait the reads measure their stored-figures reads as reads after the merge, with that refold
 // done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
-// lagPolls+2 polls, a minute. One RESULT line names the write, how long its publication took, the
-// cuts whose marks it pointed at a staging (cuts_staged), the reads made while its merge was held
-// and how long the merge took once let go (merged_ms); each read is judged by judgeStaleReads,
-// each -held read's items set beside its -held-ready read's. A wait past moveWait fails, naming
-// the write.
+// legionbench.LagPolls+2 polls, a minute. One RESULT line names the write, how long its publication
+// took, the cuts whose marks it pointed at a staging (cuts_staged), the reads made while its merge
+// was held and how long the merge took once let go (merged_ms); each read is judged by
+// judgeStaleReads, each -held read's items set beside its -held-ready read's. A wait past moveWait
+// fails, naming the write.
 //
 // The -held reads and the -held-ready reads are each made back to back, with no wait between two of
 // them (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5), each read printing its
@@ -1550,7 +1557,7 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		read := func(got measuredCase, painted, equal bool, against, mark string) staleRead {
 			return staleRead{check: "k16 held", name: fmt.Sprintf("%s (write %s, cut %s %q)", got.name, write.name, one.cut.project, one.cut.repo),
 				node: node, against: against, dbMs: dbMs(got.own), budgetMs: got.budgetMs, serverMs: got.serverMs, serverBudgetMs: got.serverBudgetMs,
-				staged: true, painted: painted, equal: equal,
+				statements: len(got.own), staged: true, painted: painted, equal: equal,
 				line: fmt.Sprintf("k16 held write=%s cut_project=%s cut_repo=%q case=%s marked_evals=%s%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d items_equal=%t node=%s",
 					write.name, one.cut.project, one.cut.repo, got.name, named, mark, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), equal, node)}
 		}

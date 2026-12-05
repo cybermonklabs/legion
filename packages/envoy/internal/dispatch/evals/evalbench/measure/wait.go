@@ -13,13 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/evalfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // pollEvery is how often wait reads the consumers' state: more than the longest the refresher
 // waits between two passes with work it knows of, one batch of a walk and the next
 // (evals.RefresherGap, 10 s; a change's wake runs its pass as soon as the running one ends), so a
-// cursor or a walk that stood still for a whole poll had a pass in which to move.
+// cursor or a walk that stood still for a whole poll had a pass in which to move; the heads a
+// cursor is held to, legionbench.LagPolls polls old, are 45 s old, many times a pass.
 const pollEvery = 15 * time.Second
 
 // atBase reports whether mode measures the base's server, main at the commit this head merges:
@@ -27,18 +29,6 @@ const pollEvery = 15 * time.Second
 // mode's main arm, which reads the base's server as this head's Delivery timeline does.
 func atBase(mode string) bool {
 	return mode == "base" || mode == "base-failure-day" || mode == "base-delivery"
-}
-
-// lagPolls is how many polls old the heads a cursor is held to are: each cursor must stand at or
-// past where its feed stood lagPolls polls before. The rows the Legion facts consumer writes log
-// changes after its own cursor, so its cursor reaches a head only on its next pass, which the
-// drain of those changes wakes as soon as the pass that wrote them ends; three polls is 45 s, many
-// times a pass.
-const lagPolls = 3
-
-// heads is where each feed the consumers read stands.
-type heads struct {
-	events, observations, changes int64
 }
 
 // consumerState is what one poll read of the consumers and their feeds: whether the server runs
@@ -54,7 +44,7 @@ type heads struct {
 // (evalfixture.BaseMode), and the facts consumer and the fill where its catalog holds their tables
 // (readConsumers), which a merge of main can change.
 type consumerState struct {
-	heads       heads
+	heads       legionbench.Heads
 	legionFacts bool
 	facts       map[string]int64
 	projects    []string
@@ -122,7 +112,7 @@ func wait(ctx context.Context, r *report, o options) error {
 	fill := func(state consumerState, since time.Duration) {
 		if !filled && state.filled() {
 			filled = true
-			r.result("keyword_fill mode=%s seconds=%.0f cursor=%d newest_event=%d poll=%s", o.mode, since.Seconds(), *state.fill, state.heads.events, pollEvery)
+			r.result("keyword_fill mode=%s seconds=%.0f cursor=%d newest_event=%d poll=%s", o.mode, since.Seconds(), *state.fill, state.heads.Events, pollEvery)
 		}
 	}
 	state, took, err := awaitConsumers(ctx, database.Pool, o.mode, build, o.timeout, fill)
@@ -134,42 +124,27 @@ func wait(ctx context.Context, r *report, o options) error {
 }
 
 // awaitConsumers reads the consumers' state (readConsumers) every pollEvery, printing a WAIT line
-// of each poll, until they have caught up (consumerState.caughtUp) on two polls in a row, and
-// answers the state it read last and how long it waited; it fails once timeout has passed. polled,
-// where it is not nil, is handed each poll's state and the time since the wait began. It is the
-// wait the paint's runs follow (wait) and the one k16's held writes make before their reads after
-// the merge of a write's staged first paints (holdWrite).
+// of each poll, until they have caught up (consumerState.caughtUp) on two polls in a row
+// (legionbench.AwaitConsumers), and answers the state it read last and how long it waited. Once
+// timeout has passed, every poll that does not end the wait fails it, a first good poll that
+// awaits its confirmation among them. polled, where it is not nil, is handed each poll's state and
+// the time from the wait's start to the poll's read. It is the wait the paint's runs follow (wait)
+// and the one k16's held writes make before their reads after the merge of a write's staged first
+// paints (holdWrite).
 func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, timeout time.Duration, polled func(consumerState, time.Duration)) (consumerState, time.Duration, error) {
-	started := time.Now()
-	var seen []heads
-	held := false
-	for {
-		state, err := readConsumers(ctx, pool, mode)
-		if err != nil {
-			return state, time.Since(started), err
-		}
-		if polled != nil {
-			polled(state, time.Since(started))
-		}
-		var previous *heads
-		if len(seen) >= lagPolls {
-			previous = &seen[len(seen)-lagPolls]
-		}
-		missing := state.caughtUp(build, previous)
-		fmt.Printf("WAIT %s after %s: %s\n", time.Now().UTC().Format(time.RFC3339), time.Since(started).Round(time.Second), state.summary(build))
-		if len(missing) == 0 && held {
-			return state, time.Since(started), nil
-		}
-		held = len(missing) == 0
-		if !held {
-			fmt.Printf("WAIT still owed: %s\n", strings.Join(missing, "; "))
-		}
-		if time.Since(started) > timeout {
-			return state, time.Since(started), fmt.Errorf("after %s the consumers had not caught up: %s", timeout, strings.Join(missing, "; "))
-		}
-		seen = append(seen, state.heads)
-		time.Sleep(pollEvery)
-	}
+	var state consumerState
+	took, err := legionbench.AwaitConsumers(ctx, legionbench.ConsumerWait{Every: pollEvery, Timeout: timeout},
+		func(ctx context.Context, lagged *legionbench.Heads, began time.Time) (legionbench.Poll, error) {
+			var err error
+			if state, err = readConsumers(ctx, pool, mode); err != nil {
+				return legionbench.Poll{}, err
+			}
+			if polled != nil {
+				polled(state, time.Since(began))
+			}
+			return legionbench.Poll{Heads: state.heads, Owed: state.caughtUp(build, lagged), Summary: state.summary(build)}, nil
+		})
+	return state, took, err
 }
 
 // readConsumers reads the feeds' heads and the consumers' cursors, marks and walks. At the base it
@@ -178,13 +153,11 @@ func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, t
 // mode by, so a base the load refuses is refused here too), and the Legion facts consumer and the
 // keyword fill where the catalog holds their cursor tables; it reads those alone.
 func readConsumers(ctx context.Context, pool *store.Pool, mode string) (consumerState, error) {
-	state := consumerState{facts: map[string]int64{}, computed: map[string]string{}, days: map[string]int64{}, builtBy: map[string]int64{}}
-	if err := pool.QueryRow(ctx, `
-		select coalesce((select max(id) from events), 0), coalesce((select max(id) from legion_observations), 0),
-		       coalesce((select max(seq) from delivery_changes), 0)
-	`).Scan(&state.heads.events, &state.heads.observations, &state.heads.changes); err != nil {
-		return consumerState{}, fmt.Errorf("read the feeds' heads: %w", err)
+	heads, err := legionbench.ReadHeads(ctx, pool)
+	if err != nil {
+		return consumerState{}, err
 	}
+	state := consumerState{heads: heads, facts: map[string]int64{}, computed: map[string]string{}, days: map[string]int64{}, builtBy: map[string]int64{}}
 	state.legionFacts, state.refresher = true, true
 	fill := true
 	if atBase(mode) {
@@ -313,15 +286,15 @@ func collectPairs(ctx context.Context, pool *store.Pool, query string, into map[
 
 // caughtUp is what the consumers still owe, none once they have caught up: where the server runs
 // the Legion facts consumer, every project Legion works read whole under build; each cursor at or
-// past previous, where its feed stood lagPolls polls before (a feed the server's own sweeps keep
-// writing is never still, so a cursor is held to a head it has had a whole sweep to reach), the
-// stored figures' own cursor among them; where the server runs the keyword fill, its cursor at the
-// newest event this poll read (filled); and where it runs this head's refresher (this head, and a
-// base of every one of this head's derived tables) every walk done (walkDone), whichever build's
-// process last moved it, the delivery rows and the Legion rows of every project Legion works
-// served by build (eval_days_serving: its walk built them, or its rebuild's flip made them its
-// own), no rebuild building, a day row, and every project that holds day rows with its stored
-// figures built through the last end day of today (eval_figures_built, the mark the stored
+// past previous, where its feed stood legionbench.LagPolls polls before (a feed the server's own
+// sweeps keep writing is never still, so a cursor is held to a head it has had a whole sweep to
+// reach), the stored figures' own cursor among them; where the server runs the keyword fill, its
+// cursor at the newest event this poll read (filled); and where it runs this head's refresher
+// (this head, and a base of every one of this head's derived tables) every walk done (walkDone),
+// whichever build's process last moved it, the delivery rows and the Legion rows of every project
+// Legion works served by build (eval_days_serving: its walk built them, or its rebuild's flip made
+// them its own), no rebuild building, a day row, and every project that holds day rows with its
+// stored figures built through the last end day of today (eval_figures_built, the mark the stored
 // figures' read reads), since a first paint measured before that would read the day rows, which
 // the stored figures are there to spare it. A day row keeps the build that last moved its values,
 // so a release whose rules move no value leaves them as they were. Production serves with the fill
@@ -329,10 +302,10 @@ func collectPairs(ctx context.Context, pool *store.Pool, query string, into map[
 // as caught up with the loaded log, and this waits for the fill to follow the events the server
 // wrote after the load: a paint measured while the fill still writes its batches would share the
 // database with them.
-func (s consumerState) caughtUp(build string, previous *heads) []string {
+func (s consumerState) caughtUp(build string, previous *legionbench.Heads) []string {
 	var missing []string
 	if previous == nil {
-		missing = append(missing, fmt.Sprintf("%d polls, the heads the cursors are held to", lagPolls+1))
+		missing = append(missing, fmt.Sprintf("%d polls, the heads the cursors are held to", legionbench.LagPolls+1))
 	}
 	behind := func(consumer string, cursors map[string]int64, name string, head int64) {
 		if previous != nil && cursors[name] < head {
@@ -349,22 +322,22 @@ func (s consumerState) caughtUp(build string, previous *heads) []string {
 			}
 		}
 		if previous != nil {
-			behind("the Legion facts consumer", s.facts, "events", previous.events)
-			behind("the Legion facts consumer", s.facts, "legion_observations", previous.observations)
-			behind("the Legion facts consumer", s.facts, "delivery_changes", previous.changes)
+			behind("the Legion facts consumer", s.facts, "events", previous.Events)
+			behind("the Legion facts consumer", s.facts, "legion_observations", previous.Observations)
+			behind("the Legion facts consumer", s.facts, "delivery_changes", previous.Changes)
 		}
 	}
 	if s.fill != nil && !s.filled() {
 		missing = append(missing, fmt.Sprintf("the keyword fill's cursor (search_text_versions_fill.event_id) at %d, behind the newest event %d",
-			*s.fill, s.heads.events))
+			*s.fill, s.heads.Events))
 	}
 	if !s.refresher {
 		return missing
 	}
 	if previous != nil {
-		behind("the refresher", s.days, "events", previous.events)
-		behind("the refresher", s.days, "delivery_changes", previous.changes)
-		behind("the stored figures", s.days, "figures", previous.changes)
+		behind("the refresher", s.days, "events", previous.Events)
+		behind("the refresher", s.days, "delivery_changes", previous.Changes)
+		behind("the stored figures", s.days, "figures", previous.Changes)
 	}
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	families := map[string]bool{}
@@ -427,12 +400,12 @@ func walkDone(family string, today time.Time) time.Time {
 // so every event committed before the poll has its keyword rows. It is false where the server runs
 // no keyword fill.
 func (s consumerState) filled() bool {
-	return s.fill != nil && *s.fill >= s.heads.events
+	return s.fill != nil && *s.fill >= s.heads.Events
 }
 
 // summary is one line of the state.
 func (s consumerState) summary(build string) string {
-	line := fmt.Sprintf("heads events=%d observations=%d changes=%d legion_projects=%d", s.heads.events, s.heads.observations, s.heads.changes, len(s.projects))
+	line := fmt.Sprintf("heads events=%d observations=%d changes=%d legion_projects=%d", s.heads.Events, s.heads.Observations, s.heads.Changes, len(s.projects))
 	if s.legionFacts {
 		marked := 0
 		for _, project := range s.projects {

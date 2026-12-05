@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // windowSnapshots are a window's two snapshots of the buffer cache's counters, an end 1.5 s after
@@ -148,5 +153,65 @@ func TestTheCacheWindowLinesOfAGroupAndOfAWrite(t *testing.T) {
 	want = "cache-window group=held write=move-away window=group unread: the window was not closed, so it shows nothing"
 	if got := cacheWindowLine("group=held write=move-away", "group", unclosed); got != want {
 		t.Errorf("the line of an unclosed window is\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestTheExplainerRunsWithoutJITOnADatabaseThatRunsWithIt: the explainer's connection sends the
+// settings every connection Dispatch opens sends at its start, so on a database whose own default
+// is jit = on, as the bench's Postgres server's default is, it explains with JIT off, as the
+// server's own reads run; a plain connection to the same database, the control, reads jit = on.
+// It stays in the simple protocol: a statement with a parameter prepares nothing on it, where it
+// prepares one on the plain connection.
+func TestTheExplainerRunsWithoutJITOnADatabaseThatRunsWithIt(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set jit = on', current_database()); end $$`); err != nil {
+		t.Fatalf("make jit = on the database's own default: %v", err)
+	}
+	url := database.Pool.Config().ConnString()
+	// read answers what one session reads of jit, and how many statements it holds prepared once it
+	// has run a statement with a parameter.
+	read := func(what string, conn *pgx.Conn) (jit string, prepared int) {
+		t.Helper()
+		if err := conn.QueryRow(ctx, "show jit").Scan(&jit); err != nil {
+			t.Fatalf("%s: show jit: %v", what, err)
+		}
+		var echoed int
+		if err := conn.QueryRow(ctx, "select $1::int", 7).Scan(&echoed); err != nil || echoed != 7 {
+			t.Fatalf("%s: a statement with a parameter answered %d and %v, want 7", what, echoed, err)
+		}
+		if err := conn.QueryRow(ctx, "select count(*) from pg_prepared_statements").Scan(&prepared); err != nil {
+			t.Fatalf("%s: count its prepared statements: %v", what, err)
+		}
+		return jit, prepared
+	}
+
+	plainConfig, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatalf("control: parse the test database URL: %v", err)
+	}
+	delete(plainConfig.RuntimeParams, "jit")
+	plainConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	plain, err := pgx.ConnectConfig(ctx, plainConfig)
+	if err != nil {
+		t.Fatalf("control: connect without Dispatch's settings and with statement caching: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	if jit, prepared := read("control: a plain connection", plain); jit != "on" || prepared == 0 {
+		t.Fatalf("control: a plain connection to the database reads jit = %q and holds %d prepared statements, want on and at least one: else the explainer's reads prove nothing",
+			jit, prepared)
+	}
+
+	explain, err := newExplainer(ctx, url)
+	if err != nil {
+		t.Fatalf("open the explainer: %v", err)
+	}
+	t.Cleanup(func() { explain.conn.Close(context.Background()) })
+	jit, prepared := read("the explainer", explain.conn)
+	if jit != "off" {
+		t.Errorf("the explainer's connection reads jit = %q, want off, as every connection Dispatch opens runs", jit)
+	}
+	if prepared != 0 {
+		t.Errorf("the explainer's connection holds %d prepared statements after a statement with a parameter, want none: it runs in the simple protocol", prepared)
 	}
 }

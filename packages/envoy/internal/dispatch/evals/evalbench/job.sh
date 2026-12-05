@@ -307,21 +307,25 @@ shape() {
 # effective_cache_size is production's own, which allocates no memory and only steers the plans;
 # work_mem, random_page_cost, max_parallel_workers_per_gather and jit (on) are Postgres's
 # defaults, which production runs too; and wal_level is replica, as production's, which
-# max_wal_senders 0 still allows. pg_stat_statements is the instrument (track_utility off, so a
-# transaction's begin and commit are not statements of their own, and track_planning on, so a
-# statement's planning counts in its database time), and the jsonlog file holds each statement
-# the instrument turns the log on for, with its query id and parameters. Its timestamps are in UTC
-# (log_timezone), the zone the instrument reads them in: Go reads a zone abbreviation it does not
-# know at offset 0, so a log in another zone would shift each statement away from the read it ran
-# in (capture.go's readStatementLog). The migration and the load run with fsync, full-page writes
-# and synchronous commit off (postgresql.auto.conf, which a reload reads), which only speeds them;
-# the measurement runs with all three back on, equal to production, since the writes it times (a
-# stale cut's first paint, a move's refold) wait on them. Each SHAPE line, the first once
-# durability is back on and before the measurement, reads the ten settings from pg_settings,
-# prints them beside production's on a RESULT pg_settings line and reads record where one is not
-# the bench's (judge_pg_settings). Each pg_ctl runs under Postgres's supervisor, so the postmaster
-# it starts runs in Postgres's container. The trap is set before Postgres starts, so every exit
-# from here on stops it, and then the supervisors started here.
+# max_wal_senders 0 still allows. No session the bench times or explains runs with that jit: every
+# connection Dispatch opens sends jit = off at its start (store's sessionSettings), and so does
+# each connection measure opens, its pool (store.Open) and its explainer's (store.ConnConfig), so
+# no statement it times or explains pays for JIT compiling, as none of production's reads does.
+# pg_stat_statements is the instrument (track_utility off, so a transaction's begin and commit are
+# not statements of their own, and track_planning on, so a statement's planning counts in its
+# database time), and the jsonlog file holds each statement the instrument turns the log on for,
+# with its query id and parameters. Its timestamps are in UTC (log_timezone), the zone the
+# instrument reads them in: Go reads a zone abbreviation it does not know at offset 0, so a log in
+# another zone would shift each statement away from the read it ran in (capture.go's
+# readStatementLog, over legionbench's ScanExecutions). The migration and the load run with fsync,
+# full-page writes and synchronous commit off (postgresql.auto.conf, which a reload reads), which
+# only speeds them; the measurement runs with all three back on, equal to production, since the
+# writes it times (a stale cut's first paint, a move's refold) wait on them. Each SHAPE line, the
+# first once durability is back on and before the measurement, reads the ten settings from
+# pg_settings, prints them beside production's on a RESULT pg_settings line and reads record where
+# one is not the bench's (judge_pg_settings). Each pg_ctl runs under Postgres's supervisor, so the
+# postmaster it starts runs in Postgres's container. The trap is set before Postgres starts, so
+# every exit from here on stops it, and then the supervisors started here.
 pg_ctl() {
   local code=0
   "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" --pgdata "$work/pg" "$@" || code=$?

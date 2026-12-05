@@ -272,38 +272,46 @@ func checkSchema(ctx context.Context, pool *store.Pool, base bool) (bool, []stri
 
 // resetConsumers deletes what the consumers of the loaded feeds committed over the empty store
 // (Load): the Legion facts consumer's cursors and project marks, and the day-row refresher's
-// cursors, walks, serving records, rebuilds with their staging, and record of the delivery
-// settings its rows stand built under, and the stored figures it folded, with the marks of their
-// stale cuts, whose mark of a project's built figures would otherwise survive its walks. It then
-// writes the keyword fill's cursor as caught up with the loaded log (keywordFillCaughtUpQuery).
+// cursors, walks, serving records, rebuilds with their staging and their records of the days
+// statements moved (eval_rebuild_moved), and record of the delivery settings its rows stand built
+// under, and the stored figures it folded, with the marks of their stale cuts, whose mark of a
+// project's built figures would otherwise survive its walks. It then writes the keyword fill's
+// cursor as caught up with the loaded log (keywordFillCaughtUpQuery).
 // Each statement names its table, so the item-row census (api's
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of no item row. This head
 // runs every one of these consumers, and so does a base Load writes in this head's mode
-// (checkSchema), whose reset is this head's. A base in the base's mode (base), main at the commit
-// this head merges, runs those whose tables its catalog holds, so there the reset deletes from the
-// tables of these the catalog holds and writes the fill's cursor where it holds the fill's table;
-// a list of what main runs would go stale at the next merge of main.
+// (checkSchema), whose reset is this head's, but for the record of the days statements moved,
+// which the reset clears in this head's mode where the catalog holds it (rebuildMovedTable). A
+// base in the base's mode (base), main at the commit this head merges, runs those whose tables its
+// catalog holds, so there the reset deletes from the tables of these the catalog holds and writes
+// the fill's cursor where it holds the fill's table; a list of what main runs would go stale at the
+// next merge of main.
 func resetConsumers(ctx context.Context, pool *store.Pool, base bool) error {
 	statements := []string{`delete from issue_facts_cursor`, `delete from issue_facts_computed`,
 		`delete from eval_days_cursor`, `delete from eval_days_walks`, `delete from eval_days_serving`,
 		`delete from eval_days_settings`, `delete from eval_rebuilds`, `delete from eval_rebuild_walks`, `delete from eval_rebuild_firsts`,
 		`delete from eval_rebuild_days`, `delete from eval_rebuild_members`, `delete from eval_rebuild_range_figures`,
-		`delete from eval_rebuild_day_figures`, `delete from eval_rebuild_reverify`,
+		`delete from eval_rebuild_day_figures`, `delete from eval_rebuild_reverify`, `delete from eval_rebuild_moved`,
 		`delete from eval_figures_built`, `delete from eval_range_figures`, `delete from eval_day_figures`, `delete from eval_figure_cuts_stale`}
 	tableOf := func(statement string) string { return strings.TrimPrefix(statement, "delete from ") }
-	fill := true
+	// probed are the tables the reset clears only where the catalog holds them: in this head's mode
+	// the record of the days statements moved, in the base's mode every one, the fill's among them.
+	probed := []string{rebuildMovedTable}
 	if base {
-		tables := []string{keywordFillTable}
+		probed = []string{keywordFillTable}
 		for _, statement := range statements {
-			tables = append(tables, tableOf(statement))
+			probed = append(probed, tableOf(statement))
 		}
-		held, err := evalfixture.ExistingTables(ctx, pool, tables)
-		if err != nil {
-			return err
-		}
-		statements = slices.DeleteFunc(statements, func(statement string) bool { return !slices.Contains(held, tableOf(statement)) })
-		fill = slices.Contains(held, keywordFillTable)
 	}
+	held, err := evalfixture.ExistingTables(ctx, pool, probed)
+	if err != nil {
+		return err
+	}
+	statements = slices.DeleteFunc(statements, func(statement string) bool {
+		table := tableOf(statement)
+		return slices.Contains(probed, table) && !slices.Contains(held, table)
+	})
+	fill := !base || slices.Contains(held, keywordFillTable)
 	for _, statement := range statements {
 		if _, err := pool.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("reset consumers (%s): %w", statement, err)
@@ -317,6 +325,13 @@ func resetConsumers(ctx context.Context, pool *store.Pool, base bool) error {
 	}
 	return nil
 }
+
+// rebuildMovedTable is the day-row refresher's record of the days statements moved while a rebuild
+// built, which resetConsumers clears. A base in this head's mode can lack it: evalfixture's
+// DerivedTables, by which BaseMode takes this head's mode, does not hold it, and a base whose
+// migration of the stored figures created their tables and not this one can hold every one of
+// DerivedTables without it.
+const rebuildMovedTable = "eval_rebuild_moved"
 
 // keywordFillTable is the keyword fill's cursor table, which keywordFillCaughtUpQuery writes.
 const keywordFillTable = "search_text_versions_fill"

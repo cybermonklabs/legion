@@ -3,7 +3,6 @@ package evalbench_test
 import (
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -38,11 +37,6 @@ func load(t *testing.T, database *store.Store, spec evalbench.Spec) (evalbench.C
 	return counts, lines, err
 }
 
-// logged is whether a line of lines holds want.
-func logged(lines []string, want string) bool {
-	return slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, want) })
-}
-
 // count is one number a statement answers.
 func count(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
@@ -51,6 +45,41 @@ func count(t *testing.T, database *store.Store, statement string, args ...any) i
 		t.Fatalf("%s: %v", statement, err)
 	}
 	return answer
+}
+
+// requireLoggedLoad checks the workload's two registered versions of a logged metric, a stored
+// reading and a stored day row, then checks the supplied build on every loaded day row.
+func requireLoggedLoad(t *testing.T, database *store.Store, built string) {
+	t.Helper()
+	const evalID = "INFRA/review-latency"
+	var version int
+	var source string
+	if err := database.Pool.QueryRow(t.Context(), `select version, source from evals_current where eval_id = $1`, evalID).
+		Scan(&version, &source); err != nil {
+		t.Fatalf("read the workload's review-latency definition: %v", err)
+	}
+	if version != 2 || source != "logged" {
+		t.Errorf("review-latency has version %d and source %q, want two registered versions of a logged eval", version, source)
+	}
+	var unit string
+	if err := database.Pool.QueryRow(t.Context(), `select unit, source from eval_readings where eval_id = $1 and series = 'value' order by measured_at, id limit 1`, evalID).
+		Scan(&unit, &source); err != nil {
+		t.Fatalf("read a workload reading of review-latency: %v", err)
+	}
+	if unit != "minutes" || source != "evalbench" {
+		t.Errorf("review-latency's reading has unit %q and source %q, want the workload's minutes from evalbench", unit, source)
+	}
+	var recordedBuild string
+	if err := database.Pool.QueryRow(t.Context(), `select built_by from eval_days where eval_id = $1 and series = 'value' order by day limit 1`, evalID).
+		Scan(&recordedBuild); err != nil {
+		t.Fatalf("read the workload's logged day row: %v", err)
+	}
+	if recordedBuild != built {
+		t.Errorf("the workload's day row records build %q, want the load's build %q", recordedBuild, built)
+	}
+	if other := count(t, database, `select count(*) from eval_days where built_by is distinct from $1`, built); other != 0 {
+		t.Errorf("%d loaded day rows record another build, want every one to record %q", other, built)
+	}
 }
 
 // drop drops tables from database, with what depends on them.
@@ -66,29 +95,46 @@ func drop(t *testing.T, database *store.Store, tables ...string) {
 // TestTheBaseModeLoadsABaseOfEveryDerivedTableInThisHeadsMode: -base into a database whose
 // catalog holds every one of this head's derived tables, as main's does once a merge of main
 // brings this head's migrations (this head's schema stands for it here), loads it in this head's
-// mode, as head mode's main arm then needs: Load says so, and writes INFRA's logged evals and
-// their readings, whose day rows record the build named. Without a build named it is refused as
-// this head's mode refuses one, before it writes a row.
+// mode, as head mode's main arm then needs: every day row it leaves records the build named. The
+// days a rebuild of the migrating server recorded as moved over the empty store
+// (eval_rebuild_moved) do not survive the load, which resets the refresher's rebuilds. Without a
+// build named it is refused as this head's mode refuses one, before it writes a row.
 func TestTheBaseModeLoadsABaseOfEveryDerivedTableInThisHeadsMode(t *testing.T) {
 	database := storetest.Open(t)
-	if _, _, err := load(t, database, small(true, "")); err == nil || !strings.Contains(err.Error(), "name the build") {
+	if _, _, err := load(t, database, small(true, "")); err == nil || !strings.Contains(err.Error(), "build") {
 		t.Fatalf("-base with no build named into a base of every derived table answered %v, want the refusal that asks for the build", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into eval_rebuild_moved (rebuild_id, project_key, eval_id, day)
+		values (1, 'INFRA', 'INFRA/deploy-frequency', current_date), (1, 'OPS', 'OPS/deploy-frequency', current_date - 1)`); err != nil {
+		t.Fatalf("record two days a rebuild saw moved: %v", err)
 	}
 	counts, lines, err := load(t, database, small(true, builtBy))
 	if err != nil {
-		t.Fatalf("-base into a base of every derived table: %v", err)
+		t.Fatalf("-base into a base of every derived table: %v; load log: %v", err, lines)
 	}
-	if !logged(lines, "loaded in this head's mode") {
-		t.Errorf("the load logged %q, none of it naming a load in this head's mode", lines)
-	}
-	if counts["eval_versions"] == 0 || counts["eval_readings"] == 0 {
-		t.Errorf("the load wrote %d eval versions and %d readings, want INFRA's logged evals and their readings, as this head's mode writes them (counts %v)",
-			counts["eval_versions"], counts["eval_readings"], counts.Lines())
-	}
-	if built := count(t, database, `select count(*) from eval_days where built_by = $1`, builtBy); built == 0 {
-		t.Errorf("no day row records the build named, %s (counts %v)", builtBy, counts.Lines())
+	requireLoggedLoad(t, database, builtBy)
+	if moved := count(t, database, `select count(*) from eval_rebuild_moved`); moved != 0 {
+		t.Errorf("the load left %d of the days a rebuild saw moved before it, want none: its reset of the refresher's rebuilds leaves their records", moved)
 	}
 	t.Logf("-base loaded a base of every derived table in this head's mode: %v", counts.Lines())
+}
+
+// TestTheBaseModeLoadsABaseOfEveryDerivedTableLackingTheRecordOfMovedDaysInThisHeadsMode: the
+// day-row refresher's record of the days statements moved (eval_rebuild_moved) is none of this
+// head's derived tables, and a base whose migration of the stored figures created their tables and
+// not that record holds every derived table without it. Such a base is of this head's mode, and
+// -base loads it, its reset clearing that record only where the catalog holds it. Here the base is
+// this head's schema less that record.
+func TestTheBaseModeLoadsABaseOfEveryDerivedTableLackingTheRecordOfMovedDaysInThisHeadsMode(t *testing.T) {
+	database := storetest.Open(t)
+	drop(t, database, "eval_rebuild_moved")
+	if head, lacks, err := evalfixture.BaseMode(t.Context(), database.Pool); err != nil || !head || len(lacks) != 0 {
+		t.Fatalf("BaseMode of a base of every derived table lacking eval_rebuild_moved answered head %t lacking %v (%v), want this head's mode", head, lacks, err)
+	}
+	if _, lines, err := load(t, database, small(true, builtBy)); err != nil {
+		t.Fatalf("-base into a base of every derived table lacking eval_rebuild_moved: %v; load log: %v", err, lines)
+	}
+	requireLoggedLoad(t, database, builtBy)
 }
 
 // TestTheBaseModeRefusesABaseThatHoldsTheDayRowsAndPartOfTheRest: a base that holds this head's
@@ -125,14 +171,15 @@ func TestTheBaseModeLoadsABaseOfNoDayRowsInTheBasesMode(t *testing.T) {
 	drop(t, database, evalfixture.HeadTable)
 	counts, lines, err := load(t, database, small(true, ""))
 	if err != nil {
-		t.Fatalf("-base into a base of no day rows: %v", err)
+		t.Fatalf("-base into a base of no day rows: %v; load log: %v", err, lines)
 	}
-	if !logged(lines, "lacks 1 of this head's") || !logged(lines, evalfixture.HeadTable) {
-		t.Errorf("the load logged %q, none of it naming the one derived table the base lacks, %s", lines, evalfixture.HeadTable)
+	// The explicit scale 0.001 rounds the workload's 13,103-issue project to 13 issues.
+	if issues := count(t, database, `select count(*) from issues where project_key = $1`, evalbench.Project); issues != 13 {
+		t.Errorf("the scaled workload project holds %d issues, want 13", issues)
 	}
-	if counts["issues"] == 0 || counts["eval_versions"] != 0 || counts["eval_readings"] != 0 {
-		t.Errorf("the load wrote %d issues, %d eval versions and %d readings, want the history with no eval and no reading (counts %v)",
-			counts["issues"], counts["eval_versions"], counts["eval_readings"], counts.Lines())
+	if counts["eval_versions"] != 0 || counts["eval_readings"] != 0 {
+		t.Errorf("the base-mode load wrote %d eval versions and %d readings, want neither (counts %v)",
+			counts["eval_versions"], counts["eval_readings"], counts.Lines())
 	}
 	if _, held := counts[evalfixture.HeadTable]; held {
 		t.Errorf("the load counted %s, which the base does not hold (counts %v)", evalfixture.HeadTable, counts.Lines())

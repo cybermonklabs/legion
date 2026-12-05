@@ -8,6 +8,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 )
 
 // The first paint's runs (k8): run.sh paints this head's first paint EVALBENCH_PAINT_RUNS times, 8
@@ -173,7 +175,7 @@ func judgeSeries(r *report, kind string, one *runSeries, runs int) {
 		budget = fmt.Sprintf("%.0f", one.budgetMs)
 	}
 	r.result("k8 %s=%s runs=%d db_ms=%s median_db_ms=%.2f max_db_ms=%.2f budget_ms=%s", kind, one.name, len(one.values),
-		formatMs(one.values), median(one.values), slices.Max(one.values), budget)
+		formatMs(one.values), legionbench.Median(one.values), slices.Max(one.values), budget)
 	if len(one.values) != runs {
 		r.fail("k8 %s=%s was measured in runs %v alone, of %d", kind, one.name, one.runs, runs)
 	}
@@ -228,7 +230,7 @@ func judgeAgainstMain(r *report, head, main []paintRun, want int, base, node str
 				r.fail("k3 delivery %s=%s: main at the base %s measured no such read, so the head's is judged beside nothing, on node %s", kind.name, one.name, base, node)
 				continue
 			}
-			headMedian, mainMax := median(one.values), slices.Max(other.values)
+			headMedian, mainMax := legionbench.Median(one.values), slices.Max(other.values)
 			r.result("k3 delivery %s=%s head_runs=%d head_db_ms=%s main_runs=%d main_db_ms=%s head_median_db_ms=%.2f main_max_db_ms=%.2f base=%s node=%s",
 				kind.name, one.name, len(one.values), formatMs(one.values), len(other.values), formatMs(other.values), headMedian, mainMax, base, node)
 			if len(one.values) != want || len(other.values) != want {

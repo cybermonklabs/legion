@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 )
 
 // The probe, after the first paint: where the 84-day compare read's stored-figures statements
@@ -183,7 +185,7 @@ func (c *headChecks) probeVariant(ctx context.Context, statement probedStatement
 		}
 	}
 	c.r.result("probe statement=%s queryid=%d variant=%s runs=%d execution_ms_median=%.2f serialization_ms_median=%.2f rows=%s serialized_kb=%s shared_hit=%s shared_read=%s execution_ms=%s",
-		statement.name, statement.queryID, name, probeRuns, median(executions), median(serialisations), rows, kilobytes, hit, read, formatMs(executions))
+		statement.name, statement.queryID, name, probeRuns, legionbench.Median(executions), legionbench.Median(serialisations), rows, kilobytes, hit, read, formatMs(executions))
 }
 
 // explainLines is the lines of one explain, run on the explainer's connection.
@@ -251,19 +253,6 @@ func (c *headChecks) probeTable(ctx context.Context) {
 		}
 		c.r.result("probe table=%s rows=%s count=%d row_bytes=%d avg_row_bytes=%.0f avg_figures_bytes=%.0f", table, c.o.project, count, bytes, width, figures)
 	}
-}
-
-// median is the middle of values, the mean of the two middle ones for an even count; -1 for none.
-func median(values []float64) float64 {
-	if len(values) == 0 {
-		return -1
-	}
-	sorted := slices.Sorted(slices.Values(values))
-	middle := len(sorted) / 2
-	if len(sorted)%2 == 0 {
-		return (sorted[middle-1] + sorted[middle]) / 2
-	}
-	return sorted[middle]
 }
 
 // formatMs is values as a bracketed list of milliseconds.

@@ -33,6 +33,13 @@
 // drawn with this package's draws (NewRand, Within, Between, Lasting, SHA) over the history's
 // Repos, FirstRunID, Runs, DeployStages and CheckStages.
 //
+// Both benches' commands, legionbench/cmd and evals/evalbench/measure, also measure with this
+// package's instrument (instrument.go): Postgres's statement log (SetStatementLog, ScanExecutions,
+// ParseParameters), whose executions each bench filters by rules of its own, the size of a log a
+// read starts at (FileSize) and the median of a measurement's runs (Median). They wait for a
+// server's consumers to catch up with this package's wait (consumers.go, AwaitConsumers), each
+// with the consumers, the pace and the timeout policy of its own.
+//
 // The loader writes the history with code of its own, sized for a load on the build farm. It
 // takes each session's actor and each comment's id from legionseed (SessionActor, CommentID), so
 // a load writes the actors and the comment ids that legionseed's history writes for the same role,
