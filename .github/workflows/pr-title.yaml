@@ -121,9 +121,9 @@ jobs:
     name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 90
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       issues: read
@@ -158,7 +158,8 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
 
       # INFRA-7988 scratch fixture only (E-late): hold the job after its check while the pull
-      # request's live body holds INFRA-7988-LEGACY-HOLD, so an old attempt ends after a later edit.
+      # request's live body holds INFRA-7988-LEGACY-HOLD and the ref scratch/infra-7988/hold-<number>
+      # exists (at most 80 minutes), so an old attempt ends after a later edit's check.
       - name: Hold the job while the pull request's body holds the legacy marker
         if: always()
         env:
@@ -167,7 +168,12 @@ jobs:
         run: |
           if body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""'); then
             case $body in
-              *INFRA-7988-LEGACY-HOLD*) echo "the body holds the legacy marker: holding 420 seconds"; sleep 420 ;;
+              *INFRA-7988-LEGACY-HOLD*)
+                ref="heads/scratch/infra-7988/hold-$PR_NUMBER"
+                echo "the body holds the legacy marker: holding while $ref exists, at most 80 minutes"
+                end=$((SECONDS + 4800))
+                while [ "$SECONDS" -lt "$end" ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --silent 2>/dev/null; do sleep 15; done
+                echo "the hold ended at $(date -u +%FT%TZ), $SECONDS seconds into the step" ;;
             esac
           else
             echo "::warning::the pull request's body could not be read, so this run does not hold"
