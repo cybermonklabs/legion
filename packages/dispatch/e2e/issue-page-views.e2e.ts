@@ -5752,13 +5752,21 @@ test("A28 the reader's Retry of a failed read brings its counts in one frame and
 // at 1440×900 with a mouse and 390×844 by touch, the row loads each view cold three times with
 // the typeface's file let through and three times with it held in the page until the page's own
 // clock reads 6 s and the load has drawn its first frame (`holdTypeface`), in one context, and
-// reads the view row's recorder
-// (`recordViewRow`, `e2e/issue-page-views.ts`), each frame with its time from the navigation's
-// start (`RowFrame.time`). Clause 2 compares medians of three loads on each side: one held load
-// against one unheld load compared two first renders whose own spread on this seed is up to
-// 0.4 s, and the first render after the page's last read is A30's to hold against `main`, not
-// this row's (the first clause 2 measured it, 0.4 to 0.8 s on this seed, Job e2e-rows-8nvtw). Its
-// negative control is the head before this change, which draws nothing until the file arrives.
+// reads the view row's recorder (`recordViewRow`, `e2e/issue-page-views.ts`), each frame with its
+// time from the navigation's start (`RowFrame.time`). Clause 2 compares medians of three loads on
+// each side: one held load against one unheld load compared two first renders whose own spread
+// on this seed is up to 0.4 s, and the first render after the page's last read is A30's to hold
+// against `main`, not this row's (the first clause 2 measured it, 0.4 to 0.8 s on this seed, Job
+// e2e-rows-8nvtw). The row times cold loads, so it runs only in a builds Job alone on its node,
+// which sets `VIEWS_A31_ALONE_ON_NODE` (the architect's ruling,
+// dispatch://INFRA-6968/comment/20908f84-f33d-4bf8-a9fc-d273a4be0b46): on a shared node the
+// unheld loads took 3.7 to 7.2 s and the row measured the node (Job e2e-rows-pf7rr). Elsewhere,
+// in CI's browser suite and in the shared `@views` Job, it skips, as A30 skips without its base.
+// Its negative control is the head before this change, which draws nothing until the file
+// arrives.
+
+/** Whether this run is the builds Job alone on its node that row A31 times its loads in. */
+const A31_ALONE_ON_NODE = (process.env.VIEWS_A31_ALONE_ON_NODE ?? "") !== "";
 
 /** The typeface's file, which the build emits from `styles.css`'s `@font-face` for "Dispatch
  *  Inter" under `/assets/`, its name followed by a hash. */
@@ -5836,6 +5844,10 @@ function median(values: readonly number[]): number {
 test("A31 with the typeface's file held well past 2 s after the navigation's start, a cold load of Conversation or a filter draws the view row's controls and the view's rows in one frame in the fallback face, then the typeface, the held loads' median first frame within 200 ms of the later of that bound and the unheld loads' median @views", async ({
   browser,
 }) => {
+  test.skip(
+    !A31_ALONE_ON_NODE,
+    "VIEWS_A31_ALONE_ON_NODE is not set: A31 times cold loads and runs only in a builds Job alone on its node, and a skip is no pass"
+  );
   test.setTimeout(1_800_000);
   const seed = seeded();
   const failures: string[] = [];
