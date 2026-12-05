@@ -3672,12 +3672,19 @@ function InboxBody({
     // its column here too: the reader's text is in it. The message takes the keyboard focus a
     // bar's press that leaves no row hands on to it, so the Inbox's keys still work from
     // there.
+    //
+    // Until the thread read has drawn every row it will (`threads.ready`, which the column waits
+    // on too), the list column holds the loading skeleton and no message: that read starts only
+    // once the sign-in read has answered, so it can answer after the asks read, and saying that
+    // nothing needs the reader before it does is a statement the next commit takes back.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
-        {emptyMessage === undefined ? null : (
+        {!threads.ready ? (
+          <LoadingSkeleton label="Loading your inbox" />
+        ) : emptyMessage === undefined ? null : (
           <EmptyState
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
