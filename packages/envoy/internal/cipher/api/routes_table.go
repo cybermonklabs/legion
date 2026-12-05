@@ -82,12 +82,17 @@ const (
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
-// ServiceAccount, and the powers that name carries. Only AccountFor builds one with powers, so a
-// wiring site cannot invent a caller's authority, and the zero Account reaches no such route.
+// ServiceAccount, the powers that name carries, and the names of the issuers its token is taken
+// from. Only AccountFor builds one with powers, so a wiring site cannot invent a caller's
+// authority, and the zero Account reaches no such route.
 type Account struct {
 	// Name is what the caller calls as, the identity a handler logs when it acts.
 	Name   string
 	powers power
+	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers a Kubernetes caller's token
+	// is taken from, as its entry names them or, where it names none, the first issuer alone;
+	// none for a Google caller.
+	Issuers []string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -223,8 +228,9 @@ func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) rout
 // token: Dispatch's server, which lists what waits on a person, relays a person's machine-login
 // decisions, dismissals and revokes, and links the broker's own page for a secret request; and
 // whatever resource server reads a token back through introspection. The token is verified
-// against the broker's Kubernetes issuer and its account must be one BROKER_API_ACCOUNTS lists,
-// and the handler is given that entry's name — the caller's identity, which it logs when it acts.
+// against the Kubernetes issuer it names and its account must be one BROKER_API_ACCOUNTS lists,
+// from an issuer its entry names, and the handler is given that entry's name — the caller's
+// identity, which it logs when it acts.
 //
 // Each such route declares the power its caller must hold, and the caller's name answers the
 // powers it has (accountPowers), which authenticate checks before the handler runs: being listed
@@ -274,9 +280,9 @@ func serviceAuth(h func(*server, http.ResponseWriter, *http.Request, machine.Ser
 // the projects its entry names to agents outside the deployment's network. It calls with its own
 // identity token, the one a listed caller presents (a projected ServiceAccount token for the
 // broker's audience, or a Google identity token), verified the same way, and is known by the
-// edge-listener entry of BROKER_NATS_SERVICES that names that token's account, not by
-// BROKER_API_ACCOUNTS. The handler is given that entry, whose projects are the only ones it may
-// ask about.
+// edge-listener entry of BROKER_NATS_SERVICES that names that token's account and, for a
+// Kubernetes token, its issuer, not by BROKER_API_ACCOUNTS. The handler is given that entry, whose
+// projects are the only ones it may ask about.
 func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeListener)) routeHandler {
 	return routeHandler{auth: authEdgeListener, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.edge)
@@ -303,14 +309,15 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // Kubernetes ServiceAccount token for the NATS audience that the auth service verifies the
 // operator's connection by. The token is verified with the auth service's own verifier
 // (NATSHold.OperatorToken), held to the hour the auth service holds every service's token to, and
-// must name the operator entry's account; anything else, every other entry's token and a
-// person's broker token among them, is 403 not_operator. A person's broker token is also every
-// session that person's agents run, so it cannot single out one operator. A token whose check
-// reached no verdict because its issuer's key set could not be read is no refusal: 503
-// issuer_unavailable with Retry-After (operatorCaller). Every route of the
-// class spends its source address's bucket first, the one the account class spends
-// (authenticate), so a flood of forged tokens costs no verification. The handler is given the
-// operator's account, which every row it writes names as its writer.
+// must name the operator entry's account, from an issuer that entry names; anything else, every
+// other entry's token and a person's broker token among them, is 403 not_operator. A person's
+// broker token is also every session that person's agents run, so it cannot single out one
+// operator. A token whose check reached no verdict because its issuer's discovery document has
+// not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
+// Retry-After (operatorCaller). Every route of the class spends its source address's bucket
+// first, the one the account class spends (authenticate), so a flood of forged tokens costs no
+// verification. The handler is given the operator's account, which every row it writes names as
+// its writer.
 //
 // It is a class of its own rather than a power of accountAuth's because the operator is no caller
 // BROKER_API_ACCOUNTS lists: its authority is the operator entry of the NATS auth service's list,

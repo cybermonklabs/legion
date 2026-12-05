@@ -37,7 +37,7 @@ const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from gr
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -51,7 +51,7 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 // the same text; grants_live_expiry is the index that serves its expiry test.
 const mainGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, coalesce(enr.projects, '{}')
+		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id

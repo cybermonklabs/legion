@@ -245,7 +245,7 @@ function waitsOut(outage: StubAnswer, waitMs: number): Row {
       expect(waits).toEqual([waitMs]);
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(
-        "could not check a pod's projected service-account token, because its issuer's key set could not be read: HTTP 503 temporarily_unavailable"
+        "could not check a pod's projected service-account token, because its issuer's discovery document or key set could not be read: HTTP 503 temporarily_unavailable"
       );
       expect(lines[0]).toContain(`trading again in ${waitMs / 1000} s`);
       advance();

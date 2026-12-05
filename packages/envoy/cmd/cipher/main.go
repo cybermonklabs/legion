@@ -960,10 +960,10 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // renewal it waits its backoff (leasetime.NextBackoff), or, where the broker answered 503
 // ISSUER_UNAVAILABLE, the wait that answer asked for where that is longer (apiError.RetryAfter, a
 // minute at most): the broker answers so when it could not check the pod's token because its
-// issuer's key set could not be read, and asks for no renewal before then. Only that answer of the
-// broker's own is read: a broker that does not serve answers no such code, so through a gap in
-// its serving renew keeps the backoff the broker's lease bound walks (leasetime), whatever wait a
-// front door's 503 names.
+// issuer's discovery document or key set could not be read, and asks for no renewal before then.
+// Only that answer of the broker's own is read: a broker that does not serve answers no such code,
+// so through a gap in its serving renew keeps the backoff the broker's lease bound walks
+// (leasetime), whatever wait a front door's 503 names.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, stderr io.Writer, after func(time.Duration) <-chan time.Time) int {
 	backoff := leasetime.RenewBackoffInitial
 	for {
