@@ -570,9 +570,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_users_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/database-users.test.sh .github/scripts/database-users.test.sh
 
-      # After setup-go: its last row runs test_assertions.test.sh, which builds and runs
+      # After setup-go: its row M5ab runs test_assertions.test.sh, which builds and runs
       # test_assertions.go with the real go; its other rows run the reader over fixtures that a
-      # stand-in gh serves, on bash, Python and jq, and read no network.
+      # stand-in gh serves, and list_corpus_census.py over its fixtures, on bash, Python and jq,
+      # and read no network.
       - name: Test the database cost reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_cost_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/database_cost.test.sh .github/scripts/database_cost.test.sh
