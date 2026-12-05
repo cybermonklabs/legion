@@ -111,7 +111,9 @@ func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Se
 // alone there); a2's shaped hangs on a2's block node, row and tuple; and its index of the version,
 // whose pairs hold no decided_by or from_ask, deleted d1's rows of both and retracted their tuples,
 // and placed the reading g3 under the block a1 rather than under a1's ask, both under the
-// version's event.
+// version's event. The issue is born converted, so the rows of the spec's blocks and their recorded
+// authors are keyed by the issue room's tree artifact (spec.room), as the block index and the
+// room's writes key them, and the spec's row of the forms queue by the spec itself.
 func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionDocument, storeAsk, transportAsk string, event int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -133,19 +135,19 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 		{"d2's values, decided_by and from_ask", `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = any($3::text[])`,
 			[]any{block, decision, decisionFacts}, 4},
 		{"d2's rows of its decided_by and from_ask", `delete from block_refs where artifact_id = $1::uuid and block_id = 'd2' and kind = any($2::text[])`,
-			[]any{spec.id, ties}, 2},
+			[]any{spec.room, ties}, 2},
 		{"g2's authored_by", `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
 			[]any{block, reading, graphstore.TupleAuthoredBy}, 1},
 		{"the block_refs row of a2's shaped", `
 			update block_refs set node_kind = $1, node_address = $2
 			where artifact_id = $3::uuid and block_id = 'a2' and kind = $4 and to_kind = $1 and to_id = $5`,
-			[]any{block, spec.address("a2"), spec.id, refs.TupleShaped, spec.address("r2")}, 1},
+			[]any{block, spec.address("a2"), spec.room, refs.TupleShaped, spec.address("r2")}, 1},
 		{"the shaped tuple of a2", `
 			update graph_tuples set from_kind = $1, from_id = $2
 			where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $1 and to_id = $6`,
 			[]any{block, spec.address("a2"), graphstore.KindAsk, storeAsk, refs.TupleShaped, spec.address("r2")}, 1},
 		{"d1's rows of its decided_by and from_ask", `delete from block_refs where artifact_id = $1::uuid and block_id = 'd1' and kind = any($2::text[])`,
-			[]any{spec.id, ties}, 2},
+			[]any{spec.room, ties}, 2},
 		{"the retractions of d1's decided_by and from_ask", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, now(), who, $4, false from graph_tuples
@@ -165,7 +167,7 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 		}
 	}
 	if _, err := seed.Exec(ctx, `delete from doc_ask_block_authors where artifact_id = $1::uuid and block_id = any($2::text[])`,
-		spec.id, []string{"d2", "g2"}); err != nil {
+		spec.room, []string{"d2", "g2"}); err != nil {
 		t.Fatalf("drop the recorded authors of d2 and g2: %v", err)
 	}
 	// That build settles the document's row of refs_forms_owed in the transaction that indexes
@@ -202,7 +204,8 @@ type catchUpSeed struct {
 // empty, is the JSON the seed then sets as that version's authors (artifact_versions.authors),
 // once it has read that the version is the first one the block index stated the texts of d2 and
 // g2 at, the one the drain reads their authors from; empty leaves the agent's session the
-// version's one author.
+// version's one author. The texts of the spec's blocks are keyed by the issue room's tree artifact
+// (spec.room), each recording a version of the spec.
 func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -237,7 +240,7 @@ func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 			group by block_id
 		) first
 		where first.version = $3
-	`, seeded.spec.id, []string{"d2", "g2"}, seeded.written).Scan(&first); err != nil || first != 2 {
+	`, seeded.spec.room, []string{"d2", "g2"}, seeded.written).Scan(&first); err != nil || first != 2 {
 		t.Fatalf("the block index first stated %d of the texts of d2 and g2 at version %d (%v), want both: that version's authors are not the ones the drain reads, and this test proves nothing", first, seeded.written, err)
 	}
 	if tag, err := database.Pool.Exec(context.Background(), `update artifact_versions set authors = $3::jsonb where artifact_id = $1::uuid and number = $2`,
@@ -298,7 +301,7 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
 		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, spec.id, refs.TupleShaped, refs.BlockNodeKind, spec.address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, spec.room, refs.TupleShaped, refs.BlockNodeKind, spec.address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
 	}
 	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
@@ -388,7 +391,7 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 		insert into document_block_texts (artifact_id, block_id, version, text)
 		select artifact_id, block_id, $3, text from document_block_texts
 		where artifact_id = $1::uuid and block_id = any($2::text[]) and version = $4
-	`, spec.id, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
+	`, spec.room, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("copy the texts of d2 and g2 at version %d to version %d: %d rows (%v), want 2", seeded.written, first, tag.RowsAffected(), err)
 	}
 	if tag, err := database.Pool.Exec(ctx, `update artifact_versions set authors = $3::jsonb where artifact_id = $1::uuid and number = $2`,
@@ -403,7 +406,7 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 			where artifact_id = $1::uuid and block_id = any($2::text[])
 			group by block_id
 		) held
-	`, spec.id, []string{"d2", "g2"}, first, seeded.written).Scan(&earliest, &latest); err != nil || earliest != 2 || latest != 2 {
+	`, spec.room, []string{"d2", "g2"}, first, seeded.written).Scan(&earliest, &latest); err != nil || earliest != 2 || latest != 2 {
 		t.Fatalf("the block index first states %d of the texts of d2 and g2 at version %d and last states %d of them at version %d (%v), want both at each: the first version that holds them is not told from the latest, and this test proves nothing",
 			earliest, first, latest, seeded.written, err)
 	}

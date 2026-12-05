@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -161,10 +162,14 @@ func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httpt
 	return response
 }
 
-// reserveAskForItsAuthor moves the store's node of ask to visibility author, through the store's
-// own writer, as TestAPersonPageDecidesAndListsInOneSnapshot reserves a comment: no route writes
-// such an ask yet. The node must be author's own, or no reader would see the ask and the read of
-// the reader who may see it would prove nothing.
+// reserveAskForItsAuthor moves the store's node of ask to visibility author, as
+// TestAPersonPageDecidesAndListsInOneSnapshot reserves a comment. The store's writers take no ask
+// reserved for its author (graphstore.ErrVisibilityNotAdmitted), since not every read of an ask
+// binds the visibility predicate; the question map's read does (refs.QuestionMap binds the ask
+// predicate over the asks of the document's blocks and over a copied block's ask), so the node is
+// moved as such a write would store it (graphseedtest.SeedAuthorOnly). The node must be author's
+// own, or no reader would see the ask and the read of the reader who may see it would prove
+// nothing.
 func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -179,8 +184,7 @@ func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, aut
 		if node.MadeBy.Kind != author.Kind || node.MadeBy.ID != author.ID {
 			return fmt.Errorf("the node of ask %s was made by %+v, not by %+v", ask, node.MadeBy, author)
 		}
-		node.Visibility = graphstore.VisibilityAuthor
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
 	}); err != nil {
 		t.Fatalf("reserve ask %s for its author: %v", ask, err)
 	}
