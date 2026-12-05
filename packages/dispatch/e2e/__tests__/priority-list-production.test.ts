@@ -16,7 +16,10 @@
  *  its waits. The three-hour wait and the two-hour window are read against the host's own clock,
  *  from the time of the announcement and the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL
  *  names a host no row reaches. What this file shares with `priorities-production.test.ts`, the
- *  stand-in `gh` among it, is `production-look-fixture.ts`'s.
+ *  stand-in `gh` among it, is `production-look-fixture.ts`'s. The probe's steps are
+ *  `e2e/acceptance/lib.sh`'s, which `priorities-production.sh` runs too: this file holds the rows
+ *  that test those steps, and `priorities-production.test.ts` the rows of what the summary's look
+ *  adds.
  *
  *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
  *  that fails and is recorded where it runs, so the row holds that the look sent nothing.
@@ -319,6 +322,16 @@ for (const [label, inputs, reason] of [
     "a FLEET_SINCE this script does not print",
     { FLEET_SINCE: "yesterday", FLEET_COMMIT: fleetSha },
     "FLEET_SINCE is yesterday",
+  ],
+  [
+    "a PROBE_STOPPED of another look's form",
+    replaying(900, "summary:21"),
+    "PROBE_STOPPED is summary:21, not none or a form and the reads sent of it, as page:21",
+  ],
+  [
+    "a PROBE_STOPPED before the 21st read",
+    replaying(900, "page:20"),
+    "PROBE_STOPPED is page:20: a probe stops after 21 to 200 reads of a form",
   ],
 ] as const) {
   test(
@@ -969,14 +982,17 @@ test(
 );
 
 test(
-  "a log that lacks lines within two hours of PROBE_AT is read every 30 s for 10 minutes, then the look waits naming the probe",
+  "a log that lacks lines within two hours of PROBE_AT, of the form the probe stopped at and of one it read through, is read every 30 s for 10 minutes, then the look waits naming the probe",
   async () => {
-    const inputs = replaying(1800, "page:21");
+    const inputs = replaying(1800, "open:21");
     const time = clock();
     const run = await look(
       directories(),
       "lines-missing",
-      { sendsNothing: true, log: formLines("page", times(20, 1500)) },
+      {
+        sendsNothing: true,
+        log: [...formLines("page", times(20, 90)), ...formLines("open", times(20, 1500))],
+      },
       inputs
     );
     const to = time.to();
@@ -998,11 +1014,11 @@ test(
     ).toEqual({
       code: 3,
       verdict: [
-        "the page of 50: 20 of the 21 reads sent are in the log",
-        "the open list: not read",
+        "the page of 50: 20 of the 200 reads sent are in the log",
+        "the open list: 20 of the 21 reads sent are in the log",
         "the whole list: not read",
       ],
-      named: [inputs.PROBE_ID, inputs.PROBE_AT, "page:21"],
+      named: [inputs.PROBE_ID, inputs.PROBE_AT, "open:21"],
       tenMinutesOn: true,
       logReads: 21,
       sleeps: times(20, "30"),
@@ -1028,7 +1044,7 @@ test(
       {
         code: run.code,
         lost: run.lines.includes(
-          `the lines of probe ${fleetSha}/${nonce} the log lacks are lost: two hours have passed since PROBE_AT`
+          `the lines of probe ${fleetSha}/${nonce} the log lacks are lost: 120 minutes have passed since PROBE_AT`
         ),
         anHourOn: again >= time.from + 3600 && again <= to + 3600,
       },

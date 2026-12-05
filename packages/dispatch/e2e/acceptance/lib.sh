@@ -405,19 +405,27 @@ fleet_waits() {
 # The probe of each look: reads the look sends itself, one at a time, each with the User-Agent
 # `<agent_prefix>/<probe id>/<form>`, whose access log lines it then reads back. The probe id is the
 # fleet's commit, a slash and 16 random hex digits: it holds no space, quote or `=`, so the access
-# log writes it bare in `user_agent`. The probe stops once `stop_after` reads of one form took more
-# than `slow_read_us` by curl's own clock (`time_total`): 21 lines over 200 ms put the p90 of 200
-# reads, the 180th in order, over 200 ms whatever the other reads take. A later look takes the
-# probe's PROBE_ID, PROBE_AT and PROBE_STOPPED, sends nothing, and reads that probe's lines back.
+# log writes it bare in `user_agent`. A later look takes the probe's PROBE_ID, PROBE_AT and
+# PROBE_STOPPED, sends nothing, and reads that probe's lines back.
 #
 # The steps below read what the look sets: `forms`, the forms in the order the probe sends them,
 # and `title`, each form's name as a line prints it; `probe_path`, the path and query of each
-# form's read; `agent_prefix`; `probe_route`, the route of the probe's lines; `reads_per_form`,
-# `stop_after`, `slow_read_us` and `bound_ms`; `log_window_s`, the time from PROBE_AT within which
-# the probe's lines count, and `log_pause_s` and `log_pauses`, the pauses between reads of them;
-# `base`, `fleet` and `work`; and the bearer's header in $work/auth. `send_probe` refuses a first
-# answer of a form that is not 200, which ends the look as one that cannot measure, and checks the
-# rest of that answer through the look's own `probe_first_answer FORM`, which nothing here defines.
+# form's read; `agent_prefix`; `probe_route`, the route of the probe's lines; `base`, `fleet` and
+# `work`; and the bearer's header in $work/auth. `send_probe` refuses a first answer of a form that
+# is not 200, which ends the look as one that cannot measure, and checks the rest of that answer
+# through the look's own `probe_first_answer FORM`, which nothing here defines.
+
+# The probe's numbers, which both looks take from here. The probe sends `reads_per_form` reads of
+# each form, and a form passes where the p90 of its lines by the server's clock is at most
+# `bound_ms`. The p90 of n values is the one at rank ceil(0.9 n) in ascending order (p90), so any
+# n - ceil(0.9 n) + 1 of them over a bound, `stop_after` for `reads_per_form`, put the p90 over that
+# bound whatever the others are: the probe stops once `stop_after` reads of one form took more than
+# `slow_read_us` by curl's own clock (`time_total`), and `stop_after` of that form's lines over
+# `bound_ms` fail it. The probe's lines count from PROBE_AT for `log_window_s`, and a look reads
+# them again every `log_pause_s` for at most `log_pauses` pauses.
+readonly reads_per_form=200 bound_ms=200 slow_read_us=1000000
+readonly stop_after=$((reads_per_form - (9 * reads_per_form + 9) / 10 + 1))
+readonly log_window_s=7200 log_pause_s=30 log_pauses=20
 
 # probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
 # a look prints them, all three or none. Sets `replay` to 1 where they are given, and then
@@ -452,8 +460,8 @@ probe_inputs() {
 
 # send_probe: the probe, sent now. Sets `probe_id`, a new one for the fleet's commit; `probe_at` and
 # `probe_at_s`, one minute before its first read; and `stopped`, `none` or the form it stopped at
-# and the reads sent of it, as `<form>:21`. It then prints, for each form, the p90 of curl's clock
-# over the reads it sent, and the line `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>`.
+# and the reads sent of it, as `<form>:<reads>`. It then prints, for each form, the p90 of curl's
+# clock over the reads it sent, and the line `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>`.
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 send_probe() {
   local form i slow now_s
@@ -608,8 +616,8 @@ probe_verdicts() {
       continue
     fi
     if [[ "$form" == "$stopped_form" ]]; then
-      # 21 lines over 200 ms put the p90 of any 200 reads over 200 ms; fewer say the network was
-      # slow and the server was not, and a new probe is owed.
+      # `stop_after` lines over `bound_ms` put the p90 of `reads_per_form` reads over it; fewer say
+      # the network was slow and the server was not, and a new probe is owed.
       if ((over[$form] >= stop_after)); then
         probe_over "$form" "$(p90 "$work/elapsed-$form")"
       elif ((held[$form] < sent[$form])); then
@@ -629,7 +637,7 @@ probe_verdicts() {
           "$name" "$value" "${held[$form]}" "$bound_ms"
       fi
     elif ((over[$form] >= stop_after)); then
-      # The lines still missing cannot bring the p90 of 200 reads back to 200 ms.
+      # The lines still missing cannot bring the p90 of `reads_per_form` reads back to `bound_ms`.
       probe_over "$form" "$(p90 "$work/elapsed-$form")"
     else
       printf '%s: %d of the %d reads sent are in the log\n' "$name" "${held[$form]}" "${sent[$form]}"
@@ -670,6 +678,7 @@ probe_waits() {
     return 0
   fi
   ((missing == 0)) ||
-    printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
+    printf 'the lines of probe %s the log lacks are lost: %d minutes have passed since PROBE_AT\n' \
+      "$probe_id" $((log_window_s / 60))
   again_s=$((now_s + 3600)) again_with='no PROBE_ID'
 }

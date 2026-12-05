@@ -82,10 +82,10 @@ case "${BEFORE_DEPLOY:-}" in
 esac
 readonly before_deploy
 
+# The probe's three forms, as lib.sh's steps of a probe read them, with lib.sh's numbers.
 readonly forms=(page open whole)
 declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the whole list')
-readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
-readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
+readonly max_time_s=60 fleet_wait_s=10800
 readonly agent_prefix=priority-list-production probe_route=/api/v1/issues
 
 work_dir
@@ -170,7 +170,7 @@ readonly probe_id probe_at probe_at_s stopped
 probe_sent
 readonly stopped_form
 
-# Fourth: the probe's lines in the container logs, from PROBE_AT to two hours after it.
+# Fourth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it.
 probe_lines
 
 # Fifth: each form's p90 by the server's clock.

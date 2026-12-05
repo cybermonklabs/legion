@@ -104,13 +104,12 @@ readonly merge="$MERGE_SHA"
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
 readonly route=/api/v1/priorities full='the full read'
-readonly summary_below=2048 bound_ms=200 reads_wanted=200 window_s=10800 max_time_s=60
-# The probe's one form, the summary, as lib.sh's steps of a probe read it.
+# The full read's bound is the probe's, lib.sh's `bound_ms`.
+readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
+# The probe's one form, the summary, as lib.sh's steps of a probe read it, with lib.sh's numbers.
 readonly forms=(summary)
 declare -rA title=([summary]='the summary')
 declare -rA probe_path=([summary]="$route?summary=true")
-readonly reads_per_form=200 stop_after=21 slow_read_us=1000000
-readonly log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir
@@ -272,7 +271,7 @@ readonly probe_id probe_at probe_at_s stopped
 probe_sent
 readonly stopped_form
 
-# Fifth: the probe's lines in the container logs, from PROBE_AT to two hours after it.
+# Fifth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it.
 probe_lines
 
 # Sixth: the summary's p90 by the server's clock, over every line of the probe whatever its status.
