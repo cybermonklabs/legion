@@ -295,7 +295,7 @@ func (r *liveRig) checkProviderKey() error {
 	}
 	value, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(value) == 0 {
-		return fmt.Errorf("secret %s's key %s reads %q (%v), want the value the script wrote", secret, liveProvidersSecretKey, encoded, err)
+		return fmt.Errorf("secret %s's key %s reads %q (%v), want the value the caller wrote", secret, liveProvidersSecretKey, encoded, err)
 	}
 	pid, err := r.agentPid(root)
 	if err != nil {
@@ -330,7 +330,7 @@ func (r *liveRig) checkProviderKey() error {
 	}
 	anthropicValue, err := base64.StdEncoding.DecodeString(anthropicEncoded)
 	if err != nil || len(anthropicValue) == 0 {
-		return fmt.Errorf("secret %s's key %s reads %q (%v), want the placeholder the script wrote", secret, liveAnthropicKeyVariable, anthropicEncoded, err)
+		return fmt.Errorf("secret %s's key %s reads %q (%v), want the placeholder the caller wrote", secret, liveAnthropicKeyVariable, anthropicEncoded, err)
 	}
 	if agent[liveAnthropicKeyVariable] != string(anthropicValue) {
 		return fmt.Errorf("the agent (pid %s) has %s of %d bytes, want secret %s's key %s (%d bytes)", pid, liveAnthropicKeyVariable, len(agent[liveAnthropicKeyVariable]), secret, liveAnthropicKeyVariable, len(anthropicValue))

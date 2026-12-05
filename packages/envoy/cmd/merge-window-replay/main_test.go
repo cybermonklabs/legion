@@ -27,7 +27,12 @@ import (
 	"time"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain discards slog.Default(), as main does, so a library's default-logger lines never reach
+// a test's output, and removes every binary the tests built.
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	os.Exit(cmdtest.Main(m))
+}
 
 func requireDatabaseInCI(t *testing.T) string {
 	t.Helper()
