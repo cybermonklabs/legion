@@ -189,10 +189,11 @@ func TestALaunchIntoAPlanAgentsSlotOfItsFirstStepsAppStartsThoughItsLauncherDoes
 // l.agentRoles), which a launch reads at each try (issueSlots). So a launch of the agent's claim
 // as the implementer into the kept pod, whose launcher does not wait for a start's credential,
 // while the plan cannot be read, answers an error that is no runtime.PodRefusal and no wait for
-// the pod's update round (errSlotPlanUnread), which the supervisor retries, and nothing is written
-// or sent in the pod; its retry, once the plan reads again, starts the slot. Read by the slot's
-// name, `implementer-2`, a role the deployment does not define, the launch would be refused, and
-// the claim held until the pod's update round replaced the pod.
+// the pod's update round (errSlotPlanUnread), and is runtime.ErrLaunchReadFailed, which the
+// supervisor tries again at the probe interval charging nothing; nothing is written or sent in the
+// pod, and its retry, once the plan reads again, starts the slot. Read by the slot's name,
+// `implementer-2`, a role the deployment does not define, the launch would be refused, and the
+// claim held until the pod's update round replaced the pod.
 func TestALaunchIntoAPlanAgentsSlotWhosePlanCannotBeReadIsRetriedRatherThanRefused(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withoutCredentialWait(), withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -205,8 +206,8 @@ func TestALaunchIntoAPlanAgentsSlotWhosePlanCannotBeReadIsRetriedRatherThanRefus
 	g.store.failPlan(errPlanUnread)
 	_, err := g.r.Spawn(g.ctx, launch)
 	var refusal runtime.PodRefusal
-	if err == nil || errors.As(err, &refusal) || errors.Is(err, runtime.ErrAwaitsPodUpdate) || !errors.Is(err, errSlotPlanUnread) {
-		t.Fatalf("the launch of the slot implementer-2 with the plan unread = %v, want errSlotPlanUnread, which is no runtime.PodRefusal and no wait for the pod's update round", err)
+	if err == nil || errors.As(err, &refusal) || errors.Is(err, runtime.ErrAwaitsPodUpdate) || !errors.Is(err, errSlotPlanUnread) || !errors.Is(err, runtime.ErrLaunchReadFailed) {
+		t.Fatalf("the launch of the slot implementer-2 with the plan unread = %v, want errSlotPlanUnread, which is runtime.ErrLaunchReadFailed and no runtime.PodRefusal and no wait for the pod's update round", err)
 	}
 	if writes := g.writes(); len(writes) > 0 {
 		t.Errorf("the launch with the plan unread wrote %v, want nothing written", writes)

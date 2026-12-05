@@ -1857,10 +1857,11 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // same way, and so does a re-role's retirement of the earlier role's task (Rerole); each ends the
 // same way.
 //
-// It runs after the drop's retirement and after the answer to the question a restart armed for
-// the dropped delivery (answerAskFirstAfterDrop), which asks only of a claim holding nothing, so
-// that question is answered for the dropped delivery and never taken for the new one's. Nothing
-// here recurses without end. queue sends nothing for a claim that holds no delivery, and the send
+// It runs after the drop's retirement and, for a claim that is ready or idle, after the answer to
+// the question a restart armed for the dropped delivery (answerAskFirstAfterDrop), which asks only
+// of a claim holding nothing, so that question is answered for the dropped delivery and never taken
+// for the new one's. A re-role's claim runs nothing, so nothing is asked of it. Nothing here
+// recurses without end. queue sends nothing for a claim that holds no delivery, and the send
 // below drops nothing it queues: the delivery has no phase, no round, no run and no news, so
 // neither the phase check, the round's drops nor the read of its news drops it, it asks no root
 // (asksRoot), and it is queued only while one of its records tells, so it is not spent either.

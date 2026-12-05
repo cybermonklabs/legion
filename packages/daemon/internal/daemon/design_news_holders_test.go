@@ -349,10 +349,10 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 // comes before the tester's start gives the claim the tester's role. The claim is named the step's
 // holder and read as given none of the tester's entries: it is told at its next start, and the
 // reconcile queues no news-only start for it; a news-only start that reaches it all the same is
-// refused, naming the role the claim holds, and gives it nothing, nor launches it; and the tester's
-// phase start gives the claim the tester's role and carries the news. Read by its token alone, the
-// claim would be level with the tester's entry 1, and a news-only start, which gives no claim a
-// role, would hand it the tester's news as the implementer and launch it as the implementer.
+// refused, and gives it nothing, nor launches it; and the tester's phase start gives the claim the
+// tester's role and carries the news. Read by its token alone, the claim would be level with the
+// tester's entry 1, and a news-only start, which gives no claim a role, would hand it the tester's
+// news as the implementer and launch it as the implementer.
 func TestTheNewsOfAStepReachesAKeysClaimOnlyWithTheStartThatGivesItTheStepsRole(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -424,8 +424,8 @@ func TestTheNewsOfAStepReachesAKeysClaimOnlyWithTheStartThatGivesItTheStepsRole(
 	if asked := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - launches; asked != 0 {
 		t.Fatalf("the news-only start asked the runtime %d launches, want none", asked)
 	}
-	if why := newsOnlyRefusal(machine, true, claim.RoleTester, 1); !strings.Contains(why, "holds the implementer's role") {
-		t.Fatalf("the refusal of the news-only start reads %q, want it to name the implementer's role the claim holds", why)
+	if why := newsOnlyRefusal(machine, true, claim.RoleTester, 1); why == "" {
+		t.Fatal("newsOnlyRefusal refuses nothing of the news-only start to the key's claim, which holds the implementer's role; want a refusal")
 	}
 
 	start := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: named,

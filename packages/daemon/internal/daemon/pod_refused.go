@@ -57,7 +57,7 @@ func (w *workflowRuntime) podRefused(m *supervise.Machine, c supervise.Claim, po
 		// hold mark of its own (store.ForConcurrentWorker).
 		ctx := store.ForConcurrentWorker(w.untilStop())
 		log := w.log.With("claim", c.Token, "issue", c.Issue, "role", c.Role)
-		applyRefusalFact(ctx, log, m, id, pod, "apply a launch its issue's pod refused", func(ctx context.Context) error {
+		applyRefusalFact(ctx, log, m, id, pod, refusalReportLine, func(ctx context.Context) error {
 			_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
 			return err
 		})
@@ -153,7 +153,7 @@ func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
 		fact := intake.RefusedStartEnded{Issue: held.Issue, Role: held.Role, Claim: token, Pod: pod, Generation: held.Generation}
 		id := fmt.Sprintf("refused-start-ended:%s:%d", token, row.ID)
 		log := r.log.With("row", row.ID, "claim", token)
-		applyRefusalFact(ctx, log, machine, id, pod, "apply the end of a start row of a claim its pod refused", func(ctx context.Context) error {
+		applyRefusalFact(ctx, log, machine, id, pod, refusedStartEndedLine, func(ctx context.Context) error {
 			_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
 			return err
 		})
@@ -168,6 +168,18 @@ func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
 const (
 	refusalRetryFirst = time.Second
 	refusalRetryMost  = time.Hour
+)
+
+// The lines a fact about a launch its issue's pod refused logs: refusalReportLine at ERROR at each
+// failed apply of the refusal's report (intake.PodRefusedLaunch, workflowRuntime.podRefused),
+// refusedStartEndedLine at ERROR at each failed apply of the end of a start row of a refused claim
+// (intake.RefusedStartEnded, outbox's startRowEnded), and refusalGoneLine at INFO where a try of
+// either finds the claim's machine no longer reporting the refusal the fact names
+// (applyRefusalFact).
+const (
+	refusalReportLine     = "apply a launch its issue's pod refused"
+	refusedStartEndedLine = "apply the end of a start row of a claim its pod refused"
+	refusalGoneLine       = "a fact of a refused launch is not applied: the claim's machine no longer reports that refusal"
 )
 
 // applyRefusalFact applies the fact id about a launch of machine's claim that the issue pod pod
@@ -192,8 +204,7 @@ const (
 func applyRefusalFact(ctx context.Context, log *slog.Logger, machine *supervise.Machine, id, pod, line string, apply func(context.Context) error) {
 	retryUntilApplied(ctx, log, line, refusalRetryFirst, refusalRetryMost, func(ctx context.Context) error {
 		if refused := machine.RefusedPod(); refused != pod {
-			log.Info("a fact of a refused launch is not applied: the claim's machine no longer reports that refusal",
-				"pod", pod, "refusedPod", refused)
+			log.Info(refusalGoneLine, "pod", pod, "refusedPod", refused)
 			machine.RefusalRecorded(id)
 			return nil
 		}

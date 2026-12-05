@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -259,4 +260,59 @@ func TestAReroledClaimIsGivenTheNewRolesEntryThoughTheEarlierRoleReachedIt(t *te
 		t.Fatalf("after the tester's task the claim was given entry %d, want the tester's 1", c.GivenEntry)
 	}
 	h.wantHandshake("once the tester's task is queued,", want)
+}
+
+// A re-role retires the task the claim holds of the earlier role's work, whichever work it is: a
+// phase entry's task, a look's of the issue's production check and the retro's after the close
+// each name the work of the role whose start gave them (Delivery.Phase, CheckLook, RetroRun), and
+// kept, each would reach the agent in its new role, as the new role's App. The claim then holds no
+// task of the earlier role, in memory or in the store, but the daemon's own delivery of the role
+// change. A task of no role's work — an operator's own, the daemon's delivery of a relaunch's
+// record, a wake's — is left where it is.
+//
+// The control (the pull request records the run) is Rerole retiring a task of a phase alone, as
+// before this test: the re-roled claim still holds the look's task and the retro's.
+func TestAReroleRetiresEveryTaskOfTheEarlierRolesWorkAndKeepsATaskOfNoRole(t *testing.T) {
+	opened := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		task    Delivery
+		retired bool
+	}{
+		{name: "a phase entry's task", retired: true,
+			task: Delivery{ID: "outbox:40", Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1}},
+		{name: "a look's task", retired: true,
+			task: Delivery{ID: "outbox:41", Task: "Production check of LEGION-209.", Generation: 7, CheckLook: CheckLook{Look: 1, OpenedAt: opened}, LookID: "look-1"}},
+		{name: "the retro's task", retired: true,
+			task: Delivery{ID: "outbox:42", Task: "The retro of LEGION-209.", Generation: 7, RetroRun: 7}},
+		{name: "an operator's own task", task: Delivery{ID: "operator-task", Task: "look at the logs"}},
+		{name: "the daemon's delivery of a relaunch's record", task: Delivery{ID: relaunchTaskID()}},
+		{name: "a wake's task", task: Delivery{ID: "outbox:43", Task: "Your pod came back: a message waits for you.", Generation: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			tc.task.QueuedAt = h.clock.Now()
+			if err := h.store.PutDelivery(h.ctx, h.token, tc.task); err != nil {
+				t.Fatalf("store the suspended claim's task: %v", err)
+			}
+			h.restart()
+			if p := h.claim().Pending; p == nil || p.ID != tc.task.ID {
+				t.Fatalf("the suspended claim holds %+v, want the task %s: the case's premise", p, tc.task.ID)
+			}
+
+			if err := h.m.Rerole(stepStands(context.Background()), claim.RoleTester); err != nil {
+				t.Fatalf("give the suspended claim the tester's role: %v", err)
+			}
+			for where, c := range map[string]Claim{"in memory": h.claim(), "in the store": h.store.load(testToken)} {
+				if kept := c.Pending != nil && c.Pending.ID == tc.task.ID; kept == tc.retired {
+					t.Fatalf("%s the re-roled claim holds %+v; want the task %s kept: %t", where, c.Pending, tc.task.ID, !tc.retired)
+				}
+				if tc.retired && HoldsTask(c.Pending) {
+					t.Fatalf("%s the re-roled claim holds the task %+v, want no task: the earlier role's is retired", where, c.Pending)
+				}
+			}
+		})
+	}
 }

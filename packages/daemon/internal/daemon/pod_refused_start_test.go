@@ -257,10 +257,6 @@ func TestALaunchItsPodRefusesAfterItsStartRowFinishedQueuesAStartOfTheClaim(t *t
 	}
 }
 
-// refusalReportLine is the line the workflow logs at ERROR at each failed apply of a refusal's
-// report (intake.PodRefusedLaunch).
-const refusalReportLine = "apply a launch its issue's pod refused"
-
 // refuseTheTestersResume refuses the tester's resume by rule on pod-1, as a boot's resume of a
 // claim that owns its issue's step meets a pod whose launcher of its slot was built before the
 // credential wait.
@@ -559,10 +555,6 @@ func (f *failingKind) count() int {
 	return f.failed
 }
 
-// refusedStartEndedLine is the line the outbox logs at ERROR at each failed apply of a
-// RefusedStartEnded fact.
-const refusedStartEndedLine = "apply the end of a start row of a claim its pod refused"
-
 // A RefusedStartEnded fact the store does not take is tried again on a backoff until it is
 // applied, each failure logged at ERROR, so a claim refused while its start row was finishing
 // gets its start once the store answers, with no boot. Failing once and then passing, the claim
@@ -715,10 +707,6 @@ func TestAStartThatEndsAtAFenceAsksAgainForARefusalNoStartRaised(t *testing.T) {
 	r.outboxSettles()
 	r.noPhaseStartQueued()
 }
-
-// refusalGoneLine is the line the daemon logs where it drops a fact of a refused launch whose
-// claim's machine no longer reports that refusal.
-const refusalGoneLine = "a fact of a refused launch is not applied: the claim's machine no longer reports that refusal"
 
 // A refusal's report is judged when it is applied, and a report the store did not take is tried
 // again, up to an hour later: by then the claim may have launched on the pod that replaced the one

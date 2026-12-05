@@ -3511,6 +3511,10 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 	return nil
 }
 
+// podlessBootUnreadLine is the line the sweep writes where its first reading by the issue of a
+// round found open at the boot, whose claims record no pod, decides nothing (podlessBootReading).
+const podlessBootUnreadLine = "supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it"
+
 // podlessBootReading is the first reading since the boot of the pod of a round found open at the
 // boot whose claims record no pod, made by the issue (bootIssuePodDrift) with the roles of the group
 // and waiting, the roles whose start waits for the pod (dispatch://INFRA-4754 R1). It answers
@@ -3541,8 +3545,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 		if ctx.Err() != nil {
 			return "", true
 		}
-		s.log.Log(ctx, bootReadingLevel(err), "supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
-			"issue", issue, "round", round, "error", err)
+		s.log.Log(ctx, bootReadingLevel(err), podlessBootUnreadLine, "issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
 			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), heldClaims(told, round, clock), clock)

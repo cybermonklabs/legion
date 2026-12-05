@@ -655,6 +655,44 @@ func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
 	})
 }
 
+// A launch the runtime ends because a read it decides the launch on failed
+// (runtime.ErrLaunchReadFailed) — the sandbox runtime's launch into a plan agent's slot of a pod it
+// keeps while the issue's plan cannot be read — is no launch failure: nothing was started, and
+// nothing of the claim or of its pod failed. So it is charged nothing, and the same launch is tried
+// again at the probe interval: past what the launch budget allows, the claim is still launching
+// with no launch failure charged, and the try once the plan reads starts it.
+//
+// The control (the pull request records the run) is launchTries without its branch for
+// runtime.ErrLaunchReadFailed: each unread plan is then charged a launch failure, and the claim
+// fails once its launch failures run out.
+func TestALaunchWhoseReadFailedIsTriedAgainChargingNothing(t *testing.T) {
+	limit := testLimits().LaunchFailures
+	h := newHarness(t)
+	unread := fmt.Errorf("launch %s: read the App its slot holds: read the App the pod's build gave the slot implementer-2: %w",
+		testToken, runtime.ErrLaunchReadFailed)
+	failures := make([]fake.SpawnResult, limit+1)
+	for i := range failures {
+		failures[i] = fake.SpawnResult{Err: unread}
+	}
+	h.rt.ScriptSpawn(failures...)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrLaunchReadFailed) {
+		t.Fatalf("the spawn answered %v, want the runtime's failed read, runtime.ErrLaunchReadFailed", err)
+	}
+	for failed := 1; failed <= limit+1; failed++ {
+		if c := h.claim(); c.State != StateLaunching || c.Budgets != (Budgets{}) || c.Locator != nil {
+			t.Fatalf("after %d failed reads the claim is %s with budgets %+v and locator %+v, want it launching, charged nothing, running nothing",
+				failed, c.State, c.Budgets, c.Locator)
+		}
+		h.wantCalls("Spawn", failed)
+		h.advance(testProbe)
+	}
+	h.wantCalls("Spawn", limit+2)
+	if c := h.claim(); c.Locator == nil || c.Budgets != (Budgets{}) {
+		t.Fatalf("the try once the plan reads left the claim with locator %+v and budgets %+v, want it started, charged nothing", c.Locator, c.Budgets)
+	}
+}
+
 // testLaunchBackoff is the first wait before a launch tried again after a charged launch failure
 // in every machine the harness builds (Timeouts.LaunchBackoff). The harness's clock records each
 // wait rather than waiting it, so it costs the suite nothing.

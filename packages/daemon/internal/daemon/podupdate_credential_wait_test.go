@@ -288,10 +288,6 @@ func TestARoundOverACredentialWaitIsNotEndedBeforeTheSlotsLauncherConnects(t *te
 	})
 }
 
-// podlessBootUnreadLine is what the sweep logs where its first reading by the issue of a round
-// found open at the boot decides nothing (podlessBootReading).
-const podlessBootUnreadLine = "supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it"
-
 // The same round where no claim of the issue records a process in the pod, so the sweep reads it
 // by the issue (podlessRound, podlessBootReading): key a's claim, the implementer, answered the
 // round and the daemon then suspended it, and the tester's start, which re-roles that claim, waits

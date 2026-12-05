@@ -209,6 +209,21 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
+// ErrLaunchReadFailed is a launch the runtime ended because a read it decides the launch on failed,
+// before anything of the pod was touched and before anything was started: the sandbox runtime's
+// launch into a plan agent's slot of a pod it keeps, whose launcher does not wait for a start's
+// credential, while the daemon's store could not answer the read of the issue's plan, which says
+// the App the pod's build gave that slot (its issueSlots and slotAppChanges). Such a read says
+// nothing of the claim or of its pod, and the retry reads it again. So the caller charges nothing
+// and tries the same launch again at the probe interval (supervise's launchTries,
+// relaunchAtProbe), as it tries a launch whose hold of the session the store did not answer:
+// charged as a launch failure, a few failed reads in a row would spend the claim's launch budget
+// and fail it, and read as the pod's refusal, it would hold the claim for the pod's update round.
+// No other sentinel says this: ErrSessionStore is the session store a Resume could not ask, whose
+// wait tells the issue and the controller of that store's fault, and ErrAwaitingPodRound and
+// ErrAwaitsPodUpdate are the pod's own state.
+var ErrLaunchReadFailed = errors.New("a read the launch is decided on failed, so nothing was started")
+
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
 // sandbox runtime's relaunch). For example, the pod may lack the required exchange identity,

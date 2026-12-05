@@ -4077,15 +4077,18 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // claim or the role of its step (runtime.AwaitsPodUpdate). Nor is a launch the runtime refuses
 // with runtime.PodRefusal: it is charged nothing, keeps its refusal as the claim's last start
 // failure, and leaves the claim suspended for the daemon, no launch of it tried while that pod
-// stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). A
-// launch that fails stops the process it
-// let go (stopPrevious), whichever step failed. A launch the tree lifecycle refuses (checkLaunch)
-// starts nothing and is charged nothing (relaunchRefused), and so is one whose context ended under
-// it — the daemon's stop. A runtime waits out a cluster that answers a launch's requests overloaded
-// inside the launch's own deadline, so what reaches here failed the launch. This launch waits its
-// turn in the wake pacing first (reserveWake), the project controller's claim excepted: it is the
-// recovery path, which no request raises, so there is no request here to let one through. A
-// launch a request raised that the pacing lets through goes by launchAfter (revive).
+// stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). Nor is a
+// launch whose hold of the session the store did not answer (errHoldUnanswered), or that the
+// runtime ended because a read it decides the launch on failed (runtime.ErrLaunchReadFailed): it is
+// charged nothing and tried again at the probe interval (relaunchAtProbe). A launch that fails
+// stops the process it let go (stopPrevious), whichever step failed. A launch the tree lifecycle
+// refuses (checkLaunch) starts nothing and is charged nothing (relaunchRefused), and so is one
+// whose context ended under it — the daemon's stop. A runtime waits out a cluster that answers a
+// launch's requests overloaded inside the launch's own deadline, so what reaches here failed the
+// launch. This launch waits its turn in the wake pacing first (reserveWake), the project
+// controller's claim excepted: it is the recovery path, which no request raises, so there is no
+// request here to let one through. A launch a request raised that the pacing lets through goes by
+// launchAfter (revive).
 //
 // cause is why the process the claim still records is let go, which the let-go records with
 // what that process ended (letGo, recordEnd); noEnd for a launch that lets none go.
@@ -4116,17 +4119,19 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // launchTries, the grant of a start its issue pod's gate held runs the launch on there
 // (podStartDue), and the turn the wake waited for re-enters launchNow, and none of them takes a
 // second place. Two retries do re-enter here, and so take a place again: a launch whose write of
-// StateLaunching failed or whose hold of the session the store did not answer (relaunchAtProbe,
-// from launchTries), and a launch the lifecycle check could not answer, from here or from the
-// wake's own turn (relaunchRefused, wake.again). Both are kept paced because both are rare — the
-// store answers every other launch, and one that does not has just failed a write this daemon
-// makes before every process it starts, so a daemon meeting them often is a daemon whose store is
-// down, where a turn spent waiting is the least of it — and because each is a fresh launch from
-// the top: it rechecks the tree lifecycle, as every launch of this package does, and a retry that
-// skipped the gate would launch outside the pace the operator set while the queue behind it still
-// waited. A retry of a launch of the stale-plugin lane takes its place under the lane's kind with
-// the refresh credit that launch was admitted on, which the machine kept through the retry's
-// wait, and asks the refresh gate for no second one (relaunchLater, laneLaunchOwed).
+// StateLaunching failed, whose hold of the session the store did not answer, or that the runtime
+// ended because a read it decides the launch on failed, such as the issue's plan the store did not
+// answer (relaunchAtProbe, from launchTries; runtime.ErrLaunchReadFailed), and a launch the
+// lifecycle check could not answer, from here or from the wake's own turn (relaunchRefused,
+// wake.again). Both are kept paced because both are rare — the store answers every other launch,
+// and one that does not has just failed a write or a read this daemon makes before every process
+// it starts, so a daemon meeting them often is a daemon whose store is down, where a turn spent
+// waiting is the least of it — and because each is a fresh launch from the top: it rechecks the
+// tree lifecycle, as every launch of this package does, and a retry that skipped the gate would
+// launch outside the pace the operator set while the queue behind it still waited. A retry of a
+// launch of the stale-plugin lane takes its place under the lane's kind with the refresh credit
+// that launch was admitted on, which the machine kept through the retry's wait, and asks the
+// refresh gate for no second one (relaunchLater, laneLaunchOwed).
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels: a
 // start under Kubernetes waits minutes on a pod, and an operator suspending the claim meanwhile
@@ -4454,12 +4459,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
 		}
-		if errors.Is(err, errHoldUnanswered) {
-			// The store did not answer the session's hold, which says nothing about the claim or
-			// its session: nothing started, so nothing is charged, and the same launch is tried
-			// again at the probe interval, as a launch whose write the store did not take is.
+		if errors.Is(err, errHoldUnanswered) || errors.Is(err, runtime.ErrLaunchReadFailed) {
+			// A read the launch needs failed: the store did not answer the session's hold, or the
+			// runtime could not make a read it decides the launch on (runtime.ErrLaunchReadFailed).
+			// Neither says anything about the claim, its session or its pod: nothing started, so
+			// nothing is charged, and the same launch is tried again at the probe interval, as a
+			// launch whose write the store did not take is.
 			err = errors.Join(err, m.stopPrevious(starting))
-			m.log.Warn("supervise: the store did not answer the session's hold; trying the launch again at the probe interval, charging nothing",
+			m.log.Warn("supervise: a read this launch needs failed; trying the launch again at the probe interval, charging nothing",
 				"generation", m.claim.Generation, "error", err)
 			m.relaunchAtProbe(l)
 			return errors.Join(err, m.persist(starting))
@@ -4603,9 +4610,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 // relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
 // interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
 // that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the two tries
+// lane keeps the refresh credit that launch was admitted on. It is the retry of the three tries
 // that started nothing and were refused by nothing about the claim: a write the store did not
-// take, and a hold of the session the store did not answer (launchTries).
+// take, a hold of the session the store did not answer, and a launch the runtime ended because a
+// read it decides the launch on failed (runtime.ErrLaunchReadFailed, launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
 }
