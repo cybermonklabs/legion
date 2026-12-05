@@ -828,7 +828,7 @@ export const MERGE_AFTER_REFUSALS = joinWords("MERGE_AFTER_REFUSALS", {
     before: "",
   },
   itself: { after: " is this issue, and an issue cannot merge after itself.", before: "" },
-  not_found: { after: ".", before: "There is no issue " },
+  not_found: BLOCKED_BY_REFUSALS.not_found,
   too_deep: BLOCKED_BY_REFUSALS.too_deep,
   too_many: {
     after: "",

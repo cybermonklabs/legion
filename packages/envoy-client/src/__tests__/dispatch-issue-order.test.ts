@@ -30,6 +30,11 @@ let blockedBy: string[] = ["DSP-2"];
 let mergeAfter: string[] = [];
 /** DSP-1's sequence: every PATCH that lands moves it, as the server's last_seq moves. */
 let sequence = 7;
+/** Whether the build that answers the fake's reads, and the one that answers its writes, knows
+ *  merge orders. One that predates them answers every issue without `merge_after` and ignores one
+ *  in a body, as `decodeJSON` ignores a member its build does not declare; the two differ only
+ *  while a release rolls. */
+let knows = { reads: true, writes: true };
 
 /** The refusal the server writes for a PATCH whose expected_sequence is not the issue's. */
 const ISSUE_CHANGED = {
@@ -37,7 +42,7 @@ const ISSUE_CHANGED = {
   error: "the issue changed since the sequence you read",
 };
 
-function issueBody() {
+function issueBody(knowsMergeOrder = knows.reads) {
   return {
     key: "DSP-1",
     project: "DSP",
@@ -51,7 +56,7 @@ function issueBody() {
     route: null,
     parent: null,
     blocked_by: blockedBy,
-    merge_after: mergeAfter,
+    ...(knowsMergeOrder ? { merge_after: mergeAfter } : {}),
     external_links: [],
     artifacts: [],
     open_asks: [],
@@ -73,7 +78,12 @@ const server = Bun.serve({
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === "/api/v1/issues" && request.method === "POST") {
       return Response.json(
-        { ...issueBody(), key: "DSP-12", title: body.title, merge_after: body.merge_after ?? [] },
+        {
+          ...issueBody(knows.writes),
+          key: "DSP-12",
+          title: body.title,
+          ...(knows.writes ? { merge_after: body.merge_after ?? [] } : {}),
+        },
         { status: 201 }
       );
     }
@@ -84,9 +94,9 @@ const server = Bun.serve({
         return Response.json(ISSUE_CHANGED, { status: 409 });
       }
       if (body.blocked_by !== undefined) blockedBy = body.blocked_by;
-      if (body.merge_after !== undefined) mergeAfter = body.merge_after;
+      if (body.merge_after !== undefined && knows.writes) mergeAfter = body.merge_after;
       sequence += 1;
-      return Response.json(issueBody());
+      return Response.json(issueBody(knows.writes));
     }
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET")
       return Response.json(issueBody());
@@ -107,6 +117,7 @@ beforeEach(() => {
   blockedBy = ["DSP-2"];
   mergeAfter = [];
   sequence = 7;
+  knows = { reads: true, writes: true };
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -270,5 +281,91 @@ describe("an issue's merge order on the dispatch command", () => {
     const { code, stdout } = await run(["read", "--issue", "DSP-1"]);
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("Sequence: 7");
+  });
+
+  // The reason is posted as a message before the close is sent, and that message moves the
+  // issue's sequence, so a close fenced on the sequence read before it would always be refused
+  // 409 ISSUE_CHANGED with its reason already posted and the issue open. The command refuses the
+  // two together before any request.
+  test("a closing reason beside the sequence is refused before any request", async () => {
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "DSP-1",
+      "--status",
+      "done",
+      "--reason",
+      "Shipped.",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain(
+      "expected_sequence goes without reason: the reason is posted on the issue as a message before the write is sent, and that message moves the issue's sequence, so Dispatch would refuse the write with 409 ISSUE_CHANGED and the issue would stay open."
+    );
+    expect(requests).toEqual([]);
+  });
+});
+
+// A Dispatch that predates merge orders answers no `merge_after` and ignores one in a body, so a
+// conversion would clear `blocked_by`, drop the order and pass as done. `dispatch issue-update`
+// naming the merge order reads the issue first and sends nothing against such a read, as it does
+// for the due date (`dispatch-due-date.test.ts`); an answer without the field says the order was
+// not saved.
+describe("against a Dispatch that predates merge orders", () => {
+  test("an issue-update naming the merge order against a read with no merge_after sends nothing", async () => {
+    knows = { reads: false, writes: false };
+    for (const flags of [
+      ["--clear-blocked-by", "--merge-after", "DSP-2", "--expected-sequence", "7"],
+      ["--clear-merge-after"],
+    ]) {
+      requests.length = 0;
+      const { code, stdout } = await run(["issue-update", "--issue", "DSP-1", ...flags]);
+      expect(code, `${flags.join(" ")}: ${stdout}`).toBe(1);
+      expect(stdout).toBe(
+        "Dispatch read DSP-1 without its merge order: this Dispatch server predates merge orders, so nothing was sent; upgrade the server\n"
+      );
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "GET /api/v1/issues/DSP-1",
+      ]);
+      expect(blockedBy).toEqual(["DSP-2"]);
+    }
+  });
+
+  // While a release rolls, the read can reach the build that knows merge orders and the PATCH the
+  // one that ignores them: the answer then carries no `merge_after`, and the order was not saved.
+  test("an issue-update whose answer carries no merge_after says the order was not saved", async () => {
+    knows = { reads: true, writes: false };
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "DSP-1",
+      "--clear-blocked-by",
+      "--merge-after",
+      "DSP-2",
+    ]);
+    expect(code, stdout).toBe(1);
+    expect(stdout).toBe(
+      "Dispatch updated DSP-1 without its merge order: this Dispatch server predates merge orders, so the merge order after DSP-2 was not saved; upgrade the server\n"
+    );
+  });
+
+  test("a dispatch issue naming a merge order answered without merge_after says it was not saved", async () => {
+    knows = { reads: false, writes: false };
+    const { code, stdout } = await run([
+      "issue",
+      "--project",
+      "DSP",
+      "--title",
+      "Ordered work",
+      "--merge-after",
+      "DSP-3",
+      "--merge-after",
+      "DSP-4",
+    ]);
+    expect(code, stdout).toBe(1);
+    expect(stdout).toBe(
+      "Dispatch created DSP-12 without its merge order: this Dispatch server predates merge orders, so the merge order after DSP-3, DSP-4 was not saved; upgrade the server\n"
+    );
   });
 });

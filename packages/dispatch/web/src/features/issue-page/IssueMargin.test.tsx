@@ -762,9 +762,10 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
   }
 });
 
-// A closed section hides its rows, and the blocked-by editor's state is the panel's, which stays
-// drawn for the life of the page: a reader who closes Development while the save is out finds
-// the editor, the list they typed and the refusal that landed meanwhile when they open it again.
+// A closed section hides its rows, and the blocked-by editor's state is its row's
+// (`IssueLinksRow`), which the panel draws for the life of the page: a reader who closes
+// Development while the save is out finds the editor, the list they typed and the refusal that
+// landed meanwhile when they open it again.
 test("closing Development keeps the blocked-by editor, its typed list and a refusal that lands after the close", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -981,7 +982,7 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
 // after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
 // was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
 // leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
-// taken, so no enclosing Escape takes it either (`BlockedByControl.tsx`); a plain Escape still
+// taken, so no enclosing Escape takes it either (`IssueLinksControl.tsx`); a plain Escape still
 // closes it.
 test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
   const user = userEvent.setup();

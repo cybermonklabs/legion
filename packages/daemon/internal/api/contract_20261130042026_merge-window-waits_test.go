@@ -82,7 +82,7 @@ type fixtureMergeWaits struct {
 
 // ProjectMergeWaits answers shown as the client reads it from Dispatch, which the route shows as
 // shown again (MergeWaitsViewsOf).
-func (f fixtureMergeWaits) ProjectMergeWaits(_ context.Context, project string) (dispatch.ProjectMergeWaits, error) {
+func (f fixtureMergeWaits) ProjectMergeWaits(context.Context, string) ([]dispatch.IssueMergeWaits, error) {
 	issues := make([]dispatch.IssueMergeWaits, len(f.shown))
 	for i, view := range f.shown {
 		waits := make([]dispatch.MergeWait, len(view.Waits))
@@ -96,5 +96,5 @@ func (f fixtureMergeWaits) ProjectMergeWaits(_ context.Context, project string) 
 		}
 		issues[i] = issue
 	}
-	return dispatch.ProjectMergeWaits{Project: project, Issues: issues}, nil
+	return issues, nil
 }

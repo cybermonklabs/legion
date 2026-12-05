@@ -1,4 +1,7 @@
-import { MAX_ISSUE_BLOCKERS, MAX_ISSUE_MERGE_AFTER } from "@legion/contracts/dispatch-api-constants";
+import {
+  MAX_ISSUE_BLOCKERS,
+  MAX_ISSUE_MERGE_AFTER,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, issuePatchRequest } from "../../api/client";

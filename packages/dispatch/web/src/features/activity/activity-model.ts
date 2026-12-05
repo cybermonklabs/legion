@@ -2,8 +2,10 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
+import { ownEntry } from "../delivery/lib/facets";
 import {
   blockInvalidDescription,
+  MERGE_WAIT_REASONS,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -129,10 +131,13 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    // The merge window's own system actor (`merge-window`) writes this event, and the line follows
+    // its author's name, so the window is the subject: it holds the issue's merge. Each reason
+    // reads as the issue page's word for it, else as its own code.
     case "issue.merge_wait_changed":
       return event.payload.waits.length === 0
-        ? `merges with no wait on another issue, by check run ${event.payload.check_run_id}`
-        : `waits to merge after ${event.payload.waits.map((wait) => `${wait.predecessor} (${wait.reason})`).join(", ")}, by check run ${event.payload.check_run_id}`;
+        ? `holds the issue's merge for no other issue, by check run ${event.payload.check_run_id}`
+        : `holds the issue's merge until ${event.payload.waits.map((wait) => `${wait.predecessor} (${ownEntry(MERGE_WAIT_REASONS, wait.reason) ?? wait.reason})`).join(", ")}, by check run ${event.payload.check_run_id}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":

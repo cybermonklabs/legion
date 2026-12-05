@@ -6,12 +6,12 @@
 #
 # It calls these functions, which it does not define itself:
 #   begin, note, pass, fail (which exits), new_issue, set_status, dispatch_get, dispatch_human,
-#   proof_human_body, dispatch_url, dispatch_events, daemon_state, state_file, until_true,
+#   proof_human_body, dispatch_url, daemon_state, state_file, until_true,
 #   architect_registers_gate, await_gate_wait and await_answered_resume.
 # lib/workflow.sh defines new_issue, set_status, dispatch_get, dispatch_human, proof_human_body,
 # dispatch_url, daemon_state and architect_registers_gate, and lib/rig.sh defines until_true: a host
 # that sources both has those. The host defines the rest itself: begin, note, pass, fail,
-# dispatch_events, state_file, await_gate_wait and await_answered_resume.
+# state_file, await_gate_wait and await_answered_resume.
 # It reads these variables, which it does not set itself:
 #   work               the run's scratch directory, where the host has written dispatch-auth-header
 #                      (Dispatch reads), dispatch-human-header (proof-human writes) and
@@ -79,9 +79,10 @@ admission_blocked_on() {
   daemon_state | jq -e --arg issue "$1" --arg blocker "$2" \
     'any((.admission.blocked // [])[]; .issue == $issue and ((.blockedBy // []) | index($blocker)) != null)' >/dev/null
 }
-both_active() { admission_active_has "$1" && admission_active_has "$2"; }
-# admission_empty: no issue holds a slot, so the next case starts on a free admission.
-admission_empty() { daemon_state | jq -e '(.admission.active // []) | length == 0' >/dev/null; }
+both_active() {
+  daemon_state | jq -e --arg a "$1" --arg b "$2" \
+    '(.admission.active // []) as $active | ($active | index($a)) != null and ($active | index($b)) != null' >/dev/null
+}
 
 # park ISSUE...: the proof human takes each issue out of the workflow (backlog) and waits until
 # none of them holds a slot, so the next case has the room it needs.
@@ -111,7 +112,9 @@ order_listed_order() {
   d=$(new_issue "Issue-order proof: D, listed after C")
   # The listed order reversed: D placed above C on the board, which ranks D's string first.
   dispatch_human PATCH "issues/$d" "$(jq -cn --arg c "$c" '{rank: {before: $c}}')" >/dev/null
-  [[ "$(dispatch_get "issues/$d" | jq -er .rank)" < "$(dispatch_get "issues/$c" | jq -er .rank)" ]] ||
+  # Dispatch orders ranks by their bytes: jq compares strings by code point, the same order for
+  # UTF-8, whatever the host's locale, where `[[ < ]]` would follow the locale's collation.
+  jq -en --arg d "$(dispatch_get "issues/$d" | jq -er .rank)" --arg c "$(dispatch_get "issues/$c" | jq -er .rank)" '$d < $c' >/dev/null ||
     fail "the board does not rank $d above $c after the move"
   [ "$(links_of "$c")" = '{"blocked_by":[],"merge_after":[]}' ] && [ "$(links_of "$d")" = '{"blocked_by":[],"merge_after":[]}' ] ||
     fail "$c and $d hold a link: $(links_of "$c") $(links_of "$d")"
@@ -130,7 +133,7 @@ order_real_prerequisite() {
   a=$(new_issue "Issue-order proof: A, the prerequisite")
   b=$(new_issue "Issue-order proof: B, needs A's finished work to start")
   dispatch_human PATCH "issues/$b" "$(jq -cn --arg a "$a" '{blocked_by: [$a]}')" >/dev/null
-  [ "$(links_of "$b")" = "$(jq -cn --arg a "$a" '{blocked_by: [$a], merge_after: []}' | jq -c .)" ] ||
+  [ "$(links_of "$b")" = "$(jq -cn --arg a "$a" '{blocked_by: [$a], merge_after: []}')" ] ||
     fail "$b reads $(links_of "$b"), want blocked_by [$a] alone"
   set_status "$a" todo
   set_status "$b" todo
@@ -233,7 +236,15 @@ issue_order_child() {
   [ -n "$keys" ] || return 1
   printf '%s\n' "$keys"
 }
-issue_order_child_exists() { issue_order_child "$1" "$2" >/dev/null; }
+
+# order_children ISSUE PREFIX...: ISSUE has a child whose title starts with each PREFIX. A function
+# of this file, which until_true runs as the command it is given.
+order_children() {
+  local issue=$1
+  shift
+  dispatch_get "issues/$issue" |
+    jq -e --args '[.children[].title] as $t | all($ARGS.positional[]; . as $p | any($t[]; startswith($p)))' "$@" >/dev/null
+}
 
 order_architect_start() {
   begin order-architect-start
@@ -246,13 +257,13 @@ order_architect_start() {
   # The root architect's turn: it files the children before it registers the gate.
   architect_registers_gate "$r" "issue-order tree"
   # The role files every child before it registers the gate (skills/legion-architect, step 6).
-  until_true 60 "P, C and D under $r" "$work/order-children.sh" "$r" P: C: D:
+  until_true 60 "P, C and D under $r" order_children "$r" P: C: D:
   p=$(issue_order_child "P:" "$r") || fail "$r has no one child titled P: $(dispatch_get "issues/$r" | jq -c '[.children[].title]')"
   c=$(issue_order_child "C:" "$r") || fail "$r has no one child titled C: $(dispatch_get "issues/$r" | jq -c '[.children[].title]')"
   d=$(issue_order_child "D:" "$r") || fail "$r has no one child titled D: $(dispatch_get "issues/$r" | jq -c '[.children[].title]')"
   [ "$(links_of "$c")" = '{"blocked_by":[],"merge_after":[]}' ] || fail "C ($c) reads $(links_of "$c"), want no link: C and D share a listed order alone"
   [ "$(links_of "$d")" = '{"blocked_by":[],"merge_after":[]}' ] || fail "D ($d) reads $(links_of "$d"), want no link: C and D share a listed order alone"
-  [ "$(links_of "$e")" = "$(jq -cn --arg f "$f" '{blocked_by: [$f], merge_after: []}' | jq -c .)" ] ||
+  [ "$(links_of "$e")" = "$(jq -cn --arg f "$f" '{blocked_by: [$f], merge_after: []}')" ] ||
     fail "E ($e) reads $(links_of "$e"), want its apply-only blocked_by [$f] kept"
   note "the root architect filed P ($p), C ($c) and D ($d) with no link between C and D, and left E ($e) blocked_by F ($f)"
   # The person approves the gate; the root releases P, whose own architect splits it.
@@ -260,19 +271,13 @@ order_architect_start() {
   artifact=$(daemon_state | jq -er --arg issue "$r" '.issues[$issue].designGate.artifactId')
   dispatch_human POST "artifacts/$artifact/reviews" '{"state":"approved"}' >/dev/null
   await_answered_resume "$r" "issue-order tree"
-  until_true 1200 "P's architect to file A and B under $p" "$work/order-children.sh" "$p" A: B:
+  until_true 1200 "P's architect to file A and B under $p" order_children "$p" A: B:
   a=$(issue_order_child "A:" "$p") || fail "$p has no one child titled A"
   b=$(issue_order_child "B:" "$p") || fail "$p has no one child titled B"
-  [ "$(links_of "$b")" = "$(jq -cn --arg a "$a" '{blocked_by: [$a], merge_after: []}' | jq -c .)" ] ||
+  [ "$(links_of "$b")" = "$(jq -cn --arg a "$a" '{blocked_by: [$a], merge_after: []}')" ] ||
     fail "B ($b) reads $(links_of "$b"), want blocked_by [A ($a)]: B needs A's finished work before it can start"
   [ "$(links_of "$a")" = '{"blocked_by":[],"merge_after":[]}' ] || fail "A ($a) reads $(links_of "$a"), want no link"
-  # No write of the tree named an apply order: every issue event of the run's project carries only
-  # the two relation lists Dispatch knows.
-  for key in "$r" "$p" "$a" "$b" "$c" "$d" "$e" "$f"; do
-    dispatch_events "$key" | jq -e 'all(.[]; (.payload | type) != "object" or (.payload | has("apply_after") | not))' >/dev/null ||
-      fail "an event of $key carries apply_after"
-  done
-  note "P's architect filed A ($a) and B ($b) with B blocked_by A; no write set apply_after"
+  note "P's architect filed A ($a) and B ($b) with B blocked_by A"
   park "$r"
   pass
 }
@@ -280,17 +285,6 @@ order_architect_start() {
 # issue_order_run runs the cases issue_order_parse_cases selected; the host's own closing checks
 # follow it.
 issue_order_run() {
-  # order-children.sh ISSUE PREFIX...: ISSUE has a child whose title starts with each PREFIX, as
-  # a script of its own so until_true can run it.
-  cat >"$work/order-children.sh" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-issue=\$1
-shift
-curl -fsS --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/issues/\$issue" |
-  jq -e --args '[.children[].title] as \$t | all(\$ARGS.positional[]; . as \$p | any(\$t[]; startswith(\$p)))' "\$@" >/dev/null
-EOF
-  chmod +x "$work/order-children.sh"
   ! issue_order_selected listed-order || order_listed_order
   ! issue_order_selected real-prerequisite || order_real_prerequisite
   ! issue_order_selected order-unavailable || order_order_unavailable

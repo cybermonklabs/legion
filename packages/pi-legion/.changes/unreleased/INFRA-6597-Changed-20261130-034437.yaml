@@ -2,8 +2,10 @@ kind: Changed
 body: |-
     The legion tool's description carries the daemon's new rule for ending a fold: with
     `dispatch fold`, which carries the child's `merge_after` but not its own `blocked_by`, or, where
-    the pod's `dispatch` has no `fold`, by the same writes made by hand, each one
-    `dispatch api --method PATCH` with the sequence of the read before it. The architect skill's
+    the pod's `dispatch` has no `fold`, by hand: take the child out of the carrier's own lists, give
+    the carrier the child's `merge_after` targets other than the carrier itself, and replace the
+    child with the carrier in each other open issue that waits on it, each write one
+    `dispatch api --method PATCH` with the `last_seq` of a read just before it. The architect skill's
     waits move to `references/waits.md`: start prerequisite (`blocked_by`), merge order
     (`blocked_by`, or `merge_after` only where the repository's merge window enforces it) and list
     order.
