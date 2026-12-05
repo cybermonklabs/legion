@@ -315,6 +315,8 @@ The child's `GH_CONFIG_DIR` names a temporary configuration with `http_unix_sock
 `LEGION_GH_ROUTED_DIR` tells Legion's own child commands which bundle directory to read.
 The relay uses the proxy and trust store allowed in that child's environment and sends requests upstream over TLS.
 The guard's gh reads use the same path; requests to other hosts pass through without REST caching or a session charge.
+Wrapper-context cancellation does not cancel outstanding requests or their TLS-record probes, so gh cannot receive EOF from that cancellation before a forwarded signal arrives.
+Closing gh's connection or explicitly closing the relay still cancels both; gh's own exit status remains authoritative, including a signal trap's custom status.
 The temporary directory is removed when the call ends, including after a handled signal.
 
 Eligible REST GET answers from `api.github.com` are kept under `os.UserCacheDir()/legion-gh`, with mode 0700.

@@ -963,6 +963,121 @@ func TestTheCacheReleasesPublicationWhenNoAnswerIsStored(t *testing.T) {
 	}
 }
 
+func TestWrapperCancellationKeepsTheRelayRequestAliveUntilDisconnectOrClose(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name string
+		kind ghCallKind
+	}{
+		{"gh", ghKindRun},
+		{"guard and shared check", ghKindGuardRead},
+	} {
+		for _, relayClose := range []bool{false, true} {
+			t.Run(route.name+"/relay-close="+strconv.FormatBool(relayClose), func(t *testing.T) {
+				t.Parallel()
+				resume, canceled := make(chan struct{}), make(chan struct{})
+				upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+					defer close(canceled)
+					_, _ = io.WriteString(w, "before\n")
+					w.(http.Flusher).Flush()
+					select {
+					case <-resume:
+					case <-request.Context().Done():
+						return
+					}
+					_, _ = io.WriteString(w, "after\n")
+					w.(http.Flusher).Flush()
+					<-request.Context().Done()
+				})
+				type contextKey struct{}
+				ctx, cancel := context.WithCancel(context.WithValue(testwait.Context(t), contextKey{}, "retained"))
+				t.Cleanup(cancel)
+				call, err := newGhCall(ctx, nil, &testlog.Buffer{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				relays := call.relays
+				t.Cleanup(relays.close)
+				_, routed := gitCredentialBundle(t)
+				environ, err := relays.child([]string{"GH_CONFIG_DIR=" + routed, "SSL_CERT_FILE=" + roots}, route.kind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				child := relays.children[0]
+				child.transport.TLSClientConfig.ServerName = "example.com"
+				requestContext := make(chan context.Context, 1)
+				child.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					requestContext <- request.Context()
+					child.ServeHTTP(w, request)
+				})
+				conn, err := net.Dial("unix", ghRelaySocket(t, envValue(environ, "GH_CONFIG_DIR")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				if deadline, ok := testwait.Context(t).Deadline(); ok {
+					_ = conn.SetDeadline(deadline)
+				}
+				request, err := http.NewRequest(http.MethodGet, upstream.URL+"/pending", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := request.Write(conn); err != nil {
+					t.Fatal(err)
+				}
+				response, err := http.ReadResponse(bufio.NewReader(conn), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = conn.Close()
+					_ = response.Body.Close()
+				})
+				before := make([]byte, len("before\n"))
+				if _, err := io.ReadFull(response.Body, before); err != nil || string(before) != "before\n" {
+					t.Fatalf("the outstanding request did not stream before cancellation: %q, %v", before, err)
+				}
+				requestCtx := testwait.Receive(t, "the active relay request's context", requestContext)
+				cancel()
+				// WithCancel propagates cancellation synchronously. Reading Err here makes the
+				// old ownership fail even if its transport has not yet closed gh's socket.
+				if err := requestCtx.Err(); err != nil {
+					t.Fatalf("wrapper cancellation ended gh's outstanding relay request: %v", err)
+				}
+				if got := requestCtx.Value(contextKey{}); got != "retained" {
+					t.Fatalf("the relay lost the wrapper's context value: %v", got)
+				}
+				close(resume)
+				after := make([]byte, len("after\n"))
+				if _, err := io.ReadFull(response.Body, after); err != nil || string(after) != "after\n" {
+					t.Fatalf("gh could not keep reading after wrapper cancellation: %q, %v", after, err)
+				}
+				ended := make(chan error, 1)
+				go func() {
+					_, err := io.ReadAll(response.Body)
+					ended <- err
+				}()
+				closed := make(chan struct{})
+				closeRelay := func() { relays.close(); close(closed) }
+				if relayClose {
+					go closeRelay()
+				} else {
+					_ = conn.Close()
+				}
+				testwait.Receive(t, "disconnect or relay close to cancel the upstream request", canceled)
+				if err := testwait.Receive(t, "gh's unfinished response to end", ended); err == nil {
+					t.Error("gh received a complete response after its unfinished request was canceled")
+				}
+				testwait.Receive(t, "disconnect or relay close to cancel the relay request", requestCtx.Done())
+				if !relayClose {
+					go closeRelay()
+				}
+				testwait.Receive(t, "relay teardown to finish", closed)
+			})
+		}
+	}
+}
+
 func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	t.Parallel()
 	for _, expired := range []bool{false, true} {

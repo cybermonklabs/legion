@@ -112,7 +112,10 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(r.ctx)
+	// gh owns its connection until it exits, including after a forwarded signal.
+	// Main's context can cancel before that signal arrives; it must not send gh EOF first.
+	// Keep context values, but leave cancellation to the connection or close below.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.ctx))
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
@@ -323,7 +326,7 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
-		ghTLSTimeouts(r.owner.stderr).RecordContext(r.owner.ctx, request.URL.Host, tlstimeout.HandshakeTimeout)
+		ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
 	}
 	if r.kind == ghKindGuardRead {
 		return
