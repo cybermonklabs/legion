@@ -207,10 +207,11 @@ func (r slotRule) Pass(p Pass) Decision {
 		return decision
 	}
 	bound := r.bound(p)
+	// What the rule decides of a candidate below P0 depends, within one pass, on how many
+	// holders the cap counts alone, so each count is decided once; and the signals are read
+	// only where a decision reads them (signals.Decide), the first time one does.
 	var snapshot signals.Snapshot
-	if r.signals != signals.Off {
-		snapshot = holdingOnly(r.snapshot(p))
-	}
+	read, decided, lets := false, -1, false
 	for _, state := range p.Line {
 		takes := !state.Slot && r.keepsSlot(state.Phase)
 		switch {
@@ -220,9 +221,16 @@ func (r slotRule) Pass(p Pass) Decision {
 				continue
 			}
 			urgent++
-		case !r.lets(p.Kind, snapshot, capped, ceiling):
-			continue
 		default:
+			if capped != decided {
+				if !read && r.signals != signals.Off && p.Kind != PassTick && capped < ceiling {
+					snapshot, read = holdingOnly(r.snapshot(p)), true
+				}
+				decided, lets = capped, r.lets(p.Kind, snapshot, capped, ceiling)
+			}
+			if !lets {
+				continue
+			}
 			capped++
 		}
 		decision.Start = append(decision.Start, Start{Key: state.Key, Slot: takes})

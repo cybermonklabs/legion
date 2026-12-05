@@ -26,9 +26,10 @@ type issueSet []uint64
 // newIssueSet is an empty set of the issues of a run of size issues.
 func newIssueSet(size int) issueSet { return make(issueSet, (size+63)/64) }
 
-// add puts the issue at place in the set and drop takes it out.
-func (s issueSet) add(place int)  { s[place>>6] |= 1 << (place & 63) }
-func (s issueSet) drop(place int) { s[place>>6] &^= 1 << (place & 63) }
+// add puts the issue at place in the set, drop takes it out, and has says whether it holds it.
+func (s issueSet) add(place int)      { s[place>>6] |= 1 << (place & 63) }
+func (s issueSet) drop(place int)     { s[place>>6] &^= 1 << (place & 63) }
+func (s issueSet) has(place int) bool { return s[place>>6]&(1<<(place&63)) != 0 }
 
 // readingTurn is one moment at which a reading of the issue turns.
 type readingTurn struct {
@@ -73,6 +74,8 @@ func (r *run) readReaders() {
 	r.readHeights()
 	r.active = newIssueSet(len(r.order))
 	r.holders = newIssueSet(len(r.order))
+	r.lineIn = newIssueSet(len(r.order))
+	r.lineMarked = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
 	for _, reader := range r.order {
 		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
@@ -88,6 +91,7 @@ func (r *run) readReaders() {
 		}
 		if len(reader.stages) > 0 {
 			r.active.add(reader.place)
+			r.lineChanged(reader)
 			r.wake(reader)
 		}
 	}
@@ -322,14 +326,16 @@ func (r *run) cross() {
 // changed takes back the readings of each reader, which a change of an issue they read has
 // left behind, and makes each reader the run runs work of active, so that the next pass and
 // the next record read it again. Any reading taken back takes back the line the last pass read
-// (run.linesRead), a holder's the holders (run.holdersRead), and the reading of an issue a
-// delivery order places that order's places (queueRun.ranksRead).
+// (run.linesRead) with that reader's place in it (run.lineChanged), a holder's the holders
+// (run.holdersRead), and the reading of an issue a delivery order places that order's places
+// (queueRun.ranksRead).
 func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
-		r.linesRead = false
+		r.linesRead, r.recordsRead = false, false
 		if len(each.stages) > 0 {
 			r.active.add(each.place)
+			r.lineChanged(each)
 		}
 		if each.slot {
 			r.holdersRead = false
@@ -337,11 +343,64 @@ func (r *run) changed(readers []*issueRun) {
 		for _, queue := range each.ranked {
 			queue.ranksRead = false
 			// Only a queue whose order a merge rule has read keeps the readings it takes back.
-			if queue.ranks != nil && queue.rankMarked[each.place>>6]&(1<<(each.place&63)) == 0 {
+			if queue.rankOf != nil && queue.rankMarked[each.place>>6]&(1<<(each.place&63)) == 0 {
 				queue.rankMarked.add(each.place)
 				queue.rankDirty = append(queue.rankDirty, each)
 			}
 		}
+	}
+}
+
+// lineChanged notes that the reading of iss was taken back, so the next reading of the line
+// reads again whether iss stands in it (run.readLine).
+func (r *run) lineChanged(iss *issueRun) {
+	if !r.lineMarked.has(iss.place) {
+		r.lineMarked.add(iss.place)
+		r.lineDirty = append(r.lineDirty, iss)
+	}
+}
+
+// readLine reads the line a pass hands its rule (run.line): each active issue whose next start
+// has fallen due, or whose work goes on while it holds none of the cap's slots, that nothing
+// holds, in the run's order. An issue comes into the line or leaves it only where a change has
+// taken its reading back (run.changed), so only those issues are read again; and where each
+// issue of the line stands in the place it stood with the reading it had (lineMarks), the line
+// stands as the last reading left it.
+func (r *run) readLine() {
+	for _, iss := range r.lineDirty {
+		r.lineMarked.drop(iss.place)
+		in := false
+		if r.active.has(iss.place) && (r.due(iss) || (iss.running && !iss.slot && iss.forWait)) {
+			waiting, _ := r.heldOf(iss)
+			in = waiting == ""
+		}
+		if in {
+			r.lineIn.add(iss.place)
+			r.keptState(iss, "")
+		} else {
+			r.lineIn.drop(iss.place)
+		}
+	}
+	r.lineDirty = r.lineDirty[:0]
+	stands, at := true, 0
+	for iss := range r.each(r.lineIn) {
+		if at == len(r.lineMarks) || r.lineMarks[at] != (lineMark{iss: iss, version: iss.version}) {
+			stands = false
+			break
+		}
+		at++
+	}
+	if stands && at == len(r.lineMarks) {
+		return
+	}
+	r.line = r.line[:0]
+	for iss := range r.each(r.lineIn) {
+		r.line = append(r.line, r.keptState(iss, ""))
+		r.markLine(len(r.line)-1, iss)
+	}
+	if len(r.lineMarks) > len(r.line) {
+		r.lineMarks = r.lineMarks[:len(r.line)]
+		r.orderRead = false
 	}
 }
 

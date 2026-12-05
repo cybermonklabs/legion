@@ -1,8 +1,7 @@
 package sim
 
 import (
-	"cmp"
-	"math/bits"
+	"container/heap"
 	"slices"
 	"sort"
 	"time"
@@ -36,16 +35,18 @@ type pullsReading struct {
 	byIssue  map[string][]int
 	byNumber map[int][]int
 	// ranksGen is the reading of the delivery order the pull requests' places were read from
-	// (queueRun.ranksGen), and ranks that reading.
+	// (queueRun.ranksGen), and rankOf and unranked that reading's places.
 	ranksGen uint64
-	ranks    map[string]int
-	// moving is each pull request whose issue's work moves on with the clock, whose WorkAt and
-	// head are read at each step from its work's clock (workClock), kept in clocks. dirty is each
-	// issue the run has changed the work of since the last step (run.touch), marked in touched.
-	moving  issueSet
-	clocks  []workClockAt
-	dirty   []*issueRun
-	touched map[*issueRun]bool
+	rankOf   []int
+	unranked int
+	// headsDue is the run's moment at which the head of each pull request whose issue's work
+	// moves on with the clock next changes, the earliest first, each entry standing while its
+	// stamp is its pull request's (stamps). dirty is each issue the run has changed the work of
+	// since the last step (run.touch), marked in touched.
+	headsDue placeMoments
+	stamps   []uint64
+	dirty    []*issueRun
+	touched  map[*issueRun]bool
 	// headTimes is the moment of each head of each clockless pull request, in time order, and
 	// headsRead how many of them the run's moment has reached.
 	headTimes []placeMoment
@@ -59,15 +60,25 @@ type pullsReading struct {
 	changedMark []bool
 }
 
-// workClockAt is how the run's clock moves the work of a pull request's issue (workClock).
-type workClockAt struct {
-	from, was, until time.Time
-}
-
-// placeMoment is one moment of the pull request at place.
+// placeMoment is one moment of the pull request at place, read at stamp.
 type placeMoment struct {
 	at    time.Time
 	place int
+	stamp uint64
+}
+
+// placeMoments is a heap of moments of pull requests, the earliest first.
+type placeMoments []placeMoment
+
+func (m placeMoments) Len() int           { return len(m) }
+func (m placeMoments) Less(i, j int) bool { return m[i].at.Before(m[j].at) }
+func (m placeMoments) Swap(i, j int)      { m[i], m[j] = m[j], m[i] }
+func (m *placeMoments) Push(x any)        { *m = append(*m, x.(placeMoment)) }
+func (m *placeMoments) Pop() any {
+	old := *m
+	last := old[len(old)-1]
+	*m = old[:len(old)-1]
+	return last
 }
 
 // headSpan is the head the record shows of a pull request at the moments from from up to but
@@ -110,14 +121,14 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 	if repo == nil {
 		return nil
 	}
-	ranks := r.ranks(queue)
+	r.ranks(queue)
 	p := &queue.reading
 	if p.pulls == nil {
-		r.readPulls(queue, repo, ranks)
+		r.readPulls(queue, repo)
 		return p.pulls
 	}
 	if p.ranksGen != queue.ranksGen {
-		p.rerank(queue, ranks)
+		p.rerank(queue)
 	}
 	for _, iss := range p.dirty {
 		for _, place := range p.byIssue[iss.key] {
@@ -126,17 +137,11 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 	}
 	p.dirty = p.dirty[:0]
 	clear(p.touched)
-	for place := 0; place < len(p.pulls); {
-		word := p.moving[place>>6] >> (place & 63)
-		if word == 0 {
-			place = (place | 63) + 1
-			continue
+	for len(p.headsDue) > 0 && !p.headsDue[0].at.After(r.now) {
+		due := heap.Pop(&p.headsDue).(placeMoment)
+		if due.stamp == p.stamps[due.place] {
+			r.readHead(queue, repo, due.place)
 		}
-		place += bits.TrailingZeros64(word)
-		pull, out, clock := &repo.PullRequests[place], &p.pulls[place], &p.clocks[place]
-		out.WorkAt = ranOn(clock.from, clock.was, r.now, clock.until)
-		p.setHead(place, p.heads[place].at(pull, cmp.Or(out.WorkAt, r.now)))
-		place++
 	}
 	for p.headsRead < len(p.headTimes) && !p.headTimes[p.headsRead].at.After(r.now) {
 		place := p.headTimes[p.headsRead].place
@@ -154,7 +159,7 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 
 // readPulls reads every pull request of the repository for the first time, each of them a change
 // the rule has still to read.
-func (r *run) readPulls(queue *queueRun, repo *window.Repository, ranks map[string]int) {
+func (r *run) readPulls(queue *queueRun, repo *window.Repository) {
 	p := &queue.reading
 	size := len(repo.PullRequests)
 	p.pulls = make([]QueuePull, size)
@@ -163,8 +168,7 @@ func (r *run) readPulls(queue *queueRun, repo *window.Repository, ranks map[stri
 	p.heads = make([]headSpan, size)
 	p.byIssue = make(map[string][]int, size)
 	p.byNumber = make(map[int][]int, size)
-	p.moving = newIssueSet(size)
-	p.clocks = make([]workClockAt, size)
+	p.stamps = make([]uint64, size)
 	p.changedMark = make([]bool, size)
 	for place := range repo.PullRequests {
 		pull := &repo.PullRequests[place]
@@ -190,33 +194,56 @@ func (r *run) readPulls(queue *queueRun, repo *window.Repository, ranks map[stri
 		p.change(place)
 	}
 	slices.SortStableFunc(p.headTimes, func(a, b placeMoment) int { return a.at.Compare(b.at) })
-	p.ranks, p.ranksGen = nil, queue.ranksGen
-	p.rerank(queue, ranks)
+	p.rankOf = nil
+	p.rerank(queue)
 	for _, place := range p.ordered {
 		p.pulls[place].Predecessors = r.predecessors(p.pulls[place].Issue, queue.ofIssue)
 	}
 }
 
 // readPull reads the work of the pull request at place again: the moment of the record its work
-// stands at, how that work moves on, and the head it has reached.
+// stands at and how that work moves on with the clock, and the head it has reached.
 func (r *run) readPull(queue *queueRun, repo *window.Repository, place int) {
 	p := &queue.reading
-	pull, out := &repo.PullRequests[place], &p.pulls[place]
+	out := &p.pulls[place]
 	iss := p.issues[place]
-	out.WorkAt, out.WorkStill, out.WorkStops = time.Time{}, false, time.Time{}
+	out.WorkAt, out.WorkSince, out.WorkStill, out.WorkStops = time.Time{}, time.Time{}, false, time.Time{}
 	if !p.clockless[place] {
-		clock := &p.clocks[place]
-		clock.from, clock.was, clock.until = workClock(iss)
-		out.WorkAt = ranOn(clock.from, clock.was, r.now, clock.until)
+		out.WorkAt, out.WorkSince, _ = workClock(iss)
 		out.WorkStill, out.WorkStops = workRuns(iss)
 	}
-	if p.clockless[place] || out.WorkStill {
-		p.moving.drop(place)
-	} else {
-		p.moving.add(place)
-	}
-	out.Head = p.heads[place].at(pull, cmp.Or(out.WorkAt, r.now))
+	p.stamps[place]++
+	r.readHead(queue, repo, place)
 	p.change(place)
+}
+
+// readHead reads the head the pull request at place has reached at the run's moment, and where
+// its work moves on with the clock, the moment of the run its head next changes at: the moment
+// its work reaches the next moment the record pushed a head at, where the work runs that far.
+func (r *run) readHead(queue *queueRun, repo *window.Repository, place int) {
+	p := &queue.reading
+	pull, out := &repo.PullRequests[place], &p.pulls[place]
+	reached := out.Reached(r.now)
+	p.setHead(place, p.heads[place].at(pull, reached))
+	if out.WorkSince.IsZero() {
+		return
+	}
+	if !r.now.After(out.WorkSince) && !out.WorkStops.IsZero() && out.WorkStops.Before(out.WorkAt) {
+		// Work that stood past the moment it runs on to stands at that moment from the next
+		// instant of the clock on (ranOn).
+		heap.Push(&p.headsDue, placeMoment{at: out.WorkSince.Add(1), place: place, stamp: p.stamps[place]})
+		return
+	}
+	next := time.Time{}
+	for _, head := range pull.Heads {
+		if head.At.After(reached) && (next.IsZero() || head.At.Before(next)) {
+			next = head.At
+		}
+	}
+	if next.IsZero() || (!out.WorkStops.IsZero() && next.After(out.WorkStops)) {
+		return
+	}
+	heap.Push(&p.headsDue, placeMoment{at: out.WorkSince.Add(next.Sub(out.WorkAt)), place: place, stamp: p.stamps[place]})
 }
 
 // setHead sets the head of the pull request at place, a change where it moved.
@@ -227,24 +254,15 @@ func (p *pullsReading) setHead(place int, head string) {
 	}
 }
 
-// rerank reads each pull request's place in the delivery order again from ranks: a pull request
-// of an issue the order does not place ranks last. Only the places of the issues the order moved
-// change, unless the issues it places changed.
-func (p *pullsReading) rerank(queue *queueRun, ranks map[string]int) {
-	whole := p.ranks == nil || len(p.ranks) != len(ranks)
-	if !whole {
-		for key := range ranks {
-			if _, held := p.ranks[key]; !held {
-				whole = true
-				break
-			}
-		}
-	}
-	if whole {
+// rerank reads each pull request's place in the delivery order again (queueRun.rankOf): a pull
+// request of an issue the order does not place ranks last. Only the places of the issues the
+// order moved change, unless the place of an issue it does not place changed.
+func (p *pullsReading) rerank(queue *queueRun) {
+	if p.rankOf == nil || p.unranked != queue.unranked {
 		for place := range p.pulls {
-			rank, ranked := ranks[p.pulls[place].Issue]
-			if !ranked {
-				rank = len(ranks)
+			rank := queue.unranked
+			if at, ranked := queue.rankedAt[p.issues[place]]; ranked {
+				rank = queue.rankOf[at]
 			}
 			if rank != p.pulls[place].Rank {
 				p.pulls[place].Rank = rank
@@ -252,16 +270,17 @@ func (p *pullsReading) rerank(queue *queueRun, ranks map[string]int) {
 			}
 		}
 	} else {
-		for _, iss := range queue.ranked {
-			if rank := ranks[iss.key]; rank != p.ranks[iss.key] {
-				for _, place := range p.byIssue[iss.key] {
+		for at, rank := range queue.rankOf {
+			if rank != p.rankOf[at] {
+				for _, place := range p.byIssue[queue.ranked[at].key] {
 					p.pulls[place].Rank = rank
 					p.change(place)
 				}
 			}
 		}
 	}
-	p.ranks, p.ranksGen = ranks, queue.ranksGen
+	p.rankOf = append(p.rankOf[:0], queue.rankOf...)
+	p.unranked, p.ranksGen = queue.unranked, queue.ranksGen
 }
 
 // merge marks the pull requests of number merged.

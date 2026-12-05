@@ -21,6 +21,14 @@ func band(priority string) int {
 	return noPriority
 }
 
+// lineComparer is a priority rule whose order is a sort of the line by comparing two issues at
+// a time, a tie of the comparison falling to the issues' places in the line given: the run
+// reorders such a line by taking out the issues whose readings moved and putting each back
+// where the comparison puts it (run.ranks).
+type lineComparer interface {
+	compareStates(a, b *IssueState) int
+}
+
 // rankRule is the line of the recorded releases, which bands no priority: the work that came
 // back stands first, oldest first, and the work that never started after it, by its tree root's
 // board rank and then by its own.
@@ -28,6 +36,8 @@ type rankRule struct{}
 
 // Order answers line in the recorded releases' order.
 func (rankRule) Order(line []IssueState) []IssueState { return recordedOrder(line) }
+
+func (rankRule) compareStates(a, b *IssueState) int { return compareLine(a, b, 0, 0) }
 
 // priorityFirstRule is that line banded by the priority admission reads of each issue — the one
 // Dispatch resolves for it, else its own (IssueState.Priority) — P0 first and the issues with
@@ -38,6 +48,10 @@ type priorityFirstRule struct{}
 // stable sort by the band and then by the recorded releases' order is that line's stable sort
 // by the band alone.
 func (priorityFirstRule) Order(line []IssueState) []IssueState { return orderLine(line, true) }
+
+func (priorityFirstRule) compareStates(a, b *IssueState) int {
+	return compareLine(a, b, band(a.Priority), band(b.Priority))
+}
 
 // recordedOrder is the line the recorded releases ran: the work that came back first, oldest
 // first by the moment its next start fell due, and then the work that never started, by its
@@ -66,29 +80,7 @@ func orderLine(line []IssueState, banded bool) []IssueState {
 		}
 	}
 	slices.SortFunc(positions, func(i, j int) int {
-		if order := cmp.Compare(bandOf[i], bandOf[j]); order != 0 {
-			return order
-		}
-		a, b := &line[i], &line[j]
-		order := 0
-		switch {
-		case a.Returned != b.Returned:
-			if a.Returned {
-				return -1
-			}
-			return 1
-		case a.Returned:
-			if order = a.Due.Compare(b.Due); order == 0 {
-				order = strings.Compare(a.Key, b.Key)
-			}
-		case a.Root != b.Root:
-			// A root of its own tree compares by its own rank, which is its tree root's; a
-			// child takes its tree root's place in the board's order and then its own.
-			order = byRank(a.RootRank, a.Root, b.RootRank, b.Root)
-		default:
-			order = byRank(a.Rank, a.Key, b.Rank, b.Key)
-		}
-		return cmp.Or(order, cmp.Compare(i, j))
+		return cmp.Or(compareLine(&line[i], &line[j], bandOf[i], bandOf[j]), cmp.Compare(i, j))
 	})
 	for i := range line {
 		if positions[i] == i {
@@ -107,6 +99,33 @@ func orderLine(line []IssueState, banded bool) []IssueState {
 		}
 	}
 	return line
+}
+
+// compareLine orders two issues of a line by the recorded releases' order within their bands
+// (aBand and bBand, each 0 for a line banded by none): the work that came back first, oldest
+// first by the moment its next start fell due, and then the work that never started, by its tree
+// root's board rank and then by its own.
+func compareLine(a, b *IssueState, aBand, bBand int) int {
+	if order := cmp.Compare(aBand, bBand); order != 0 {
+		return order
+	}
+	switch {
+	case a.Returned != b.Returned:
+		if a.Returned {
+			return -1
+		}
+		return 1
+	case a.Returned:
+		if order := a.Due.Compare(b.Due); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Key, b.Key)
+	case a.Root != b.Root:
+		// A root of its own tree compares by its own rank, which is its tree root's; a child
+		// takes its tree root's place in the board's order and then its own.
+		return byRank(a.RootRank, a.Root, b.RootRank, b.Root)
+	}
+	return byRank(a.Rank, a.Key, b.Rank, b.Key)
 }
 
 // byRank orders two issues by their board rank keys, the smaller in byte order ranking higher,

@@ -356,3 +356,72 @@ func TestTheWindowWaitsForWorkThatStandsStillToMove(t *testing.T) {
 		})
 	}
 }
+
+// A run that keeps an account of what it changed (sim.Queue.PullsChanged) has the window read
+// again only the pull requests it names: one it names is read as it stands now, and the window
+// decides as a window reading every pull request afresh does, while one it does not name keeps
+// the reading the window took of it. #1 is ready and holds #2 back at 10:00; by 10:05 #1 has
+// moved to a head no review approves, which makes it no longer ready.
+func TestTheWindowReadsAgainThePullRequestsTheRunChanged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		changed []int
+		// enters says #2 enters at 10:05, as a window reading every pull request then lets it.
+		enters bool
+	}{
+		{name: "the run names the pull request it changed", changed: []int{0}, enters: true},
+		{name: "the run names no pull request", enters: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			record := windowRecord(t, []pull{
+				{number: 1, rank: 0, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2"},
+			})
+			pulls := []sim.QueuePull{
+				{Number: 1, Issue: "ACME-1", Head: "a1", Rank: 0},
+				{Number: 2, Issue: "ACME-2", Head: "b2", Rank: 1},
+			}
+			changed := []int{0, 1}
+			ask := func(rule *WindowRule, account bool, clock string) sim.MergeStep {
+				q := sim.Queue{
+					Repo:      "acme/repo-1",
+					Waiting:   []sim.QueueEntry{{PullRequest: 2, Issue: "ACME-2"}},
+					Record:    record,
+					Pulls:     func() []sim.QueuePull { return pulls },
+					Conflicts: conflicts{{2, 1}: true},
+				}
+				if account {
+					q.PullsChanged = func() []int { return changed }
+				}
+				return rule.Step(q, at(t, clock))
+			}
+			newRule := func() *WindowRule {
+				github, err := newGitHub(sim.Params{})
+				if err != nil {
+					t.Fatalf("newGitHub: %v", err)
+				}
+				return &WindowRule{queue: github}
+			}
+			kept := newRule()
+			if step := ask(kept, true, "10:00"); len(step.Enters) != 0 {
+				t.Fatalf("the window let %v in at 10:00; want #2 held behind #1", step.Enters)
+			}
+			pulls[0].Head = "a2"
+			changed = row.changed
+			got := ask(kept, true, "10:05").Enters
+			fresh := ask(newRule(), false, "10:05").Enters
+			if !slices.Equal(fresh, []int{2}) {
+				t.Fatalf("a window reading every pull request let %v in at 10:05; want #2", fresh)
+			}
+			want := []int(nil)
+			if row.enters {
+				want = fresh
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the window that keeps its reading let %v in at 10:05; want %v", got, want)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -258,21 +259,29 @@ type queueRun struct {
 	// ranked is each issue of the repository's pull requests that the run's delivery order
 	// places, once each, in the order the record first names it, rankedAt the place of each in
 	// ranked, and ofIssue the pull requests of each issue, by its key, in the record's order.
-	// ranks is the place of each of those issues at the last reading of the order (run.ranks),
-	// ranksGen how many readings of it gave new places, versions the version of the reading of
-	// each issue that reading read (issueRun.version), and ranksRead says no reading of those
-	// issues has been taken back since, rankDirty naming each issue whose reading was (marked
-	// in rankMarked); line is the scratch the order is read into.
+	// rankOf is the place of each issue of ranked at the last reading of the order (run.ranks),
+	// unranked the place of an issue it does not place, order the issues of ranked in that
+	// order for a rule that compares two issues at a time (lineComparer), and ranksGen how many
+	// readings of it there were. versions is the version of the reading of each issue that
+	// reading read (issueRun.version), and ranksRead says no reading of those issues has been
+	// taken back since, rankDirty naming each issue whose reading was (marked in rankMarked)
+	// and moved those whose version moved; line is the scratch the order is read into.
 	ranked     []*issueRun
 	rankedAt   map[*issueRun]int
 	ofIssue    map[string][]int
-	ranks      map[string]int
+	rankOf     []int
+	unranked   int
+	order      []int
 	ranksGen   uint64
 	versions   []uint64
 	ranksRead  bool
 	rankDirty  []*issueRun
 	rankMarked issueSet
-	line       []IssueState
+	moved      []int
+	// keys is the line fields of each issue of ranked as the last reading of the order read
+	// them, for a rule that compares two issues at a time (run.lineFields).
+	keys []IssueState
+	line []IssueState
 	// These buffers hold the readings borrowed by a step of the merge rule (run.ask), and
 	// reading the pull requests of the repository as the rule last read them (pullsread.go).
 	readEntries []QueueEntry
@@ -407,10 +416,16 @@ type run struct {
 	lineMarks   []lineMark
 	ordered     []IssueState
 	orderRead   bool
-	// orderBuf is the copy of line the priority rule orders, and passLine the copy of ordered
-	// borrowed by one admission pass.
-	orderBuf []IssueState
-	passLine []IssueState
+	// orderBuf is the copy of line the priority rule orders. lineIn is the issues of line,
+	// and lineDirty the issues a change took back since the line was last read (marked in
+	// lineMarked), whose places in it are read again (run.readLine).
+	orderBuf   []IssueState
+	lineIn     issueSet
+	lineDirty  []*issueRun
+	lineMarked issueSet
+	// recordsRead says no reading of an issue has been taken back since the last record
+	// (run.record).
+	recordsRead bool
 	// downEdges is each end of each down span of the window, in time order, downCrossed how
 	// many of them the run's moment has reached, and down whether the daemon is down there,
 	// read while downRead says no edge has been crossed since (run.downNow).
@@ -418,6 +433,11 @@ type run struct {
 	downCrossed int
 	down        bool
 	downRead    bool
+	// quiet says the last pass of the simulator's own rule released and started nothing, at the
+	// cap and the P0 bound quietCap and quietBound (run.pass).
+	quiet      bool
+	quietCap   int
+	quietBound int
 	// watchers is how many queues wait on some issue's work to move (queueRun.watching).
 	watchers int
 }
@@ -813,35 +833,21 @@ func (r *run) pass(kind PassKind) {
 	// An issue holds a slot, has a start due or works on with none only while it is active.
 	// The holders and the line stand as the last pass read them where no reading of an issue
 	// has changed since (linesRead), and the holders where neither they nor any reading of
-	// them has (holdersRead): a rule changes nothing of the holders (Pass.Holding). The line
-	// stands in the order the priority rule last gave it where it holds the same readings in
-	// the same places (orderRead), and the line the rule is handed is a copy of its own.
+	// them has (holdersRead): a rule changes nothing of either (Pass.Holding, Pass.Line). The
+	// line stands in the order the priority rule last gave it where it holds the same readings
+	// in the same places (orderRead).
+	moved := false
 	if !r.linesRead {
-		rebuild := !r.holdersRead
-		if rebuild {
+		if !r.holdersRead {
 			r.holding = r.holding[:0]
-		}
-		r.line = r.line[:0]
-		for iss := range r.activeIssues() {
-			due := r.due(iss)
-			working := iss.running && !iss.slot && iss.forWait
-			holds := iss.slot && rebuild
-			if !holds && !due && !working {
-				continue
-			}
-			waiting, _ := r.heldOf(iss)
-			if holds {
+			for iss := range r.each(r.holders) {
+				waiting, _ := r.heldOf(iss)
 				r.holding = append(r.holding, r.keptState(iss, waiting))
 			}
-			if (due || working) && waiting == "" {
-				r.line = append(r.line, r.keptState(iss, waiting))
-				r.markLine(len(r.line)-1, iss)
-			}
+			moved = true
 		}
-		if len(r.lineMarks) > len(r.line) {
-			r.lineMarks = r.lineMarks[:len(r.line)]
-			r.orderRead = false
-		}
+		// A line that moved takes back the order the rule gave it (run.markLine).
+		r.readLine()
 		r.holdersRead, r.linesRead = true, true
 	}
 	if len(r.holding) > 0 {
@@ -856,12 +862,19 @@ func (r *run) pass(kind PassKind) {
 			r.orderBuf = line
 		}
 		r.ordered = r.priority.Order(line)
-		r.orderRead = true
+		r.orderRead, moved = true, true
 	}
-	p.Line = append(r.passLine[:0], r.ordered...)
-	r.passLine = p.Line
-
+	p.Line = r.ordered
+	// The simulator's own rule, admitting by no signal, decides a pass by its holders, its
+	// line, its cap and its P0 bound alone: a pass that reads what the last one read, which
+	// released and started nothing, releases and starts nothing either, and asks for no
+	// deadline.
+	if r.quiet && !moved && p.Cap == r.quietCap && p.P0Bound == r.quietBound {
+		return
+	}
 	decision := r.admission.Pass(p)
+	r.quiet = r.shaped && r.rule.signals == signals.Off && len(decision.Release) == 0 && len(decision.Start) == 0
+	r.quietCap, r.quietBound = p.Cap, p.P0Bound
 	for _, key := range decision.Release {
 		iss := r.issues[key]
 		if iss == nil {
@@ -894,42 +907,8 @@ func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
 // chain goes down, since most issues block none: the issue the chain stands at is on it
 // whether the set holds it or not.
 func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]bool) IssueState {
-	root := r.rootOf(iss.key)
-	// The moment on the state is the moment of the start the issue waits to make: an issue
-	// with no work left to run waits to make none, and one whose work goes on while it holds
-	// no slot waits at the moment its slot was taken away for the wait, which is where the
-	// daemon's line stands it (record.Issue.ReleasedForWaitAt, record.LineEntry.Since).
-	due := time.Time{}
-	switch {
-	case iss.running && !iss.slot && iss.forWait:
-		if last := len(iss.slots) - 1; last >= 0 {
-			due = iss.slots[last].Given
-		}
-	case !iss.running && !iss.workOver():
-		due = iss.dueAt
-	}
-	state := IssueState{
-		Key:      iss.key,
-		Project:  iss.in.Project,
-		Phase:    iss.standsAt(),
-		Priority: priorityOf(iss.in, r.now),
-		Rank:     rankOf(iss.in, r.now),
-		Root:     root,
-		RootRank: r.rankOf(root),
-		Arrived:  iss.arrived(),
-		// The issue has run work since it arrived, so its next start is work coming back: the
-		// daemon's line stands it in the returned part of its band, ahead of the issues whose
-		// first phase has never started (record.PartReturned, record.Waiting, which stands a
-		// tree's own root there and a child, a queued root and a re-admitted issue in the
-		// starting part, each of which the run reads as having started nothing).
-		Returned: iss.started,
-		Due:      due,
-		Waiting:  waiting != "",
-		WaitKind: waiting,
-		Ready:    iss.ready,
-		Slot:     iss.slot,
-		Since:    iss.slotSince,
-	}
+	state := r.lineFields(iss)
+	state.Waiting, state.WaitKind = waiting != "", waiting
 	if depth >= raw.AncestorLevels {
 		return state
 	}
@@ -956,6 +935,46 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		delete(seen, link.waiter)
 	}
 	return state
+}
+
+// lineFields is what a rule reads of one issue at the run's moment but for what holds it and the
+// issues whose start waits on it: its own facts, and the tree root standing above it with that
+// root's board rank (stateIn).
+func (r *run) lineFields(iss *issueRun) IssueState {
+	root := r.rootOf(iss.key)
+	// The moment on the state is the moment of the start the issue waits to make: an issue
+	// with no work left to run waits to make none, and one whose work goes on while it holds
+	// no slot waits at the moment its slot was taken away for the wait, which is where the
+	// daemon's line stands it (record.Issue.ReleasedForWaitAt, record.LineEntry.Since).
+	due := time.Time{}
+	switch {
+	case iss.running && !iss.slot && iss.forWait:
+		if last := len(iss.slots) - 1; last >= 0 {
+			due = iss.slots[last].Given
+		}
+	case !iss.running && !iss.workOver():
+		due = iss.dueAt
+	}
+	return IssueState{
+		Key:      iss.key,
+		Project:  iss.in.Project,
+		Phase:    iss.standsAt(),
+		Priority: priorityOf(iss.in, r.now),
+		Rank:     rankOf(iss.in, r.now),
+		Root:     root,
+		RootRank: r.rankOf(root),
+		Arrived:  iss.arrived(),
+		// The issue has run work since it arrived, so its next start is work coming back: the
+		// daemon's line stands it in the returned part of its band, ahead of the issues whose
+		// first phase has never started (record.PartReturned, record.Waiting, which stands a
+		// tree's own root there and a child, a queued root and a re-admitted issue in the
+		// starting part, each of which the run reads as having started nothing).
+		Returned: iss.started,
+		Due:      due,
+		Ready:    iss.ready,
+		Slot:     iss.slot,
+		Since:    iss.slotSince,
+	}
 }
 
 // rootOf is the tree root standing above key at the run's moment: the issue at the top of the
@@ -1456,46 +1475,120 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	return moved
 }
 
-// ranks is the place of each issue with a pull request of the queue's repository in the run's
-// delivery order, the lowest place ranking highest: the order the run's priority rule puts them
-// in. The places stand as the last reading gave them where no reading of those issues has been
-// taken back since, or where each reading taken again is the one before (issueRun.version):
-// the rule's order is a function of the line alone (PriorityRule).
-func (r *run) ranks(queue *queueRun) map[string]int {
+// ranks reads the place of each issue with a pull request of the queue's repository in the
+// run's delivery order, the lowest place ranking highest: the order the run's priority rule puts
+// them in (queueRun.rankOf, and queueRun.unranked for an issue the order does not place). The
+// places stand as the last reading gave them where no reading of those issues has been taken
+// back since, or where each reading taken again is the one before (issueRun.version): the
+// rule's order is a function of the line alone (PriorityRule).
+//
+// A rule that orders the line by comparing two issues at a time (lineComparer) gives the one
+// order that comparison and the issues' places in the line agree on, so the issues whose
+// readings moved are taken out of the last order and each put back where the comparison puts
+// it, which is the order a sort of the whole line gives.
+func (r *run) ranks(queue *queueRun) {
 	if queue.ranksRead {
-		return queue.ranks
+		return
 	}
 	queue.ranksRead = true
-	same := queue.ranks != nil
-	if !same {
+	first := queue.rankOf == nil
+	if first {
 		queue.rankMarked = newIssueSet(len(r.order))
 	}
 	// Only a reading a change took back can have moved since the last reading of the order:
 	// every other issue's reading stands with its version (run.keptState).
-	read := queue.ranked
-	if same {
-		read = queue.rankDirty
+	read := queue.rankDirty
+	if first {
+		read = queue.ranked
 	}
+	comparer, compares := r.priority.(lineComparer)
+	if compares && queue.keys == nil {
+		queue.keys = make([]IssueState, len(queue.ranked))
+	}
+	queue.moved = queue.moved[:0]
 	for _, iss := range read {
 		at := queue.rankedAt[iss]
+		if compares {
+			// A rule that compares two issues at a time reads only the fields of the line,
+			// and of those only the ones compareLine reads can move the order.
+			fields := r.lineFields(iss)
+			if first || !sameOrderFields(&fields, &queue.keys[at]) {
+				queue.keys[at] = fields
+				queue.moved = append(queue.moved, at)
+			}
+			continue
+		}
 		waiting, _ := r.heldOf(iss)
 		r.keptState(iss, waiting)
 		if queue.versions[at] != iss.version {
-			queue.versions[at], same = iss.version, false
+			queue.versions[at] = iss.version
+			queue.moved = append(queue.moved, at)
 		}
 	}
 	queue.rankDirty = queue.rankDirty[:0]
 	clear(queue.rankMarked)
-	if same {
-		return queue.ranks
+	if !first && len(queue.moved) == 0 {
+		return
+	}
+	queue.ranksGen++
+	if compares {
+		if first {
+			queue.order = make([]int, len(queue.ranked))
+			for at := range queue.order {
+				queue.order[at] = at
+			}
+			slices.SortFunc(queue.order, func(a, b int) int {
+				return cmp.Or(comparer.compareStates(&queue.keys[a], &queue.keys[b]), cmp.Compare(a, b))
+			})
+			queue.rankOf = make([]int, len(queue.ranked))
+			queue.unranked = len(queue.ranked)
+		} else {
+			r.reorder(queue, comparer)
+		}
+		for rank, at := range queue.order {
+			queue.rankOf[at] = rank
+		}
+		return
 	}
 	queue.line = queue.line[:0]
 	for _, iss := range queue.ranked {
 		queue.line = append(queue.line, iss.state)
 	}
-	queue.ranks = places(r.priority, queue.line)
-	queue.ranksGen++
-	return queue.ranks
+	placed := places(r.priority, queue.line)
+	queue.rankOf = make([]int, len(queue.ranked))
+	queue.unranked = len(placed)
+	for at, iss := range queue.ranked {
+		rank, held := placed[iss.key]
+		if !held {
+			rank = queue.unranked
+		}
+		queue.rankOf[at] = rank
+	}
+}
+
+// reorder takes the issues whose readings moved (queueRun.moved) out of the queue's delivery
+// order and puts each back at the place comparer gives it, a tie falling to the issues' places
+// in the line, as the rule's own sort of the line breaks one.
+func (r *run) reorder(queue *queueRun, comparer lineComparer) {
+	slices.Sort(queue.moved)
+	queue.order = slices.DeleteFunc(queue.order, func(at int) bool {
+		_, found := slices.BinarySearch(queue.moved, at)
+		return found
+	})
+	for _, at := range queue.moved {
+		fields := &queue.keys[at]
+		place, _ := slices.BinarySearchFunc(queue.order, at, func(other, _ int) int {
+			return cmp.Or(comparer.compareStates(&queue.keys[other], fields), cmp.Compare(other, at))
+		})
+		queue.order = slices.Insert(queue.order, place, at)
+	}
+}
+
+// sameOrderFields says whether two readings of an issue's line fields read alike in each field
+// the comparison of a line reads (compareLine).
+func sameOrderFields(a, b *IssueState) bool {
+	return a.Key == b.Key && a.Priority == b.Priority && a.Returned == b.Returned && a.Due.Equal(b.Due) &&
+		a.Root == b.Root && a.RootRank == b.RootRank && a.Rank == b.Rank
 }
 
 // predecessors is the pull requests of the issues whose merge key's issue records an explicit

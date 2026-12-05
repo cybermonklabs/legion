@@ -144,7 +144,9 @@ type Pass struct {
 	// Line is every issue that waits for one of the cap's slots: each whose next start is due,
 	// and each whose work goes on while it holds none, which the daemon's own line holds too
 	// (record.LineWaitingOnIssue). A rule that starts the second takes nothing of its work: it
-	// hands it the slot it waits for and the work runs on.
+	// hands it the slot it waits for and the work runs on. Like Holding, the slice is the
+	// loop's own: a rule reads it and changes nothing of it, and one that keeps any of it past
+	// its answer keeps a copy.
 	Line []IssueState
 	// Draw is the run's source of admission draws, seeded by the run's seed on a stream of its
 	// own: a draw here moves no draw of another kind.
@@ -211,14 +213,18 @@ type QueuePull struct {
 	Issue        string
 	OtherProject bool
 	// Head is the commit the pull request's own work has reached at the run's moment: the head
-	// the record shows at WorkAt, "" where it shows none by then.
+	// the record shows at the moment that work has reached (Reached), "" where it shows none by
+	// then.
 	Head string
-	// WorkAt is the moment of the record the pull request's own work stands at at the run's
-	// moment, which a rule reads the recorded facts of that work by — its heads, its reviews,
-	// its checks, its merge and its close — since a rule that moves the issue's work moves
-	// them with it. It is the zero time for a pull request of another project and for one
-	// whose issue the run runs no work of, whose facts stand at the run's own moment.
-	WorkAt time.Time
+	// WorkAt is the moment of the record the pull request's own work stood at at the run's
+	// moment WorkSince, which a rule reads the recorded facts of that work by — its heads, its
+	// reviews, its checks, its merge and its close — since a rule that moves the issue's work
+	// moves them with it. From WorkSince on the work runs on with the run's clock (Reached); a
+	// zero WorkSince is work that stands at WorkAt. WorkAt is the zero time for a pull request
+	// of another project and for one whose issue the run runs no work of, whose facts stand at
+	// the run's own moment.
+	WorkAt    time.Time
+	WorkSince time.Time
 	// WorkStill says the pull request's own work stands still at WorkAt at the run's moment,
 	// and WorkStops is the moment of the record that work runs on to with the run's clock and
 	// no further, the zero time for work that runs on without a bound: a fact of the record
@@ -235,6 +241,16 @@ type QueuePull struct {
 	// Predecessors are the pull requests of the issues whose merge this one's issue records an
 	// explicit merge order behind, by the links standing at the run's moment.
 	Predecessors []int
+}
+
+// Reached is the moment of the record the pull request's own work has reached at the run's
+// moment at: WorkAt, run on from WorkSince with the clock as far as WorkStops, and at itself for
+// a pull request whose facts stand at the run's own moment.
+func (p QueuePull) Reached(at time.Time) time.Time {
+	if p.WorkAt.IsZero() {
+		return at
+	}
+	return ranOn(p.WorkAt, p.WorkSince, at, p.WorkStops)
 }
 
 // Conflicts answers whether one pull request's merge would add a conflict to another's. The run
@@ -267,12 +283,11 @@ type Queue struct {
 	// order the entry to the queue asks for none of it.
 	Pulls func() []QueuePull
 	// PullsChanged answers, after a call of Pulls, the place in its answer of each pull request
-	// whose head, rank, merge, predecessors or way its work moves (WorkStill, WorkStops, and
-	// where WorkAt stands against the clock) the run has changed since the last call of
-	// PullsChanged, in order; the place of each pull request stands from one call of Pulls to the
-	// next. Between two of them a pull request's WorkAt moves on with the clock alone. The answer
-	// stands until the next step. It is nil for a caller that keeps no such account, whose every
-	// pull request a rule reads afresh at each step.
+	// whose head, rank, merge, predecessors or work (WorkAt, WorkSince, WorkStill, WorkStops) the
+	// run has changed since the last call of PullsChanged, in order; the place of each pull
+	// request stands from one call of Pulls to the next. The answer stands until the next step.
+	// It is nil for a caller that keeps no such account, whose every pull request a rule reads
+	// afresh at each step.
 	PullsChanged func() []int
 	// Conflicts answers whether one pull request's merge would add a conflict to another's.
 	Conflicts Conflicts

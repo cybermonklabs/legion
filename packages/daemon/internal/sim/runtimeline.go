@@ -158,7 +158,11 @@ func (r *run) distributions() []Distribution {
 // no stand at all.
 func (r *run) record() {
 	// An issue stands anywhere new only while it is active, and one whose course holds where
-	// it stands has nothing to add to it (runreads.go).
+	// it stands has nothing to add to it (runreads.go): with no reading taken back since the
+	// last record, every active issue's course holds, and none can settle that did not.
+	if r.recordsRead {
+		return
+	}
 	for iss := range r.activeIssues() {
 		if !iss.recorded {
 			iss.recorded = true
@@ -166,6 +170,7 @@ func (r *run) record() {
 		}
 		r.settle(iss)
 	}
+	r.recordsRead = true
 }
 
 // recordStand puts where iss stands at the run's moment into its course.
