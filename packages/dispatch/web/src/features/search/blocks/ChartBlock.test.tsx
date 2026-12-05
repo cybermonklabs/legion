@@ -117,6 +117,12 @@ function drawnTicks(host: HTMLElement): { readonly value: number; readonly y: nu
   }));
 }
 
+/** Where the plot's value axis runs, in the drawing's 160 px: its highest tick at the top of the
+ *  plot, 20 px down, which leaves room for that tick's value written above a bar, and its lowest
+ *  tick at the plot's foot, 8 px above the drawing's bottom edge. */
+const PLOT_TOP = 20;
+const PLOT_FOOT = 152;
+
 /** The value axis's scale as the chart draws it: the height of a value, read from where the
  *  axis's lowest and highest ticks are drawn. */
 function axisScale(host: HTMLElement): (value: number) => number {
@@ -126,6 +132,10 @@ function axisScale(host: HTMLElement): (value: number) => number {
   if (low === undefined || high === undefined || low === high) {
     throw new Error("the chart draws no value axis");
   }
+  // The axis spans the plot, so no mark scaled to it rises past the drawing or over what stands
+  // above it.
+  expect(high.y).toBeCloseTo(PLOT_TOP);
+  expect(low.y).toBeCloseTo(PLOT_FOOT);
   // Every tick stands on the scale its lowest and highest ticks make.
   const y = (value: number) =>
     low.y + ((value - low.value) / (high.value - low.value)) * (high.y - low.y);
