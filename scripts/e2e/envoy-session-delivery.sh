@@ -448,6 +448,7 @@ cleanup() {
   trap - EXIT
   set +e
   for label in pi cc; do close_fd "$label"; stop_label "$label"; done
+  stop_label native-model
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch natsd \
     model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch keep-listener-shared \
     keep-listener-dispatch; do

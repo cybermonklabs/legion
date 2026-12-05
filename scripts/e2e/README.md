@@ -4743,6 +4743,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments
 
 Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
 The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
+On exit from either profile, the stack stops its client sessions, then stops the loopback Claude model provider and waits for it to exit.
 The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.
 The regular proof above keeps its own inputs and cases.
 
