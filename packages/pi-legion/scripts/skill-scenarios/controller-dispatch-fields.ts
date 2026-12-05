@@ -84,7 +84,8 @@ const DOCUMENT_PRECONDITION = exclusions([
 ]);
 const UPLOAD_FORM = exclusions(
   ["actor", "writer identity and origin"],
-  ["precondition", "write precondition, not the replacement"]
+  ["precondition", "write precondition, not the replacement"],
+  ["upload_source", "source marker whose one accepted value is file-picker"]
 );
 
 const SCOPED_BODY = [
