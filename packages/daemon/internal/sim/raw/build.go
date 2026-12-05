@@ -57,6 +57,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	}
 
 	trace := buildTrace(manifest, parts, data.logLines, data.events)
+	data.events = nil // the trace took them
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
 	// A repository GitHub renamed is one repository, and the window names it by the name it has
@@ -68,6 +69,11 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	if err != nil {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
+	// The trace holds what the record says and the kills are matched: the daemon's own lines
+	// are read no further, and all that is left to read of them is whether the directory holds
+	// any at all, so they are released before the window is built.
+	hasLines := len(data.logLines) > 0
+	data.logLines = nil
 
 	w := window.Window{
 		Format:          window.Format,
@@ -187,6 +193,12 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			w.Repositories[repoName] = wr
 			w.Unreadable = append(w.Unreadable, unreadable...)
 			validationReasons = append(validationReasons, valReasons...)
+			// The repository is built and what the window holds of its inputs it holds itself:
+			// its pull requests, timelines, runs and git readings are released here, so that
+			// the build holds one repository's inputs at a time rather than every
+			// repository's at once. Its merges stay, which a cut history the collection
+			// recorded is weighed against once every repository is built.
+			*repoData = rawRepoData{merges: repoData.merges}
 		}
 	}
 	w.Paths = intern.Paths
@@ -217,7 +229,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	// Signals series: where the raw directory holds each signal, and the record of each.
 	w.Signals = buildSignals(
 		signalSpans(window.Span{From: reach, To: manifest.To.Add(time.Duration(manifest.After)).UTC()},
-			len(data.logLines) > 0, len(data.launcher) > 0, data.provider),
+			hasLines, len(data.launcher) > 0, data.provider),
 		data.provider, killMatch, signalAsks, data.launcher != nil)
 
 	// Validation section (only when removal reasons were matched/supplied).

@@ -238,6 +238,10 @@ type traceBuilder struct {
 	posts         map[string][]time.Time
 }
 
+// buildTrace reads the window's parts, the daemon's lines and each issue's Dispatch events into
+// one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
+// are merged into one list and the issue's own list is released as it is merged, so that the
+// events of a window of any size are held once and not twice.
 func buildTrace(manifest RawManifest, parts []window.Part, lines []LogLine, rawEvents map[string][]readEvent) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
 
@@ -260,7 +264,11 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines []LogLine, rawE
 	}
 	slices.SortStableFunc(filteredLines, func(a, b LogLine) int { return a.Head().Time.Compare(b.Head().Time) })
 
-	var events []readEvent
+	read := 0
+	for _, evs := range rawEvents {
+		read += len(evs)
+	}
+	events := make([]readEvent, 0, read)
 	for _, key := range slices.Sorted(maps.Keys(rawEvents)) {
 		var last time.Time
 		for _, ev := range rawEvents[key] {
@@ -270,6 +278,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines []LogLine, rawE
 			last = ev.event.At
 			events = append(events, ev)
 		}
+		delete(rawEvents, key)
 	}
 	slices.SortStableFunc(events, func(a, b readEvent) int {
 		return cmp.Or(a.event.At.Compare(b.event.At), cmp.Compare(a.event.ID, b.event.ID))

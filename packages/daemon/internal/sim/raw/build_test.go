@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -822,4 +823,71 @@ func TestARawDirectoryWhosePullRequestsNameTwoRepositoriesIsRefused(t *testing.T
 	if err == nil || !strings.Contains(err.Error(), "acme/repo-9") || !strings.Contains(err.Error(), "acme/repo-1") {
 		t.Fatalf("Build = %v, want a refusal naming both acme/repo-1 and acme/repo-9", err)
 	}
+}
+
+// The collector's git file names the paths a head changes in the reading of that head, and the
+// heads of one pull request change the same files over and over: the file of a fortnight of one
+// repository names a few tens of thousands of distinct paths in millions of places. The build
+// holds what the reader read of the directory until the window is built, so what a file costs
+// the build is what the reader holds of it. The reader holds each path of a file once, so that
+// cost follows the distinct paths of the file and not the places they stand in.
+//
+// The heap is read around the reading, so this one does not run beside another test.
+func TestTheReaderHoldsAPathEveryReadingNamesOnce(t *testing.T) {
+	const heads, paths = 200, 150
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile:                        jsonLines(bootLine),
+		RawGitDir + "/acme__repo-1.jsonl": readingsOfTheSamePaths(heads, paths),
+	})
+
+	before := heldBytes()
+	data, err := readRawDir(dir)
+	if err != nil {
+		t.Fatalf("readRawDir: %v", err)
+	}
+	held := heldBytes() - before
+	runtime.KeepAlive(data)
+
+	// A copy of a path in each of the 30,000 places those readings name weighs the file at over
+	// two megabytes; each path held once, the places holding their 16-byte headers alone, it
+	// weighs about six hundred kilobytes. The limit stands between the two.
+	const limit = 1 << 20
+	if held > limit {
+		t.Errorf("the reader holds %d bytes of a git file whose %d readings each name the same %d paths, want under %d: each path held once",
+			held, heads, paths, limit)
+	}
+}
+
+// heldBytes is what the heap holds now: the bytes of everything still reachable, read after two
+// collections, the second of which clears what the first left floating.
+func heldBytes() uint64 {
+	var stats runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+// readingsOfTheSamePaths is a git file of one pull request whose every head was read against the
+// same base commit and names the same paths, as the heads of a pull request that is pushed again
+// and again do.
+func readingsOfTheSamePaths(heads, paths int) string {
+	named := make([]string, paths)
+	for i := range named {
+		named[i] = fmt.Sprintf("packages/acme/internal/sim/raw/testdata/collected/%03d/a-file-whose-name-is-as-long-as-the-real-ones-%03d.go", i, i)
+	}
+	encoded, err := json.Marshal(named)
+	if err != nil {
+		panic(err)
+	}
+	base := strings.Repeat("b", 40)
+	lines := []string{fmt.Sprintf(`{"kind":"pull","pr":10,"merge":"","base":"main","baseChanges":[],"heads":%d}`, heads)}
+	for i := range heads {
+		sha := fmt.Sprintf("%040x", i+1)
+		lines = append(lines,
+			fmt.Sprintf(`{"kind":"head","pr":10,"sha":"%s","at":"2001-03-05T10:%02d:00Z","from":"commit"}`, sha, i%60),
+			fmt.Sprintf(`{"kind":"reading","pr":10,"sha":"%s","tip":"%s","mergeBase":"%s","paths":%s,"verdicts":[{"base":"%s","conflict":false,"pathCount":0}]}`,
+				sha, base, base, encoded, base))
+	}
+	return jsonLines(append(lines, `{"kind":"done","pr":10}`)...)
 }

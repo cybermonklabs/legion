@@ -349,6 +349,62 @@ func (s *rawSource) sum() string {
 	return hex.EncodeToString(s.digest.Sum(nil))
 }
 
+// keptStrings is what one input file of the raw directory repeats, held once: the paths of a
+// repository's commits and of its heads, the commit ids the verdicts of its heads name, and the
+// branches of its pull requests, which the file of a window of any size names the same tens of
+// thousands of times each. The reader keeps the first copy it read of each string and gives
+// that one to every later line of the file, so that the file weighs what its distinct strings
+// weigh rather than what its lines repeat.
+type keptStrings map[string]string
+
+// keep is s read as the copy of it the file first gave.
+func (k keptStrings) keep(s string) string {
+	kept, ok := k[s]
+	if !ok {
+		k[s] = s
+		return s
+	}
+	return kept
+}
+
+// keepAll is paths, each path the copy kept, in a list of its own length: one the parser grew
+// holds more places than it fills. An empty list is answered as it stands.
+func (k keptStrings) keepAll(paths []string) []string {
+	if len(paths) == 0 {
+		return paths
+	}
+	kept := make([]string, len(paths))
+	for i, path := range paths {
+		kept[i] = k.keep(path)
+	}
+	return kept
+}
+
+// gitLine holds once the strings of one git line its kind gives (ParseGitLine).
+func (k keptStrings) gitLine(gl *GitLine) {
+	switch gl.Kind {
+	case GitCommitLine:
+		gl.Commit.SHA = k.keep(gl.Commit.SHA)
+		gl.Commit.Paths = k.keepAll(gl.Commit.Paths)
+	case GitPullLine:
+		gl.Pull.Merge = k.keep(gl.Pull.Merge)
+		gl.Pull.Base = k.keep(gl.Pull.Base)
+	case GitHeadLine, GitReadingLine:
+		gl.Head.SHA = k.keep(gl.Head.SHA)
+		gl.Head.From = k.keep(gl.Head.From)
+		gl.Head.Tip = k.keep(gl.Head.Tip)
+		gl.Head.MergeBase = k.keep(gl.Head.MergeBase)
+		gl.Head.Paths = k.keepAll(gl.Head.Paths)
+		for i := range gl.Head.Verdicts {
+			gl.Head.Verdicts[i].Base = k.keep(gl.Head.Verdicts[i].Base)
+		}
+	case GitMissingLine:
+		gl.Missing.Head = k.keep(gl.Missing.Head)
+		gl.Missing.Base = k.keep(gl.Missing.Base)
+		gl.Missing.Reason = k.keep(gl.Missing.Reason)
+	}
+}
+
 func (d *rawDirData) loadFile(name string, source *rawSource) error {
 	switch name {
 	case RawLogFile:
@@ -509,11 +565,13 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			return fmt.Errorf("invalid repo name %q", parts[1])
 		}
 		r := d.repo(repo)
+		kept := keptStrings{}
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			gl, err := ParseGitLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
+			kept.gitLine(&gl)
 			switch gl.Kind {
 			case GitCommitLine:
 				r.gitCommits = append(r.gitCommits, gl.Commit)
