@@ -749,6 +749,24 @@ run_tool "$root" bun-installs
 check "exits 0" "$(is "$status" 0)"
 check "classes as lockfile-only" "$(contains "$out" "^lockfile-only	\.github/workflows/ci\.yaml${colon}[0-9]*	- run: bun install --lockfile-only$")"
 
+echo "case: bun-installs reads nothing Python cached under __pycache__"
+root=$(fixture pycache)
+mkdir -p "$root/.github/scripts/__pycache__"
+printf 'bun install --frozen-lockfile\n' > "$root/.github/scripts/__pycache__/helper.cpython-313.pyc"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
+YAML
+run_tool "$root" bun-installs
+check "exits 0" "$(is "$status" 0)"
+check "lists nothing of the cache" "$(is "$(has_text "$out" "__pycache__")" false)"
+check "and counts no install" "$(contains "$out" '^# 0 unwrapped frozen bun installs (0 total)$')"
+
 echo "case: a retry around a test fails retries"
 root=$(fixture retry-test)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -868,7 +886,7 @@ for uses, inputs, ladders in (("./.github/actions/install-crane", None, 2), ("./
     bound = sl.match_bound(uses, "", inputs)
     print(bound.bound_seconds == ladders * ladder and bound.case == "other work")
 bun = sl.match_bound("./.github/actions/setup-bun", "")
-print(bun.bound_seconds == 3 * 180 + 2 * 20 + ladder and bun.case == "other work")
+print(bun.bound_seconds == ladder and bun.case == "other work")
 stage = sl.match_bound("", ".github/scripts/ci-tools-proof.sh stage")
 print(stage.bound_seconds == 19 * ladder and stage.case == "other work")
 PY
@@ -879,7 +897,7 @@ check "install-crane: its row's primary and second source, each 130 s and the ro
 check "install-jj from a second checkout: the mise row's two sources and the jj row's second" \
   "$(is "$(sed -n 3p <<<"$ladders")" True)"
 check "install-model-tools: two rows of two sources, and four with java" "$(is "$(sed -n 4,5p <<<"$ladders" | sort -u)" True)"
-check "setup-bun: oven-sh/setup-bun's three attempts and their waits, then npm's ladder" \
+check "setup-bun: npm's ladder alone, oven-sh/setup-bun's own retry being the step's other work" \
   "$(is "$(sed -n 6p <<<"$ladders")" True)"
 check "ci-tools-proof.sh stage: 19 ladders over its 11 rows" "$(is "$(sed -n 7p <<<"$ladders")" True)"
 

@@ -465,7 +465,7 @@ def helper_reachers(helper: str = "gh-read.sh", root: Path = Path(".")) -> tuple
 # Generalised script reach for step-limits.py: every repository script under .github/scripts,
 # .github/actions, scripts, or packages/*/scripts (test files, fixtures and non-scripts aside)
 # that a workflow step, a local action or another reached script runs or sources.
-_SKIP_SCRIPT_DIRS = {"testdata", "fixtures", "__fixtures__", "__tests__", "node_modules"}
+_SKIP_SCRIPT_DIRS = {"testdata", "fixtures", "__fixtures__", "__tests__", "node_modules", "__pycache__"}
 _TEST_SCRIPT_SUFFIXES = (
     ".test.sh", ".test.bash", ".test.ts", ".test.mts", ".test.js", ".test.mjs", ".test.cjs",
     ".test.py", "_test.go", "_test.py",
@@ -556,7 +556,8 @@ def heredoc_interpreter(before: str) -> str | None:
     body that is data, as `cat <<EOF`'s is, or that a script file or `-c` program reads."""
     words = _split_shell_words(_LAST_COMMAND.split(before)[-1])
     idx = 0
-    while idx < len(words) and (words[idx] in _SHELL_KEYWORDS or words[idx] == "env" or _ENV_ASSIGN.match(words[idx])):
+    while idx < len(words) and (words[idx] in _SHELL_KEYWORDS or words[idx] == "env"
+                                or _ENV_ASSIGN.match(words[idx])):
         idx += 1
     if idx < len(words) and words[idx] == "timeout":
         idx += 1

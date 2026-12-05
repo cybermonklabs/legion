@@ -288,10 +288,6 @@ def _second_attempts(*max_times: int) -> int:
     return sum(2 * t for t in max_times)
 
 
-# oven-sh/setup-bun's own download (@actions/tool-cache's downloadTool, at the pin of .github/actions/setup-bun):
-# 3 attempts, 10 to 20 s apart, each cut after 3 minutes with no data. None of them is this repository's to make
-# fewer, so its least is its whole bound.
-SETUP_BUN_ACTION_SECONDS = 3 * 180 + 2 * 20
 _FETCH_ROW = _ladders(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)  # ci_tools_fetch of a row: its primary, then its second
 _FETCH_ROW_LEAST = _second_attempts(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)
 _ONE_SOURCE = _ladders(CI_TOOLS_MAX_TIME)  # ci_tools_fetch_fallback, or ci_tools_fetch_primary: one source
@@ -417,14 +413,15 @@ BOUNDS: dict[str, dict[str, Any]] = {
                  "apalache, each its primary and its second source, each 130 s of new attempts + 60 s last attempt, "
                  "+ the unpack"),
     },
+    # setup-bun's first source is oven-sh/setup-bun, an action whose own retry this change leaves as it is: its time
+    # is the step's other work, which the reading sizes, and no bound of this repository's.
     "setup-bun": {
         "kind": "action",
-        "bound_seconds": SETUP_BUN_ACTION_SECONDS + _ONE_SOURCE,
-        "min_seconds": SETUP_BUN_ACTION_SECONDS + _ONE_SOURCE_LEAST,
+        "bound_seconds": _ONE_SOURCE,
+        "min_seconds": _ONE_SOURCE_LEAST,
         "case": "other work",
-        "note": ("setup-bun: oven-sh/setup-bun's 3 attempts of at most 3 minutes with no data, 10 to 20 s apart "
-                 "(3 x 180 + 2 x 20 s), then ci_tools_fetch_fallback from npm (130 s of new attempts + 60 s last "
-                 "attempt), + the checks"),
+        "note": ("setup-bun: ci_tools_fetch_fallback from npm (130 s of new attempts + 60 s last attempt), + "
+                 "oven-sh/setup-bun's download with its own retry and the checks, the other work"),
     },
     # ci-tools-proof.sh stage fetches each row of its STAGED_ROWS: crane, changie, gotestsum, mise, elan,
     # pulumi-docker, pulumi-cli and helm through ci_tools_fetch (primary and second source, 16 ladders), jj and
