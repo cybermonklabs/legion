@@ -425,7 +425,8 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // no read of the tables answers for them. A `#id` naming a block of the very version being
 // written, or one whose ask the same transaction opens - settlement makes the ask of every new
 // question block of an edit in one transaction - resolves to the ask it will name once the write
-// phase has run.
+// phase has run, and so does a copy whose opening line in that version names its source: the
+// line comes before its node's copied_from tuple, which the same write phase claims after.
 //
 // It costs one statement: whether who may see the document, its latest version and the asks of
 // its blocks are read together. A second statement reads the asks copied blocks name, and is sent
@@ -458,7 +459,8 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 //     only for a block the latest version declares, and only where the artifacts row exists.
 //  4. The asks of the copied blocks with no ask of their own, read in a second statement, each
 //     copy's source taken from its block node's standing copied_from tuple first and from its
-//     opening line only where the node holds none.
+//     opening line only where the node holds none, save in a text this transaction queued, whose
+//     line is newer than the tuple its write phase claims after: there the line is read first.
 func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
@@ -556,13 +558,20 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	}
 	copiedBy := map[string][]string{}
 	sources := []string{}
+	// A copy names its source on its block node's copied_from tuple, which settlement states once
+	// the version's blocks are indexed (docs' claimCopies), and on its opening line, which every
+	// version this build writes keeps in step with that tuple (docs' keptAskState). A version this
+	// transaction has queued is read before its own claim is written, so where it names a source
+	// on the line, that line is the newer of the two, and the tuple is taken only for a copy whose
+	// line names none. A stored version's line may be one the release before wrote, so there the
+	// tuple is taken first.
 	for _, block := range blocks {
 		if _, own := questions[block.ID]; own {
 			continue
 		}
-		source, held := stated[block.ID]
-		if !held {
-			source = block.CopiedFrom
+		source := block.CopiedFrom
+		if copied, held := stated[block.ID]; held && (!queued || source == "") {
+			source = copied
 		}
 		if source == "" {
 			continue
@@ -594,6 +603,13 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	return questions, nil
 }
 
+// BlockCopiedFrom is the copied_from a block's node holds as it stands now: the node the
+// document's block index names for the block (document_blocks.node_address), and the ask that
+// node's copied_from tuple names.
+type BlockCopiedFrom struct {
+	Node, Ask string
+}
+
 // copiedFromTupleJoin is the lateral join c over graph_tuples that answers, for each block row
 // aliased by alias (document_blocks), the newest copied_from tuple from its block node to each ask
 // node, as c.to_id, with that tuple's asserted column, c.asserted: whether it asserts or retracts
@@ -608,15 +624,17 @@ func copiedFromTupleJoin(alias string) string {
 		) c`
 }
 
-// DocumentCopiedFrom is, for every block of document doc whose block node the document's block
-// index holds, whatever the block's type now, the ask that node's copied_from tuple names as it
-// stands now (graphstore.TupleCopiedFrom, graphstore.CurrentTupleRead), keyed by block id.
-// Settlement reads it once, to retract the copied_from of each block that is no longer an ask
-// block copying an ask (docs' claimCopies): one a person retyped, or one the settlement's version
-// drops.
-func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]string, error) {
+// DocumentCopiedFrom is, for every block of document doc whose row in the document's block index
+// names a node, whatever the block's type now, the copied_from each such node holds as it stands
+// now (graphstore.TupleCopiedFrom, graphstore.CurrentTupleRead), keyed by block id, with the node
+// the row names. Settlement reads it once, in its read phase, before its own block index is
+// written, to retract the copied_from of each block that is no longer an ask block (docs'
+// claimCopies): one a person retyped. A block a version drops has its row deleted and its
+// copied_from retracted by the index pass of that version (heldCopiedFrom), so it needs no read of
+// the rows.
+func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]BlockCopiedFrom, error) {
 	rows, err := q.Query(ctx, `
-		select d.block_id, c.to_id
+		select d.block_id, d.node_address, c.to_id
 		from document_blocks d
 		`+copiedFromTupleJoin("d")+`
 		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted
@@ -625,14 +643,14 @@ func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]
 		return nil, err
 	}
 	defer rows.Close()
-	stated := map[string]string{}
+	stated := map[string]BlockCopiedFrom{}
 	for rows.Next() {
-		var block, ask string
-		if err := rows.Scan(&block, &ask); err != nil {
+		var block, node, ask string
+		if err := rows.Scan(&block, &node, &ask); err != nil {
 			return nil, err
 		}
 		if id, ok := canonicalUUID(ask); ok {
-			stated[block] = id
+			stated[block] = BlockCopiedFrom{Node: node, Ask: id}
 		}
 	}
 	return stated, rows.Err()

@@ -551,7 +551,7 @@ func (o *excerptOracle) indexBlocks(tx pgx.Tx, document string, number int, txt 
 	}
 	ctx := context.Background()
 	markdown, blocks := txt.rendered()
-	_, _, write, err := IndexBlocks(ctx, tx, document, number, time.Now(), markdown, blocks, read.located, nil, testOrigins)
+	_, _, write, err := IndexBlocks(ctx, tx, document, number, time.Now(), markdown, blocks, read.located, nil, testOrigins, TypedFacts{})
 	if err != nil {
 		o.t.Fatalf("index the blocks of version %d of %s: %v", number, o.name(document), err)
 	}
