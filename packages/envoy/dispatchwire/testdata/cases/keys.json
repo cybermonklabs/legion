@@ -1,0 +1,262 @@
+[
+  {
+    "input": "CORE-0",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "INFRA-007",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": ["INFRA-7"]
+  },
+  {
+    "input": "INFRA-1",
+    "issue_key": true,
+    "project_key": false,
+    "in_prose": ["INFRA-1"],
+    "as_word": ["INFRA-1"],
+    "spec_word": ["INFRA-1"],
+    "result_word": true,
+    "written": ["INFRA-1"]
+  },
+  {
+    "input": "INFRA-431",
+    "issue_key": true,
+    "project_key": false,
+    "in_prose": ["INFRA-431"],
+    "as_word": ["INFRA-431"],
+    "spec_word": ["INFRA-431"],
+    "result_word": true,
+    "written": ["INFRA-431"]
+  },
+  {
+    "input": "infra-1",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": true,
+    "written": ["INFRA-1"]
+  },
+  {
+    "input": "I-1",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "AB-1",
+    "issue_key": true,
+    "project_key": false,
+    "in_prose": ["AB-1"],
+    "as_word": ["AB-1"],
+    "spec_word": ["AB-1"],
+    "result_word": false,
+    "written": ["AB-1"]
+  },
+  {
+    "input": "ABCDEFGHIJ-1",
+    "issue_key": true,
+    "project_key": false,
+    "in_prose": ["ABCDEFGHIJ-1"],
+    "as_word": ["ABCDEFGHIJ-1"],
+    "spec_word": ["ABCDEFGHIJ-1"],
+    "result_word": false,
+    "written": ["ABCDEFGHIJ-1"]
+  },
+  {
+    "input": "ABCDEFGHIJK-1",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "IN_FRA-1",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": ["FRA-1"],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": true,
+    "written": []
+  },
+  {
+    "input": "_INFRA-1_",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": ["INFRA-1"],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": true,
+    "written": []
+  },
+  {
+    "input": "legion/INFRA-1",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": ["INFRA-1"],
+    "spec_word": ["INFRA-1"],
+    "result_word": true,
+    "written": []
+  },
+  {
+    "input": "INFRA-1.5",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": ["INFRA-1"],
+    "spec_word": ["INFRA-1"],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "INFRA-1x",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "INFRA-",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "INFRA-1234567890",
+    "issue_key": true,
+    "project_key": false,
+    "in_prose": ["INFRA-1234567890"],
+    "as_word": ["INFRA-1234567890"],
+    "spec_word": ["INFRA-1234567890"],
+    "result_word": true,
+    "written": []
+  },
+  {
+    "input": "INFRA 7",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": ["INFRA-7"]
+  },
+  {
+    "input": "infra-007",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": ["INFRA-7"]
+  },
+  {
+    "input": "INFRA007",
+    "issue_key": false,
+    "project_key": true,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": ["INFRA00-7", "INFRA0-7", "INFRA-7"]
+  },
+  {
+    "input": "CORE0",
+    "issue_key": false,
+    "project_key": true,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "I",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "AB",
+    "issue_key": false,
+    "project_key": true,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "ABCDEFGHIJ",
+    "issue_key": false,
+    "project_key": true,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "ABCDEFGHIJK",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "ab",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": false,
+    "written": []
+  },
+  {
+    "input": "A_B",
+    "issue_key": false,
+    "project_key": false,
+    "in_prose": [],
+    "as_word": [],
+    "spec_word": [],
+    "result_word": true,
+    "written": []
+  }
+]

@@ -28,6 +28,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -41,11 +42,10 @@ import (
 // LEGION-294's own collector reads).
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the same shape
-// this codebase's own issueKeyPattern uses elsewhere (packages/envoy/internal/dispatch/api/server.go,
-// packages/envoy/internal/dispatch/text/refs.go) -- duplicated here rather than imported because
-// both are unexported in their own packages and this package does not depend on either.
-var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
+// issueKeyCandidate matches a Dispatch issue key written as a word (e.g. ACME-1072): the title,
+// the body, the branch and the commit messages of a pull request each name an issue by one
+// (dispatchwire.IssueKeyWordPattern).
+var issueKeyCandidate = regexp.MustCompile(dispatchwire.IssueKeyWordPattern)
 
 // intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the

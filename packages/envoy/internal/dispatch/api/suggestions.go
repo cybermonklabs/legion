@@ -291,6 +291,10 @@ type relatedInput struct {
 	// record writes the check's records: write_suggestions rows for an issue or ask source and one
 	// related_checks row. The no-write route leaves it false.
 	record bool
+	// trees says the caller sent `Dispatch-Trees: 1` (wantsDisplayTrees), so each snippet an item
+	// carries comes with its tree (relatedSearch). answerRelated sets it from the request
+	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
+	trees bool
 }
 
 // relatedRecord is what the related_checks row of one check holds besides its source and what
@@ -443,7 +447,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = model.SearchResponse{Results: []model.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded, input.trees)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -503,7 +507,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -637,9 +641,9 @@ func (s *server) runRelatedCheck(
 // The stage holds a relatedMeaningSlot during embedding and the meaning statement,
 // not while it waits for keyword terms. If admission or the statement outlasts the
 // allowance, the check returns keyword results. decisionBlockChecks describes the
-// queue when one edit contains several questions.
+// queue when one edit contains several questions. trees is relatedInput.trees.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -691,7 +695,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -746,7 +750,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string, trees bool,
 ) (model.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -756,7 +760,7 @@ func (s *server) relatedMeaningSearch(
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -797,7 +801,7 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
-	excluded []string, meaning ...any,
+	excluded []string, trees bool, meaning ...any,
 ) (model.SearchResponse, error) {
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
@@ -827,9 +831,10 @@ func (s *server) relatedSearch(
 	}
 	defer rows.Close()
 	// A document hit's link opens the document with these words highlighted.
-	// A write's related-item check shows no snippet tree: nothing reads one, and the trees are
-	// the dashboard's to ask for.
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
+	// The snippet carries its tree for a caller that asked for the trees (relatedInput.trees),
+	// which of the reads that run this check is the dashboard's alone: a write's own check asks
+	// for none and pays for none.
+	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 }
 
 // relatedSearchQuery is Suggestions.SearchQuery: the best relatedSearchQueryTerms chosen terms,
@@ -1036,6 +1041,7 @@ func suggestionFromResult(result model.SearchResult, state string) model.WriteSu
 	}
 	if result.Kind != "ask" {
 		item.Snippet = result.Snippet
+		item.SnippetTree = result.SnippetTree
 	} else if state != "" {
 		item.Ask = &model.RelatedAsk{State: state}
 	}

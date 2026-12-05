@@ -536,6 +536,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},
 	// The settle of one source an owed-index queue held: block_grammar_owed or refs_grammar_owed.
 	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
+	// The settle of the queues a build that reads the whole rule drains (refs.DrainedQueues), which
+	// a write's own statement carries, and rebuild-refs' sweep of their rows whose source is gone:
+	// refs_forms_owed or refs_one_source_owed, neither of them projected.
+	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.settleQueues: delete from queue.table": {},
+	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.sweepOrphans: delete from queue.table": {},
 	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
 	// database of its own.
 	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},

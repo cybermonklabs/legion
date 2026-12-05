@@ -22,12 +22,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -521,7 +522,7 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -784,7 +785,11 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	if !query.Sort.Descending {
 		slices.Reverse(acts)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(acts, query.pageQuery))
+	page := pageOf(acts, query.pageQuery)
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, page.Items)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, page)
 }
 
 // relatedCheckStatsV2Query is GET /api/v2/related-check-stats's query.
@@ -828,7 +833,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	projects := []string{}
 	for _, project := range query.Project {
 		project = strings.TrimSpace(project)
-		if !projectKeyPattern.MatchString(project) {
+		if !dispatchwire.IsProjectKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}

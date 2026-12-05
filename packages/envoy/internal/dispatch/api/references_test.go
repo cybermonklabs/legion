@@ -2134,7 +2134,8 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 
 // A spec seeded at issue creation that cites an issue in bold, another project's issue in a code
 // span and a third project's issue as an autolink, which the spec stores as a link whose text is
-// its target, mentions all three. The source of each mention is the spec document, not the issue
+// its target, mentions all three: an address names its target wherever it is written, a code
+// span included (text.Indexed). The source of each mention is the spec document, not the issue
 // that owns it: the issue node writes no mention, and each target's backlink names the spec's
 // block holding it.
 func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T) {

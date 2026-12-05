@@ -105,7 +105,7 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 // replaceDocumentVersion reconciles a document version's references as docs' version write does
 // (replaceVersionRefs): the replacement, then the excerpts it cut, or with none the mark that
 // they are owed. blocksIndexed says the version's blocks were indexed first, which is what lets
-// the replacement settle the forms queue (Replacement.SettlingForms).
+// the replacement settle the drained queues (Replacement.SettlingDrainedQueues).
 func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, excerpts map[Target]model.GraphExcerpt, blocksIndexed bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -114,7 +114,7 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 		t.Fatalf("plan the references of version %d of %s: %v", number, document, err)
 	}
 	if blocksIndexed {
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
@@ -131,10 +131,10 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 
 // writeAskText indexes ask's whole text as this build's writes do, through reader. questionFirst
 // is a write of the ask's question - its creation, an edit - which reconciles the question's
-// references before the parts and settles the forms queue in the statement that ends the parts'
-// index (ItemIndexing.SettlingForms); otherwise it is a write of the parts alone - an answer -
-// which reconciles the question's references after them, dated at, and settles there
-// (Replacement.SettlingForms).
+// references before the parts and settles the drained queues in the statement that ends the
+// parts' index (ItemIndexing.SettlingDrainedQueues); otherwise it is a write of the parts alone
+// - an answer - which reconciles the question's references after them, dated at, and settles
+// there (Replacement.SettlingDrainedQueues).
 func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at time.Time, questionFirst bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -157,11 +157,11 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if questionFirst {
 			question.Queue(b)
-			parts.SettlingForms().Queue(b)
+			parts.SettlingDrainedQueues().Queue(b)
 			return nil
 		}
 		parts.Queue(b)
-		question.SettlingForms().Queue(b)
+		question.SettlingDrainedQueues().Queue(b)
 		return nil
 	}); err != nil {
 		t.Fatalf("index ask %s: %v", ask.ID, err)

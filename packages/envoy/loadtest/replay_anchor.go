@@ -276,22 +276,23 @@ func padOverhead(baseLen int) int {
 var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 // sectionStarts are the offsets in text where a removable run may start or end: 0 and each ATX
-// heading line that follows a blank line outside code fences and directive blocks.
+// heading line that follows a blank line outside code blocks (codeLines) and directive blocks.
 func sectionStarts(text string) []int {
 	starts := []int{0}
-	fence, directive, pos, prevBlank := false, 0, 0, true
-	for _, line := range strings.Split(text, "\n") {
+	code := codeLines(text)
+	directive, pos, prevBlank := 0, 0, true
+	for i, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~"):
-			fence = !fence
-		case !fence && strings.HasPrefix(s, ":::"):
+		case code[i]:
+			// A line of code is no section start, and opens and closes no directive block.
+		case strings.HasPrefix(s, ":::"):
 			if s == ":::" {
 				directive = max(0, directive-1)
 			} else {
 				directive++
 			}
-		case !fence && directive == 0 && pos > 0 && prevBlank && atxHeading.MatchString(line):
+		case directive == 0 && pos > 0 && prevBlank && atxHeading.MatchString(line):
 			starts = append(starts, pos)
 		}
 		prevBlank = s == ""

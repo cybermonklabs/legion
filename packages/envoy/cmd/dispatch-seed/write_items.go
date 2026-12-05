@@ -139,7 +139,13 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
-			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
+			// The ask's own refs rows hold the references of the text its row is indexed by
+			// (refs.AskIndexedText): its question, and nothing at all for an ask a document
+			// block holds, whose question the document's own index holds. A bare key written
+			// in code is shown rather than written, so no index holds it, while an address
+			// written there is a reference as any other is (text.Indexed).
+			indexed := refs.AskIndexedText(model.Ask{BlockID: blockID, Question: question})
+			mentions.add(ask.ID, text.Refs(text.Indexed(text.ExtractAt(indexed.Question, seedOrigins))), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
 				followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt})
 				if _, written := followed[ask.Follower]; !written {
@@ -258,15 +264,18 @@ func writeFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node)
 // every other write of an ask reads them.
 //
 // A write of the parts alone reconciles the question's own references after them and settles the
-// ask's row of the forms queue there (refs.Replacement.SettlingForms), as the server's write of an
-// answer does. It plans them with no read of its own (refs.PlanReplaceFrom), against the edges the
-// read of the ask's index found (refs.ItemIndex.HeldRefs), and for each of its two callers those
-// are every edge the ask holds. An ask whose row writeAsks has just inserted holds none: its
-// mentions are written after its parts, at the end of the batch, and the read of an index the ask
-// does not hold yet returns before it reads any reference, so it finds none. An ask that a
-// delivery answers (transitionAsk) is one writeAsks indexed, and the read of an indexed ask's
-// index reads its references, with the predicate refs.HeldTargets reads them by, in the statement
-// that reads its parts' links.
+// ask's row of the forms queue there (refs.Replacement.SettlingQueues), as the server's write of
+// an answer does - that queue alone of the drained ones, since the one-source queue is emptied
+// whole at the end, where the schema carries it (settleOwedWork), and a database migrated from
+// the release before this one has no such table for a statement to name (42P01). It plans them
+// with no read of its own (refs.PlanReplaceFrom), against the edges the read of the ask's index
+// found (refs.ItemIndex.HeldRefs), and for each of its two callers those are every edge the ask
+// holds. An ask whose row writeAsks has just inserted holds none: its mentions are written
+// after its parts, at the end of the batch, and the read of an index the ask does not hold yet
+// returns before it reads any reference, so it finds none. An ask that a delivery answers
+// (transitionAsk) is one writeAsks indexed, and the read of an indexed ask's index reads its
+// references, with the predicate refs.HeldTargets reads them by, in the statement that reads
+// its parts' links.
 func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) error {
 	partIndex, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
@@ -277,9 +286,9 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return err
 	}
-	found := text.Refs(reader.Mentions(ask.Question))
+	found := text.Refs(reader.Mentions(refs.AskIndexedText(ask).Question))
 	held, _ := partIndex.HeldRefs()
-	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
+	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingQueues(refs.RefsFormsOwed)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		questionRefs.Queue(b)
@@ -428,7 +437,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				// the dropped block with a null position.
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, longer, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					comment.CreatedAt, text.Indexed(text.ExtractAt(longer, seedOrigins)), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
 			}
@@ -436,7 +445,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			// A bare key the body writes in code is shown rather than written, so neither the
+			// comment's own refs rows nor its blocks' hold it, while an address written there
+			// keeps its edge (text.Indexed), as the server's own write of a comment reads it
+			// (refs.Reader.Mentions).
+			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -564,11 +577,12 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if message.Reindexed {
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, longer, seedOrigins,
-					message.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					message.CreatedAt, text.Indexed(text.ExtractAt(longer, seedOrigins)), nil); err != nil {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			// A bare key in code is shown rather than written, as the comments above read it.
+			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
 				message.CreatedAt, located, nil); err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)

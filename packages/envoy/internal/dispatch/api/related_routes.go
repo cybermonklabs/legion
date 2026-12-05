@@ -9,10 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // relatedExcludeLimit is the most issues one no-write related read may leave out. A read that
@@ -64,7 +65,7 @@ func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
 		ExcludeIssues: query["exclude_issues"],
 		KeywordsOnly:  keywordsOnly,
 	}
-	if length := itemblocks.Units16(request.checkText()); length > contracts.SearchQueryMax {
+	if length := text.Units16(request.checkText()); length > contracts.SearchQueryMax {
 		tooLong := capExceededError("title and text", length, contracts.SearchQueryMax)
 		writeError(w, r, tooLong.code, tooLong.message+"; send a longer text with POST")
 		return
@@ -87,7 +88,7 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -102,7 +103,7 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 // (postRelated and getRelated say why).
 func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request relatedRequest, question bool) {
 	project := r.PathValue("key")
-	if !projectKeyPattern.MatchString(project) {
+	if !dispatchwire.IsProjectKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", project))
 		return
 	}
@@ -135,6 +136,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		excludeIssues: excluded,
 		keywordsOnly:  request.KeywordsOnly,
 		question:      question,
+		trees:         wantsDisplayTrees(r),
 	})
 	WriteJSON(w, http.StatusOK, suggestions)
 }
@@ -142,7 +144,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 // requireProjectIssue refuses an exclude_issue that is not an issue of project, as a create
 // refuses a parent it cannot find or that sits in another project.
 func (s *server) requireProjectIssue(r *http.Request, project, key string) error {
-	if !issueKeyPattern.MatchString(key) {
+	if !dispatchwire.IsIssueKey(key) {
 		return errorf(apicode.ExcludeIssueInput, "exclude_issue %q is not an issue key", key)
 	}
 	var issueProject string
@@ -172,7 +174,7 @@ func (s *server) requireProjectIssues(r *http.Request, project string, keys []st
 			"exclude_issues takes at most %d issues; %d were sent", relatedExcludeLimit, len(keys))
 	}
 	for _, key := range keys {
-		if !issueKeyPattern.MatchString(key) {
+		if !dispatchwire.IsIssueKey(key) {
 			return errorf(apicode.ExcludeIssueInput, "exclude_issues %q is not an issue key", key)
 		}
 	}
@@ -257,7 +259,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	var report model.RelatedChecksReport
 	var projects []string
 	if project := strings.TrimSpace(query.Get("project")); project != "" {
-		if !projectKeyPattern.MatchString(project) {
+		if !dispatchwire.IsProjectKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}

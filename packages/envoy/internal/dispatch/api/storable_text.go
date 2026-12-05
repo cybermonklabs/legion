@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -27,7 +26,8 @@ import (
 // nulAsReplacement).
 
 // unstorableText refuses value when it holds U+0000 or a byte that is not UTF-8, naming field and
-// where the first such character stands, counted from 1 in UTF-16 units as the caps count (len16).
+// where the first such character stands, counted from 1 in UTF-16 units as the caps count
+// (text.Units16).
 func unstorableText(field, value string) *apiError {
 	if text.Storable(value) {
 		return nil
@@ -37,10 +37,10 @@ func unstorableText(field, value string) *apiError {
 		switch {
 		case char == 0:
 			return errorf(apicode.NULCharacter,
-				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, itemblocks.Units16(value[:at])+1)
+				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, text.Units16(value[:at])+1)
 		case char == utf8.RuneError && width == 1:
 			return errorf(apicode.InvalidUTF8,
-				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, value[at], itemblocks.Units16(value[:at])+1)
+				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, value[at], text.Units16(value[:at])+1)
 		}
 		at += width
 	}

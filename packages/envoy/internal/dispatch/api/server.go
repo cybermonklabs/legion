@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -59,19 +58,9 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
-// Postgres's read it alike, so issueKeyPattern and the near-copy gate's title rule
-// (duplicateTitleKeyPattern) take the same shape from it.
-const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
-
-var (
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	issueKeyPattern   = regexp.MustCompile(`^` + issueKeyShape + `$`)
-)
-
-// projectKeyProblem is every route's refusal of a value that is not a project key: the field it
-// came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
-// the server say the same thing.
+// projectKeyProblem is every route's refusal of a value that is not a project key
+// (dispatchwire.IsProjectKey): the field it came in and the rule, worded once in contracts
+// (PROJECT_KEY_RULE) so the dispatch command and the server say the same thing.
 func projectKeyProblem(field, value string) string {
 	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
 }
@@ -2582,7 +2571,7 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 
 // capExceededError names how far a text field is over its cap so one trim lands:
 // "<field> is N characters over the M-character limit (L/M)". Lengths are UTF-16 units
-// (itemblocks.Units16).
+// (text.Units16).
 func capExceededError(field string, length, limit int) *apiError {
 	return errorf(apicode.CapExceeded,
 		"%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)

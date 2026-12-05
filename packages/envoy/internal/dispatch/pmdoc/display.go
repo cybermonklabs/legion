@@ -735,7 +735,7 @@ func parseDisplayDirectiveOpen(line string) (string, Attrs, bool) {
 		if !closed {
 			return "", nil, false
 		}
-		parsed, err := parseDirectiveAttributes(inner)
+		parsed, err := parseDirectiveAttributes(inner, nil, 0)
 		if err != nil {
 			return "", nil, false
 		}

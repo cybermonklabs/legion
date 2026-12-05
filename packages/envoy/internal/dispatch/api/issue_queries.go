@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle.
@@ -1102,7 +1102,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	for _, value := range values {
 		label := strings.TrimSpace(value)
 		units, _ := limit(strings.ToLower(label))
-		if length := itemblocks.Units16(label); length == 0 || (units > 0 && length > units) {
+		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
 			return nil, errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
 		key := labelKey(label)
@@ -1238,15 +1238,19 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
 		return
 	}
 	// A route_status page is cut from the listing every filter has narrowed, that one included,
 	// so total counts what the caller's filters match.
 	if page != nil {
-		WriteJSON(w, http.StatusOK, page.of(issues))
+		answer := page.of(issues)
+		s.shapeComponentsReasons(r, answer.Issues)
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
+	s.shapeComponentsReasons(r, issues)
 	WriteJSON(w, http.StatusOK, issues)
 }
 
@@ -1256,7 +1260,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
 // its page itself from what is left, since that filter runs here, after the read. It writes a
-// refusal itself and answers false.
+// refusal itself and answers false. The reason an attachment of mode `none` gives is read by
+// the caller, over the rows it answers (shapeComponentsReasons).
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
@@ -1318,6 +1323,24 @@ func (s *server) readIssueListing(
 		})
 	}
 	return issues, total, true
+}
+
+// shapeComponentsReasons reads the tree of the reason each row whose components attachment
+// touches none gives, for a caller that asked for the trees. The reason is a stored text, read
+// as the issue's own read reads it (issueDetail.ComponentsReasonTree): every row's reason is one
+// query of the stored trees, and what it did not hold is stored beside the rest of the request.
+//
+// Each listing calls it on the rows its answer carries, after every filter and the page have cut
+// them (listIssues, listIssuesV2), so a row no reader is answered carries no tree and costs no
+// reading.
+func (s *server) shapeComponentsReasons(r *http.Request, rows []model.IssueSummary) {
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range rows {
+		if rows[index].Components.Mode == "none" {
+			reader.textOf(&rows[index].ComponentsReasonTree, rows[index].Components.Reason)
+		}
+	}
+	reader.resolve()
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are

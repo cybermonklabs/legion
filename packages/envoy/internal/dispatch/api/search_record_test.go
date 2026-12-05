@@ -31,11 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -699,7 +699,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
 	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
-	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
+	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
 	author := threeByte(searchAuthorMax)
@@ -780,7 +780,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// The exact worst case: words of exactly 1,000 three-byte characters, one word no route search
 	// could find a hit for (the first row's words say why), stored through the record's own insert.
 	exact := threeByte(contracts.SearchQueryMax)
-	if units := itemblocks.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
+	if units := text.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
 		t.Fatalf("the exact worst words are %d UTF-16 units and %d bytes, want %d units and %d bytes",
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
@@ -842,7 +842,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
-			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
+			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
@@ -872,13 +872,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(context.Background(), long); err != nil {
-		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
+		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	served.detached.wait()
 	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
 	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
-			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+			text.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {

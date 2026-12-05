@@ -11,14 +11,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RefsFormsLease names the lease one pass of the forms drain runs under
+// RefsDrainsLease names the lease one pass of the two reference drains runs under
 // (RunRefsFormsReconciliation). A lease of its own rather than BlockIndexLease: a period one
 // process has served is skipped by the others (duty.Exclusive), and during a rolling update the
 // process that wins the block index's period may be one of the release before this one, which
 // knows nothing of refs_forms_owed and would drain none of it.
-const RefsFormsLease = "refs-forms"
+//
+// A name of its own rather than the `refs-forms` the release before this one runs its forms
+// drain under, for that same reason read against that release: its loop takes `refs-forms`
+// every BlockIndexReconcileInterval too, and whichever of the two processes ticks first inside
+// a period serves it, so the other's tick is refused for as long as the phase between their
+// timers holds - and a period that release serves drains nothing of refs_one_source_owed, a
+// queue it knows nothing of. Under a name no earlier release takes, this build's loop serves
+// every period of its own, and the release before it goes on serving `refs-forms` beside it:
+// during the roll each queue is drained by a build that reads its rule, and a source both
+// drains reach is indexed by whichever of them took the source's owner lock, which is what
+// orders two indexers of one text whatever the lease.
+const RefsDrainsLease = "refs-drains"
 
-// RefsFormsTick is what one pass of the forms drain did (ReconcileRefsForms).
+// RefsFormsTick is what one pass of one of the two drains did (ReconcileRefsForms).
 type RefsFormsTick struct {
 	// Texts is how many owed comments, asks and issue messages it re-indexed, and Documents how
 	// many owed documents it indexed itself, each row settled in the transaction that indexed it.
@@ -34,7 +45,7 @@ type RefsFormsTick struct {
 	// moved the document's latest version or the row's enqueued_at meanwhile.
 	LiveAhead int
 	Unindexed int
-	// OwedTexts is what refs_forms_owed holds after the pass.
+	// OwedTexts is what the pass's own queue holds after the pass.
 	OwedTexts int
 	// Cursor is the row the next pass lists after (refs.ListOwedAfter): the last row this pass
 	// took while its listing was full or it left documents for the next pass, and the start
@@ -45,65 +56,188 @@ type RefsFormsTick struct {
 	Full bool
 }
 
-// RunRefsFormsReconciliation drains refs_forms_owed (refs.RefsFormsOwed, migrations
-// 20261117025900-20261117025910): every comment, ask, issue message and document an older build
-// indexed without the reference forms this build reads - an issue's tab addresses and a
-// document's dashboard URLs - which that build's index deleted the edges of. A row stays owed
-// until a build that reads those forms has indexed that text itself.
+// oneSourceSeedState is where the seed's walk stood when a pass ran it: the kind its batch took,
+// empty once the walk is done, and whether the walk has finished
+// (store.RefsOneSourceSeedProgress). The one-source drain's line carries it, so a reader of the
+// log sees the walk's progress beside what its queue still holds.
+type oneSourceSeedState struct {
+	kind string
+	done bool
+}
+
+// refsFormsDrain is one queue's walk across the loop's passes: the queue itself, the keyset
+// cursor the next pass starts from, the documents its passes found live ahead, the state of the
+// seed that fills the queue, and the last pass it logged. Each queue keeps its own, so neither
+// drain's state moves the other's.
+type refsFormsDrain struct {
+	queue  refs.OwedQueue
+	cursor refs.Owed
+	// liveAhead is the documents this drain's passes found live ahead, and logged the last pass
+	// it wrote a line for: a pass that drained nothing and leaves the same counts (a document
+	// whose live text stays ahead, left owed every pass) logs nothing.
+	liveAhead formsLiveAhead
+	logged    RefsFormsTick
+	// seed is the state the pass before this drain's left the seed's walk in, and loggedSeed
+	// the state the last line carried. It is nil for the forms queue, which a migration of the
+	// release that added it seeded, and set for the one-source queue, whose seed is the walk
+	// (seedOneSourceTick).
+	seed       *oneSourceSeedState
+	loggedSeed oneSourceSeedState
+}
+
+// newRefsDrains is the state the loop's passes keep: the forms queue's drain, the one-source
+// queue's, and the walk's, which the one-source drain logs. Neither drain has found a document
+// live ahead yet.
+func newRefsDrains() (forms, oneSource *refsFormsDrain) {
+	return &refsFormsDrain{queue: refs.RefsFormsOwed, liveAhead: newFormsLiveAhead()},
+		&refsFormsDrain{queue: refs.RefsOneSourceOwed, liveAhead: newFormsLiveAhead(), seed: &oneSourceSeedState{}}
+}
+
+// RunRefsFormsReconciliation drains the two queues of sources an older build indexed with the
+// rule before this build's, a pass of each in turn:
 //
-// A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
-// pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
-// period the older process served there would drain nothing of this queue. One pass at start,
-// then every blockIndexStep while a batch is full and every BlockIndexReconcileInterval once none
-// is, until ctx ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). The loop
-// keeps the block index's two pieces of state across its passes: the keyset cursor each pass
-// starts from, and the documents its passes found live ahead (formsLiveAhead).
+//   - refs_forms_owed (refs.RefsFormsOwed, migrations 20261117025900-20261117025910): every
+//     comment, ask, issue message and document an older build indexed without the reference
+//     forms this build reads - an issue's tab addresses and a document's dashboard URLs - which
+//     that build's index deleted the edges of;
+//   - refs_one_source_owed (refs.RefsOneSourceOwed, migrations
+//     20261203001000-20261203001010): every source an older build indexed without the rule that
+//     gives a mention one source - a bare key or a `#id` written in code is held by no index
+//     where an address written there is a reference as any other is, an ask a document block
+//     holds leaves its question and its options to the block, and a document reads no reference
+//     in an ask opener's answer - which that build's index wrote the edges of
+//     back.
+//
+// A row of either stays owed until a build that reads its rule has indexed that text itself.
+//
+// The one-source queue is seeded by the walk this loop runs between the two passes
+// (seedOneSourceTick, store.WalkRefsOneSourceSeed). The walk owes stored text in committed
+// batches. The drain works through the owed sources at its own batch size and can continue
+// after the walk is done. The queue has converged when a drain line reports seed_done=true and
+// owed_texts=0. The forms queue needs no walk because a migration seeds it.
+//
+// A duty of its own, under its own lease (RefsDrainsLease), rather than a batch of the
+// block-index pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a
+// rolling update a period the older process served there would drain nothing of these queues.
+// One pass of each at start, then every blockIndexStep while either pass's batch is full or the
+// walk ran a batch or gave way to a writer, and every BlockIndexReconcileInterval once none of
+// these holds (a seed batch that fails for another reason waits that interval too), until ctx
+// ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). One loop under one
+// lease, and no lease of its own for the second queue or for the walk, so store.LeasePoolSize
+// and the connections each process opens stay as they are, and one process walks the stored
+// sources at a time.
+// Each drain keeps the block index's two pieces of state across its passes: the keyset cursor
+// each pass starts from, and the documents its passes found live ahead (refsFormsDrain); the
+// walk's cursor is a row of the database (migration 20261203001010).
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
-	var cursor refs.Owed
-	// logged is the last pass this loop logged: a pass that drained nothing and leaves the same
-	// counts (a document whose live text stays ahead, left owed every pass) logs nothing.
-	var logged RefsFormsTick
-	liveAhead := newFormsLiveAhead()
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
-		var wait time.Duration
-		wait, cursor = s.refsFormsTick(ctx, cursor, liveAhead, &logged)
-		return wait
+	forms, oneSource := newRefsDrains()
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsDrainsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+		return s.refsDrainsPass(ctx, forms, oneSource)
 	})
 }
 
-// refsFormsTick runs one pass from cursor, logs what it did unless it drained nothing and left the
-// counts *logged holds, and returns how long to wait before the next pass and the cursor it
-// starts from.
-func (s *Service) refsFormsTick(ctx context.Context, cursor refs.Owed, liveAhead formsLiveAhead, logged *RefsFormsTick) (time.Duration, refs.Owed) {
-	tick, err := s.ReconcileRefsForms(ctx, cursor, liveAhead)
-	if ctx.Err() != nil {
-		return BlockIndexReconcileInterval, cursor
+// refsDrainsPass runs one pass of the forms queue, the seed's next batch, and one pass of the
+// one-source queue at the drain's own batch size. The queue has converged when a drain line
+// reports seed_done=true and owed_texts=0. The method returns the shortest wait of the three.
+func (s *Service) refsDrainsPass(ctx context.Context, forms, oneSource *refsFormsDrain) time.Duration {
+	wait := BlockIndexReconcileInterval
+	shorter := func(next time.Duration) {
+		if next < wait {
+			wait = next
+		}
 	}
-	if err != nil {
-		s.log().Error("dispatch: refs forms reconciliation", "error", err)
-	}
-	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != logged.LiveAhead ||
-		tick.Unindexed != logged.Unindexed || tick.OwedTexts != logged.OwedTexts {
-		s.log().Info("dispatch: refs forms index", "texts", tick.Texts, "documents", tick.Documents,
-			"gone", tick.Gone, "live_ahead", tick.LiveAhead, "unindexed", tick.Unindexed,
-			"owed_texts", tick.OwedTexts)
-		*logged = tick
-	}
-	if tick.Full {
-		return blockIndexStep, tick.Cursor
-	}
-	return BlockIndexReconcileInterval, tick.Cursor
+	shorter(s.refsFormsTick(ctx, forms))
+	shorter(s.seedOneSourceTick(ctx, oneSource.seed))
+	shorter(s.refsFormsTick(ctx, oneSource))
+	return wait
 }
 
-// ReconcileRefsForms runs one pass: it lists at most blockIndexItemBatch rows of refs_forms_owed
-// past after, in the queue's order, oldest first (refs.ListOwedAfter), and drains each in a
-// transaction of its own. A comment, an ask or an issue message goes through refs.ReindexOwed,
-// which re-indexes its text with this build's grammar and settles its row in the same
-// transaction. A document is indexed here, at its latest version, by the block index's own writer
-// (drainFormsDocument), at most blockIndexDocumentBatch of them a pass, the bound the block index
-// reads documents under; the pass ends at the first document past that bound, and the next pass,
-// which comes after blockIndexStep, starts there.
+// seedOneSourceTick runs the next batch of the one-source queue's seed, the walk that owes the
+// queue every source stored before its triggers went live whose edges this build's rule can
+// change (store.WalkRefsOneSourceSeed, migration 20261203001010), records where the walk stands
+// in state, which the drain's line carries, and answers how long to wait before the next pass: a
+// pass that ran a batch asks for the loop's short step, so the walk goes on at that pace while
+// it has sources to read.
+//
+// A walk already done reads only the cursor row. A batch that gives way on a lock timeout
+// (55P03) or statement timeout (57014) is retried after the short step. Other batch errors
+// are logged and retried after the reconcile interval.
+func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedState) time.Duration {
+	kind, done, err := store.RefsOneSourceSeedProgress(ctx, s.store.Pool)
+	switch {
+	case ctx.Err() != nil:
+		return BlockIndexReconcileInterval
+	case err != nil:
+		s.log().Error("dispatch: refs one-source seed", "error", err)
+		return BlockIndexReconcileInterval
+	case done:
+		*state = oneSourceSeedState{done: true}
+		return BlockIndexReconcileInterval
+	}
+	done, err = store.WalkRefsOneSourceSeed(ctx, s.store.Pool, store.RefsOneSourceSeedBatch)
+	switch {
+	case ctx.Err() != nil:
+		return BlockIndexReconcileInterval
+	case err != nil:
+		if store.IsRefsOneSourceSeedGiveWay(err) {
+			s.log().Info("dispatch: refs one-source seed gave way to a writer", "kind", kind, "error", err)
+			return blockIndexStep
+		}
+		s.log().Error("dispatch: refs one-source seed", "kind", kind, "error", err)
+		return BlockIndexReconcileInterval
+	}
+	if done {
+		kind = ""
+	}
+	*state = oneSourceSeedState{kind: kind, done: done}
+	return blockIndexStep
+}
+
+// refsFormsTick runs one pass from the drain's cursor. On success it advances the cursor and
+// logs counts if it drained anything or the counts or seed state changed since the last log.
+// On error it logs the failure, leaves the cursor and last logged state as they were, and
+// returns the reconcile interval.
+func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time.Duration {
+	name := drain.queue.Name()
+	tick, err := s.ReconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead)
+	if ctx.Err() != nil {
+		return BlockIndexReconcileInterval
+	}
+	if err != nil {
+		s.log().Error("dispatch: "+name+" reconciliation", "error", err)
+		return BlockIndexReconcileInterval
+	}
+	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != drain.logged.LiveAhead ||
+		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts ||
+		(drain.seed != nil && *drain.seed != drain.loggedSeed) {
+		line := []any{"texts", tick.Texts, "documents", tick.Documents, "gone", tick.Gone,
+			"live_ahead", tick.LiveAhead, "unindexed", tick.Unindexed, "owed_texts", tick.OwedTexts}
+		if drain.seed != nil {
+			line = append(line, "seed_kind", drain.seed.kind, "seed_done", drain.seed.done)
+			drain.loggedSeed = *drain.seed
+		}
+		s.log().Info("dispatch: "+name+" index", line...)
+		drain.logged = tick
+	}
+	drain.cursor = tick.Cursor
+	if tick.Full {
+		return blockIndexStep
+	}
+	return BlockIndexReconcileInterval
+}
+
+// ReconcileRefsForms runs one pass over queue, one of the two this loop drains: it lists at most
+// blockIndexItemBatch rows of that queue past after, in the queue's order, oldest first
+// (refs.ListOwedAfter), and drains each in a transaction of its own. A comment, an ask or an
+// issue message goes through refs.ReindexOwed, which re-indexes its text with this build's rule
+// and settles its row in the same transaction. A document is indexed here, at its latest
+// version, by the block index's own writer (drainFormsDocument), at most
+// blockIndexDocumentBatch of them a pass, the bound the block index reads documents under; the
+// pass ends at the first document past that bound, and the next pass, which comes after
+// blockIndexStep, starts there. Every statement of the pass names the queue it was given, and
+// each index settles both queues' rows for the source it indexed (refs.replaceRefs), so a pass
+// of one queue leaves the other nothing to do for a source it drained.
 //
 // The rows are listed by keyset, as the block index lists its documents, so a row this drain
 // leaves owed never holds back the rows past it: a document whose live text is ahead, one holding
@@ -111,16 +245,17 @@ func (s *Service) refsFormsTick(ctx context.Context, cursor refs.Owed, liveAhead
 // own, each logged and left owed. The pass's Cursor moves past every row it takes, drained or
 // not, and goes back to the start once a listing is not full, so the next walk of the queue
 // reads each such row again, once. liveAhead is the documents the calling loop's earlier passes
-// found live ahead, which this pass counts again without reading or owing them an index while
-// their version and their settlement's mark stand as found, and keeps up to date.
-func (s *Service) ReconcileRefsForms(ctx context.Context, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
+// over this queue found live ahead, which this pass counts again without reading or owing them
+// an index while their version and their settlement's mark stand as found, and keeps up to date.
+func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
 	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
 	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
+	name := queue.Name()
 	tick := RefsFormsTick{Cursor: after}
-	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, refs.RefsFormsOwed, after, blockIndexItemBatch)
+	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, queue, after, blockIndexItemBatch)
 	if err != nil {
 		return tick, err
 	}
@@ -136,7 +271,7 @@ rows:
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				s.log().Error("dispatch: refs forms index skipped text it could not index",
+				s.log().Error("dispatch: "+name+" index skipped text it could not index",
 					"kind", source.Kind, "id", source.ID, "error", err)
 			case indexed:
 				tick.Texts++
@@ -147,7 +282,7 @@ rows:
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				s.log().Error("dispatch: refs forms index skipped a document it could not index",
+				s.log().Error("dispatch: "+name+" index skipped a document it could not index",
 					"artifact", source.ID, "error", err)
 			case s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
@@ -165,17 +300,17 @@ rows:
 				case errors.Is(err, ErrDocNewerContent):
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
-					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
+					s.log().Warn("dispatch: "+name+" index skipped a document holding an element this build cannot read",
 						"artifact", source.ID, "error", err)
 				case err != nil:
-					s.log().Error("dispatch: refs forms index skipped a document it could not index",
+					s.log().Error("dispatch: "+name+" index skipped a document it could not index",
 						"artifact", source.ID, "error", err)
 				default:
 					drained.count(&tick)
 				}
 			}
 		default:
-			s.log().Error("dispatch: refs forms index skipped a row of a kind it does not drain",
+			s.log().Error("dispatch: "+name+" index skipped a row of a kind it does not drain",
 				"kind", source.Kind, "id", source.ID)
 		}
 		tick.Cursor = source
@@ -184,8 +319,8 @@ rows:
 	if !tick.Full {
 		tick.Cursor = refs.Owed{}
 	}
-	if err := s.store.Pool.QueryRow(ctx, `select count(*) from refs_forms_owed`).Scan(&tick.OwedTexts); err != nil {
-		return tick, fmt.Errorf("count what is owed an index with the reference forms: %w", err)
+	if tick.OwedTexts, err = refs.CountOwed(ctx, s.store.Pool, queue); err != nil {
+		return tick, err
 	}
 	return tick, nil
 }
@@ -267,30 +402,32 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 	}
 }
 
-// drainFormsDocument drains one `artifact` row of refs_forms_owed, source, by indexing the
-// document itself, at document's latest version (latestDocumentVersion), through the index the
-// block index writes a document with (indexOwedDocument, indexRenderedVersion): its own mentions,
-// the mentions its blocks hold and the excerpt each shows, read with this build's grammar and
-// recorded by the record rule (refs.RecordExcerpts).
+// drainFormsDocument drains one `artifact` row of the pass's own queue (source.Queue, one of
+// refs.RefsFormsOwed and refs.RefsOneSourceOwed), source, by indexing the document itself, at
+// document's latest version (latestDocumentVersion), through the index the block index writes a
+// document with (indexOwedDocument, indexRenderedVersion): its own mentions, the mentions its
+// blocks hold and the excerpt each shows, read with this build's rule and recorded by the record
+// rule (refs.RecordExcerpts).
 //
 // The row is settled by this drain only through its own index of the document, in that index's
-// transaction (indexOwedDocument's settle), and only while it holds the enqueued_at it was listed
-// with. It is not settled by owing the document a block index, as refs_grammar_owed's drain settles
-// its own (drainOwedDocument): any build's block-index pass may take a document owed one, and a
-// build that predates these forms would index it without them and leave nothing owed. So the
-// document is owed a block index here (oweDocumentIndex), which indexOwedDocument requires of what
-// it indexes, and indexed in the same pass. Whoever indexes it between the two leaves
-// indexOwedDocument finding it no longer owed: an older build's block index leaves the row owed
-// until this build's own index of the document commits, in a later pass, and a process of this
-// build settles the row with its own index (refs.replaceRefs). A document whose live text is ahead
-// of its latest version is left owed as the block index leaves it, for the settlement that writes
-// its next version, and remembered in liveAhead as the block index remembers one; a version an
-// older build writes then owes the row again (migration 20261117025904), and one this build
-// writes indexes the document and settles it.
+// transaction (indexOwedDocument's settle), and only while it holds the enqueued_at it was
+// listed with. It is not settled by owing the document a block index, as refs_grammar_owed's
+// drain settles its own (drainOwedDocument): any build's block-index pass may take a document
+// owed one, and a build that predates this build's rule would index it with the rule it knows
+// and leave nothing owed. So the document is owed a block index here (oweDocumentIndex), which
+// indexOwedDocument requires of what it indexes, and indexed in the same pass. Whoever indexes
+// it between the two leaves indexOwedDocument finding it no longer owed: an older build's block
+// index leaves the row owed until this build's own index of the document commits, in a later
+// pass, and a process of this build settles the row with its own index (refs.replaceRefs),
+// which settles both queues' rows for the document. A document whose live text is ahead of its
+// latest version is left owed as the block index leaves it, for the settlement that writes its
+// next version, and remembered in liveAhead as the block index remembers one; a version an
+// older build writes then owes the row again (migrations 20261117025904 and 20261203001004),
+// and one this build writes indexes the document and settles it.
 //
 // A document that is gone, or holds no markdown version, owes no text and is owed no block index:
 // its row is settled while it holds the enqueued_at it was listed with. An older build's removal
-// of a document deletes its edges, which owes this queue the document (migration
+// of a document deletes its edges, which owes the forms queue the document (migration
 // 20261117025906), and settles only refs_grammar_owed.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)

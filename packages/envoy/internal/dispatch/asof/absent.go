@@ -88,19 +88,20 @@ const (
 // comment's anchor was gone (commentFields), the block id of an anchor that the backfill of anchor
 // blocks wrote with no event (commentFields, askFields), the wording of an ask that a restore
 // changed with no event, in each answer that gives it (an ask's, askWordingFields; the question of
-// the ask of an agent's answer; the snippet of an ask hit, searchFields), the route's status
-// reason of an ask's reach (routeReachFields), each reply of an ask's thread (commentFields), the
-// documents of an approval request in the inbox (askFields), the content hash of a document's
-// latest review and its source where the fill at boot pinned the review with no event
-// (documentFields), the place of an anchored block, and of the blocks that the text route gives,
-// the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), and whether a result of a check that reads the program's current deploy
-// counts (not_counted, reasonCurrentDeploy). The list's snippet tree of a search result is here
-// for an ask hit alone, whose wording at the cut no record may give (searchFields): a past-time
-// search draws every other snippet tree from the headline of the text at the cut. A route that
-// the plan lists with no field has an empty list. A past-time answer names a member in the
-// Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
-// this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
+// the ask of an agent's answer, and its tree in an answer with display trees; the snippet of an
+// ask hit, searchFields), the route's status reason of an ask's reach (routeReachFields), each
+// reply of an ask's thread (commentFields), the documents of an approval request in the inbox
+// (askFields), the content hash of a document's latest review and its source where the fill at
+// boot pinned the review with no event (documentFields), the place of an anchored block, and of
+// the blocks that the text route gives, the anchored counts and the ids of a table's rows and
+// cells, which the block routes leave out too (blockFields), and whether a result of a check that
+// reads the program's current deploy counts (not_counted, reasonCurrentDeploy). The list's
+// snippet tree of a search result is here for an ask hit alone, whose wording at the cut no
+// record may give (searchFields): a past-time search draws every other snippet tree from the
+// headline of the text at the cut. A route that the plan lists with no field has an empty list.
+// A past-time answer names a member in the Dispatch-As-Of-Absent header only when it leaves that
+// member out, and it names only members this table holds for its route (WriteHeaders, which tests
+// check with ValidAbsent).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
@@ -170,9 +171,9 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
+		{"/items/*/ask/question_tree", reasonAskWording},
 		{"/total", reasonSessionPublication},
 	},
-
 	// A document gives the id of an approval request's ask and no wording. A version's markdown,
 	// an ask's block in it too, is a record: the restore's settlement writes a new version.
 	"GET /api/v1/issues/{key}/artifacts":               documentFields("/*"),

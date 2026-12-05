@@ -355,23 +355,44 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 
 	t.Run("an agent's answers leave out the question of the answered ask", func(t *testing.T) {
 		answers := "/api/v1/agents/" + asOfAgentSession + "/answers"
-		questionAt := func(t *testing.T, cut asof.Cut) (any, bool, string, []string) {
+		// The question of the item on the ask and the tree beside it at one cut, with the place
+		// of that item's ask in the answer and the members the read named absent. A read with
+		// display trees carries the tree, so it is the read that holds the tree to the question.
+		askAt := func(t *testing.T, cut asof.Cut, trees bool) (question any, held bool, tree any, treeHeld bool, at string, absent []string) {
 			t.Helper()
-			doc, absent := world.readAt(t, answers, cut)
+			read := world.readAt
+			if trees {
+				read = world.readTreesAt
+			}
+			doc, absent := read(t, answers, cut)
 			items, _ := memberOf(doc, "items")
 			index := elementWhere(items, ask.ID, "ask", "id")
 			if index < 0 {
-				t.Fatalf("at the cut %s the asking session's answers hold no item on the ask: %v", cut, doc)
+				t.Fatalf("at the cut %s the asking session's answers (trees %t) hold no item on the ask: %v", cut, trees, doc)
 			}
-			question, held := memberOf(doc, "items", strconv.Itoa(index), "ask", "question")
-			return question, held, "/items/" + strconv.Itoa(index) + "/ask/question", absent
+			item := strconv.Itoa(index)
+			question, held = memberOf(doc, "items", item, "ask", "question")
+			tree, treeHeld = memberOf(doc, "items", item, "ask", "question_tree")
+			return question, held, tree, treeHeld, "/items/" + item + "/ask", absent
 		}
-		if question, held, member, absent := questionAt(t, afterRestore); held || !namedAbsent(absent, member) {
+		if question, held, _, _, at, absent := askAt(t, afterRestore, false); held || !namedAbsent(absent, at+"/question") {
 			t.Errorf("at a cut after the restore the session's answers give the ask's question %v (%t), with %v absent; want it left out, and %s named",
-				question, held, absent, member)
+				question, held, absent, at+"/question")
+		} else if namedAbsent(absent, at+"/question_tree") {
+			t.Errorf("at a cut after the restore the session's answers with no display trees name %v absent, the question's tree among them, which they do not hold", absent)
 		}
-		if question, _, member, absent := questionAt(t, beforeRewording); question != "Ship on Monday?" || namedAbsent(absent, member) {
+		if question, _, _, _, at, absent := askAt(t, beforeRewording, false); question != "Ship on Monday?" || namedAbsent(absent, at+"/question") {
 			t.Errorf("at a cut before the rewording the session's answers give the ask's question %v, with %v absent; want the decided one, given", question, absent)
+		}
+		if question, held, tree, treeHeld, at, absent := askAt(t, afterRestore, true); held || treeHeld ||
+			!namedAbsent(absent, at+"/question") || !namedAbsent(absent, at+"/question_tree") {
+			t.Errorf("at a cut after the restore the session's answers with trees give the ask's question %v (%t) and its tree %v (%t), with %v absent; "+
+				"want both left out, and %s and %s named", question, held, tree, treeHeld, absent, at+"/question", at+"/question_tree")
+		}
+		if question, _, tree, treeHeld, at, absent := askAt(t, beforeRewording, true); question != "Ship on Monday?" || !treeHeld ||
+			namedAbsent(absent, at+"/question") || namedAbsent(absent, at+"/question_tree") {
+			t.Errorf("at a cut before the rewording the session's answers with trees give the ask's question %v and its tree %v (%t), with %v absent; "+
+				"want the decided one and its tree, given", question, tree, treeHeld, absent)
 		}
 	})
 

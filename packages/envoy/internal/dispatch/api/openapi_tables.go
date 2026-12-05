@@ -69,19 +69,19 @@ var schemaNames = map[reflect.Type]string{
 	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
 	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
-	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
-	reflect.TypeOf(model.AskAnswerWithTree{}): "AskAnswerWithTrees",
-	reflect.TypeOf(askResolutionRead{}):       "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):             "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):     "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):           "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):           "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
-	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	reflect.TypeOf(shapedAsk{}):                   "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):               "AskOptionWithTrees",
+	reflect.TypeOf(model.AskAnswerWithTree{}):     "AskAnswerWithTrees",
+	reflect.TypeOf(model.AskResolutionWithTree{}): "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                 "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):         "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):               "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):               "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):              "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                "ArtifactWithTrees",
+	reflect.TypeOf(artifactApprovalRead{}):        "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):            "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):               "GraphEdgeWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these
@@ -94,6 +94,20 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(handoffRead{}):          "Handoff",
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
+
+	// The reads whose shape replaced the model's own in every route that answers it, which take
+	// that model's published name: each of these is the body or the row a read answers, with the
+	// display tree of each text its nodes show, and no route answers the model behind it any
+	// more. Declared under their Go names they would delete the names main publishes, which the
+	// contracts package holds to (packages/contracts/src/export-surface.test.ts) and which
+	// packages/envoy-client and the dashboard import.
+	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
+	reflect.TypeOf(blockLinkRead{}):          "BlockLink",
+	reflect.TypeOf(blockLinksRead{}):         "BlockLinks",
+	reflect.TypeOf(decisionRead{}):           "Decision",
+	reflect.TypeOf(itemBlocksRead{}):         "ItemBlocks",
+	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",
+	reflect.TypeOf(referenceMemberRead{}):    "ReferenceMember",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

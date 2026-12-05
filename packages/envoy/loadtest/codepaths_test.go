@@ -203,6 +203,37 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 	}
 }
 
+// The write-path row len16 counts the UTF-16 length of a text under either of its names: a build
+// since dispatch/text took the count calls text.Units16, and a profile of the replay seed's build
+// at 35efd326, or of an older build, holds pmdoc.len16. The first stack is the one `go tool pprof
+// -traces` printed for a CPU profile of this build's BenchmarkUnits16, frame for frame (pprof
+// marks the inlined Units16 "(inline)" beside its name); the second is a fold that counts with
+// pmdoc's own len16. Both land in the len16 row, and only the second in the pmdoc row, since the
+// first holds no frame of pmdoc.
+func TestCodepathsCountsTheUTF16LengthUnderEitherName(t *testing.T) {
+	p := cpProfile(cpuTypes,
+		cpuStack(17, "testing.(*B).run1.func1", "testing.(*B).runN",
+			"github.com/sjawhar/envoy/internal/dispatch/text.BenchmarkUnits16",
+			"github.com/sjawhar/envoy/internal/dispatch/text.Units16"),
+		cpuStack(4, request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
+	)
+	subs, err := subsystems(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]cpSubsystem{}
+	for _, s := range subs {
+		got[s.Row] = s
+	}
+	if s := got["len16"]; s.Samples != 21 || !s.InProfile || !s.WritePath {
+		t.Errorf("len16: %d samples, in profile %v, write path %v; want both stacks' 21, present, a write-path row", s.Samples, s.InProfile, s.WritePath)
+	}
+	if s := got["pmdoc (document tree, render, block tokens)"]; s.Samples != 4 {
+		t.Errorf("pmdoc: %d samples, want the 4 of the stack through pmdoc", s.Samples)
+	}
+}
+
 var heapTypes = [][2]string{{"alloc_objects", "count"}, {"alloc_space", "bytes"}, {"inuse_objects", "count"}, {"inuse_space", "bytes"}}
 
 func heapStack(alloc, inuse int64, frames ...string) cpStack {

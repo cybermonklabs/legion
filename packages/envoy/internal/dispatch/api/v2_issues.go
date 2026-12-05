@@ -395,7 +395,7 @@ type issueDecisionsV2Query struct {
 // decisions document's address beside it, and the spec's open questions with
 // include=open_questions.
 type issueDecisionsV2 struct {
-	page[model.Decision]
+	page[decisionRead]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -423,8 +423,11 @@ type issueReferencesV2Query struct {
 // dispatch://INFRA-4071/spec R3), on a row of members and on a row of links whose node is a
 // document, and null on every other row. NameTree is the tree of the row's name for a caller that
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
+// Node shadows the row's own node with the read shape that carries the trees of its text and of
+// the text its pin recorded (graphNodeRead), as /api/v1's row does.
 type referenceRowV2 struct {
 	model.ReferenceLink
+	Node     graphNodeRead     `json:"node"`
 	Artifact *artifactV2       `json:"artifact"`
 	NameTree model.DisplayTree `json:"name_tree,omitempty"`
 }
@@ -515,7 +518,8 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			shapeNodeRead(&rows[index].Node, links[index].Node, reader)
+			reader.textIn(graphTextMode(links[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
@@ -683,10 +687,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -945,7 +952,8 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+	shaped := decisionReads(decisions, wantsDisplayTrees(r))
+	answer := issueDecisionsV2{page: pageOf(shaped, query.pageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {

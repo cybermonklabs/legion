@@ -8,9 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -104,11 +105,46 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	if limited {
 		response.Items = sessionAnswersWithin(items, maxChars)
 	}
-	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items); err != nil {
+	trees := wantsDisplayTrees(r)
+	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The cut leaves out the question of an ask whose wording no record at the cut gives, and the
+	// tree of that question beside it, so the registration below reads a tree the answer then
+	// drops rather than one it shows (sessionAnswersAtTheCut).
+	reader := s.readDisplayTrees(r.Context(), trees)
+	shapeSessionAnswers(reader, response.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// shapeSessionAnswers registers the stored texts of each item with reader: the person's own
+// words, the question of the ask the item answers, declines or replies in, and each label an
+// answer chose (registerSelectedLabels), which fills the entry of SelectedTrees at its own
+// index so a reader draws a chosen option from the tree of exactly the label beside it.
+//
+// Every one of them is a stored text - a comment's or a message's body, an ask's answer text, an
+// ask's question, an option's label - so they go through the request's own reader, which copies
+// the bytes the write stored. The person's own words are read in the mode of the item's kind
+// (texttrees.ModeOfKind): a comment's and a message's body in the body mode their writers stored,
+// which draws the `<!-- legion: … -->` footer an agent appends as nothing, and an ask's answer
+// text and a decline's note in the latest mode, as every ask text is read. The question and the
+// labels are an ask's and are read in the latest mode, the reader's own. Dispatch's own words on
+// a decline are no stored text and carry no tree. With no reader every item stays as it stood, so
+// a caller that asked for no trees reads the bytes it read before.
+func shapeSessionAnswers(reader *displayTreeReader, items []model.SessionAnswer) {
+	if reader == nil {
+		return
+	}
+	for index := range items {
+		item := &items[index]
+		reader.textIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
+		if item.Ask != nil {
+			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
+		}
+		registerSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+	}
 }
 
 // parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no
@@ -161,7 +197,7 @@ func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
 func sessionAnswersWithin(items []model.SessionAnswer, maxChars int) []model.SessionAnswer {
 	sum := 0
 	for index, item := range items {
-		sum += itemblocks.Units16(item.Text) + itemblocks.Units16(item.DispatchWords)
+		sum += text.Units16(item.Text) + text.Units16(item.DispatchWords)
 		if sum > maxChars {
 			return items[:index+1]
 		}

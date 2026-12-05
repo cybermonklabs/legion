@@ -34,12 +34,12 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,9 +78,6 @@ const (
 // DefaultNow is the moment a Spec that names none ends its history: a fixed UTC midnight, never
 // the wall clock, so two runs of one Spec write the same rows.
 var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-
-// projectKey is what projects.key admits (migration 0001).
-var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 var system = model.Actor{Kind: "system", ID: "deliverytest"}
 
@@ -236,7 +233,7 @@ func (f Fixture) Summary() string {
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	spec = spec.withDefaults()
 	second := spec.Project + "X"
-	if !projectKey.MatchString(spec.Project) || !projectKey.MatchString(second) {
+	if !dispatchwire.IsProjectKey(spec.Project) || !dispatchwire.IsProjectKey(second) {
 		return Fixture{}, fmt.Errorf("project %q must be a project key of at most nine characters, so %q is one too", spec.Project, second)
 	}
 	lower := strings.ToLower(spec.Project)

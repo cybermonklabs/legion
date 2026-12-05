@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
@@ -34,6 +35,9 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 	s.writeItemBlocks(w, r, refs.ItemMessage)
 }
 
+// writeItemBlocks answers the blocks read of the post the path's {id} names. Each block carries
+// the display tree of its whole text, and the item node the tree of its own, for a caller that
+// sent the header and for no other (shapeItemBlocks).
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -44,7 +48,11 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	var read itemBlocksRead
+	shapeItemBlocks(&read, answer, reader)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // itemBlocks is comment or message id's blocks as the blocks routes answer them. A read never
@@ -87,7 +95,7 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	// UTF-16 offsets counted once over the body: each block's offsets from the end of the one before.
 	byteAt, unitAt := 0, 0
 	units := func(byteOffset int) (int, error) {
-		counted, err := itemblocks.UTF16Offset(stored.body[byteAt:], byteOffset-byteAt)
+		counted, err := text.WriteOffset16(stored.body[byteAt:], byteOffset-byteAt)
 		if err != nil {
 			return 0, fmt.Errorf("the offset of a block of %s %s: %w", kind, id, err)
 		}

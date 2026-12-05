@@ -607,11 +607,11 @@ func apiRefsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) []
 	return out
 }
 
-// runFormsDrainPass invokes ReconcileRefsForms with a zero memo, inferring the unexported
-// formsLiveAhead parameter type from the method value.
-func runFormsDrainPass[M any](ctx context.Context, fn func(context.Context, refs.Owed, M) (docs.RefsFormsTick, error)) (docs.RefsFormsTick, error) {
+// runFormsDrainPass invokes ReconcileRefsForms on the forms queue (refs.RefsFormsOwed) with a zero
+// memo, inferring the unexported formsLiveAhead parameter type from the method value.
+func runFormsDrainPass[M any](ctx context.Context, fn func(context.Context, refs.OwedQueue, refs.Owed, M) (docs.RefsFormsTick, error)) (docs.RefsFormsTick, error) {
 	var zero M
-	return fn(ctx, refs.Owed{}, zero)
+	return fn(ctx, refs.RefsFormsOwed, refs.Owed{}, zero)
 }
 
 func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventType, artifactID string, versionNumber int) int64 {

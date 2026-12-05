@@ -752,7 +752,7 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
+			changes, index, err := planAskReferences(ctx, tx, reader, ask)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -860,7 +860,7 @@ func (s *Service) reconcileAskBlocks(
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
 			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
-			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
+			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask, previous.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}

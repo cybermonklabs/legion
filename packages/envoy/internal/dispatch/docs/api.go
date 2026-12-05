@@ -13,12 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
 type API interface {
-	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
-	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
+	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
+	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
@@ -64,6 +65,22 @@ type API interface {
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
+}
+
+// Stored is what a write of a document's whole text stored (SeedText, ReplaceText): Markdown, the
+// markdown the write stored as the document's text, and Tree, the tree it rendered that markdown
+// from. Tree is never nil when the call succeeded.
+//
+// It is the record between the write and the stage that records the version, which counts the
+// document's task items off Tree rather than reading Markdown again (WriteDocumentText,
+// RecordTaskProgress). Tree is the write's own tree, taken as a write takes an upload
+// (asUploaded), which the read-back of the markdown the write stored does not stand for
+// (Ledger.ReadBackOf): a write that takes an anchor mark or a server-owned attribute off what its
+// caller wrote stores markdown that read-back's own markdown does not match, and the ledger
+// answers nil for it.
+type Stored struct {
+	Markdown string
+	Tree     *pmdoc.Node
 }
 
 // VersionResult is a written document version together with what its markdown moved in the

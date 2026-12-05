@@ -46,6 +46,13 @@ type seedRun struct {
 	// release's rule (checkNoOwedWork, staleExcerptCountsBeforeFreshness).
 	searchItems, excerptFreshness bool
 
+	// oneSourceQueue and oneSourceSeed are whether the schema carries refs_one_source_owed
+	// (20261203001000) and refs_one_source_seed (20261203001010), read with them: one before
+	// either owes nothing there, so the run empties and counts the one-source queue only where
+	// it finds it (settleOwedWork, checkNoOwedWork, oneSourceOwed) and counts the walk of its
+	// seed only where it finds the walk's cursor (checkNoOwedWork, oneSourceSeedOwed).
+	oneSourceQueue, oneSourceSeed bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -87,6 +94,12 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.oneSourceQueue, err = schemaCarriesTable(ctx, r.database, "refs_one_source_owed"); err != nil {
+		return err
+	}
+	if r.oneSourceSeed, err = schemaCarriesTable(ctx, r.database, "refs_one_source_seed"); err != nil {
 		return err
 	}
 

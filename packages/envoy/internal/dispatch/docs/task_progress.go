@@ -21,7 +21,15 @@ import (
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
 // issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
 // takes that lock before the row, so this update waits on nothing.
+//
+// tree is the tree the version's markdown was rendered from, which every writer of a version
+// holds: the write's own (Stored.Tree, WriteDocumentText) or the one a version write rendered
+// (writeVersionTx). A nil tree is not a count of none: it is a caller that lost the tree its
+// version came from, so it is refused rather than recorded.
 func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
+	if tree == nil {
+		return fmt.Errorf("count the task items of document %s: its write recorded no tree", artifactID)
+	}
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
 }
 
@@ -38,19 +46,6 @@ func recordTaskProgress(
 		    tasks_version = (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1)
 		where i.key = (select issue_key from artifacts where id = $1 and is_primary)
 	`, artifactID, progress.Done, progress.Total)
-}
-
-// RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
-// it has just stored as the document's version rather than the tree: issue creation and an upload
-// insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
-func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
-	if err != nil {
-		return fmt.Errorf("count the stored document's task items: %w", err)
-	}
-	return recordTaskProgress(ctx, tx, artifactID, progress)
 }
 
 // latestPrimaryVersion is the number of the latest version of issue i's primary document, in a
@@ -89,17 +84,16 @@ const (
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
 // stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
 // nobody has edited since the columns were added shows its progress. It runs no timer after that:
-// every version write records its count in its own transaction (RecordTaskProgress,
-// RecordTaskProgressMarkdown), in this build and in the build a deploy replaces, so nothing makes
-// new drift while the process runs but a row another writer held while the pass ran (skip
-// locked). That drift is what the pass's own retries could not lock, and the boot pass leaves it
-// to up to taskProgressBootRetries more passes, one second after it and doubling, which return as
-// soon as one finds none; drift left after the last is logged and left to the next start. Each
-// issue's latest version markdown is read for its task items alone (pmdoc.CountTasksMarkdown),
-// so a spec the Proof schema refuses elsewhere - a table row wider than its header - is still
-// counted; an issue whose spec the reader cannot read at all is logged and counted as holding
-// none, so one broken document does not hold the rest back. It returns once no drift is left, the
-// retries are spent, or ctx ends.
+// every version write records its count in its own transaction (RecordTaskProgress), in this
+// build and in the build a deploy replaces, so nothing makes new drift while the process runs
+// but a row another writer held while the pass ran (skip locked). That drift is what the pass's
+// own retries could not lock, and the boot pass leaves it to up to taskProgressBootRetries more
+// passes, one second after it and doubling, which return as soon as one finds none; drift left
+// after the last is logged and left to the next start. Each issue's latest version markdown is
+// read for its task items alone (pmdoc.CountTasksMarkdown), so a spec the Proof schema refuses
+// elsewhere - a table row wider than its header - is still counted; an issue whose spec the
+// reader cannot read at all is logged and counted as holding none, so one broken document does
+// not hold the rest back. It returns once no drift is left, the retries are spent, or ctx ends.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
 }

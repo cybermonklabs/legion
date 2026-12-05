@@ -46,18 +46,23 @@ const (
 	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
 	// (docs/reference_excerpts.go:574, unexported).
 	referenceExcerptsLease = "reference-excerpts"
+	// previousRefsFormsLease is the lease name the previous build runs its forms drain under: this
+	// build runs its reference drains, the forms queue's and the one-source queue's, under
+	// docs.RefsDrainsLease, a name no earlier release takes, so a hold that stops both builds'
+	// drains takes both names.
+	previousRefsFormsLease = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptLeaseHoldTimeout bounds acquiring the three background leases when a pass is in
+	// excerptLeaseHoldTimeout bounds acquiring the four background leases when a pass is in
 	// flight.
 	excerptLeaseHoldTimeout = 60 * time.Second
-	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and forms
+	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and reference
 	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
-	// both timer loops (block-index and refs-forms) have room to fire and index a 2,001-block
-	// document under CI load.
+	// both timer loops (block-index and the reference drains') have room to fire and index a
+	// 2,001-block document under CI load.
 	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
 
 	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
@@ -196,10 +201,11 @@ func processOutputs(processes ...*dispatchProcess) string {
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
-// advisory locks of the three background drains (reference-excerpts, block-index and refs-forms),
-// keyed exactly as duty.takeLease keys them. While held, any server serving database skips those
-// passes ("leased pass skipped"). The returned release function frees all three locks once,
-// requiring the session held each of them, and is also registered with t.Cleanup.
+// advisory locks of the three background drains (reference-excerpts, block-index, and the
+// reference drains under this build's refs-drains and the previous build's refs-forms), keyed
+// exactly as duty.takeLease keys them. While held, any server of either build serving database
+// skips those passes ("leased pass skipped"). The returned release function frees all four locks
+// once, requiring the session held each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -207,7 +213,7 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 	if err != nil {
 		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
 	}
-	leases := []string{referenceExcerptsLease, docs.BlockIndexLease, docs.RefsFormsLease}
+	leases := []string{referenceExcerptsLease, docs.BlockIndexLease, docs.RefsDrainsLease, previousRefsFormsLease}
 	// abandon gives back the leases taken before a failure, or the connection as it is where none
 	// was taken.
 	var taken []string
@@ -844,7 +850,7 @@ func largeListTail(items int) string {
 //   - a target no document mentions;
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
-//     reference-excerpts, block-index and refs-forms advisory leases);
+//     reference-excerpts, block-index, refs-drains and refs-forms advisory leases);
 //   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;

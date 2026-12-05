@@ -217,6 +217,10 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // for the horizon runs with no cut: it reads no table as it stood at the cut, and where the
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
 // its observation would be refused.
+//
+// The page carries the display tree of every stored text its events hold, in each envelope's
+// `trees` map, for a caller that sent the header and for no other (attachEventTrees), as an
+// issue's and a document's feeds carry theirs.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -255,6 +259,11 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// One pass over the page: the reader takes each payload's texts as the shaping registers
+	// them, reads their stored trees in one query and fills what the table did not hold.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	attachEventTrees(events, reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, events)
 }
 

@@ -278,7 +278,9 @@ func TestMentionsReadsTheBareAndShortGrammar(t *testing.T) {
 }
 
 // Every mention keeps the byte offset it is written at, a rewritten id included, and the
-// references of one body come back in the order the body writes them.
+// references of one body come back in the order the body writes them. The address is marked as
+// one (Located.Address) and the bare key and the `#id` are not, which is what decides whether a
+// code context would keep them (Indexed).
 func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 	body := "dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-1."
 	got, err := Mentions(body, NewOrigins("https://dispatch.test"), grammarResolver())
@@ -286,7 +288,7 @@ func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 		t.Fatalf("Mentions() error: %v", err)
 	}
 	want := []Located{
-		{Ref: ask(askID), Offset: 0},
+		{Ref: ask(askID), Offset: 0, Address: true},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then ")},
 		{Ref: q2, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and ")},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again ")},

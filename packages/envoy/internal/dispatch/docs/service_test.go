@@ -6179,8 +6179,9 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	var canonical string
-	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+	err := joinedWrite(service, func(ctx context.Context) error {
+		stored, err := service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		canonical = stored.Markdown
 		return err
 	})
 	return canonical, err

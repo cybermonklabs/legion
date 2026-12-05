@@ -54,7 +54,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 		result.Ask = &model.SearchAsk{
 			State:      ask.State,
 			Answer:     newAskAnswerWithTree(ask.Answer, reader),
-			Resolution: ask.Resolution,
+			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
 		}
 		result.Author = &ask.Author
 	}

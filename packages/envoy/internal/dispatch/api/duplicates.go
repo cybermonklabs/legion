@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -65,13 +66,14 @@ const (
 	duplicateMinTerms = 3
 )
 
-// duplicateIssueKeyLexeme matches a lexeme shaped like a Dispatch issue key, lower-cased as a
-// vector holds it.
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^[a-z][a-z0-9_]*-[0-9]+$`)
+// duplicateIssueKeyLexeme matches a lexeme that is a Dispatch issue key lower-cased, as a vector
+// holds it: the whole key of dispatchwire.IssueKeyPattern, read in any case.
+var duplicateIssueKeyLexeme = regexp.MustCompile(`(?i)` + dispatchwire.IssueKeyPattern)
 
 // duplicateTitleKeyPattern is an issue key as a title writes it, `ACME-431`, in Postgres's
-// regular expression syntax: the server's issue key shape (issueKeyShape) between word bounds.
-const duplicateTitleKeyPattern = `\m` + issueKeyShape + `\M`
+// regular expression syntax: dispatchwire.IssueKeyFragment between word bounds, which Postgres
+// writes `\m` and `\M` where Go writes dispatchwire.IssueKeyWordPattern's `\b`.
+const duplicateTitleKeyPattern = `\m` + dispatchwire.IssueKeyFragment + `\M`
 
 // duplicateNamesAnotherIssue is the condition, on a candidate issue `i`, that the new title
 // (the statement's parameter newTitle) names other issues than the candidate is about: both

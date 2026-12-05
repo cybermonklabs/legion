@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -81,13 +82,23 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the four tests of an older schema seed at
+// oldSchemaScale is the scale the five tests of an older schema seed at
 // (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable). At
-// this scale every table, graph arm, size band and anchor shape of the first two tests' censuses
-// at 0.01 still holds rows, which each of them asserts (assertSeedKeepsItsShapes), the third's seed
-// writes the issues it counts, and the fourth's the issues and the recorded mentions it counts.
+// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheOneSourceQueue,
+// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable). At this scale every table, graph arm, size
+// band and anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of
+// them asserts (assertSeedKeepsItsShapes), the third's and the fourth's seeds write the issues
+// they count, and the fifth's the issues and the recorded mentions it counts.
 const oldSchemaScale = 0.001
+
+// codeMentionScale is the scale TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion seeds at, the
+// smallest measured at which its seed writes what it reads: asks a document block holds, one of
+// them citing something, and addresses a document writes in code alone. At 0.0002 the seed
+// writes 2 such asks, 1 of them citing something, and 8 such addresses over 8 documents; below
+// it, at 0.0001, 0.00015 and 0.000175, the seed itself fails (children per parent), and the
+// scales measured above it, 0.0003 to 0.01, pass. The seed is deterministic, so this scale passes
+// or fails the same way in every run.
+const codeMentionScale = 0.0002
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
@@ -400,6 +411,44 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheOneSourceQueue seeds a database whose schema has neither the
+// one-source queue nor the cursor of the walk that seeds it, the schema of a release before
+// 20261203001000-20261203001010, which the measurement protocol seeds with --no-migrate (Seed).
+// Its writes settle the forms queue alone of the drained queues
+// (refs.Replacement.SettlingQueues, seedRun.writeDocument and indexAskParts), so no statement
+// of theirs names the queue the schema has not got; the run reads the catalogue for the queue
+// and for the walk's cursor before it writes anything (seedRun.oneSourceQueue,
+// seedRun.oneSourceSeed), finds neither, and neither empties nor counts them
+// (settleOwedWork, checkNoOwedWork); and the seed runs to its end. The test drops what those
+// migrations made from a database migrated to the head, as
+// TestSeedOnTheSchemaBeforeTheSearchTable drops the search table's: their seven trigger
+// functions, whose triggers go with them, and their two tables.
+//
+// Negative control: with a write settling every drained queue, or with settleOwedWork emptying
+// the queue whatever the schema holds, the seed fails with 42P01 on the refs_one_source_owed
+// the database does not hold; with the count left in owedWorkCounts, it fails there instead and
+// reads none of the other counts.
+func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop function refs_one_source_owe, refs_one_source_owe_version, refs_one_source_owe_added,
+		              refs_one_source_owe_added_block_refs, refs_one_source_owe_added_comment_block_refs,
+		              refs_one_source_owe_added_message_block_refs, refs_one_source_owe_added_ask_block_refs cascade;
+		drop table refs_one_source_owed, refs_one_source_seed`); err != nil {
+		t.Fatalf("drop what 20261203001000 to 20261203001010 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seeded issues: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the one-source queue")
 	}
 }
 
@@ -795,13 +844,15 @@ func checksumsOf(database *store.Store) ([]string, error) {
 // assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
 // leaves at zero, the document_search fill record included, to the two counts of staleCounts
 // (staleExcerptCounts, or staleExcerptCountsBeforeFreshness on a schema with no
-// reference_excerpt_freshness), and to its count of the items owed a search table row
-// (searchItemsOwed), since each test's database that calls it carries the search table's queue. A
-// Dispatch server started on a database that answered anything else would rewrite every
-// document's document_search row (queuing each document for the search table again), reindex the
-// documents, rebuild the item blocks, count the tasks again, rewrite the excerpts or their
-// documents' freshness and write the search table's rows, and a measurement taken across that
-// churn would read two different data sets.
+// reference_excerpt_freshness), and to its counts of the sources owed an index with the
+// one-source rule (oneSourceOwed), of the items owed a search table row (searchItemsOwed) and of
+// the one-source seed's walk not finished (oneSourceSeedOwed), since each test's database that
+// calls it carries those three tables. A Dispatch server started on a database that answered
+// anything else would rewrite every document's document_search row (queuing each document for
+// the search table again), reindex the documents, rebuild the item blocks, count the tasks again,
+// rewrite the excerpts or their documents' freshness, walk the stored sources, drain the
+// one-source queue and write the search table's rows, and a measurement taken across that churn
+// would read two different data sets.
 //
 // Negative control: with writeDocument recording with recordExcerptsBeforeFreshness on a schema
 // that carries reference_excerpt_freshness, the seed's own check of these counts (checkNoOwedWork)
@@ -809,7 +860,7 @@ func checksumsOf(database *store.Store) ([]string, error) {
 // owed again, and every document holding one is counted as holding no freshness row.
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, oneSource, search, seed int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
@@ -817,8 +868,14 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		t.Fatalf("count the stale excerpts: %v", err)
 	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceOwed).Scan(&oneSource); err != nil {
+		t.Fatalf("count the sources owed an index with the one-source rule: %v", err)
+	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceSeedOwed).Scan(&seed); err != nil {
+		t.Fatalf("count the one-source seeds not finished: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -831,7 +888,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"document_search fills not finished", docSearchFill},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
+		{"sources owed an index with the one-source rule", oneSource},
 		{"items owed a search table row", search},
+		{"one-source seeds not finished", seed},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)
@@ -1552,4 +1611,109 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+// A seeded database holds the one rule for a mention: a reference a text writes bare in code -
+// a key, a `#id` - is shown rather than written, so no index holds it, while an address written
+// there names its target as one written in prose does (text.Indexed, refs.DocumentIndexed), and
+// an ask a document block holds indexes its answer alone, its question and its options
+// belonging to the block (refs.AskIndexedText). The seed writes both shapes - every latest
+// version that cites anything writes one address inside a code span (documentCodeMention), and
+// the plan gives some asks a block - so this reads the seeded edges for each.
+//
+// It is one seed of its own: the checks below read every document's markdown and every ask's
+// row, which the pair of TestSeedAtASmallScale's databases is not needed for.
+func TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedAtOnce(t, codeMentionScale, database)
+	ctx := context.Background()
+
+	// An ask a document block holds: its question is the block's, so the ask writes no edge of
+	// its own and no part of it but its answer pairs a link.
+	var blockAsks, citing, own, parts int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*)::int from asks where block_id is not null),
+		       (select count(*)::int from asks where block_id is not null and question like '%dispatch://%'),
+		       (select count(*)::int from refs r join asks a on a.id::text = r.from_id
+		        where r.from_kind = 'ask' and a.block_id is not null),
+		       (select count(*)::int from ask_block_refs r
+		        join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		        join asks a on a.id = r.ask_id
+		        where a.block_id is not null and b.type <> 'answer')
+	`).Scan(&blockAsks, &citing, &own, &parts); err != nil {
+		t.Fatalf("count the edges of the seeded block asks: %v", err)
+	}
+	if blockAsks == 0 || citing == 0 {
+		t.Fatalf("the seed wrote %d asks a document block holds, %d of them citing anything: the rule above is tested by nothing",
+			blockAsks, citing)
+	}
+	if own != 0 || parts != 0 {
+		t.Fatalf("the seeded block asks hold %d edges of their own and %d at a part that is no answer, want none: the document indexes their question and their options",
+			own, parts)
+	}
+	t.Logf("%d seeded asks a document block holds, %d of them citing something, none indexed by the ask", blockAsks, citing)
+
+	// Every address a latest version writes only inside a code span (documentCodeMention): the
+	// document holds its edge and the block that writes it holds one too, since an address is
+	// written wherever it stands. A target the same version also writes outside code is left
+	// out, since that writing is its edge as well.
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, v.markdown from artifacts a
+		join lateral (
+			select markdown from artifact_versions
+			where artifact_id = a.id and markdown is not null order by number desc limit 1
+		) v on true
+		where a.kind = 'doc'
+	`)
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	type seededDocument struct{ id, markdown string }
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (seededDocument, error) {
+		var document seededDocument
+		return document, row.Scan(&document.id, &document.markdown)
+	})
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	inCode := 0
+	for _, document := range documents {
+		written, shown := map[refs.Target]bool{}, map[refs.Target]bool{}
+		for _, located := range text.ExtractAt(document.markdown, seedOrigins) {
+			target, ok := refs.TargetOf(located.Ref)
+			if !ok {
+				continue
+			}
+			if located.InCode {
+				shown[target] = true
+			} else {
+				written[target] = true
+			}
+		}
+		for target := range shown {
+			if written[target] {
+				continue
+			}
+			inCode++
+			var own, blocks int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*)::int from refs
+				        where from_kind = 'artifact' and from_id = $1 and to_kind = $2 and to_id = $3),
+				       (select count(*)::int from block_refs
+				        where artifact_id = $1::uuid and to_kind = $2 and to_id = $3)
+			`, document.id, target.Kind, target.ID).Scan(&own, &blocks); err != nil {
+				t.Fatalf("count the edges of document %s to %s %s: %v", document.id, target.Kind, target.ID, err)
+			}
+			if own != 1 || blocks == 0 {
+				t.Fatalf("document %s writes the address of %s %s in code alone, and holds %d edges of its own and %d of its blocks to it, want one of its own and one of its blocks at the least",
+					document.id, target.Kind, target.ID, own, blocks)
+			}
+		}
+	}
+	if inCode == 0 {
+		t.Fatalf("no seeded document writes an address in code alone over %d documents: the rule above is tested by nothing",
+			len(documents))
+	}
+	t.Logf("%d addresses written in code alone over %d seeded documents, each one indexed", inCode, len(documents))
 }

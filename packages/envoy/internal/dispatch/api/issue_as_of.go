@@ -127,9 +127,9 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 // document's newest version at the cut is not the version its stored task count names
 // (tasks_version, which the issues shadow gives as the row holds it now), with that version's
 // markdown: the newest version that holds markdown, or the empty text. It is the
-// reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
-// docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
-// reads the versions at the cut.
+// reconciliation's own reading of a drifted count (pmdoc.CountTasksMarkdown over a stored
+// version, docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions,
+// so it reads the versions at the cut.
 const tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((
