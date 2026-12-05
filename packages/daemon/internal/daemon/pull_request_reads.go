@@ -89,14 +89,15 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	return w.openRecord(ctx, pr)
 }
 
-// openRecord is pr's issue's pull request record as it stands now, which must still be pr's and
-// open. It is the row alone (record.Store.PullRequestRow): the per-issue read builds facts from it
-// and writes nothing of it.
+// openRecord is the record of pr's own row, the row of the branch it is on
+// (record.Store.PullRequestRowOnBranch), which is its task's (record.PullRequest.Task), as it
+// stands now, which must still be pr's and open. It is the row alone: the per-issue read builds
+// facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		current, err = w.records.PullRequestRow(ctx, tx, pr.Issue)
+		current, err = w.records.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
 		return err
 	}); err != nil {
 		return pr, fmt.Errorf("read the pull request record of %s: %w", pr.Issue, err)
