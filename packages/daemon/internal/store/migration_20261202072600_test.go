@@ -99,7 +99,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	// 20261204104442 adds (addedByTaskPullRequestKinds), which the release before knows nothing of.
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, slices.DeleteFunc(slices.Clone(record.LaneKinds(lane)), addedByTaskPullRequestKinds)...)
+		kinds = append(kinds, slices.DeleteFunc(record.LaneKinds(lane), addedByTaskPullRequestKinds)...)
 	}
 	kinds = append(kinds, verifyingOutboxKinds...)
 	var before []string

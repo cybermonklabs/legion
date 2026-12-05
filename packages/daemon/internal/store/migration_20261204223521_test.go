@@ -52,8 +52,8 @@ func TestMigrationPlanAddedReadsNoneForEachVersionAndItsWayBackDropsTheColumn(t 
 	if _, err := store.pool.Exec(ctx, `update issue_plans set added = '{}'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update issue_plans set added after the way back = %v, want the column gone", err)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, planAddedVersion); got[0] != "0" {
-		t.Fatalf("schema_version rows of %d after the way back = %s, want none", planAddedVersion, got[0])
+	if recorded := timesRecorded(t, store, planAddedVersion); recorded != 0 {
+		t.Fatalf("schema_version rows of %d after the way back = %d, want none", planAddedVersion, recorded)
 	}
 	exec("run the way back again", wayBackOf(t, planAddedVersion, "the tasks a version added"))
 	if _, err := store.Migrate(ctx); err != nil {

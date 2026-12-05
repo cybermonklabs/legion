@@ -137,8 +137,8 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 			t.Fatalf("a write of plan_tasks.%s after the way back = %v, want the column gone", column, err)
 		}
 	}
-	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, joinWaitVersion); len(got) != 1 || got[0] != "0" {
-		t.Fatalf("the version row after the way back = %v, want none", got)
+	if recorded := timesRecorded(t, st, joinWaitVersion); recorded != 0 {
+		t.Fatalf("the version rows after the way back = %d, want none", recorded)
 	}
 	if err := exec(`update plan_tasks set step_wait = 'join', step_wait_since = now() where task = 'c'`); !refusedBy(err, "23514", "plan_tasks_step_wait_check") {
 		t.Fatalf("the wait for a join after the way back = %v, want the check plan_tasks_step_wait_check to refuse it, as the release before holds it", err)
