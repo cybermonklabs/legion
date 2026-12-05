@@ -66,7 +66,9 @@ function useDoneRead(
  * grouping, waits for it; one whose filter, sort or grouping reads facts waits for the facts of
  * its done rows too. It never lists rows, or a count, from a read that has not answered. The
  * hour's step of a rolling Closed window is no new narrowing: while its read is out, the view
- * keeps the rows of the read before it, and their clock, on screen rather than its loading state.
+ * keeps the rows of the read before it, and their clock, on screen rather than its loading state,
+ * and a failed read of the step keeps them there, with its error and Retry, rather than its
+ * failure state.
  */
 export function useTabReads({
   address,
@@ -107,10 +109,12 @@ export function useTabReads({
   // timers are held back. That step moves the read on, and the read it moved on from stays on
   // screen until the new one, and the items read of its rows, have answered (`HeldClock`'s
   // `from`): its rows, their facts, and the clock the table, its facet counts and the tab counts
-  // resolve the window against (`closedAt` below). So the rows and what is counted of them move
-  // together, once an hour, and the step takes no reader's place: no loading state, and the same
-  // table. A change of the Closed filter moves no rows on that way: its read shows the loading
-  // state until it answers.
+  // resolve the window against (`closedAt` below). A failed read of the step keeps them there, as
+  // a failed read of the listing keeps the rows it had, with the error and its Retry over them. So
+  // the rows and what is counted of them move together, once an hour and only on an answer, and
+  // the step takes no reader's place: no loading state, no failure state, and the same table. A
+  // change of the Closed filter moves no rows on that way: its read shows the loading state until
+  // it answers.
   const [clock, setClock] = useState<HeldClock>(() => ({ closed, now: Date.now() }));
   const drawnAt = Date.now();
   const rolling = readWindow(closed, drawnAt)?.rolling === true;
@@ -154,9 +158,10 @@ export function useTabReads({
     registry,
     viewer,
   });
-  const { board, doneRead, issues, itemsStatus, listingError, steppedFromShown } = rows;
-  // The step is over once its reads have answered, or one has failed: from then on the window is
-  // read against the new read's own clock.
+  const { board, doneRead, issues, itemsStatus, steppedFromShown } = rows;
+  // The step is over once its reads have answered: from then on the window is read against the
+  // new read's own clock. One that failed ends it only where no answer of the read it moved on
+  // from is at hand to keep on screen.
   if (held.from !== undefined && !steppedFromShown) setClock({ closed, now: readAt });
   const closedAt = held.from !== undefined && steppedFromShown ? held.from : readAt;
   const reading = [...filters.map(({ id }) => id), ...sorting.map(({ id }) => id), ...grouping];
@@ -175,8 +180,13 @@ export function useTabReads({
   const failed =
     !loading &&
     ((readsOpen && issues.isError && issues.data === undefined) ||
-      (!readsOpen && done !== undefined && doneRead.isError && doneRead.data === undefined) ||
+      (!readsOpen && done !== undefined && doneRead.isError && !rows.doneLoaded) ||
       userState.isError);
+  // A failed read of a listing leaves the rows uncounted (`listingError`), but for the step's done
+  // read whose stepped-from answer stands in for it (`doneHeld`): the rows on screen, and each
+  // count of them, are of that read, which answered.
+  const uncounted =
+    (readsOpen && issues.isError) || (done !== undefined && doneRead.isError && !rows.doneHeld);
   // The board read failed with no answer to draw from, on a view that waits for it: a failed
   // read of a board the page already holds is a background one, and the view draws on.
   const boardFailed = boardWaits && board.isError && board.data === undefined;
@@ -201,11 +211,9 @@ export function useTabReads({
     legionFailed,
     loaded,
     /** The rows the table waits on are in, which the counts it draws count. */
-    counted: loaded && listingError === undefined && (done === undefined || rows.doneLoaded),
+    counted: loaded && !uncounted && (done === undefined || rows.doneLoaded),
     /** Every listing the view reads has answered. */
-    listingIn:
-      (!readsOpen || issues.data !== undefined) &&
-      (done === undefined || doneRead.data !== undefined),
+    listingIn: (!readsOpen || issues.data !== undefined) && (done === undefined || rows.doneLoaded),
     /** Done's page read failed on an answer the server did not sort (`UnsortedPageError`). */
     unsorted: done !== undefined && doneRead.error instanceof UnsortedPageError,
     /** The view the reader picked, and whether its first draw is whole. In a project with a

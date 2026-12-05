@@ -126,8 +126,9 @@ export interface ProjectReads {
   /** `done` as it stood before the hour's step moved its rolling Closed window on
    *  (`useTabReads`), while the reads the step moved on to are out: the read whose answer stays on
    *  screen, its rows, their facts and what is counted of them, until `done`'s read and the items
-   *  read of its rows have answered, so the step takes no reader's place. Unset for any other
-   *  change of `done`, whose rows wait for its own read under the view's loading state. */
+   *  read of its rows have answered, through a failure of either, so the step takes no reader's
+   *  place. Unset for any other change of `done`, whose rows wait for its own read under the
+   *  view's loading state. */
   readonly steppedFrom?: DoneRead;
 }
 
@@ -171,9 +172,9 @@ function useBuiltItems(
  * (`UnsortedPageError`). In a project with a Legion daemon the board is read, and the facts of
  * the listed done rows its map does not hold come from the items of `legion-work-time` over
  * their close days, read once the board has answered; items of rows the view does not list are
- * dropped. While the reads the hour's step of a rolling Closed window moved on to are out, the
- * answers of the read it moved on from, and of its items read, stay (`steppedFrom`,
- * `steppedFromShown`).
+ * dropped. While the reads the hour's step of a rolling Closed window moved on to are out, and
+ * after one of them failed, the answers of the read it moved on from, and of its items read, stay
+ * (`steppedFrom`, `steppedFromShown`).
  */
 export function useProjectTableItems(
   project: string,
@@ -237,21 +238,27 @@ export function useProjectTableItems(
     enabled: paged,
   });
   const doneRead = paged ? donePage : everyDone;
-  // The next hour's done read is out, and what stands in for it is the stepped-from read's answer.
-  // The pager's placeholder keeps a read of the next hour's window, which a step of the pager
-  // after the step's done read answered asks for: its page of the stepped-from read was never
-  // read, so it holds no answer.
-  const doneHeld = stepped !== undefined && steppedData !== undefined && doneRead.isPlaceholderData;
-  const doneLoaded = done !== undefined && doneRead.data !== undefined;
+  // The done read failed with no answer of its own. A failed read of the listing keeps the rows it
+  // had, so where it is the hour's step's read, the stepped-from read's answer, if at hand, stays
+  // on screen in its place, as it did while the read was out, until a read of the next hour
+  // answers (its Retry's).
+  const doneFailed = doneRead.isError && doneRead.data === undefined;
+  // The next hour's done read is out, or failed, and what stands in for it is the stepped-from
+  // read's answer. The pager's placeholder keeps a read of the next hour's window, which a step of
+  // the pager after the step's done read answered asks for: its page of the stepped-from read was
+  // never read, so it holds no answer.
+  const doneHeld =
+    stepped !== undefined &&
+    steppedData !== undefined &&
+    (doneRead.isPlaceholderData || doneFailed);
+  // The stepped-from read's answer stands in for a next hour's done read that failed: the rows of
+  // the done read, and a page's `total`, are its own.
+  const failedHeld = doneHeld && doneFailed;
+  const doneLoaded = done !== undefined && (doneRead.data !== undefined || doneHeld);
   const openIssues = useQuery({ ...projectIssuesQuery(project, true), enabled: reads.open });
   const board = useQuery({ ...legionBoardQuery(project), enabled: reads.legion });
 
   const openRows = reads.open ? openIssues.data : NO_ISSUES;
-  const readRows = paged
-    ? donePage.data === undefined
-      ? undefined
-      : (donePage.data.issues ?? NO_ISSUES)
-    : everyDone.data;
   const steppedIssues =
     stepped === undefined
       ? undefined
@@ -260,6 +267,13 @@ export function useProjectTableItems(
           ? undefined
           : (steppedPage.data.issues ?? NO_ISSUES)
         : steppedEvery.data;
+  const readRows = failedHeld
+    ? steppedIssues
+    : paged
+      ? donePage.data === undefined
+        ? undefined
+        : (donePage.data.issues ?? NO_ISSUES)
+      : everyDone.data;
   // Of what `done` is, only whether there is one and whether it has a window, so the rows a step
   // keeps on screen stay the same rows.
   const listsDone = done !== undefined;
@@ -288,8 +302,9 @@ export function useProjectTableItems(
   const itemsRead = reads.legion && board.data !== undefined && windows.length > 0;
   // The items read of the stepped-from read's rows, by its key: the one items read whose answer
   // the items read of the next hour's rows keeps on screen, with those rows, until its own comes.
-  // A step past UTC midnight moves a read of every done row's items on, as their days run to its
-  // clock.
+  // It is observed with no read of its own, so its answer stays at hand, and on screen, if the
+  // next one fails. A step past UTC midnight moves a read of every done row's items on, as their
+  // days run to its clock.
   const stepping = stepped !== undefined;
   const steppedTo = stepped?.kind === "all" ? stepped.nowMs : undefined;
   const steppedWindows = useMemo(
@@ -299,10 +314,10 @@ export function useProjectTableItems(
         : itemsWindows(steppedRows, board.data, steppedTo),
     [reads.legion, stepping, board.data, steppedRows, steppedTo]
   );
+  const steppedItemsRead = legionItemsQuery(project, steppedWindows);
+  const steppedItems = useQuery({ ...steppedItemsRead, enabled: false });
   const steppedItemsKey =
-    steppedWindows.length === 0
-      ? undefined
-      : hashKey(legionItemsQuery(project, steppedWindows).queryKey);
+    steppedWindows.length === 0 ? undefined : hashKey(steppedItemsRead.queryKey);
   const items = useQuery({
     ...legionItemsQuery(project, windows),
     placeholderData: (previous, previousQuery) =>
@@ -311,11 +326,19 @@ export function useProjectTableItems(
         : undefined,
     enabled: itemsRead,
   });
-  // The next hour's done read has answered and the items read of its rows is out: the
-  // stepped-from read's rows stay on screen with the facts of their own items read.
-  const itemsHeld = stepping && !doneHeld && itemsRead && items.isPlaceholderData;
+  // The next hour's done read has answered and the items read of its rows is out, or failed with
+  // no answer of its own: the stepped-from read's rows stay on screen with the facts of their own
+  // items read, as a failed read keeps the rows it had, until a read of the next hour's answers.
+  const itemsFailed = items.isError && items.data === undefined;
+  const itemsHeld =
+    stepping &&
+    !doneHeld &&
+    itemsRead &&
+    (items.isPlaceholderData || (itemsFailed && steppedItems.data !== undefined));
   const steppedFromShown = doneHeld || itemsHeld;
   const shownRows = itemsHeld ? steppedRows : doneRows;
+  // The facts of the rows on screen: the stepped-from items read's where the next one failed.
+  const itemsData = itemsHeld && itemsFailed ? steppedItems.data : items.data;
   const all = useMemo(() => {
     const open = openRows ?? NO_ISSUES;
     if (shownRows.length === 0) return open;
@@ -323,16 +346,16 @@ export function useProjectTableItems(
     return [...open, ...shownRows.filter((issue) => !keys.has(issue.key))];
   }, [openRows, shownRows]);
   const listedItems = useMemo(() => {
-    if (items.data === undefined) return undefined;
+    if (itemsData === undefined) return undefined;
     const listed = new Set(shownRows.map((issue) => issue.key));
-    const kept = Object.entries(items.data).filter(([key]) => listed.has(key));
+    const kept = Object.entries(itemsData).filter(([key]) => listed.has(key));
     return kept.length === 0 ? NO_FACTS : Object.fromEntries(kept);
-  }, [items.data, shownRows]);
+  }, [itemsData, shownRows]);
   // A read the view does not make is answered: only a read that is out, or failed, holds a done
   // row's facts back. A later failed read keeps the facts it had.
   let itemsStatus: ReadStatus = "success";
   if (itemsRead) {
-    if (items.data === undefined) itemsStatus = items.status;
+    if (itemsData === undefined) itemsStatus = items.status;
   } else if (board.data === undefined && reads.legion && done !== undefined) {
     itemsStatus = board.status === "error" ? "error" : "pending";
   }
@@ -364,11 +387,16 @@ export function useProjectTableItems(
   return {
     allItems,
     board,
+    /** The done rows on screen are the stepped-from read's answer, which stands in for the next
+     *  hour's done read while that read is out or after it failed (`steppedFromShown`). */
+    doneHeld,
     doneLoaded,
     doneRead,
     /** Every done issue the paged read's window holds, where the view reads a page: the
      *  stepped-from read's while its rows are on screen. */
-    doneTotal: paged ? (itemsHeld ? steppedPage.data : donePage.data)?.total : undefined,
+    doneTotal: paged
+      ? (itemsHeld || failedHeld ? steppedPage.data : donePage.data)?.total
+      : undefined,
     issues: openIssues,
     items,
     itemsStatus,
@@ -376,7 +404,8 @@ export function useProjectTableItems(
     /** The done rows on screen, the page's `total` and the facts of those rows are still those
      *  of the read the hour's step moved on from (`steppedFrom`) and of its items read, whose
      *  clock the view's Closed window is read against until the next hour's done read and the
-     *  items read of its rows have answered. */
+     *  items read of its rows have answered: through a failed read of either, whose error and
+     *  Retry stand over those rows, too. */
     steppedFromShown,
   };
 }
