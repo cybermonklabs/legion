@@ -104,6 +104,7 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // and one that carries what no retro's report carries: a verdict, a commit, or the wake of a
 // production check's pending report. Each refusal names the field.
 func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testing.T) {
+	t.Parallel()
 	t.Run("a rating and its reason, and no verdict", func(t *testing.T) {
 		github := newHandoffGitHub(t)
 		h, facts := newHandoffHarness(t, github, nil, nil)
@@ -179,6 +180,7 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 // nothing. Once the record ends the retro, here at its bound, the claim owes nothing, though it
 // still serves the retro's run.
 func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	implementer, run := newRetroAfterCloseClaim(t, h)
 	implementer.owes(t, "the retro after the close of LEGION-208")

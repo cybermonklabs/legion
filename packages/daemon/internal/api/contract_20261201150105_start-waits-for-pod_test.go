@@ -18,6 +18,7 @@ import (
 // parses the issue with a strict schema and refuses the whole body for a key it does not name.
 // The control is the entry with no band: the caller below it is served the key.
 func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	if waiting := state.Issues["LEGION-220"].StartWaitsForPod; !slices.Equal(waiting, []string{"checker"}) {
 		t.Fatalf("the populated state's LEGION-220 names %v as waiting for its pod, want [checker]: this test proves nothing", waiting)

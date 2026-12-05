@@ -60,6 +60,7 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 // every row holds that no fact was applied. A refusal that loses its cause still has its step
 // checked, so a row reports each one it lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
+	t.Parallel()
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
 	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}

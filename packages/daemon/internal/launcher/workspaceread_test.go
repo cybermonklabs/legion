@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,24 +48,31 @@ type workspaceReadHelperPlan struct {
 	SystemRoot string    `json:"systemRoot"`
 }
 
-// useContainedWorkspaceRead has the launcher's workspace reads of a case run as the pod runs them,
-// in the read's own namespace (workspaceReadInNamespace), with the test binary re-entered as the
-// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it.
+// useContainedWorkspaceRead has the workspace reads of every launcher of a case run as the pod
+// runs them, in the read's own namespace (workspaceReadInNamespace), with the test binary
+// re-entered as the subcommand since a test binary is not `legion`, as the deleter's cases
+// re-enter it (Config.workspaceReadLaunch, withLauncher).
 func useContainedWorkspaceRead(t *testing.T) {
+	t.Helper()
+	withLauncher(t, func(cfg *Config) { cfg.workspaceReadLaunch = containedWorkspaceRead(t) })
+}
+
+// containedWorkspaceRead is the read TestWorkspaceReadHelper is, over the cover, the image's own
+// paths that cover names (RoleCover.systemRoot) and in the sandbox each read asks for.
+func containedWorkspaceRead(t *testing.T) workspaceReadLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, SystemRoot: roleSystemRoot})
+	return func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads,
+			SystemRoot: cover.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
-		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body)}, nil
+		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), reentryEnv(nil, workspaceReadEnv+"="+string(body)), nil
 	}
-	t.Cleanup(func() { workspaceReadLaunch = previous })
 }
 
 // TestWorkspaceReadHelper is the read itself, as `legion launcher workspace-read` runs it: the
@@ -82,7 +90,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Cover.systemRoot = plan.SystemRoot
 	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -110,9 +118,18 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	t.Parallel()
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
+	// ordinary makes the read the launcher starts an ordinary one, whatever scope it is asked for.
+	var ordinary atomic.Bool
+	withLauncher(t, func(cfg *Config) {
+		launch := cfg.workspaceReadLaunch
+		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+			return launch(cover, microVM, dir, issue, budget, allHeads && !ordinary.Load())
+		}
+	})
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -132,12 +149,9 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 		}
 		return got
 	}
-	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, _ bool) ([]string, []string, error) {
-		return launch(cover, microVM, dir, issue, budget, false)
-	}
+	ordinary.Store(true)
 	refused := read("different-scope", true)
-	workspaceReadLaunch = launch
+	ordinary.Store(false)
 	if refused.OK || refused.Error == "" {
 		t.Fatalf("ordinary child answer to a pause-held workspace read = %+v, want refusal", refused)
 	}
@@ -430,8 +444,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 // launcher's sweep of the read's user namespace (sweepUserNamespace) ends it before the read
 // answers, as the PID namespace's end does in a gVisor pod.
 func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch and sets PATH for the whole
-	// process.
+	// Not parallel: it sets PATH for the whole process (t.Setenv), where the read finds its jj.
 	if !inMicroVMStage(t) {
 		return
 	}
@@ -440,12 +453,11 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
 		}
 	}
-	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	cover := coverUnder(t, filepath.Join(root, "cover"))
 	read := func() (string, bool, []string, error) {
-		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, "LEGION-208", time.Minute, false)
+		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, containedWorkspaceRead(t), cover, fixture.ws, "LEGION-208", time.Minute, false)
 	}
 	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
 		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)
@@ -521,6 +533,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 // remote has (its control: the launcher's read without the recording of each task's working copy,
 // which reads the edit as no work).
 func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)

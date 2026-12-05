@@ -209,6 +209,7 @@ var contractComparisonRows = []contractComparisonRow{
 // contract number: the entry's number is entryNumber of that constant, L plus the entry's rank in
 // the build's order.
 func TestEveryContractComparisonHasARow(t *testing.T) {
+	t.Parallel()
 	walk := walkContractComparisons(t, daemonModuleRoot(t))
 	if len(walk.comparisons) == 0 {
 		t.Fatal("the walk lists no comparison of a contract number, so it read nothing")

@@ -571,6 +571,7 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // comments mark and none of the calls inside their helper, and it must find statements inside the
 // helper in each, or it read nothing.
 func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
+	t.Parallel()
 	t.Run("this package", func(t *testing.T) {
 		entries, err := os.ReadDir(".")
 		if err != nil {

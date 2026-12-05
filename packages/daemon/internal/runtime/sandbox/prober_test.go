@@ -7,11 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // proberOptions are testOptions without anything only supervision reads: no provisioning token
@@ -177,13 +180,8 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 				t.Fatalf("the Sandbox %s in flight is gone or replaced after the other probe ran", inFlightName)
 			}
 			g.with(func() { g.held = nil })
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("the probe held in flight = %v, want a pass", err)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the probe held in flight never finished")
+			if err := testwait.Receive(t, "the probe held in flight to finish", done); err != nil {
+				t.Fatalf("the probe held in flight = %v, want a pass", err)
 			}
 
 			for _, sandbox := range []string{probeSandboxName, proberName} {
@@ -205,50 +203,56 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 // A Prober starts no refresher of the roles' gh files (newProber). With a live issue pod of the
 // project in the namespace, whose role Secrets a refresher reads at every tick, a Prober holds its
 // probe past many ticks and reads no Secret; the control, a runtime that does start one (start),
-// reads them within the same wait.
+// reads them within the same wait. The test runs in a synctest bubble, rig and all (withBubble), so
+// the refresher's ticker (refreshGitHubCredentialsEvery), the rig's stand-ins and every wait run on
+// the bubble's clock, and the 40 ticks pass in no real time.
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
-	// counts are the Prober's or the control's alone.
-	g := newProbeRig(t, nil).succeeds(okLine(3))
-	g.autoStart.Store(true)
-	g.spawn(rootSpec(t))
-	g.autoStart.Store(false)
-	// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
-	tick := 5 * time.Millisecond
-	opts := g.opts
-	opts.GitHubRefreshInterval = tick
-	var prober *Prober
-	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
-	if prober.r.gitHubRefresh != tick {
-		t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
-	}
-	proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
-	g.clearActions()
-	g.with(func() { g.held = func(name string) bool { return name == proberName } })
-	done := make(chan error, 1)
-	go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
-	g.eventually("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-	time.Sleep(40 * tick)
+	synctest.Test(t, func(t *testing.T) {
+		// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
+		// counts are the Prober's or the control's alone.
+		g := newProbeRig(t, nil, withTestBootTimeout(), withBubble()).succeeds(okLine(3))
+		g.autoStart.Store(true)
+		g.spawn(rootSpec(t))
+		g.autoStart.Store(false)
+		// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
+		tick := 5 * time.Millisecond
+		opts := g.opts
+		opts.GitHubRefreshInterval = tick
+		var prober *Prober
+		g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
+		if prober.r.gitHubRefresh != tick {
+			t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
+		}
+		proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
+		g.clearActions()
+		g.with(func() { g.held = func(name string) bool { return name == proberName } })
+		done := make(chan error, 1)
+		go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
+		g.eventually("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
+		// 40 ticks of the bubble's clock, and then until every other goroutine of the bubble is
+		// durably blocked: a refresher would have ticked 40 times and finished each tick's reads.
+		synctest.Sleep(40 * tick)
 
-	if reads := secretReads(g.rig); reads != 0 {
-		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
-	}
-	g.with(func() { g.held = nil })
-	if err := <-done; err != nil {
-		t.Fatalf("ProbeImage = %v, want a pass", err)
-	}
-	control, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since the wait gives up only near the binary's deadline.
-	if control.gitHubRefresh != tick {
-		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
-	}
-	g.startWatched(func() error { return control.start(g.ctx, g.clients) })
-	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+		if reads := secretReads(g.rig); reads != 0 {
+			t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		}
+		g.with(func() { g.held = nil })
+		if err := <-done; err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		control, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Without this, a runtime that ignored the option would still pass the wait below on its
+		// one-minute tick, which the wait's minute of the bubble's clock (bubbleWait) reaches.
+		if control.gitHubRefresh != tick {
+			t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
+		}
+		g.startWatched(func() error { return control.start(g.ctx, g.clients) })
+		g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+	})
 }
 
 // sandboxWrites are the verbs of every write to the Sandbox named name, in order.

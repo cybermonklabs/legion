@@ -185,7 +185,7 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, roleCoverFor(m.cfg.RolesDir), dir, request.Issue, budget, request.AllHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.workspaceReadLaunch, m.cfg.roleCover(), dir, request.Issue, budget, request.AllHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
@@ -195,14 +195,18 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.AllHeads)
 }
 
+// workspaceReadLauncher answers the command line and the extra environment that run one read in
+// its own namespace (workspaceReadLaunch).
+type workspaceReadLauncher func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) (argv, env []string, err error)
+
 // workspaceReadLaunch is the command line and the extra environment that run one read in its own
 // namespace: this binary's own hidden subcommand, with the cover on the command line from the one
 // table role-init's and the deleter's are written from (RoleCover.flags), MicroVMFlag where
 // microVM says the pod runs in a GKE Sandbox microVM, the issue whose tasks' working copies the
 // read records, the workspace, the budget and, where the read is the all-head read of a disk a
-// pause holds unused, --all-heads. A test replaces it with its re-entrant helper, since a test
-// binary is not `legion`.
-var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) (argv, env []string, err error) {
+// pause holds unused, --all-heads. A test's launcher runs its re-entrant helper in its place
+// (Config.workspaceReadLaunch), since a test binary is not `legion`.
+func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -239,7 +243,8 @@ type workspaceReadAnswer struct {
 // workspaceReadInNamespace makes the read of dir, with the working copies of issue's tasks, in its
 // own process and namespaces (WorkspaceRead), the launcher's own child started through guard, so
 // PID 1's reaper leaves its exit to this wait, and answers what that process found. microVM is the
-// launcher's own Config.MicroVM, which decides the read's namespaces as it decides a role-init's.
+// launcher's own Config.MicroVM, which decides the read's namespaces as it decides a role-init's,
+// and launch its own Config.workspaceReadLaunch, nil in a pod (workspaceReadLaunch).
 // allHeads is the scope the daemon asked for, which the read's own process is told on its command
 // line and affirms in its answer: an answer that does not affirm it is no read, so a binary that
 // makes the ordinary read in place of the all-head read of a disk a pause holds unused keeps the
@@ -251,12 +256,16 @@ type workspaceReadAnswer struct {
 // namespace or one nested under it (sweepUserNamespace) before it answers: a read whose namespace
 // cannot be held is ended with what it started and refused, and one whose processes cannot all be
 // ended is refused, which keeps the pod as any read that cannot be made does.
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool) (string, bool, []string, error) {
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, launch workspaceReadLauncher, cover RoleCover, dir, issue string,
+	budget time.Duration, allHeads bool) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
-	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads)
+	if launch == nil {
+		launch = workspaceReadLaunch
+	}
+	argv, extra, err := launch(cover, microVM, dir, issue, budget, allHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}

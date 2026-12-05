@@ -100,6 +100,7 @@ func (h *harness) abandon(token claim.Token, session string) string {
 // names, and another claim registers ses_first, whose messages are now that claim's: neither that
 // claim's registration nor the next one of the first claim names it.
 func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	owner, boot := h.launch("LEGION-901", claim.RoleImplementer)
 
@@ -145,6 +146,7 @@ func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *te
 // session: the session it abandoned is the one registering, so the registration carries no
 // `replaces`.
 func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	owner, boot := h.launch("LEGION-903", claim.RoleImplementer)
 	registered, _ := h.registeredRole(boot, "ses_first", 0)
@@ -160,6 +162,7 @@ func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
 // replacesContract is served it. The harness relaunches no claim for its contract, so the older
 // plugin's registration is answered rather than refused.
 func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
+	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
 	for _, tc := range []struct {
 		issue, session string
@@ -186,6 +189,7 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 // controller's, or a controller's that carries the project's watched workflows, is placed by its
 // pod, as every answer a band moves is.
 func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		id     AnswerID
 		body   any
@@ -207,6 +211,7 @@ func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 // any claim does: its first registration replaces none, and the registration of the session
 // that follows a forget names the one it forgot.
 func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, true)
 	token, boot := h.launchController()
 	wantReplaces(t, "the launched controller's first registration", answerKeys(t, h.registration(boot, "ses_first", 0)), "")
@@ -224,6 +229,7 @@ func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *tes
 // a session it left behind: a later `legion controller start`'s registration of a new session is
 // answered no `replaces`, as the first one is.
 func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, false)
 	for _, session := range []string{"ses_operator_first", "ses_operator_second"} {
 		recorder := h.register(h.mintedSecret(), session)
@@ -241,6 +247,7 @@ func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 // t.Parallel: the package's tests run one at a time, so its test files write the files they run
 // without the fork lock (testexec.Unguarded).
 func TestReplacedSessionLeavesAnotherAgentsSessionUnhanded(t *testing.T) {
+	t.Parallel()
 	const left = "ses_before"
 	for _, tc := range []struct {
 		name         string

@@ -28,6 +28,7 @@ import (
 // ownership by record.OwnsUnder, the walk the workflow also reads before it takes an architect's
 // status on a child.
 func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
+	t.Parallel()
 	const (
 		root, own, sibling                         = "LEGION-208", "LEGION-209", "LEGION-210"
 		ownTriage, ownRunning, ownDone             = "LEGION-211", "LEGION-212", "LEGION-213"

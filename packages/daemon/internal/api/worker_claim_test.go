@@ -36,6 +36,7 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 // launching, so the spawn is refused as one of a launched claim and launches nothing. A route that
 // derived the role's own token would create and launch `…-tester`, a claim that runs no step.
 func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
@@ -71,6 +72,7 @@ func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
 // it is launching, so the fresh session is refused naming it. A route that derived the role's own
 // token would answer that it supervises no claim `…-tester`.
 func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	keyed, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	keyedTester(t, h, keyed)
@@ -124,6 +126,7 @@ func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 // row's claim would spawn ACME's claim, rewriting its project, session and state (store's
 // AdmitClaim), and would tell the controller this daemon supervises no such claim.
 func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
+	t.Parallel()
 	local, err := claim.NewToken(testProject, "ACME-7", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)

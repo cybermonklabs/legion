@@ -65,6 +65,7 @@ func boundIs(bound *int, n int) bool {
 }
 
 func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, new(3))
 	grant := h.controllerSession()
 
@@ -122,6 +123,7 @@ func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testi
 // from what the real route answers, a set of 2 over legion.yaml's 3, a set of none after it, and
 // the clear after that, so the contract's schema and the plugin's tool read the daemon's own bytes.
 func TestP0BoundRouteGoldens(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, new(3))
 	grant := h.controllerSession()
 	set := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Bound: new(2), Reason: "the P0 issues outran the gateway"}, nil)
@@ -136,6 +138,7 @@ func TestP0BoundRouteGoldens(t *testing.T) {
 // The operator's route sets the bound under the operator's bearer, as `legion project set-p0-bound`
 // sends it, and the change is the operator's.
 func TestTheOperatorsP0BoundRouteSetsTheBoundAsTheOperator(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, nil)
 	set := p0BoundAnswer(t, h, operatorP0BoundRoute, OperatorP0BoundRequest{Bound: new(2), Reason: "runaway"}, bearer)
 	if !boundIs(set.Bound, 2) || set.Configured != nil || set.Live == nil || set.Live.SetBy != (PauseActorView{Kind: "operator"}) {
