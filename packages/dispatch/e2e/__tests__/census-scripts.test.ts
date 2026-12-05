@@ -153,11 +153,10 @@ test(
   rowLimit("short", "short", "short")
 );
 
-// Clause 7 of the census runner's contract (dispatch://INFRA-7111): the runner lists its groups
-// by `readdirSync(join(import.meta.dir, "groups"))` and imports each, so the group gives each file
-// of that directory the runner as a place of kind 2. The runner runs from this package of this
-// repository, as `bun run census:structure` runs it; its exit status is not read, since any item
-// of the repository with no place fails it.
+// The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
+// so the group gives each file of that directory the runner as a place of kind 2. The runner runs
+// from this package of this repository, as `bun run census:structure` runs it; its exit status is
+// not read, since any item of the repository with no place fails it.
 test(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
