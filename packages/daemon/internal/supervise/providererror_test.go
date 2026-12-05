@@ -239,12 +239,14 @@ func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
 	h.wantPrompts(2)
 }
 
-// OpenAI's cyber-policy refusal holds the issue whatever status it came with, under a cause word
-// of its own, and nothing is sent again, however long the claim waits. Each re-send would be a
-// prompt from outside the session, which ends Oh My Pi's own hold, and would send the refused
-// content to OpenAI again. A gateway relays such a refusal as a 503, which on its status alone
-// would climb the ladder, and a request Oh My Pi held after one carries no status at all.
-func TestACyberPolicyRefusalHoldsTheIssueWhateverItsStatus(t *testing.T) {
+// OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
+// came with, as every refusal the plugin falls back from does: the plugin has moved the session to
+// the next model of its chain, so the next send goes to another model. A gateway relays such a
+// refusal as a 503 or a 400, which on its status alone would climb the ladder or fail the claim,
+// and a request Oh My Pi held after one carries no status at all. The task goes again behind a
+// sentence that names the refusal. A daemon before this one failed the claim here instead and
+// sent nothing again.
+func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
 	for _, status := range []int{0, 400, 503} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
@@ -252,13 +254,15 @@ func TestACyberPolicyRefusalHoldsTheIssueWhateverItsStatus(t *testing.T) {
 			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: status,
 				Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
 
-			h.wantHeldForCyberPolicy()
-			if h.claim().Pending == nil {
-				t.Error("the failed claim holds no task; the work is still owed and the architect decides it")
+			h.wantNoFailure()
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("pending %+v, want the task kept and counted one send", p)
 			}
-			// Past the ladder's top step twice over: the task itself is the one prompt.
-			h.advance(2 * promptRetryMax)
-			h.wantPrompts(1)
+			message := h.climbs(1, 30*time.Second)
+			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
+				strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+			}
 		})
 	}
 }

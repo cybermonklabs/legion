@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -20,11 +21,42 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+// interruptTestSession is the session the stop route's rows and the route tour ask to stop a
+// turn.
+const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+
+// tourAgentStream is the agent relay the route tour serves. interruptTestSession answers a stop
+// "nothing_to_stop"; every other session, and every other ask, answers as a session nobody
+// listens for does, as agentstream.Memory answers one it holds no answer for. The tour runs in
+// both builds and Memory builds only under testhooks, so the tour has a relay of its own.
+type tourAgentStream struct{}
+
+func (tourAgentStream) Subscribe(string, func(agentstream.Frame)) (func(), error) {
+	return func() {}, nil
+}
+
+func (tourAgentStream) Replay(context.Context, string) (agentstream.Frame, error) {
+	return nil, agentstream.ErrNoResponder
+}
+
+func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (agentstream.Frame, error) {
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	if sessionID != interruptTestSession {
+		return nil, agentstream.ErrNoResponder
+	}
+	return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+}
+
+func (tourAgentStream) Watch(string) error { return nil }
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
 // tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
@@ -73,6 +105,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
+		agentStream:     tourAgentStream{},
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
