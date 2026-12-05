@@ -548,20 +548,28 @@ test("a Contents entry writes an issue its words cite by its key alone, where it
 // c-typeface, the typeface arriving late. The Contents list cuts each entry's first line at a word
 // to the room its box leaves it, measuring the words on a canvas in the face the list is drawn in
 // (`one-line.ts`), and `font-display: swap` (`styles.css`) draws a page's first frames in the
-// fallback while the typeface's file is on its way. The page's first frame waits for the file
-// (`slots/first-frame.tsx`): until it has arrived the Contents pane draws its box and no entry, and
-// the view row draws no control, the Outline control that opens the sheet on a phone included, so
-// no entry is ever drawn in the fallback and cut again, on a desktop or on a phone. This question
-// is made of words the two faces draw at very different widths - at 14 px a "1" is 5 px in Inter
-// and 8 px in the DejaVu fallback the browser suite's machines draw - so at the pane's width and at
-// the sheet's the fallback's cut holds two words or more fewer than the typeface's: an entry cut
-// in the fallback would leave out words its box has room for.
+// fallback while the typeface's file is on its way. The page's first frame waits for the file, but
+// only until 2 s after the navigation's start (`slots/first-frame.tsx`, design part 5): before
+// then the Contents pane draws its box and no entry, and the view row draws no control, the
+// Outline control that opens the sheet on a phone included; past it they draw in the fallback,
+// and the typeface replaces it when its file arrives, when the list measures its words again and
+// cuts each entry anew (the architect's ruling,
+// dispatch://INFRA-6968/comment/bb279c52-6355-471d-9c3b-2e3e26af0822). This question is made of
+// words the two faces draw at very different widths - at 14 px a "1" is 5 px in Inter and 8 px in
+// the DejaVu fallback the browser suite's machines draw - so at the pane's width and at the
+// sheet's the fallback's cut holds two words or more fewer than the typeface's: an entry cut in
+// the fallback and not cut again would leave out words its box has room for in the typeface.
 const FACE_MOVING_QUESTION =
   "Roll 1.1.11, 1.11.1, 11.1.1, 1.1.1, 11.11, 1.111, 111.1, 11.1.11 and 1.11.11 to the hosts first?";
 
-// SLOW(>=2s): two readers load the page, the second with the typeface's file held while the page
-// is watched for an entry or an Outline control, and the cut is waited for as the face arrives.
-test("while the typeface's file is held the Contents pane draws no entry and a phone's Outline sheet cannot open, and once the file arrives the entry is cut to its box in the typeface @phone", async ({
+/** How long after the navigation's start the page's first frame waits for the typeface at most,
+ *  in ms of the page's `performance.now()`: `slots/first-frame.tsx`'s `TYPEFACE_BOUND_MS`. */
+const TYPEFACE_BOUND_MS = 2_000;
+
+// SLOW(>=2s): two readers load the page, the second with the typeface's file held past the 2 s
+// bound while the page is watched for an entry or an Outline control, and the entry's cut is read
+// in the fallback face and again as the typeface arrives.
+test("while the typeface's file is held the Contents pane and a phone's Outline control draw nothing until 2 s after the navigation's start, then draw in the fallback face, and once the file arrives the entry is cut to its box in the typeface @phone", async ({
   browser,
 }) => {
   // The list is in the pane at 1440 px, and on a phone in the Outline sheet.
@@ -586,10 +594,13 @@ test("while the typeface's file is held the Contents pane draws no entry and a p
 
     // A reader whose request for the file is held until the row lets it through. The page's root
     // and, from 1024 px, the pane's box stand while the file is held; the pane's entries, the
-    // outline and the view row's controls draw once the face has arrived (design part 5: until
-    // then the row holds no control, the Outline control included). A record kept from before
-    // the page's first script says whether any Contents entry or Outline control was drawn while
-    // a face of the typeface was still on its way, which no read taken at one instant could.
+    // outline and the view row's controls draw once the face has arrived or 2 s have passed since
+    // the navigation's start, whichever comes first (design part 5), so with the file held they
+    // draw at the bound in the fallback face. A record kept from before the page's first script
+    // holds each Contents entry or Outline control drawn while a face of the typeface was still on
+    // its way, with the page's own clock (`performance.now()`, from the navigation's start) when
+    // the observer saw it, which no read taken at one instant could. The observer runs once the
+    // script that drew a mark has run, so the time it keeps is at or after the mark's own.
     const reader = await asUser(browser, "alice");
     const arrives = Promise.withResolvers<void>();
     try {
@@ -603,7 +614,7 @@ test("while the typeface's file is held the Contents pane draws no entry and a p
       const late = await reader.newPage();
       await late.setViewportSize(size);
       await late.addInitScript((family: string) => {
-        const early: string[] = [];
+        const early: { at: number; mark: string }[] = [];
         Object.defineProperty(window, "drawnBeforeTheFace", { value: early });
         const marks = "[data-contents-entry], [data-outline-control]";
         const arrived = () => {
@@ -614,11 +625,12 @@ test("while the typeface's file is held the Contents pane draws no entry and a p
         };
         new MutationObserver((records) => {
           if (arrived()) return;
+          const at = performance.now();
           for (const { addedNodes } of records) {
             for (const added of addedNodes) {
               if (!(added instanceof Element)) continue;
               if (added.matches(marks) || added.querySelector(marks) !== null) {
-                early.push(added.outerHTML.slice(0, 120));
+                early.push({ at, mark: added.outerHTML.slice(0, 120) });
               }
             }
           }
@@ -632,25 +644,39 @@ test("while the typeface's file is held the Contents pane draws no entry and a p
         .toEqual(["loading"]);
       expect(held, "no request for the typeface reached the hold").toBeGreaterThan(0);
       const entryOf = (list: Locator) => list.locator(`[data-contents-entry="${question.id}"]`);
+
+      // Past the bound the page draws in the fallback face while the file is still held. The
+      // entry, and on a phone the Outline control, draw only once 2 s have passed since the
+      // navigation's start, so each is waited for by an assertion that polls.
       if (phone) {
-        // The view row holds no control, so the sheet has nothing to open it by.
         await expect(
           outlineControl(late),
-          "the view row drew its Outline control before the typeface arrived"
-        ).toHaveCount(0);
-        await expect(
-          outlineSheet(late),
-          "the Outline sheet was open before the typeface arrived"
-        ).toHaveCount(0);
+          "the view row drew no Outline control in the fallback face while the typeface's file was held"
+        ).toBeVisible();
+        await outlineControl(late).click();
       } else {
         await expect(
           contentsPane(late),
           "the pane's box does not stand while the typeface's file is held"
         ).toBeVisible();
-        await expect(
-          drawnContentsEntries(contentsPane(late)),
-          "the pane drew an entry before the typeface arrived"
-        ).toHaveCount(0);
+      }
+      const fallback = entryOf(phone ? outlineSheet(late) : contentsPane(late));
+      await expect(
+        fallback,
+        "the Contents list drew no entry for the question in the fallback face while the typeface's file was held"
+      ).toBeVisible();
+      await expect
+        .poll(() => contentsLineFaults(fallback, FACE_MOVING_QUESTION), {
+          message: "the entry's line is not cut to its box in the fallback face",
+        })
+        .toEqual([]);
+      expect(
+        await typefaceStatuses(late),
+        `the ${TYPEFACE} face was no longer loading once the entry was read, so the read in the fallback face was not taken while its file was held`
+      ).toEqual(["loading"]);
+      if (phone) {
+        await late.keyboard.press("Escape");
+        await expect(outlineSheet(late), "Escape left the Outline sheet open").toHaveCount(0);
       }
 
       arrives.resolve();
@@ -667,9 +693,19 @@ test("while the typeface's file is held the Contents pane draws no entry and a p
           message: `the entry's line is not cut to its box in ${TYPEFACE}`,
         })
         .toEqual([]);
+      // Each mark the record holds was drawn while a face of the typeface was on its way. With the
+      // file held past the bound it holds one at least, the entry or the Outline control, and none
+      // of them may have been drawn before the bound.
+      const early: { at: number; mark: string }[] = await late.evaluate(() =>
+        Reflect.get(window, "drawnBeforeTheFace")
+      );
       expect(
-        await late.evaluate(() => Reflect.get(window, "drawnBeforeTheFace")),
-        "the page drew a Contents entry or an Outline control while a face of the typeface was still on its way"
+        early.length,
+        "the record holds no Contents entry or Outline control drawn while a face of the typeface was still on its way"
+      ).toBeGreaterThan(0);
+      expect(
+        early.filter(({ at }) => at < TYPEFACE_BOUND_MS),
+        `the page drew a Contents entry or an Outline control before ${TYPEFACE_BOUND_MS} ms after the navigation's start, while a face of the typeface was still on its way`
       ).toEqual([]);
     } finally {
       arrives.resolve();
