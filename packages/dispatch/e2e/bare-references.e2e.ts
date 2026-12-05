@@ -2,16 +2,15 @@ import { DISPATCH_TEXT_REFERENCES, isIdPrefix } from "@legion/contracts";
 
 import {
   answerAsk,
+  baseUrl,
   createAsk,
   createComment,
   createIssueArtifact,
   dashboardOrigin,
   editComment,
   getArtifactText,
-  getComment,
-  issueStatus,
   listMyAnswers,
-  tenAtATime,
+  userHeaders,
 } from "./api";
 import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
@@ -264,10 +263,12 @@ function standaloneKeys(body: string): string[] {
   return keys;
 }
 
-/** The key of the issue `link` is the address of, as `dispatch://XCORE-1` is XCORE-1's. A key
- *  longer than a key can be names no issue, so its address is none. */
-function issueKeyOf(link: string): string | undefined {
-  return /^dispatch:\/\/([A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8})$/.exec(link)?.[1];
+/** What `GET /api/v1/issues/{key}` answers alice. */
+async function issueStatus(key: string): Promise<number> {
+  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
+    headers: await userHeaders(),
+  });
+  return response.status;
 }
 
 /**
@@ -287,19 +288,6 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
     }
     return answered;
   };
-  // Every key the checks below ask about is asked first, ten at a time, since no read takes
-  // another's answer. The checks then read each key's answer in the rows' order, so the first row
-  // that fails is the one named.
-  const asked = new Set(
-    cases.flatMap((item) => [
-      ...(item.row.issues ?? []),
-      ...standaloneKeys(item.body),
-      ...item.links
-        .filter((link) => !item.drawn.includes(link))
-        .flatMap((link) => issueKeyOf(link) ?? []),
-    ])
-  );
-  await tenAtATime([...asked], status);
   const whole = new Map(
     Object.entries(world.items).map(([kind, item]) => [kind, item.id.toLowerCase()])
   );
@@ -315,15 +303,14 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
       }
     }
     // The world holds issues `casesFor` does not expect drawn: ACME-1 to ACME-11 stand before
-    // ACME-12 to give it its number, and they are rivals the rows of `reference-picker.e2e.ts`
-    // rank ACME-12 among. The live editor draws a title for every issue that exists, so a row that
-    // links one of them fails as though the editor drew too much. A key longer than a key can be
-    // names no issue and is not asked about (`issueKeyOf`).
+    // ACME-12 only to give it its number. The live editor draws a title for every issue that
+    // exists, so a row that links one of them fails as though the editor drew too much. A key
+    // longer than a key can be names no issue and is not asked about.
     for (const link of item.links) {
       if (item.drawn.includes(link)) {
         continue;
       }
-      const key = issueKeyOf(link);
+      const key = /^dispatch:\/\/([A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8})$/.exec(link)?.[1];
       if (key !== undefined && (await status(key)) === 200) {
         throw new Error(
           `setup: ${rowName(item)} cites ${key}, which exists in this world but is not in drawn`
@@ -509,62 +496,35 @@ test("a margin thread's replies link each reference the shared table links and n
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
   // One thread on the host's spec, one reply per row: every row is drawn at once, each read
-  // against the host's own questions (`source`, the margin's owner). No reply reads another's
-  // answer, so they are written ten at a time, and each is known by its id rather than by the
-  // place its row has in the table.
+  // against the host's own questions (`source`, the margin's owner).
   const root = await createComment(
     world.host.key,
     { anchor: { artifact: "spec", quote: ANCHOR }, body: "Where does each row stand?" },
     referenceAgent
   );
   expect(root.anchor?.quote).toBe(ANCHOR);
-  const rowOfReply = new Map(
-    await tenAtATime(cases, async (item): Promise<readonly [string, Case]> => {
-      if (item.row.body === DECISION_BLOCK_ROW) {
-        const id = await seedDecisionBody({
-          author: referenceAgent.actor,
-          body: item.body,
-          issueKey: world.host.key,
-          replyTo: root.id,
-        });
-        return [id, item];
-      }
-      if (item.row.refs.includes("dispatch://agent/a(b)c")) {
-        // The balanced-parentheses row is a readable session reference but not a delivery
-        // target. An edit stores text without delivering it, so this row can still exercise the
-        // renderer.
-        const reply = await createComment(
-          world.host.key,
-          { body: "Text before the edit.", reply_to: root.id },
-          referenceAgent
-        );
-        await editComment(reply.id, { body: item.body }, referenceAgent);
-        return [reply.id, item];
-      }
+  for (const item of cases) {
+    if (item.row.body === DECISION_BLOCK_ROW) {
+      await seedDecisionBody({
+        author: referenceAgent.actor,
+        body: item.body,
+        issueKey: world.host.key,
+        replyTo: root.id,
+      });
+      continue;
+    }
+    if (item.row.refs.includes("dispatch://agent/a(b)c")) {
+      // The balanced-parentheses row is a readable session reference but not a delivery target.
+      // An edit stores text without delivering it, so this row can still exercise the renderer.
       const reply = await createComment(
         world.host.key,
-        { body: item.body, reply_to: root.id },
+        { body: "Text before the edit.", reply_to: root.id },
         referenceAgent
       );
-      return [reply.id, item];
-    })
-  );
-  // The margin draws a thread's replies oldest first, by `created_at` and then id
-  // (`web/src/features/margin/useMarginItems.ts`), the order the server answers a thread's replies
-  // in (`replyChainQuery`, `packages/envoy/internal/dispatch/api/comment_queries.go`), and a drawn
-  // reply's `li[data-reply]` holds no id. So the replies are read back from the server: the n-th
-  // reply drawn is the n-th it answers, and that reply's id names its row.
-  const drawnOrder = ((await getComment(root.id)).replies ?? []).map((reply) => {
-    const item = rowOfReply.get(reply.id);
-    if (item === undefined) {
-      throw new Error(`setup: the thread holds ${reply.id}, a reply no row wrote`);
+      await editComment(reply.id, { body: item.body }, referenceAgent);
+      continue;
     }
-    return item;
-  });
-  if (drawnOrder.length !== cases.length) {
-    throw new Error(
-      `setup: the thread holds ${drawnOrder.length} replies, not one for each of ${cases.length} rows`
-    );
+    await createComment(world.host.key, { body: item.body, reply_to: root.id }, referenceAgent);
   }
 
   const context = await asUser(browser, "alice");
@@ -574,8 +534,7 @@ test("a margin thread's replies link each reference the shared table links and n
     const card = await openMarginThread(page, testInfo.project.name, root.id);
     const replies = card.locator("li[data-reply]");
     await expect(replies).toHaveCount(cases.length);
-    const body = (item: Case) =>
-      replies.nth(drawnOrder.indexOf(item)).locator(RENDERED_BODY).first();
+    const body = (item: Case) => replies.nth(cases.indexOf(item)).locator(RENDERED_BODY).first();
     // Every reply read in one pass and compared at once: a reply that finds other references
     // than its row's, draws one as no link, or whose link to a question this world made does not
     // read as that question, is named in the comparison beside every reply that holds. The
@@ -583,7 +542,7 @@ test("a margin thread's replies link each reference the shared table links and n
     // and each it does not hold is its writer's words (R8), which `reference-naming.e2e.ts` holds
     // on its own rows. It is polled, since a reference is drawn before its target's title
     // reaches it.
-    const expected = drawnOrder.map((item) => ({
+    const expected = cases.map((item) => ({
       links: [...item.links],
       row: rowName(item),
       titles: titlesOf(item, titles),
@@ -595,7 +554,7 @@ test("a margin thread's replies link each reference the shared table links and n
           (
             await drawnReferences(replies, { references: FOUND_REFERENCE, scope: RENDERED_BODY })
           ).map((reply, at) => {
-            const item = drawnOrder[at];
+            const item = cases[at];
             return {
               links: reply.links,
               row: item === undefined ? `reply ${at}, which no row wrote` : rowName(item),
@@ -635,7 +594,7 @@ test("a margin thread's replies link each reference the shared table links and n
     const reopened = await openMarginThread(page, testInfo.project.name, root.id);
     await reopened
       .locator("li[data-reply]")
-      .nth(drawnOrder.indexOf(caseOf(cases, "See #q2 for the rollout.")))
+      .nth(cases.indexOf(caseOf(cases, "See #q2 for the rollout.")))
       .getByRole("link", { exact: true, name: questionText("q2", "spec") })
       .click();
     await expect(page).toHaveURL(new RegExp(`/issues/${HOST_KEY}/spec#b-q2$`));
@@ -668,35 +627,27 @@ test("the one-line preview shows each reference the shared table links as its ta
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
   // One ask per row, asked by the agent session and answered by alice: that is what puts a row
-  // on her Answers page, and the row's preview is the question the session wrote. Each ask is
-  // answered once it is asked, and no row's pair reads another's answer, so the rows go ten at a
-  // time; every preview below is found by its ask's id.
-  const asks = new Map<Case, string>(
-    await tenAtATime(cases, async (item): Promise<readonly [Case, string]> => {
-      const ask = await createAsk(
-        world.host.key,
-        { options: [{ label: "Yes" }, { label: "No" }], question: item.body },
-        referenceAgent
-      );
-      await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
-      return [item, ask.id];
-    })
-  );
-  // The first page of alice's answers says how many the list holds, so the offset of every page
-  // after it is known before any of them answers, and they are read together.
-  const limit = 50;
-  const first = await listMyAnswers({ limit, offset: 0 });
-  const offsets = Array.from(
-    { length: Math.max(0, Math.ceil(first.total / limit) - 1) },
-    (_, page) => (page + 1) * limit
-  );
+  // on her Answers page, and the row's preview is the question the session wrote.
+  const asks = new Map<Case, string>();
+  for (const item of cases) {
+    const ask = await createAsk(
+      world.host.key,
+      { options: [{ label: "Yes" }, { label: "No" }], question: item.body },
+      referenceAgent
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
+    asks.set(item, ask.id);
+  }
   const questions = new Map<string, string>();
-  for (const listed of [
-    first,
-    ...(await tenAtATime(offsets, (offset) => listMyAnswers({ limit, offset }))),
-  ]) {
-    for (const row of listed.rows ?? []) {
+  for (let offset = 0; ; ) {
+    const listed = await listMyAnswers({ limit: 50, offset });
+    const rows = listed.rows ?? [];
+    for (const row of rows) {
       questions.set(row.ask_id, row.question);
+    }
+    offset += rows.length;
+    if (rows.length === 0 || offset >= listed.total) {
+      break;
     }
   }
   expect(questions.size).toBe(asks.size);
@@ -838,14 +789,9 @@ test("the live editor draws each reference the shared table links whose target e
   const cases = casesFor(world, questions).filter(
     (item) => EDITOR_EXCLUDED[item.row.body] === undefined && !writesAnAmbiguousPrefix(item.row)
   );
+  await expectWorldHolds(world, cases);
   const titles = madeTitles(world, questions, DOCUMENT.slug);
-  // The world's precondition and the document's stored text share no input, so the two reads go
-  // out together, once the document's questions have settled.
-  const [, text] = await Promise.all([
-    expectWorldHolds(world, cases),
-    getArtifactText(uploaded.artifact.id),
-  ]);
-  const stored = text.markdown;
+  const stored = (await getArtifactText(uploaded.artifact.id)).markdown;
 
   const context = await asUser(browser, "alice");
   try {

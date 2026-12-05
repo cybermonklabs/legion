@@ -34,7 +34,7 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { loadsAt, nextFrames, openAt } from "./frames";
+import { nextFrames } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -544,14 +544,9 @@ test("every property with a value is visible in Details at every width @phone", 
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
     // (5) Every width: the rows' order, the twenty labels whole, and each value in its row.
-    // Loaded at 1440 px, and at each narrower width across a breakpoint of the page from the
-    // width before it (`acrossABreakpoint`); 1280 px is on the same side of every one as 1440 px,
-    // and so is reached by a resize of the page read there (`openAt`). Each width ends with
-    // Details shut, as a load draws it, after the repository's box is left by Escape, which
-    // writes nothing.
-    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
-    for (const [index, width] of widths.entries()) {
-      await openAt(page, viewportAt(width), `/issues/${one}/conversation`, loadsAt(widths, index));
+    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${one}/conversation`);
       await openDetails(page);
       // The labels of Development's rows, in the order they stand (`details-leaves.tsx`'s `Row`).
       await expect(
@@ -1064,15 +1059,9 @@ test("a label of the most characters Dispatch takes is whole in Details at every
     expect(LONGEST_LABEL).toHaveLength(40);
     await patchIssue(two, { labels: [LONGEST_LABEL] });
     const desktopProject = test.info().project.name !== "iphone";
-    // Loaded at 1440 px, and at each narrower width across a breakpoint of the page from the
-    // width before it (`acrossABreakpoint`); 1280 px is on the same side of every one as 1440 px,
-    // and so is reached by a resize of the page read there (`openAt`), with Details shut before
-    // it and opened again after it, as a load draws it shut.
-    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
-    for (const [index, width] of widths.entries()) {
-      const load = loadsAt(widths, index);
-      if (!load) await closeDetails(page);
-      await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
+    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${two}/conversation`);
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.labels);
       const label = row.getByText(LONGEST_LABEL, { exact: true });
@@ -1105,13 +1094,9 @@ test("a repository of a long name is whole in Details at every width @phone", as
     const { two } = seeded.keys;
     await patchIssue(two, { repo: LONG_REPOSITORY });
     const desktopProject = test.info().project.name !== "iphone";
-    // Loaded and resized as the label's row above walks its widths, with Details shut before the
-    // resize to 1280 px and opened again after it.
-    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
-    for (const [index, width] of widths.entries()) {
-      const load = loadsAt(widths, index);
-      if (!load) await closeDetails(page);
-      await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
+    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${two}/conversation`);
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.repository);
       const repository = row.getByText(LONG_REPOSITORY, { exact: true }).first();
