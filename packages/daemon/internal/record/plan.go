@@ -493,9 +493,27 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 
 // Implements reports whether the task has a step of type implementation: the step that opens the
 // task's pull request. A task with no such step gets its pull request from Legion (the daemon's
-// openTaskPullRequest).
+// openTaskPullRequest), and its owner does its retro (OwnersRetro).
 func (p StoredPlan) Implements(id string) bool {
-	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
+	return implements(p.Steps[id])
+}
+
+// implements is whether steps, one task's, hold a step of the type implementation.
+func implements(steps []PlanStep) bool {
+	return slices.ContainsFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
+}
+
+// OwnersRetro says whether the owner of a task does its retro: the task's stored steps, steps,
+// hold no step of the type implementation, whose last agent does the retro otherwise (the
+// workflow's planStepAt, pods.RunningColumn). The spec (dispatch://INFRA-3570/spec, "The retro
+// and the merge") says it: where the task has no implementation step, the owner of the task does
+// it. The owner is the issue's own architect (OwnerClaim), as for a step of the key owner, so the
+// retro's entry records that claim, its running step names no agent of the issue (stepOfRow) and
+// its completion comes from that claim. Such a task needs other tasks (plan.Supported), so it is a
+// task of a plan of several; a plan of one task, whose task has an implementer, and a run with no
+// plan rows, which holds no steps here, keep the implementer's retro.
+func OwnersRetro(steps []PlanStep) bool {
+	return len(steps) > 0 && !implements(steps)
 }
 
 // HoldsStarts says whether a task of p holds the start that the open Dispatch children of its issue

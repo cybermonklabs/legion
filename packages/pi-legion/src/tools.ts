@@ -966,7 +966,8 @@ export function createLegionTool(deps: {
         "task that names none runs the project's default steps. A task's `needs` names each task it needs, each as a reference " +
         "to that task's block (dispatch://<KEY>/artifact/plan-md#b-<id>): the task starts once those tasks are done, from their " +
         "joined work, and tasks that need nothing of each other run at one time. Exactly one task is needed by no task, and " +
-        "Legion runs the retro and the merge itself in that task alone. Give it before the issue's " +
+        "Legion runs the retro and the merge itself in that task alone; where that task has no step of the type implementation, " +
+        "its retro's task comes to you, its owner, and you complete it with handoff_complete, plan_rating and plan_reason. Give it before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +

@@ -262,14 +262,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	// The role whose step this completion is of: the grant's, but the retro's for the issue's own
+	// architect at the retro its owner does (completionPosition.stepRole), which every rule below
+	// reads, and the fact carries, as the completion of that retro.
+	role := position.stepRole(grant.Role)
+	if (role == claim.RoleImplementer || role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	if grant.Role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
+	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if grant.Role != claim.RoleTester && req.Verdict != "" {
+	if role != claim.RoleTester && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester may report a verdict")
 		return
 	}
@@ -313,15 +317,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A completion from a claim that does not work its role's step is refused on the row the
 	// position read, before this route records the pull request GitHub shows
 	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
-	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim(grant.Role)); refusal != nil {
+	if refusal := intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim(role)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads.
-	completing := position.roleRow(grant.Role)
-	if refusal := intake.EntryFence(*issue, grant.Role, entry, completing.Entry, completing.EntryMovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	completing := position.roleRow(role)
+	if refusal := intake.EntryFence(*issue, role, entry, completing.Entry, completing.EntryMovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -333,7 +337,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
 	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
 	// phase that names one is refused.
-	of := phase.Of(grant.Role, issue.Phase)
+	of := phase.Of(role, issue.Phase)
 	if of == "" {
 		of = issue.Phase
 	}
@@ -350,7 +354,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
-	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
+	recordBacked := handoffPhase && writer == role && (of == issue.Phase || namesRecord)
 	switch {
 	case recordBacked:
 		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {
@@ -427,7 +431,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// completion the route could not read GitHub for says so on its fact
 	// (intake.HandoffComplete.GitHubUnread), which the workflow holds to the record.
 	githubUnread := false
-	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
+	if role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
 		storetext.Text(reported) != completing.LastHandoff {
 		var goesOn bool
 		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
@@ -439,7 +443,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// is: the first completion the workflow took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
+	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
@@ -456,7 +460,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
 			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			grant.Role, phaseOf, pass, received))
+			role, phaseOf, pass, received))
 		return
 	}
 	if result.Refusal != nil {

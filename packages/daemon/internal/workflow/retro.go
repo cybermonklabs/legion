@@ -66,7 +66,9 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 
 // retroAgentRole is the role whose agent does issue's retro after its close: the one place that
 // chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer.
+// the role that works the retro phase (phase.RoleFor), the implementer, whose row the retro's entry
+// raises; the claim that row names is retroAgent's, the owner's where the task that merges has no
+// implementation step.
 func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
@@ -76,10 +78,11 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 // issue as it stood in that run's retro (retroStood): its line holds the retro. It keeps the claim
 // already recorded for the current run's retro (retroRowOf, record.RowWorkerClaim), read off the
 // row as it stands rather than at the place the walk stands, since the retro stands at no step of
-// the task. Otherwise it reads the last implementation step on rs's walk (stepToken): the claim of
-// that step's agent (record.StepToken: the claim the plan names for it where claims go by task, the
-// role's own otherwise), and the role's own claim where the walk holds no such step, as for a task
-// with no implementation step and a run with no plan rows.
+// the task. Otherwise it reads the retro's claim on rs's walk (stepToken): for a task with no
+// implementation step, the owner's, the issue's own architect (ownersRetro, record.OwnerClaim);
+// else the claim of the agent of the task's last implementation step (record.StepToken: the claim
+// the plan names for it where claims go by task, the role's own otherwise); and the role's own
+// claim for a run with no plan rows.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, rs TaskScope, role claim.Role) (claim.Token, error) {
 	if rs.issue.Generation == issue.Generation {
 		rows, err := e.store.Phases(ctx, tx, issue.Key)

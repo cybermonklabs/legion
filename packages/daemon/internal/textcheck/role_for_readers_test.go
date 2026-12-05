@@ -152,6 +152,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, test: "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
+	// The retro's role for the issue's own architect at a retro its owner does, read at retro
+	// alone; at admitted it answers the architect's own role, which the workflow refuses.
+	{file: "internal/api/handoff_position.go", fn: "completionPosition.stepRole"}: {calls: 1, test: "TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

@@ -1184,7 +1184,10 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
 // says. It is the one reading of a row: the running steps (RunningOf), the step a stop ended
 // (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
-// it.
+// it. The retro of a task with no step of the type implementation, whose row names no step, is its
+// owner's (OwnersRetro): it names no agent of the issue, as a step of the key owner names none, so
+// no agent of the issue's own runs it, and its worker's claim is the one its row names (the owner's,
+// StepWorkerClaim).
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -1197,6 +1200,9 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	}
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.ClaimsByTask = row.ByTask && row.Role != ""
+	if row.Kind == PlaceRetro && row.Role == "" {
+		return step
+	}
 	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "", step.ClaimsByTask, step.Phase)
 	return step
@@ -1206,13 +1212,15 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 // RunningStep.Agent holds, under which the record of what that agent took of the design is kept
 // (DesignTold.Agent). It is the one rule of that name, which is the name the claim that runs the
 // place ends in. A planned step of the key owner gives none, so its record is the issue's own: it
-// runs on the claim of the issue's own architect (OwnerClaim). A planned step where claims go by
-// task (byTask: ClaimsByTask, a plan of several tasks) runs on the claim of the agent the plan names
-// for it (PlanAgentClaim, StepAgentClaim), so it gives that name (PlanStep.AgentName) where the
-// plan's write gave it one (NameAgents). Every other place gives the role that works it (roleAt:
-// the role of at, or at phase.Step the step's own role, a role the deployment defines), which in
-// this release is the name the claim that runs it ends in: its role's own claim (workflow's
-// stepClaim), and at accepting, where the role is the architect, OwnerClaim.
+// runs on the claim of the issue's own architect (OwnerClaim), and so does the retro its owner does
+// (OwnersRetro), which its two readers of a plan's rows leave with no name before they ask this
+// (stepOfRow, the workflow's agentOf). A planned step where claims go by task (byTask:
+// ClaimsByTask, a plan of several tasks) runs on the claim of the agent the plan names for it
+// (PlanAgentClaim, StepAgentClaim), so it gives that name (PlanStep.AgentName) where the plan's
+// write gave it one (NameAgents). Every other place gives the role that works it (roleAt: the role
+// of at, or at phase.Step the step's own role, a role the deployment defines), which in this
+// release is the name the claim that runs it ends in: its role's own claim (workflow's stepClaim),
+// and at accepting, where the role is the architect, OwnerClaim.
 func PlaceAgent(step PlanStep, planned, byTask bool, at phase.Phase) claim.Agent {
 	if planned && step.PlanAgent().Owner() {
 		return ""

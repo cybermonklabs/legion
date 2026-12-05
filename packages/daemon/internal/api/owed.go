@@ -276,16 +276,19 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	works := issue.RunsAt(issue.Phase, c.Role)
-	stepClaim := position.stepClaim(c.Role)
+	// The role whose step the claim works is the completion route's (completionPosition.stepRole):
+	// the retro's for the issue's own architect at the retro its owner does.
+	role := position.stepRole(c.Role)
+	works := issue.RunsAt(issue.Phase, role)
+	stepClaim := position.stepClaim(role)
 	notTheStepsWorker := stepClaim != "" && c.Token != "" && c.Token != stepClaim
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)
-	row := position.roleRow(c.Role)
+	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
+		record.MergeForwardHolds(position.pullRequest, issue.Phase, role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
 		return nothing
 	}
