@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -732,6 +733,120 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	requireKept(t, "100 checks asked the broker", int(rig.broker.Count()-asked), 100, ciphertoken.AffirmativeCacheTTL, check)
 	if response := stranger("a-stranger's-token-3"); response.Code != http.StatusTooManyRequests {
 		t.Fatalf("the stranger's third token after 100 checks: status=%d body=%s, want 429: the checks took nothing from the bucket and gave nothing back", response.Code, response.Body.String())
+	}
+}
+
+// socketCheckWaitsOnAFlight reports whether a goroutine of the process waits in a select under a
+// live socket's broker-token check (callerStillResolves, through
+// ciphertoken.Verifier.LiveKeptUntil). The one select on that path is the verifier's wait on the
+// flight the check opened or joined. No state the row can read shows that wait: the check's last
+// act the row sees before it is its read of the verifier's clock, which comes before the check's
+// look at the cache and its join.
+func socketCheckWaitsOnAFlight() bool {
+	buffer := make([]byte, 1<<22)
+	for stack := range strings.SplitSeq(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(header, "[select") &&
+			strings.Contains(stack, "ciphertoken.(*Verifier).LiveKeptUntil(") &&
+			strings.Contains(stack, "api.(*server).callerStillResolves(") {
+			return true
+		}
+	}
+	return false
+}
+
+// A live socket's check that joins the flight of a request the address bucket refuses takes the
+// broker's answer, not the refusal: an emptied bucket closes no sound socket. A stranger empties
+// the bucket of the address the socket connects from, as in
+// TestTheSocketCheckSpendsNoAddressBucket. The verifier reads a clock of its own, as the row of
+// the slow broker in another request's flight does
+// (TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds), so the kept answer ends on
+// it while the server's clock stands short of the socket's check at that end. A request on the
+// socket's token from that address then misses the cache and opens the token's flight, inside
+// which the address the verifier reads (Options.Address) holds it before the bucket is read; the
+// server's clock moves to the check, which misses the cache and joins that flight; and the request
+// is let go once the check waits on the flight. The bucket refuses the request 429, and the check
+// asks the broker again, spending nothing, so the socket stays open with the broker's fresh kept
+// answer.
+//
+// Not parallel: the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and
+// another test's socket check waiting on a flight would read as this one's.
+func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.T) {
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	cacheClock := &verifierClock{fake: clocktest.New(fake.Now())}
+	opened := fake.Now()
+	var holdNext atomic.Bool
+	atAddress, letGo := make(chan struct{}, 1), make(chan struct{})
+	rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
+		o.Now = cacheClock.now
+		address := o.Address
+		o.Address = func(r *http.Request) string {
+			if holdNext.CompareAndSwap(true, false) {
+				atAddress <- struct{}{}
+				<-letGo
+			}
+			return address(r)
+		}
+	})
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-check-joins-a-refused-request"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
+		presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil))).read()
+	socket := registeredLiveSocket(t, rig)
+	stranger := strangerAtTheSocketsAddress(t, rig)
+	if response := stranger("a-stranger's-token-1"); response.Code != http.StatusUnauthorized || responseCode(t, response) != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Fatalf("the stranger's first token: status=%d body=%s, want 401 BROKER_TOKEN_NOT_ACTIVE, asked of the broker", response.Code, response.Body.String())
+	}
+	if response := stranger("a-stranger's-token-2"); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("the stranger's second token: status=%d body=%s, want 429: the bucket is empty", response.Code, response.Body.String())
+	}
+
+	keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	for at := opened.Add(check); at.Before(keptEnd); at = at.Add(check) {
+		awaitArmedAt(t, fake, "the socket's check that reads the kept answer", at)
+		before := cacheClock.reads.Load()
+		cacheClock.fake.Set(at)
+		fake.Set(at)
+		waitUntil(t, "the socket's check to read the verifier's clock", func() bool {
+			return cacheClock.reads.Load() > before
+		})
+	}
+	asked := rig.broker.Count()
+
+	// The kept answer ends on the verifier's clock alone, so the request, not the socket's
+	// check, opens the token's flight, and is held in it before the bucket is read.
+	cacheClock.fake.Set(keptEnd)
+	holdNext.Store(true)
+	request := caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	request.RemoteAddr = "127.0.0.1:40001"
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.api.ServeHTTP(response, request)
+		answered <- response
+	}()
+	testwait.Receive(t, "the request to open the token's flight and reach the address bucket", atAddress)
+
+	awaitArmedAt(t, fake, "the socket's check at the kept answer's end", keptEnd)
+	fake.Set(keptEnd)
+	waitUntil(t, "the socket's check at the kept answer's end to wait on the request's flight", socketCheckWaitsOnAFlight)
+	release()
+
+	if response := testwait.Receive(t, "the request to be answered once let go", answered); response.Code != http.StatusTooManyRequests || responseCode(t, response) != "BROKER_TOKEN_RATE_LIMITED" {
+		t.Fatalf("the request from the emptied address: status=%d body=%s, want 429 BROKER_TOKEN_RATE_LIMITED", response.Code, response.Body.String())
+	}
+	awaitSocketKeptEnd(t, socket, keptEnd.Add(ciphertoken.AffirmativeCacheTTL), "the socket's check to take the broker's answer once the flight it joined was refused at the bucket")
+	if ended(socket.ctx.Done()) {
+		code, _ := client.closeCode(t)
+		t.Fatalf("the socket closed with %d once the request's flight its check joined was refused at the bucket, want it open with the broker's answer", code)
+	}
+	if got := rig.broker.Count() - asked; got != 1 {
+		t.Fatalf("the refused request and the socket's check brought the broker %d introspections, want 1: the check's own", got)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -502,13 +503,12 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 // are over and only the first was due: the listener's relay socket closes the one for a fresh
 // trade at once and the other as a refusal (cmd/listener, relay_socket.go).
 //
-// It spends nothing of the source address's bucket: its caller is a connection whose opening
-// request Verify admitted with its proof, which spent the bucket then, and which asks again at an
-// interval its own process sets (the relay socket's 20 s check of at most
-// relaySocketMaxPerListener sockets, and Dispatch's live socket check every api.Deps.CredentialCheck
-// in api.whileCallerResolves). Charging it would let a stranger who empties the bucket of an
+// It spends nothing of the source address's bucket. Its caller is the listener's relay socket: at
+// its upgrade, whose request Verify has just admitted with its proof and so spent the bucket, and
+// again at an interval the listener sets, the socket's 20 s check of at most
+// relaySocketMaxPerListener sockets. Charging it would let a stranger who empties the bucket of an
 // address, which every client behind one load balancer shares, close every connection opened from
-// it.
+// it. Dispatch's live socket check reads LiveKeptUntil, which spends nothing either.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
@@ -674,7 +674,15 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // them then is the single flight, which holds the token to one introspection in flight at a time,
 // and past it the broker's own bucket, whose 429 is ErrBrokerUnreachable.
 //
-// With spend false the bucket is neither taken from nor given back to (LiveUntil).
+// With spend false the bucket is neither taken from nor given back to. Two readers pass it:
+// LiveUntil, which the listener's relay socket calls at its upgrade and at each of its checks, and
+// LiveKeptUntil, which Dispatch's live socket check calls (api.callerStillResolves). Either can
+// join a flight a spending caller opened, and that flight answers ErrRateLimited when the opener's
+// address has nothing left in its bucket. That answer says nothing of the token, so a caller that
+// spends nothing then asks once more under a flight of its own that spends nothing
+// (unspentFlight), within its own context as every wait here is. LiveUntil and LiveKeptUntil
+// therefore never answer ErrRateLimited, and a stranger who empties an address's bucket closes no
+// socket opened from it.
 //
 // The introspection runs on a context of its own: the opener's values without its cancellation,
 // bounded by introspectTimeout and cancelled once the flight returns. So a waiter's deadline
@@ -687,10 +695,39 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 	if entry, ok := v.cache.lookup(key, v.now()); ok {
 		return entry, nil
 	}
+	flight := string(key[:])
+	entry, err := v.join(ctx, r, token, key, flight, spend)
+	if !spend && errors.Is(err, ErrRateLimited) {
+		entry, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
+	}
+	return entry, err
+}
+
+// unspentFlight ends the name of the flight a caller that spends nothing asks under once the
+// flight it joined first answered ErrRateLimited (known). Only such callers ask under it, so no
+// request refused for its address's bucket can answer them that refusal again.
+const unspentFlight = "/unspent"
+
+// join is known's introspection of token, whose cache key is key, shared by every caller that asks
+// under the flight name flight while it runs: a caller that finds none running opens it, and
+// spend says whether the flight it opens takes from r's source address's bucket. Its wait ends
+// with ctx (ErrBrokerUnreachable).
+//
+// A panic in the flight is its error, wrapping ErrBrokerUnreachable with the stack, for every
+// caller that shares it: singleflight panics again a panic of a call that has waiters on a
+// goroutine of its own, which no request's recovery reaches, so the process would stop. It is
+// ErrBrokerUnreachable because no answer came, and whoever mounts this check reads any error but
+// the sentinels as a failure of its own (Dispatch's proof store).
+func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (cachedAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	results := v.flight.DoChan(string(key[:]), func() (any, error) {
+	results := v.flight.DoChan(flight, func() (shared any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, debug.Stack())
+			}
+		}()
 		// The flight's own look at the cache: a request that waited for this flight's
 		// predecessor to finish would otherwise introspect again for an answer just remembered.
 		if entry, ok := v.cache.lookup(key, v.now()); ok {

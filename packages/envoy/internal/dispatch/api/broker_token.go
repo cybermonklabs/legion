@@ -150,7 +150,10 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 // waits on. A fresh live answer by then updates the kept end and keeps the socket open; no answer
 // by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
 // when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen); every other error is
+// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
+// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
+// refused asks the broker again, spending nothing, within the same deadline
+// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
 // the broker's answer and is returned as it is (close 1008).
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {

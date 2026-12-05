@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -1157,6 +1158,85 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 	}
 	if errors.Is(err, ciphertoken.ErrNotActive) {
 		t.Fatalf("a broker that cannot be reached refused the token: %v", err)
+	}
+}
+
+// flightContext is a caller's context whose first Done marks that caller waiting on the flight
+// it joined or opened: on the way there a LiveUntil or LiveKeptUntil caller's context is asked
+// Err alone (Verifier.known), so a test can act once the caller shares the flight in progress.
+type flightContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func newFlightContext(t *testing.T) *flightContext {
+	return &flightContext{Context: t.Context(), joined: make(chan struct{})}
+}
+
+func (c *flightContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
+}
+
+// brokerPanic is what panickingBroker panics with.
+const brokerPanic = "the broker stand-in panicked"
+
+// panickingBroker is a transport that marks each introspection that reaches it on entered, holds
+// it until release closes and then panics with brokerPanic.
+type panickingBroker struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b panickingBroker) RoundTrip(*http.Request) (*http.Response, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.release
+	panic(brokerPanic)
+}
+
+// TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt: a panic in the one
+// introspection callers share is an error for each of them, ErrBrokerUnreachable carrying the
+// panic and its stack, and the process goes on. singleflight panics again a panic in a flight that
+// has waiters on a goroutine of its own, which no caller's recovery reaches, so without the
+// verifier's own recovery this test binary stops. A request's Verify opens the flight, which the
+// broker stand-in holds (panickingBroker), and a LiveKeptUntil caller joins it (flightContext)
+// before the stand-in panics.
+func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(t *testing.T) {
+	broker := panickingBroker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = &http.Client{Transport: broker} })
+	release := sync.OnceFunc(func() { close(broker.release) })
+	t.Cleanup(release)
+	caller := newSigner(t)
+	const token = "a-token-whose-introspection-panics"
+
+	verified := make(chan error, 1)
+	go func() {
+		_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+		verified <- err
+	}()
+	testwait.Receive(t, "the request's introspection to reach the broker stand-in", broker.entered)
+	joined := newFlightContext(t)
+	checked := make(chan error, 1)
+	go func() {
+		_, _, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+		checked <- err
+	}()
+	testwait.Receive(t, "the LiveKeptUntil caller to join the request's introspection", joined.joined)
+	release()
+
+	for _, waiter := range []struct {
+		name     string
+		answered chan error
+	}{{"Verify", verified}, {"LiveKeptUntil", checked}} {
+		err := testwait.Receive(t, waiter.name+" to be answered once the introspection panicked", waiter.answered)
+		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !strings.Contains(err.Error(), brokerPanic) ||
+			!strings.Contains(err.Error(), "panickingBroker.RoundTrip") {
+			t.Fatalf("%s answered %v, want ErrBrokerUnreachable carrying the panic %q and its stack", waiter.name, err, brokerPanic)
+		}
 	}
 }
 
