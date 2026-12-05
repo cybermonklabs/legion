@@ -1068,9 +1068,14 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			return err
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
-		// read of its own (queuedRow, ReviewerTask): the reviewer's row and the phase the issue
-		// stands in as the record holds it. Each caller hands s's issue at the phase its step runs
-		// as (IssueAtStep), so the standing phase is read here.
+		// read of its own (queuedRow, ReviewerTask). Where claims go by task it is named at the
+		// phase the copy of s's task stands in, read on the issue as the record holds it (scopeOn,
+		// the copy startTaskScope reads for a start that names its plan task, and taskReviewer's
+		// phase), since the issue stands at the phase of whichever running task comes first in
+		// today's order; row is the reviewer's row of s's task, which every caller reads on that
+		// task's step and whose entry the start carries. Otherwise it is named at the phase the
+		// issue stands in. Each caller hands s's issue at the phase its step runs as (IssueAtStep),
+		// so the issue as the record holds it is read here.
 		if role == claim.RoleReviewer {
 			standing, err := e.store.Issue(ctx, tx, s.issue.Key)
 			if err != nil {
@@ -1079,6 +1084,15 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			var at phase.Phase
 			if standing != nil {
 				at = standing.Phase
+				if record.ClaimsByTask(s.plan) {
+					own, ok, err := scopeOn(*standing, s.plan, s.Task())
+					if err != nil {
+						return err
+					}
+					if ok {
+						at = own.issue.Phase
+					}
+				}
 			}
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
