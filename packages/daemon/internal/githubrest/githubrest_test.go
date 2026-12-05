@@ -12,7 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Post sends its body as JSON with the installation token, reads a 2xx answer such as GitHub's
@@ -278,6 +281,31 @@ func TestAnAnswerCarriesTheRateLimitHeadersGitHubSent(t *testing.T) {
 	}
 }
 
+func TestACounterAnswerUsesHeadersEvenOnNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		head http.Header
+		want fault.Class
+	}{
+		{"usable counter", http.Header{
+			"X-Ratelimit-Limit":     {"15000"},
+			"X-Ratelimit-Remaining": {"14671"},
+			"X-Ratelimit-Used":      {"329"},
+			"X-Ratelimit-Reset":     {"1700000000"},
+			"X-Ratelimit-Resource":  {"core"},
+		}, fault.NoFault},
+		{"no counter", nil, fault.Gone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := AnswerOf(http.MethodGet, "/repos/acme/widgets/actions/workflows",
+				&http.Response{StatusCode: http.StatusNotFound, Header: tc.head}, nil)
+			if got := answer.Fault(fault.GitHubCoreCounter).Class; got != tc.want {
+				t.Errorf("404 with %s classified as %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 // Limit reads an answer another client received as this client reads its own. Whether the answer
 // is GitHub's rate limit is RateLimited's rule: a 429, or a 403 with X-RateLimit-Remaining: 0, a
 // Retry-After, or a message naming the secondary limit (spelled "rate limit" or "rate-limit") or
@@ -287,13 +315,11 @@ func TestAnAnswerCarriesTheRateLimitHeadersGitHubSent(t *testing.T) {
 // this package reads the older "abuse detection mechanism" the same way), or where the answer has
 // a Retry-After or no X-RateLimit-Remaining: 0; and otherwise the core limit (or the budget
 // X-RateLimit-Resource names). So only a 429 or a 403 with X-RateLimit-Remaining: 0, no Retry-After
-// and no such message is the core limit. The wait is retryAfter's, the one this client's own
-// Answer carries: the Retry-After, else until the reset where no requests are left, as GitHub's
-// documentation asks of the secondary limit too, else a minute. An answer that is no limit asks
-// for no wait.
+// and no such message is the core limit. AnswerOf records the Retry-After, else the wait
+// until reset where no requests are left, else a minute, as GitHub's documentation asks.
+// An answer that is no limit asks for no wait.
 func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
-	now := time.Date(2026, 11, 15, 16, 0, 0, 0, time.UTC)
-	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
+	const reset = "ten minutes from now"
 	const (
 		secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 		hyphen    = `{"message":"You have exceeded a secondary rate-limit. Please wait a few minutes before you try again."}`
@@ -348,16 +374,23 @@ func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 			limited: true, budget: BudgetSecondary, wait: time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response := &http.Response{StatusCode: tc.status, Header: http.Header{}}
-			for name, value := range tc.headers {
-				response.Header.Set(name, value)
-			}
-			if limited, budget := Limit(response, []byte(tc.body)); limited != tc.limited || budget != tc.budget {
-				t.Errorf("Limit = %v, %q; want %v, %q", limited, budget, tc.limited, tc.budget)
-			}
-			if wait := retryAfter(response, []byte(tc.body), now); wait != tc.wait {
-				t.Errorf("the wait = %s, want %s", wait, tc.wait)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				response := &http.Response{StatusCode: tc.status, Header: http.Header{}}
+				for name, value := range tc.headers {
+					if value == reset {
+						value = strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
+					}
+					response.Header.Set(name, value)
+				}
+				if limited, budget := Limit(response, []byte(tc.body)); limited != tc.limited || budget != tc.budget {
+					t.Errorf("Limit = %v, %q; want %v, %q", limited, budget, tc.limited, tc.budget)
+				}
+				answer := AnswerOf(http.MethodGet, "/rate_limit", response, []byte(tc.body))
+				if answer.RateLimited != tc.limited || answer.Budget != tc.budget || answer.RetryAfter != tc.wait {
+					t.Errorf("AnswerOf = limited %v, budget %q, wait %s; want %v, %q, %s",
+						answer.RateLimited, answer.Budget, answer.RetryAfter, tc.limited, tc.budget, tc.wait)
+				}
+			})
 		})
 	}
 }

@@ -2,8 +2,8 @@ package ghbranch
 
 import (
 	"errors"
-	"net/http"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -103,20 +103,24 @@ func withRefusal(err error) error {
 // refusalKind is the kind of refusal err is, and whether it is one a retry meets again. These are
 // GitHub's documented refusals of the calls Create and Reset make, and the deployment's rules:
 //
-//   - a REST answer that is no rate limit: 403 (the App lacks the permission), 404 (a repository
-//     the App cannot see, a base GitHub does not have, a commit a compare does not find), 409 (a
+//   - a REST answer that is no rate limit and that the branch's policy refuses for good
+//     (fault.GitHubBranchCreate): 403 (the App lacks the permission), 404 (a repository the App
+//     cannot see, a base GitHub does not have, a commit a compare does not find), 409 (a
 //     repository with no commit) and 422 (a create GitHub will not take);
-//   - the mutation's answer that is no rate limit: the GraphQL endpoint's 403 or 404, and an
-//     updateRefs error of type FORBIDDEN, INSUFFICIENT_SCOPES or NOT_FOUND;
+//   - the mutation's answer that is no rate limit and that the move's policy refuses for good
+//     (fault.GitHubBranchMove): the GraphQL endpoint's 403 or 404; and an updateRefs error of type
+//     FORBIDDEN, INSUFFICIENT_SCOPES or NOT_FOUND, the first of its errors in GitHub's order that
+//     the policy names (fault.GitHubBranchGraphQLRefused);
 //   - an answer that lacks what the call needs: no commit, no node id, a compare status this
 //     package does not read, and neither the base nor the fallback on GitHub;
 //   - a branch name the deployment's rules match.
 //
 // Nothing else is. A rate limit of either API (a 429, the secondary limit's 403, GraphQL's
-// RATE_LIMITED), a 5xx, a 401 for a token GitHub did not take, an updateRefs error of no type
-// while the branch still points at the merged head, and a call that got no answer may each pass on
-// a retry, as the merge-state reads read GitHub's answers (internal/daemon's queryGate.settle):
-// an answer of GitHub's own is GitHub's verdict, and no answer is no verdict.
+// RATE_LIMITED, each read from the answer's own headers and body as githubrest.Answer.RateLimited),
+// a 5xx, a 401 for a token GitHub did not take, an updateRefs error of no type while the branch
+// still points at the merged head, and a call that got no answer may each pass on a retry, as the
+// merge-state reads read GitHub's answers (internal/daemon's queryGate.settle): an answer of
+// GitHub's own is GitHub's verdict, and no answer is no verdict.
 func refusalKind(err error) (RefusalKind, bool) {
 	var named *leakguard.Refusal
 	switch {
@@ -131,41 +135,45 @@ func refusalKind(err error) (RefusalKind, bool) {
 	case errors.Is(err, errCompareStatus):
 		return RefusedCompareStatus, true
 	}
+	op := fault.GitHubBranchCreate
 	var mutation mutationFailure
-	ofMutation := errors.As(err, &mutation)
+	if errors.As(err, &mutation) {
+		op = fault.GitHubBranchMove
+	}
 	var answer *githubrest.Answer
 	if errors.As(err, &answer) {
 		if answer.RateLimited {
 			return "", false
 		}
-		switch {
-		case ofMutation && answer.Status == http.StatusForbidden:
-			return RefusedGraphQLForbidden, true
-		case ofMutation && answer.Status == http.StatusNotFound:
-			return RefusedGraphQLNotFound, true
-		case ofMutation:
-			return "", false
-		case answer.Status == http.StatusForbidden:
-			return RefusedForbidden, true
-		case answer.Status == http.StatusNotFound:
-			return RefusedNotFound, true
-		case answer.Status == http.StatusConflict:
-			return RefusedConflict, true
-		case answer.Status == http.StatusUnprocessableEntity:
-			return RefusedUnprocessable, true
-		}
-		return "", false
+		return branchRefusal(fault.GitHubBranchRefused(op, answer.Status))
 	}
 	var answered githubrest.GraphQLErrors
-	if ofMutation && errors.As(err, &answered) {
+	if errors.As(err, &answered) {
 		for _, refusal := range answered {
-			switch refusal.Type {
-			case "FORBIDDEN", "INSUFFICIENT_SCOPES":
-				return RefusedGraphQLForbidden, true
-			case "NOT_FOUND":
-				return RefusedGraphQLNotFound, true
+			if kind, refused := branchRefusal(fault.GitHubBranchGraphQLRefused(op, refusal.Type)); refused {
+				return kind, true
 			}
 		}
+	}
+	return "", false
+}
+
+// branchRefusal is the kind of GitHub's refusal of a branch write that a branch operation's rules
+// name (fault.GitHubBranchRefusal), and whether they name one.
+func branchRefusal(refusal fault.GitHubBranchRefusal) (RefusalKind, bool) {
+	switch refusal {
+	case fault.GitHubBranchGraphQLForbidden:
+		return RefusedGraphQLForbidden, true
+	case fault.GitHubBranchGraphQLNotFound:
+		return RefusedGraphQLNotFound, true
+	case fault.GitHubBranchForbidden:
+		return RefusedForbidden, true
+	case fault.GitHubBranchNotFound:
+		return RefusedNotFound, true
+	case fault.GitHubBranchConflict:
+		return RefusedConflict, true
+	case fault.GitHubBranchUnprocessable:
+		return RefusedUnprocessable, true
 	}
 	return "", false
 }

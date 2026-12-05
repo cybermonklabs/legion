@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -724,6 +725,7 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 // which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
 // boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
 // safely.
+// A permanent App refusal of the provisioning token stops the launch and is reported.
 //
 // The repository the token is minted for is the one the launch names, and the token source is what
 // reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
@@ -733,6 +735,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
 	if err != nil {
+		appauth.TellStopped(ctx, err)
 		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
 	cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)

@@ -7,13 +7,12 @@ package ghbranch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -68,7 +67,7 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 		return nil
 	}
 	var answer *githubrest.Answer
-	if errors.As(err, &answer) && answer.Status == http.StatusUnprocessableEntity && alreadyExists(answer.Body) {
+	if errors.As(err, &answer) && fault.GitHub(fault.GitHubBranchCreate, answer.Status, nil, answer.Body) == fault.NoFault {
 		return nil
 	}
 	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, err)
@@ -121,13 +120,4 @@ func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository)
 		return Repository{}, err
 	}
 	return Repository{Name: name, DefaultBranch: info.DefaultBranch}, nil
-}
-
-// alreadyExists says whether a 422's body is GitHub's answer to a ref it already has. GitHub answers
-// other refusals of a create with 422 too, such as a malformed ref name or an unknown commit.
-func alreadyExists(body string) bool {
-	var refusal struct {
-		Message string `json:"message"`
-	}
-	return json.Unmarshal([]byte(body), &refusal) == nil && refusal.Message == "Reference already exists"
 }

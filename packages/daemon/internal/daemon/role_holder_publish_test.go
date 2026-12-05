@@ -778,9 +778,11 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	r.enqueue(issue)
 
 	sent := roleHoldersPublished{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1"}}}
+	var codes []string
 	for _, step := range []struct {
 		what    string
 		rows    int
+		code    string
 		after   time.Duration
 		requeue bool
 	}{
@@ -789,8 +791,8 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 		{what: "a handler's 404 NOT_FOUND for a row it did not find", rows: 1, after: time.Minute},
 		{what: "a 500", rows: 1, after: time.Minute},
 		{what: "a 400 with no code, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
-		{what: "the 400 that refuses the set", rows: 0, after: time.Minute},
-		{what: "the 404 that names the issue as unknown, on the row the next ready queued", rows: 0, requeue: true},
+		{what: "the 400 that refuses the set", rows: 0, code: "INVALID_ROLE_HOLDER", after: time.Minute},
+		{what: "the 404 that names the issue as unknown, on the row the next ready queued", rows: 0, code: dispatch.IssueNotFound, requeue: true},
 		{what: "a publication Dispatch takes, on the row the next end queued", rows: 0, requeue: true},
 	} {
 		r.ahead += step.after
@@ -800,8 +802,12 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 		if got := r.published(); !reflect.DeepEqual(got, []roleHoldersPublished{sent}) {
 			t.Fatalf("after %s, published %+v, want %+v", step.what, got, sent)
 		}
-		if rows := outboxRows(t, r.pool); rows != step.rows {
-			t.Fatalf("after %s the outbox holds %d rows, want %d", step.what, rows, step.rows)
+		if step.code != "" {
+			codes = append(codes, step.code)
+		}
+		checkQueuedBoundaryNotices(t, r.pool, issue, "publish_role_holders", codes...)
+		if rows, want := outboxRows(t, r.pool), step.rows+len(codes); rows != want {
+			t.Fatalf("after %s the outbox holds %d rows, want %d", step.what, rows, want)
 		}
 	}
 	if answers := len(r.client.answers); answers != 0 {

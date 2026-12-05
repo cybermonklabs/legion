@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
@@ -134,7 +135,7 @@ func (r *ghBudgetReservation) finish(status int) {
 		return
 	}
 	r.done.Do(func() {
-		if status != 0 && status != http.StatusNotModified {
+		if status != 0 && !fault.GitHubNotModified(status) {
 			return
 		}
 		b := r.budget
