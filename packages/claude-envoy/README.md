@@ -628,6 +628,11 @@ arrives as the rendered card that names its sender.
 
 Acceptance reserves an attempt but does not prove a transcript write.
 New plugins request optional write receipts and send a positive receipt only after a native write signal.
+An accept with an unresolved commit, a lost committed answer or no stored body authorizes neither a fallback card nor a native turn.
+Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
+Recovery uses only the existing acceptance, never a fresh accept.
+If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
+A definite first token-check refusal keeps its handled-card boundary; legacy successful accepts without receipt metadata keep their existing behavior.
 Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
 It leaves live and unresponsive sessions alone, including arbitrarily long model steps.
 When the session is gone, it records `write_receipt=unconfirmed` and a failed delivery that can be sent again.

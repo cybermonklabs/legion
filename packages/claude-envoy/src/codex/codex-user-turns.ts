@@ -264,7 +264,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             return
           }
           warn(
-            `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
+            `Dispatch acceptance of message ${refusal.delivery.id} supplied no turn (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
           )
         },
       })

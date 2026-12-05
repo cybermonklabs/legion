@@ -26,6 +26,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { UserTurnAcceptanceUnresolvedError } from "@legion/pi-shared/accept-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -798,26 +799,25 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
-  // An accept Dispatch recorded and gave no copy of its answer for spent the attempt as this
-  // session's, and the stored body a turn is made of is not in hand: the frame keeps its card, and
-  // the line says the accept was recorded and why no turn follows, never that Dispatch did not
-  // accept it.
-  test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
+  // A committed accept without its stored answer authorizes neither representation.
+  // Reject the current delivery for redelivery without losing the committed failure's identity.
+  test("an accept that landed with no answer back defers without native work and retains its cause", async () => {
     const landed = new DispatchWriteLandedError(
       IDEMPOTENCY_KEY_COMMITTED,
       409,
       "POST",
       `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
     )
-    const { delivered, replies, router, warnings } = await harness("unused", {
+    const { delivered, replies, router } = await harness("unused", {
       acceptThrows: landed,
     })
-    expect(await router.route(frame("steer", "ship it"))).toBe(false)
+    const unresolved = await router
+      .route(frame("steer", "ship it"))
+      .catch((error: unknown) => error)
+    expect(unresolved).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    expect((unresolved as Error).cause).toBe(landed)
     expect(delivered).toEqual([])
     expect(replies).toEqual([])
-    expect(warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
   })
 })
 
@@ -1252,7 +1252,7 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
   expect(queued).toBe(0)
 })
 
-test("the Codex server's lost-accept fallback keeps native identity and recovers without a second Send", async () => {
+test("the Codex server's lost-accept deferral keeps native identity and recovers without a second Send", async () => {
   const root = join(directory, "consumer-fallback")
   const sessionId = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
   const subject = legacyAgentSubject(sessionId)
@@ -1409,16 +1409,29 @@ if (process.argv[2] === "app-server") {
     await waitFor(
       async () =>
         broker.published.some(
-          (frame) => frame.subject === "_INBOX.fallback" && frame.payload === "done",
+          (frame) => frame.subject === "_INBOX.fallback" && frame.payload === "nak",
         ),
-      "the fallback's real consumer acknowledgement",
+      "the unresolved accept's real consumer NAK",
       state,
       HANG_GUARD_MS,
     )
+    expect(existsSync(log)).toBe(false)
+    expect(
+      broker.published.some(
+        (frame) => frame.subject === "_INBOX.fallback" && frame.payload === "done",
+      ),
+    ).toBe(false)
     const queued = () =>
       readFileSync(log, "utf8")
         .split("\0")
         .filter((arg) => arg.startsWith("--message="))
+    recover.resolve()
+    await waitFor(
+      async () => existsSync(log) && queued().length === 1,
+      "heartbeat recovery to queue the deferred Send",
+      state,
+      HANG_GUARD_MS,
+    )
     expect(queued()).toHaveLength(1)
     const prompt = queued()[0]?.slice("--message=".length) ?? ""
     // The native row is exactly the text the real notifier put through codex queue.
@@ -1441,18 +1454,17 @@ if (process.argv[2] === "app-server") {
     await waitFor(
       async () =>
         broker.published.some((frame) => frame.payload.includes("after-fallback-native-row")),
-      "the follower to read the fallback's native row before recovery",
+      "the follower to read the recovered Send's native row",
       state,
       HANG_GUARD_MS,
     )
-    recover.resolve()
     const file = userTurnStateFile(homes.pluginData, sessionId)
     await waitFor(
       async () =>
         (await readUserTurnState(file)).receipt_states?.some(
           ([key, status]) => key === `${MESSAGE}#1` && status === "confirmed",
         ) === true,
-      "the native fallback's recovered receipt",
+      "the recovered Send's confirmed native receipt",
       state,
       HANG_GUARD_MS,
     )

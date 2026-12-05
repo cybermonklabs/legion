@@ -21,6 +21,9 @@ Equal untagged text, `codex queue` success, a durable admission claim and the ho
 Startup and heartbeat recovery retry a missing positive receipt even when the Envoy frame was already settled.
 A resumed slash command retries a missing refusal reply without running the command.
 Dispatch keeps a reply that already committed.
+An unresolved accept or recovery, including a committed acceptance whose answer was lost, becomes neither a fallback card nor a native turn.
+The shared acceptance boundary rejects that delivery so the listener can send it again, without holding later Sends in the session's ordered queue.
+Only recovery of the existing acceptance can authorize the original Send; it never makes a fresh accept.
 
 On Codex CLI 0.154.0, the plugin's synchronous `UserPromptSubmit` hook runs before native input persistence and model sampling.
 It atomically claims the Dispatch message id in `codex-admission/<session id>.sqlite`, recording the actual native host's PID and process start identity, not the hook process.

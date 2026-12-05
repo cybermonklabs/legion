@@ -4,7 +4,9 @@ import {
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
+  writeOutcomeUnknown,
 } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
@@ -14,7 +16,7 @@ import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dis
  * (`acceptedUserTurn`, `packages/pi-envoy/extensions/envoy.ts`) and the Claude Code plugin
  * (`accepted`, `packages/claude-envoy/src/user-turn-router.ts`) both call it, and each supplies
  * the record of handled attempts its host keeps, its Dispatch client, the session id it accepts
- * as, and the way it says why a frame kept its card.
+ * as, and the way it reports a refusal or an unresolved acceptance.
  *
  * The order of the steps is the security property, and it is why this is one function rather
  * than a rule each host writes out:
@@ -23,12 +25,12 @@ import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dis
  *     whoever publishes it and every session on the bus holds that token, so a frame saying a
  *     person wrote it proves nothing: the host's own checks can only keep a card.
  *   - an attempt this session has not already handled, as a card or as a turn.
- *   - the attempt recorded as handled **before** Dispatch is asked, so whatever the frame
- *     becomes - a turn, or the card every refusal, error and timeout keeps - no later frame
- *     naming that attempt is accepted: a replay, or one forged inside the accept's minute for a
- *     message that arrived as a card. The record is not skipped when the accept answers 404:
- *     that route answers 404 for a transient database error too, and forgetting the attempt
- *     would let a later forged frame spend it. The record has one limit: it keys on the attempt
+ *   - the attempt recorded as handled **before** Dispatch is asked, so no later frame can make
+ *     a fresh accept for it. A definite refusal keeps its card; an unresolved accept keeps its
+ *     reservation and leaves the frame for listener redelivery through recovery only. The record
+ *     is not skipped when the accept answers 404: that route answers 404 for a transient database
+ *     error too, and forgetting the attempt would let a later forged frame spend it.
+ *     The record has one limit: it keys on the attempt
  *     a frame names, so a client on the bus that reads the `message.created` event and names its
  *     attempt before Dispatch's own frame does spends that attempt, and the person's message then
  *     stays a card.
@@ -37,8 +39,8 @@ import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dis
  *   - the stored body Dispatch answers with (`turnFromAccept`), never the frame's own text.
  */
 
-/** Why a frame kept its card, for the host to say in its own words. Dispatch not being
- *  configured is no refusal: there is nothing to accept with, and nothing to report. */
+/** Why acceptance supplied no turn, for the host to report in its own words. Dispatch not being
+ *  configured on an initial attempt is no refusal: there is nothing to accept with or report. */
 export type UserTurnRefusal =
   /** The attempt is one this session already delivered, as a card or as a turn. */
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
@@ -48,8 +50,8 @@ export type UserTurnRefusal =
    *  the accept landed and its answer was lost on the way back (`409 KEY_COMMITTED`), or the
    *  answer was too large for Dispatch to keep (`ANSWER_NOT_KEPT`; an issue-less message, the one
    *  kind accepted, is never edited or deleted, so no withdrawn text is why). The attempt is spent
-   *  as this session's, and the stored body the turn is made of is not in hand, so no turn
-   *  follows and the frame keeps its card. The error's message says what was made. */
+   *  as this session's, but the stored body is not in hand, so neither a native turn nor a card
+   *  follows. The error's message says what was made. */
   | {
       readonly reason: "landed";
       readonly delivery: DispatchDelivery;
@@ -57,6 +59,19 @@ export type UserTurnRefusal =
     }
   /** The accept call failed, timed out, or Dispatch refused it. */
   | { readonly reason: "failed"; readonly delivery: DispatchDelivery; readonly error: unknown };
+
+/** No representation is authorized. Reject the current handoff so the listener can redeliver
+ *  without holding later frames in the ordered queue. The original failure remains the cause. */
+export class UserTurnAcceptanceUnresolvedError extends Error {
+  override readonly name = "UserTurnAcceptanceUnresolvedError";
+
+  constructor(delivery: DispatchDelivery, cause: unknown) {
+    super(
+      `Dispatch acceptance of message ${delivery.id} attempt ${delivery.attempt} remains unresolved; the delivery waits for recovery (${messageFor(cause)})`,
+      { cause }
+    );
+  }
+}
 
 /** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
  *  injects. */
@@ -93,7 +108,7 @@ export interface UserTurnAcceptOptions {
   readonly actorId: string;
   /** Throws if the frame's relay or recipient no longer owns this accept. */
   readonly checkRecipient: () => void;
-  /** Where the host says why a frame kept its card. */
+  /** Where the host reports why acceptance supplied no turn. */
   readonly warn: (refusal: UserTurnRefusal) => void;
   /** A host with native idempotent writes may reconcile a previously handled reservation. */
   readonly recoverHandled?: boolean;
@@ -289,8 +304,8 @@ export async function recoverReservations(options: {
 }
 
 /**
- * The turn Dispatch says this frame is, or undefined for every frame that keeps its card, which
- * the caller then delivers as the card it always was.
+ * The stored turn, or undefined for a frame that keeps its card. Unresolved acceptance rejects
+ * with UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call.
  */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
@@ -300,45 +315,77 @@ export async function acceptUserTurn(
   const { delivery } = rendered;
   const key = handledAttemptKey(delivery.id, delivery.attempt);
   const alreadyHandled = options.handled(key);
-  if (alreadyHandled && options.recoverHandled !== true) {
+  // Reservations outlive bounded handled-marker histories. They never authorize a fresh accept.
+  const recovering = options.recoverHandled === true;
+  if (alreadyHandled && !recovering) {
     options.warn({ delivery, reason: "handled" });
     return undefined;
   }
   if (!alreadyHandled) await options.handle(key, delivery);
+  let unresolved = recovering;
+  const checkRecipient = (): void => {
+    try {
+      options.checkRecipient();
+    } catch (error) {
+      // beforeFirstSend runs only before any POST can reach Dispatch.
+      if (!recovering) unresolved = false;
+      throw error;
+    }
+  };
   try {
-    options.checkRecipient();
+    checkRecipient();
     const dispatch = await options.dispatch();
-    if (dispatch === undefined) return undefined;
-    options.checkRecipient();
+    if (dispatch === undefined) {
+      if (recovering) throw new Error("Dispatch is not configured for acceptance recovery");
+      return undefined;
+    }
+    checkRecipient();
     const actor = { actor: { id: options.actorId, kind: "session" as const } };
     let accepted: AcceptedMessageDelivery;
+    unresolved = true;
     try {
-      accepted = alreadyHandled
+      accepted = recovering
         ? await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
-            beforeFirstSend: options.checkRecipient,
+            beforeFirstSend: checkRecipient,
           })
         : await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, actor, {
-            beforeFirstSend: options.checkRecipient,
+            beforeFirstSend: checkRecipient,
             writeReceipt: "required",
           });
     } catch (error) {
-      if (isFinalUserTurnRefusal(error, alreadyHandled ? "recover" : "accept"))
+      // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
+      if (
+        !writeOutcomeUnknown(error) &&
+        (isFinalUserTurnRefusal(error, recovering ? "recover" : "accept") ||
+          (!recovering &&
+            error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            error.status === 401 &&
+            (error.code === "UNAUTHORIZED" || error.code === "UNAUTHENTICATED")))
+      ) {
+        unresolved = false;
         await options.receiptMode?.(key, false);
+      }
       throw error;
     }
     const result = acceptedDelivery(accepted, delivery, options.dispatch, options.actorId);
     if (result === undefined) {
       options.warn({ delivery, reason: "no-body" });
-      return undefined;
+      throw new UserTurnAcceptanceUnresolvedError(
+        delivery,
+        new Error("acceptance answered without this message's stored body and mode")
+      );
     }
     await options.receiptMode?.(key, accepted.write_receipt != null);
     return result;
   } catch (error) {
+    if (error instanceof UserTurnAcceptanceUnresolvedError) throw error;
     options.warn(
       error instanceof DispatchWriteLandedError
         ? { delivery, error, reason: "landed" }
         : { delivery, error, reason: "failed" }
     );
+    if (unresolved) throw new UserTurnAcceptanceUnresolvedError(delivery, error);
     return undefined;
   }
 }

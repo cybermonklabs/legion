@@ -21,6 +21,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
+import { UserTurnAcceptanceUnresolvedError } from "@legion/pi-shared/accept-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
@@ -327,7 +328,7 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
   }
 })
 
-test("an accept that answers 404, throws, or times out leaves the card and puts nothing in the session", async () => {
+test("an accept that answers ambiguously, throws, times out or lacks a body defers without a card or native action", async () => {
   for (const refuse of [
     () => {
       throw new Error("404 Not Found")
@@ -340,9 +341,9 @@ test("an accept that answers 404, throws, or times out leaves the card and puts 
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const session = await harness({ link: mod.link, accept: refuse })
     try {
-      const took = await session.router.route(frame(personSends("ship it")))
-
-      expect(took).toBe(false)
+      await expect(session.router.route(frame(personSends("ship it")))).rejects.toBeInstanceOf(
+        UserTurnAcceptanceUnresolvedError,
+      )
       expect(mod.calls).toEqual([])
       expect(session.replies).toEqual([])
       // The attempt is spent all the same: a later frame naming it is not accepted.
@@ -363,7 +364,7 @@ test("a frame naming an attempt Dispatch does not confirm never becomes a messag
   const session = await harness({
     link: mod.link,
     accept: () => {
-      throw new Error("404 the attempt is not the message's latest")
+      throw new DispatchServiceError("ACCEPT_STALE", 409, "the attempt is not the message's latest")
     },
   })
   try {
@@ -946,11 +947,9 @@ for (const [name, failure, tail] of [
   })
 }
 
-// An accept Dispatch recorded and gave no copy of its answer for spent the attempt as this
-// session's, and the stored body a turn is made of is not in hand: the frame keeps its card, and
-// the line says the accept was recorded and why no turn follows, never that Dispatch did not
-// accept it.
-test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
+// A committed accept without its stored answer authorizes neither representation.
+// Reject the current delivery for redelivery without losing the committed failure's identity.
+test("an accept that landed with no answer back defers without native work and retains its cause", async () => {
   const mod = fakeMod({})
   const landed = new DispatchWriteLandedError(
     IDEMPOTENCY_KEY_COMMITTED,
@@ -965,12 +964,13 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     },
   })
   try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(false)
+    const unresolved = await session.router
+      .route(frame(personSends("ship it")))
+      .catch((error: unknown) => error)
+    expect(unresolved).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    expect((unresolved as Error).cause).toBe(landed)
 
     expect(mod.calls).toEqual([])
-    expect(session.warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }

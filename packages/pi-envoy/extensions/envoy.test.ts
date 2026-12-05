@@ -17274,6 +17274,138 @@ console.log(JSON.stringify(args));
       ]);
     });
 
+    test("direct message acceptance and repeated recovery defer without a card, let a later Send arrive and recover once", async () => {
+      let recovered = false;
+      const recoveryRequests: { path: string; body: unknown }[] = [];
+      const first = directDispatchEnvelope("steer", "unresolved-before-later-send");
+      const laterID = "55555555-5555-4555-8555-555555555555";
+      const laterBody = "The later Send reaches the same session.";
+      const host = await bootDirectSession("unresolved-before-later-send", {
+        accept: (count) =>
+          count === 1
+            ? { code: IDEMPOTENCY_KEY_COMMITTED, status: 409 }
+            : { accepted: true, body: laterBody, writeReceipt: "pending" },
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          if (url.pathname.endsWith("/written")) {
+            return keyedLayer(() =>
+              acceptResponse(
+                1,
+                { accepted: true, writeReceipt: "written" },
+                url.pathname.split("/").at(-4)
+              )
+            )(url, init);
+          }
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recoveryRequests.push({
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return keyedLayer(() =>
+            recovered
+              ? acceptResponse(1, { accepted: true, writeReceipt: "pending" })
+              : Response.json(
+                  { code: "NOT_FOUND", error: "recovery cannot answer yet" },
+                  { status: 404 }
+                )
+          )(url, init);
+        },
+      });
+      const answers = new Map<string, (reply: string) => void>();
+      natsState.onPublish = (subject) => {
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answers.get(subject)?.(reply);
+      };
+      const deliver = (sequence: number, raw: string) => {
+        const inbox = `_INBOX.unresolved-before-later-send.${sequence}`;
+        const answer = Promise.withResolvers<string>();
+        answers.set(inbox, answer.resolve);
+        host.agent.push(raw, inbox);
+        return settled(`frame ${sequence} to settle without holding later Sends`, answer.promise);
+      };
+
+      expect(await deliver(1, first)).toBe("nak");
+      for (const sequence of [2, 3]) {
+        expect(await deliver(sequence, first)).toBe("nak");
+        expect(host.sends).toEqual([]);
+        expect(host.fixture.deliveries).toEqual([]);
+        expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
+          handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+        );
+      }
+      const later = deliver(
+        4,
+        directDispatchEnvelope("steer", "later-send", {
+          messageID: laterID,
+          body: laterBody,
+        })
+      );
+      await host.delivered(1);
+      await host.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: laterID,
+            content: [{ type: "text", text: laterBody }],
+            timestamp: 10,
+          },
+        },
+        host.context
+      );
+      expect(await later).toBe("done");
+      expect(host.inputs.map(({ text }) => text)).toEqual([laterBody]);
+      expect(host.fixture.deliveries).toEqual([]);
+      expect(host.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v1/messages/${laterID}/deliveries/1/accept`,
+      ]);
+
+      recovered = true;
+      const original = deliver(5, first);
+      await host.delivered(2);
+      await host.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: DIRECT_MESSAGE_ID,
+            content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            timestamp: 11,
+          },
+        },
+        host.context
+      );
+      expect(await original).toBe("done");
+      // Consumer completion settles the delivery ledger, not the asynchronous native receipt.
+      // Finish both confirmations before another row installs its process-wide fetch fixture.
+      await until("both native write confirmations to be saved", () =>
+        [laterID, DIRECT_MESSAGE_ID].every((messageID) =>
+          host.fixture.entries.some(
+            ({ customType, data }) =>
+              customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+              typeof data === "object" &&
+              data !== null &&
+              "message_id" in data &&
+              data.message_id === messageID &&
+              "state" in data &&
+              data.state === "confirmed"
+          )
+        )
+      );
+      expect(await deliver(6, first)).toBe("done");
+      expect(host.inputs.map(({ text }) => text)).toEqual([laterBody, DIRECT_MESSAGE_BODY]);
+      expect(host.fixture.deliveries).toEqual([]);
+      expect(recoveryRequests).toEqual(
+        Array.from({ length: 3 }, () => ({
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+          body: { actor: { id: "ses_delivery", kind: "session" } },
+        }))
+      );
+      expect(host.accepts).toHaveLength(2);
+      expect(host.posts).toEqual([]);
+      expect(host.replies).toEqual([]);
+      await host.fixture.handlers.get("session_shutdown")?.({}, host.context);
+    });
+
     test("is one user turn however often it is delivered, and no replay is accepted again", async () => {
       const { accepts, agent, delivered, fixture } = await bootDirectSession("direct-replay", {
         // Dispatch would take any of them: only the session keeps the replays cards.

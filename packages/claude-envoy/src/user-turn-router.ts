@@ -48,9 +48,8 @@ import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
 
 /**
- * How long a person's direct message waits on Dispatch's acceptance before it arrives as a card
- * instead, as the Oh My Pi plugin bounds the same call: the frames reach this session one at a
- * time, so a hung Dispatch must not hold every message behind this one.
+ * How long a person's direct message waits on Dispatch's acceptance. An unresolved answer leaves
+ * the frame for listener redelivery, without holding every later message behind this one.
  */
 const ACCEPT_TIMEOUT_MS = 10_000
 
@@ -104,7 +103,7 @@ export function thinkingPicked(effort: ModEffort): string {
  *  stored body a turn is made of is not in hand. Every host of this package says it in these
  *  words (`./codex/codex-user-turns`). */
 export function acceptLanded(messageId: string, error: DispatchWriteLandedError): string {
-  return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
+  return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn or card follows; the delivery waits for recovery`
 }
 
 /** Whether a post that ended in `error` may or may not have been posted: it ended with no
@@ -243,6 +242,7 @@ export interface UserTurnRouter {
   readonly commandRefusal: string | undefined
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
+   * Unresolved acceptance rejects, leaving the frame for listener redelivery without a card.
    * `handoff` runs in delivery order and throws if the host cannot take the frame.
    * `acceptedKind` identifies a Dispatch-confirmed Send or Aside as plain text or a slash command.
    * The channel uses it to record commands and decide what to reply when the relay closes.
@@ -346,7 +346,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (refusal.reason === "no-body") {
           warn(
-            `Dispatch accepted message ${delivery.id} without the stored body to inject; it arrives as a card`,
+            `Dispatch accepted message ${delivery.id} without the stored body to inject; the delivery waits for recovery`,
           )
           return
         }
@@ -355,7 +355,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return
         }
         warn(
-          `Dispatch did not accept message ${delivery.id} as this session's turn (${messageFor(refusal.error)}); it arrives as a card`,
+          `Dispatch acceptance of message ${delivery.id} failed (${messageFor(refusal.error)}); no native turn follows`,
         )
       },
     })

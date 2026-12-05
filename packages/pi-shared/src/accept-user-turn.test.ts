@@ -11,10 +11,12 @@ import {
   DispatchProxyRefusalError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
 import {
   acceptUserTurn,
   recoverReservations,
+  UserTurnAcceptanceUnresolvedError,
   type UserTurnRefusal,
   type UserTurnReservations,
 } from "./accept-user-turn";
@@ -156,18 +158,18 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
 
 // The route answers 404 for a transient database error too, so forgetting the attempt would let
 // a later forged frame spend it: the record stands whatever the accept answers.
-test("keeps the record when the accept fails, and the frame keeps its card", async () => {
+test("keeps the record and rejects the handoff when acceptance fails unresolved", async () => {
   const session = host({
     accept: () => {
       throw new Error("404 MESSAGE_NOT_FOUND");
     },
   });
-  const accepted = await acceptUserTurn({
-    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
-    ...session,
-  });
-
-  expect(accepted).toBeUndefined();
+  await expect(
+    acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      ...session,
+    })
+  ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
   expect([...session.recorded]).toEqual([`${MESSAGE}#1`]);
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:failed"]);
   const refusal = session.refusals[0];
@@ -191,21 +193,21 @@ test("an attempt this session already handled is never accepted twice", async ()
 
 // The accept's answer is JSON off the network: one without the stored body injects nothing, and
 // the frame's own text is never the turn.
-test("an accept answering without the stored body keeps the card", async () => {
+test("an accept answering without the stored body defers the frame instead of keeping a card", async () => {
   const session = host({ accept: () => ({ message_id: MESSAGE }) });
-  const accepted = await acceptUserTurn({
-    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
-    ...session,
-  });
-
-  expect(accepted).toBeUndefined();
+  await expect(
+    acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      ...session,
+    })
+  ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:no-body"]);
 });
 
 // An accept Dispatch recorded and gave no copy of its answer for is no failure: the accept was
 // made, and only the stored body a turn is made of is missing. Its reason says so, so the host
 // says the accept was recorded and why no turn follows, never that Dispatch did not accept it.
-test("an accept that landed with no answer keeps the card under its own reason", async () => {
+test("an accept that landed with no answer defers the frame under its own reason", async () => {
   for (const landed of [
     new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", "https://dispatch.test"),
     new DispatchWriteLandedError(IDEMPOTENCY_ANSWER_NOT_KEPT, 200, "POST", "https://dispatch.test"),
@@ -215,12 +217,12 @@ test("an accept that landed with no answer keeps the card under its own reason",
         throw landed;
       },
     });
-    const accepted = await acceptUserTurn({
+    const unresolved = await acceptUserTurn({
       rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
       ...session,
-    });
-
-    expect(accepted).toBeUndefined();
+    }).catch((error: unknown) => error);
+    expect(unresolved).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+    expect((unresolved as Error).cause).toBe(landed);
     expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:landed"]);
     const refusal = session.refusals[0];
     expect(refusal?.reason === "landed" ? refusal.error : undefined).toBe(landed);
@@ -412,15 +414,17 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
   const receiptMode = (attempt: string, supported: boolean) => {
     if (!supported) reservations.delete(attempt);
   };
-  await acceptUserTurn({
-    ...session,
-    rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
-    handle: (attempt, delivery) => {
-      session.handle(attempt, delivery);
-      reservations.add(attempt);
-    },
-    receiptMode,
-  });
+  await expect(
+    acceptUserTurn({
+      ...session,
+      rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+      handle: (attempt, delivery) => {
+        session.handle(attempt, delivery);
+        reservations.add(attempt);
+      },
+      receiptMode,
+    })
+  ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
   expect([...reservations]).toEqual([key]);
   let refusal: Error = new DispatchProxyRefusalError("MESSAGE_NOT_FOUND", 404, "proxy");
   let recoveries = 0;
@@ -716,8 +720,8 @@ test("local receipt persistence cannot turn an accepted or recovered turn into a
       acceptMessageDelivery: async () => answer,
       recoverMessageDelivery: async () => answer,
     } as unknown as DispatchClient;
-    expect(
-      await acceptUserTurn({
+    await expect(
+      acceptUserTurn({
         ...session,
         rendered,
         recoverHandled,
@@ -727,7 +731,7 @@ test("local receipt persistence cannot turn an accepted or recovered turn into a
           throw failure;
         },
       })
-    ).toBeUndefined();
+    ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
     expect(modes).toEqual([true]);
     expect(session.recorded.has(key)).toBe(true);
     expect(session.refusals).toEqual([
@@ -738,4 +742,110 @@ test("local receipt persistence cannot turn an accepted or recovered turn into a
       },
     ]);
   }
+});
+
+test("only a definite initial token refusal keeps a card, never uncertain writes or failed recovery", async () => {
+  const token = new DispatchServiceError("UNAUTHORIZED", 401, "the token check refused");
+  const echoed = new DispatchWriteUnsettledError(
+    new DispatchServiceError("UNAUTHENTICATED", 401, "the handler could have committed"),
+    1,
+    "echoed-key"
+  );
+  const laterToken = new DispatchWriteUnsettledError(token, 2, "possibly-committed-key");
+  for (const [failure, recoverHandled, deferred] of [
+    [token, false, false],
+    [echoed, false, true],
+    [laterToken, false, true],
+    [token, true, true],
+  ] as const) {
+    const session = host({ handledAlready: recoverHandled ? [`${MESSAGE}#1`] : [] });
+    const calls: string[] = [];
+    const modes: boolean[] = [];
+    const client = {
+      acceptMessageDelivery: async () => {
+        calls.push("accept");
+        throw failure;
+      },
+      recoverMessageDelivery: async () => {
+        calls.push("recover");
+        throw failure;
+      },
+    } as unknown as DispatchClient;
+    const input = {
+      ...session,
+      rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+      recoverHandled,
+      dispatch: async () => client,
+      receiptMode: (_key: string, supported: boolean) => {
+        modes.push(supported);
+      },
+    };
+    const result = await acceptUserTurn(input).catch((error: unknown) => error);
+    if (deferred) {
+      expect(result).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+      expect((result as Error).cause).toBe(failure);
+      expect(modes).toEqual([]);
+    } else {
+      expect(result).toBeUndefined();
+      expect(modes).toEqual([false]);
+      expect(await acceptUserTurn(input)).toBeUndefined();
+    }
+    expect(calls).toEqual([recoverHandled ? "recover" : "accept"]);
+    expect(session.recorded.has(`${MESSAGE}#1`)).toBe(true);
+  }
+});
+
+test("configuration and recipient failures during recovery defer without a fresh accept", async () => {
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const failure = new Error("the original recipient is closed");
+  for (const overrides of [
+    { dispatch: async () => undefined },
+    {
+      dispatch: async () => {
+        throw failure;
+      },
+    },
+    {
+      checkRecipient: () => {
+        throw failure;
+      },
+    },
+  ]) {
+    await expect(
+      acceptUserTurn({
+        ...session,
+        rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+        recoverHandled: true,
+        ...overrides,
+      })
+    ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+  }
+  expect(session.entries).toEqual([]);
+  expect(session.order).toEqual(["warn:failed", "warn:failed", "warn:failed"]);
+});
+
+test("a reservation whose bounded handled marker was pruned still uses recovery, never a fresh accept", async () => {
+  const calls: string[] = [];
+  const session = host();
+  const client = {
+    acceptMessageDelivery: async () => {
+      calls.push("accept");
+      throw new Error("a reservation cannot authorize a fresh accept");
+    },
+    recoverMessageDelivery: async () => {
+      calls.push("recover");
+      expect(session.recorded.has(`${MESSAGE}#1`)).toBe(true);
+      return { body: "stored", delivery: "steer", message_id: MESSAGE, write_receipt: "pending" };
+    },
+  } as unknown as DispatchClient;
+  const accepted = await acceptUserTurn({
+    ...session,
+    dispatch: async () => client,
+    recoverHandled: true,
+    rendered: renderInbound(personSends("untrusted frame"), SESSION, DIRECT),
+  });
+  expect(calls).toEqual(["recover"]);
+  expect(accepted?.turn.body).toBe("stored");
+  expect(accepted?.receipt).toBe("unwritten");
+  expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
 });

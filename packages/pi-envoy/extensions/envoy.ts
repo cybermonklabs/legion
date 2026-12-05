@@ -83,11 +83,7 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import {
-  DispatchServiceError,
-  DispatchWriteLandedError,
-  writeOutcomeUnknown,
-} from "@legion/envoy-client/dispatch-http";
+import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
@@ -185,6 +181,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
@@ -2402,31 +2399,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     owner: Relay,
     address: CommandAddress
   ): Promise<UserTurnHandoff> => {
-    const recovering =
-      handledDispatchAttempts.has(handledAttemptKey(address.message_id, address.attempt)) &&
-      nativeWrites.recoverable(address);
-    let uncertain = recovering;
-    let refusedLocally = false;
     const accepted = await acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
         if (relayOpen(owner)) return;
         // The frame can only choose a refusal. Only Dispatch can authorize a command.
         if (commandKind(rendered.delivery.body) !== undefined) markCommand(address, "refuse");
-        refusedLocally = true;
         throw new Error("the accepting session's relay is closed");
       },
       // Asked as the session the accept names as its actor, never as the session open here: the
       // two halves of one accept must not name two sessions.
-      dispatch: async () => {
-        try {
-          return await timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID);
-        } catch (error) {
-          // Credential/configuration failure before obtaining a client sent no accept.
-          refusedLocally = true;
-          throw error;
-        }
-      },
+      dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -2451,19 +2434,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       rendered,
       warn: (refusal) => {
-        if (refusal.reason === "landed" || refusal.reason === "no-body") uncertain = true;
-        else if (refusal.reason === "failed") {
-          uncertain =
-            recovering ||
-            (!refusedLocally &&
-              (writeOutcomeUnknown(refusal.error) ||
-                !(
-                  refusal.error instanceof DispatchServiceError &&
-                  refusal.error.fromDispatch &&
-                  refusal.error.status === 401 &&
-                  refusal.error.code === "UNAUTHORIZED"
-                )));
-        }
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
         if (refusal.reason === "handled") {
           logger.warn(
@@ -2487,15 +2457,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         logger.warn(
-          uncertain && nativeWrites.recoverable(address)
-            ? "envoy: Dispatch did not resolve acceptance of a direct message; the delivery waits for recovery"
-            : "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
+          "envoy: Dispatch acceptance of a direct message failed; no native turn follows",
           { ...fields, error: messageFor(refusal.error) }
         );
       },
+    }).catch((error: unknown) => {
+      if (error instanceof UserTurnAcceptanceUnresolvedError) return "deferred" as const;
+      throw error;
     });
     if (accepted !== undefined) return accepted;
-    if (uncertain && nativeWrites.recoverable(address)) return "deferred";
     nativeWrites.keepCard(address);
     return undefined;
   };

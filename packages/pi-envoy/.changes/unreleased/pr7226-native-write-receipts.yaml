@@ -12,6 +12,7 @@ body: |-
   An uncertain Pi acceptance now keeps its reservation and defers its frame until dedicated recovery resolves it, including after a committed acceptance loses its answer and Pi restarts.
   Known-unaccepted cards retain their persisted card boundary, so later frames cannot turn them into fresh acceptance authority.
   Pi keeps the client's uncertain-write classification even when its last response is an authentication refusal; only a definite first token-check refusal keeps its card.
+  Pi now reuses the shared acceptance certainty decision with Claude Code and Codex; unresolved recovery releases the current delivery claim so later Sends can arrive before the original recovers once.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

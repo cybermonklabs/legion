@@ -276,8 +276,10 @@ A refused attempt that kept its card cannot become a user turn through a later f
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt uses only the dedicated recovery route, never a fresh accept.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
-Pi uses the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
+All three hosts use the shared acceptance boundary and the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
 Pi persists that card boundary separately from retiring a reservation.
+Pi releases the current delivery claim and NAKs an unresolved frame without waiting in its ordered handoff queue.
+Later Sends to the same session can arrive while recovery fails; listener redelivery delivers the original once recovery answers.
 Pi persists successful confirmations and starts at most four confirmations at once.
 A heartbeat, session switch or restart retries only unfinished work.
 

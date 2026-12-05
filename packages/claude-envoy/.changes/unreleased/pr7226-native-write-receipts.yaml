@@ -7,6 +7,8 @@ body: |-
   A legacy Codex acceptance that finishes during a session change keeps its original-session moved-Send reply and starts no work in the replacement session.
   If Codex's admission hook is missing, disabled or untrusted, a Send is refused before acceptance or queueing and the live view immediately says it did not reach the agent.
   After updating the plugin, enable and trust its new UserPromptSubmit hook in /hooks, then resend any refused Send.
+  Unresolved accepts and recoveries become neither fallback cards nor native turns; their frames return to the listener without holding later Sends in the session's ordered queue.
+  Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
