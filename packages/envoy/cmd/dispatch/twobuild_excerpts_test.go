@@ -44,7 +44,7 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
-	// (docs/reference_excerpts.go:574, unexported).
+	// (docs.referenceExcerptLease, unexported).
 	referenceExcerptsLease = "reference-excerpts"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
