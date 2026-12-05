@@ -44,16 +44,18 @@ import (
 // row fails where any call of its caller counts under another kind than its own, and where its
 // caller made no call at all.
 //
-// The rows are the callers of every call site of the GitHub client, as
+// The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
 //	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
-// finds them. Two of the call sites are method values, the token mints the merge window evaluator
-// hands its token cache (mergewindow/evaluator.go). The methods are every exported
-// githubapp.Client method that sends a request: each `func (c *Client)` of the package but
-// RequestDeadline, TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read
-// the client's own state. The call sites are grouped by the code path that reaches each one, one
-// row for each path a tag of its own covers:
+// finds them; each call site that no path of the server reaches is named below with its reason.
+// Two of the call sites are method values, the token mints the merge window evaluator hands its
+// token cache (mergewindow/evaluator.go), and two matching lines are comments
+// (delivery/github_prs.go and redeliver/doc.go). The methods are every exported githubapp.Client
+// method that sends a request: each `func (c *Client)` of the package but RequestDeadline,
+// TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read the client's own
+// state. The reached call sites are grouped by the code path that reaches each one, one row for
+// each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -79,6 +81,15 @@ import (
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
+//
+// Reached by no path of the server yet (so no row drives them):
+//
+//   - delivery/ci_results.go (RepositoryToken and File in CIResults.readCaller) and
+//     delivery/github_runs.go's ReadArtifactFile (RepositoryToken and ArtifactZip, called only
+//     from delivery/ci_results.go): only CIResults.Read reaches them, and only that package's
+//     own test builds a CIResults (NewCIResults). The other three sites in
+//     delivery/github_runs.go (fetchWorkflowRunsPage, FetchWorkflowRun and readRunPages) are
+//     reached by webhook_intake and delivery_reconcile above.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
