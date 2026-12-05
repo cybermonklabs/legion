@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The full priorities read (`GET /api/v1/priorities`) takes each member issue's project, status,
+  close time, claim and newest event from `priority_members`, which now stores them, in place of
+  scanning `issues` for every member. Deferred triggers keep the stored values, whichever build
+  writes; a fill writes the rows stored before the migration, and until it records itself done the
+  read keeps the text of the release before. A partial index over the open issues in flight serves
+  the first fault and the summary. On production's counts the read takes about half the time it
+  took, with the same answer. Deleting an issue now also deletes its rows of `priority_members`.
+time: 2026-12-05T14:02:43Z
+custom:
+    Issue: INFRA-5791
