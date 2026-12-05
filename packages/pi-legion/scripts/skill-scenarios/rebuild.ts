@@ -19,6 +19,7 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
+import { CaseBase, caseBaseProblem, namedCase } from "./forward-world";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
@@ -71,6 +72,7 @@ const CaseWorldFields = z.strictObject({
     base: nonEmpty,
     baseCommit: commitId,
     head: nonEmpty,
+    ...CaseBase.shape,
   }),
   anchors: z.array(nonEmpty).nonempty(),
   github: z.array(GhRoute),
@@ -111,19 +113,37 @@ export const CaseWorld = CaseWorldFields.refine(
 );
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
-export const RebuildCase = z.strictObject({
-  id: ScratchName,
-  issue: z.strictObject({
-    key: issueKey,
-    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-  }),
-  commit: commitId,
-  patch: nonEmpty.optional(),
-  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-  dispatchReads: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
+/** Why a case refuses its record of its base pull request (forward-world.ts, caseBaseProblem), as
+ * the world its id names reads it, undefined when the record holds: a merge-stacked case neither
+ * stages nor runs without it. */
+function baseProblem(kase: { id: string; issue: { key: string }; world: CaseWorld }) {
+  const { pull } = kase.world;
+  return caseBaseProblem(
+    namedCase(kase.id)?.world,
+    { issue: kase.issue.key, pull: pull.number, baseBranch: pull.base },
+    pull
+  );
+}
+
+export const RebuildCase = z
+  .strictObject({
+    id: ScratchName,
+    issue: z.strictObject({
+      key: issueKey,
+      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    }),
+    commit: commitId,
+    patch: nonEmpty.optional(),
+    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    dispatchReads: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .superRefine((kase, context) => {
+    const problem = baseProblem(kase);
+    if (problem !== undefined)
+      context.addIssue({ code: "custom", path: ["world", "pull"], message: problem });
+  });
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
 const ReadAnswer = {
@@ -140,17 +160,23 @@ type RecordedRead = z.infer<typeof RecordedRead>;
 
 /** The Job's trusted step reads `task` only to check the case's role and moment against its row;
  * `runStagedCase` hands it to no launcher. */
-const StagedCase = z.strictObject({
-  version: z.literal(1),
-  id: ScratchName,
-  issue: RebuildCase.shape.issue,
-  commit: RebuildCase.shape.commit,
-  patch: RebuildCase.shape.patch,
-  at: RebuildCase.shape.at,
-  task: z.string().min(1),
-  dispatch: z.array(RecordedRead),
-  world: CaseWorld,
-});
+const StagedCase = z
+  .strictObject({
+    version: z.literal(1),
+    id: ScratchName,
+    issue: RebuildCase.shape.issue,
+    commit: RebuildCase.shape.commit,
+    patch: RebuildCase.shape.patch,
+    at: RebuildCase.shape.at,
+    task: z.string().min(1),
+    dispatch: z.array(RecordedRead),
+    world: CaseWorld,
+  })
+  .superRefine((staged, context) => {
+    const problem = baseProblem(staged);
+    if (problem !== undefined)
+      context.addIssue({ code: "custom", path: ["world", "pull"], message: problem });
+  });
 type StagedCase = z.infer<typeof StagedCase>;
 
 type Environment = Readonly<Record<string, string | undefined>>;

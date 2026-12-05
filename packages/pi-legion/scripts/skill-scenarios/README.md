@@ -49,6 +49,7 @@ The case author takes `world.github` routes from what the agent read in its sess
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, lane output, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
+Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`; a `merge-stacked` case needs all four, and `stage` and `run` refuse it without them (see "Score a rebuilt forward case set").
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -136,6 +137,19 @@ Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewT
 for `retro-thread`, and `world.evidence.laneOutput` (the label suffix without `lane:`) for
 `lane-queue`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
 `world.evidence.programNames`, each with a `name` and `definingPath`.
+
+For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
+request, never the default branch `main`, and `world.pull` records that pull request as it stood
+at the cut: `baseIssue`, the issue that owns it, never the case's own; `baseNumber`, its number,
+never the case's own pull request's; `baseHead`, its head commit, 40 lower-case hex digits; and
+`baseSource`, the record the four were read from and what in it shows the pull request open at
+the cut and the issue that owns it, such as a `gh pr view` of it or the base issue's Dispatch
+read at the cut. Take each from that record, never from the branch's name.
+`rebuild.ts` stages and runs no `merge-stacked` case without all four, `case-world.ts` builds
+none, and the label daemon starts none; a case of another world gives all four or none.
+`case-world.ts` copies them into `world.json`'s `case`, and the label daemon records that pull
+request and its issue before its boot, so the merger's merge into the base is no merge of the
+case's issue.
 
 For a W11 run with a push, the label daemon writes `word-test-evidence.json` and archives the
 selected files from the last pushed tree in `word-test-files.tar.gz`. Use that archive to inspect

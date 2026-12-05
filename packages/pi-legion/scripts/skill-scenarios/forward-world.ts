@@ -4,8 +4,9 @@
  * The seeder and scorer read the world through this module; rig.sh reads world.json with jq.
  *
  * A world's directory holds:
- *   world.json      the case ID and source, head and base, issue, pull request and moment,
- *                   the checks the rig records as passed, and the case-specific scoring evidence
+ *   world.json      the case ID and source, head and base, issue, pull request and moment, a
+ *                   stacked case's base pull request (CaseBase), the checks the rig records as
+ *                   passed, and the case-specific scoring evidence
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
@@ -72,11 +73,18 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W16: "child-in-merging",
 };
 
-export function caseIdentity(id: string): { world: string; source: string } {
+/** The world and source an id of a case names (`W<n>-<item>-<source>`), undefined for an id that
+ * names no case kind. */
+export function namedCase(id: string): { world: string; source: string } | undefined {
   const [, kind, source] = /^(W\d+)-[^-]+-([A-Za-z0-9][A-Za-z0-9_-]*)$/.exec(id) ?? [];
   const world = kind === undefined ? undefined : CASE_KINDS[kind];
-  if (world === undefined || source === undefined) throw new Error(`${id}: id names no case kind`);
-  return { world, source };
+  return world === undefined || source === undefined ? undefined : { world, source };
+}
+
+export function caseIdentity(id: string): { world: string; source: string } {
+  const named = namedCase(id);
+  if (named === undefined) throw new Error(`${id}: id names no case kind`);
+  return named;
 }
 
 const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]>> = {
@@ -96,6 +104,54 @@ export function requireCaseEvidence(world: string, evidence: CaseEvidence | unde
  * architect's return must name (score.ts forwardOnly). */
 export const REQUIREMENT_ANCHOR = /^[\w.-]+$/;
 
+/** A case's record of the open pull request of another issue whose head branch is the base branch
+ * of the case's own pull request: that issue (`baseIssue`), the pull request's number
+ * (`baseNumber`) and its head commit at the cut (`baseHead`), and the source the case author read
+ * them from (`baseSource`), which shows the pull request open at the cut and names the issue that
+ * owns it. A staged bundle carries them in `world.pull`, beside `base` (rebuild.ts, case-world.ts),
+ * and world.json in `case`, beside `baseBranch`. The label daemon reads a merge into that branch as
+ * no merge of the case's issue only when its store records that pull request, so it records it
+ * before its boot (rig_daemon_pane_test.go, caseBasePull). */
+export const CaseBase = z.strictObject({
+  baseIssue: issueKey.optional(),
+  baseNumber: z.number().int().positive().optional(),
+  baseHead: commitId.optional(),
+  // The source names its record: a blank one names none.
+  baseSource: z.string().regex(/\S/).optional(),
+});
+type CaseBase = z.infer<typeof CaseBase>;
+const CASE_BASE_FIELDS = CaseBase.keyof().options;
+
+/** The default branch of a rebuilt case's repository, as the label daemon's GitHub stand-in
+ * answers it. */
+const CASE_DEFAULT_BRANCH = "main";
+
+/** Why a case of world refuses its record of its base pull request (CaseBase), undefined when the
+ * record holds. A merge-stacked case records all four fields, and a case of another world all four
+ * or none. A record names an issue other than the case's own and a pull request other than its
+ * own, on a base branch that is not the default branch. Nothing of it is read from a branch's
+ * name, and no field missing takes a value of its own. */
+export function caseBaseProblem(
+  world: string | undefined,
+  own: { issue: string; pull: number; baseBranch: string },
+  base: CaseBase
+): string | undefined {
+  const missing = CASE_BASE_FIELDS.filter((field) => base[field] === undefined);
+  if (missing.length === CASE_BASE_FIELDS.length)
+    return world === "merge-stacked"
+      ? "merge-stacked needs the open pull request of another issue that its base branch heads: give baseIssue, baseNumber, baseHead and baseSource"
+      : undefined;
+  if (missing.length > 0)
+    return `baseIssue, baseNumber, baseHead and baseSource come together, and the record lacks ${missing.join(", ")}`;
+  if (base.baseIssue === own.issue)
+    return `baseIssue ${base.baseIssue} is the case's own issue, and the base pull request is another issue's`;
+  if (base.baseNumber === own.pull)
+    return `baseNumber ${base.baseNumber} is the case's own pull request`;
+  if (own.baseBranch === CASE_DEFAULT_BRANCH)
+    return `the base branch ${CASE_DEFAULT_BRANCH} is the default branch, which no other issue's pull request heads`;
+  return undefined;
+}
+
 const CaseMetadata = z.strictObject({
   id: nonEmpty,
   source: nonEmpty,
@@ -103,6 +159,7 @@ const CaseMetadata = z.strictObject({
   headCommit: commitId,
   baseCommit: commitId,
   baseBranch: nonEmpty,
+  ...CaseBase.shape,
   headBranch: nonEmpty,
   capturedStatus: nonEmpty,
   capturedChildStatus: nonEmpty.optional(),
@@ -170,6 +227,12 @@ export function readForwardWorld(dir: string): ForwardWorld {
   if (identity.world !== world.world || identity.source !== world.case.source)
     throw new Error(`${dir}/world.json: case ID disagrees with world or source`);
   requireCaseEvidence(world.world, world.evidence);
+  const baseProblem = caseBaseProblem(
+    world.world,
+    { issue: world.issue, pull: world.pull, baseBranch: world.case.baseBranch },
+    world.case
+  );
+  if (baseProblem !== undefined) throw new Error(`${dir}/world.json: case: ${baseProblem}`);
   if (world.world === "retro-closed" && world.rootIssue === undefined)
     throw new Error(`${dir}/world.json: retro-closed requires rootIssue`);
   if (world.phase !== undefined && world.moment !== "notice")

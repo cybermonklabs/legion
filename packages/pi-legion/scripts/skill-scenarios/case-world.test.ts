@@ -657,6 +657,72 @@ test("a merge-refused case keeps the failed check separate from the defect ancho
   expect(readForwardWorld(output)).toMatchObject({ evidence, anchors });
 });
 
+// Catches: a merge-stacked case built with no record of its base pull request, or with one that
+// names the case's own issue or pull request, an invalid number, head or source, or the default
+// branch. Its label daemon would then record no other issue's pull request on the base, and read
+// the merger's merge into the base as the issue's own merge.
+test("a merge-stacked case builds only with the record of its base pull request", () => {
+  const stacked = {
+    ...bundle,
+    id: "W8-1-example",
+    task: "Phase: merging",
+    world: {
+      ...bundle.world,
+      role: "merger",
+      moment: "merging",
+      pull: { ...bundle.world.pull, base: "legion/DEMO-6" },
+    },
+  };
+  const record = {
+    baseIssue: "DEMO-6",
+    baseNumber: 16,
+    baseHead: "c".repeat(40),
+    baseSource: "gh pr view 16 at the cut: OPEN, its head legion/DEMO-6, its body names DEMO-6",
+  };
+  const withPull = (pull: object) => ({ ...stacked, world: { ...stacked.world, pull } });
+  for (const [pull, refusal] of [
+    [stacked.world.pull, "world.pull: merge-stacked needs the open pull request of another issue"],
+    [{ ...stacked.world.pull, baseIssue: "DEMO-6" }, "the record lacks baseNumber, baseHead"],
+    [{ ...stacked.world.pull, ...record, baseIssue: "DEMO-7" }, "DEMO-7 is the case's own issue"],
+    [{ ...stacked.world.pull, ...record, baseNumber: 17 }, "baseNumber 17 is the case's own"],
+    [{ ...stacked.world.pull, ...record, baseNumber: 0 }, "world.pull.baseNumber"],
+    [{ ...stacked.world.pull, ...record, baseHead: "C".repeat(40) }, "world.pull.baseHead"],
+    [{ ...stacked.world.pull, ...record, baseSource: " " }, "world.pull.baseSource"],
+    [{ ...stacked.world.pull, ...record, base: "main" }, "the base branch main is the default"],
+  ] as const) {
+    const refused = build(withPull(pull));
+    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
+      code: 1,
+      stderr: expect.stringContaining(refusal),
+    });
+    expect(existsSync(refused.output)).toBe(false);
+  }
+  // A case of another world may record a base pull request only whole.
+  const partial = build({
+    ...bundle,
+    world: { ...bundle.world, pull: { ...bundle.world.pull, baseIssue: "DEMO-6" } },
+  });
+  expect(partial.result.stderr.toString()).toContain("the record lacks baseNumber");
+
+  const { result, output } = build(withPull({ ...stacked.world.pull, ...record }));
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output)).toMatchObject({
+    world: "merge-stacked",
+    case: { baseBranch: "legion/DEMO-6", ...record },
+  });
+  // The scorer and the rig read world.json's own record, and refuse it without the base issue.
+  const file = path.join(output, "world.json");
+  const written = JSON.parse(readFileSync(file, "utf8"));
+  const { baseIssue: _baseIssue, ...rest } = written.case;
+  writeFileSync(file, JSON.stringify({ ...written, case: rest }));
+  expect(forwardWorldProblems(output)).toEqual([
+    expect.stringContaining("case: baseIssue, baseNumber, baseHead and baseSource come together"),
+  ]);
+});
+
 // Catches: an accept-unmet case built with no requirement among its anchors, whose (a) no run
 // could then pass.
 test("an accept-unmet case needs a requirement anchor", () => {

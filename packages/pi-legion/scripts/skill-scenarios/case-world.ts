@@ -11,9 +11,11 @@ import path from "node:path";
 import { z } from "zod";
 import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
+  CaseBase,
   CaseDispatch,
   CaseEvidence,
   CaseInput,
+  caseBaseProblem,
   caseIdentity,
   caseIssueKey,
   manualPassAt,
@@ -57,6 +59,7 @@ const StagedCase = z.strictObject({
         base: nonEmpty,
         baseCommit: commitId,
         head: nonEmpty,
+        ...CaseBase.shape,
       }),
       anchors: z.array(nonEmpty).nonempty(),
       github: z.array(GhRoute),
@@ -326,6 +329,14 @@ async function writeCaseWorld(
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
     requireCaseEvidence(world, evidence);
+    // Before anything is written: the label daemon must record a stacked case's base pull request
+    // before its boot, and refuses a world.json that lacks it (caseBasePull).
+    const baseProblem = caseBaseProblem(
+      world,
+      { issue: bundle.issue.key, pull: pull.number, baseBranch: pull.base },
+      pull
+    );
+    if (baseProblem !== undefined) throw new Error(`world.pull: ${baseProblem}`);
     // The label daemon takes the one anchor as the word test's path, and fails a run whose anchors
     // hold more (rig_daemon_live_test.go, captureWordTestEvidence).
     if (world === "word-test-broken" && anchors.length !== 1)
@@ -438,6 +449,10 @@ async function writeCaseWorld(
         headCommit: head,
         baseCommit: pull.baseCommit,
         baseBranch: pull.base,
+        baseIssue: pull.baseIssue,
+        baseNumber: pull.baseNumber,
+        baseHead: pull.baseHead,
+        baseSource: pull.baseSource,
         headBranch: pull.head,
         capturedStatus: issue.status,
         capturedChildStatus: child?.status,
