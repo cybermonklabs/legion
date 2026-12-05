@@ -135,6 +135,26 @@ export function NodeParentLine({
   );
 }
 
+/**
+ * The parent's link where it stands on its own in a line of links (`standalone`): Steps' line
+ * under a step, where its words, the statement's first line, may run over more than one line. By
+ * touch it is a target of design part 4's last row (`pageLinkTarget`), but its box is at least
+ * 36 px tall and grows with its words, and it takes its whole box in its line, so the line is as
+ * tall as the words and nothing drawn after it stands over their last line: on a phone, the row's
+ * kind tag under the words. A box held at 36 px that gave 6 px back above and below kept the line
+ * 24 px tall whatever the words' height, and the kind tag stood over the last line of a statement
+ * that wrapped (row A22 by touch). The words give back the 2 px above their first line and below
+ * their last that their letters do not reach, since 12 px letters stand 2.7 px inside a 20 px
+ * line, so a link of two lines is the control's 36 px with its letters inside its box
+ * (`STANDALONE_WORDS`). Its hit area is the 44 px square centred on it while it is 36 px tall,
+ * and its own box once that is 44 px or more (`pageControlHitArea`). With a mouse it is the link
+ * it is today.
+ */
+const STANDALONE_LINK = `${pageLinkTarget} any-pointer-coarse:h-auto! any-pointer-coarse:min-h-9`;
+
+/** The words of a link that stands on its own (`STANDALONE_LINK`). */
+const STANDALONE_WORDS = "any-pointer-coarse:-my-0.5";
+
 /** The parent's own first line, as every one line of a node is drawn (`useNodeLine`), and the
  *  page's word for its kind where its words hold none (R22): as the link a reader follows to
  *  that node where the model gives it an address (R18, and R26: a step's row reaches the
@@ -174,14 +194,14 @@ function ParentLink({
     </span>
   ) : (
     <Link
-      className={`${standalone ? `${pageLinkTarget} any-pointer-coarse:-my-1.5` : "dispatch-inline-link"} min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
+      className={`${standalone ? STANDALONE_LINK : "dispatch-inline-link"} min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
       tabIndex={tabStops ? undefined : -1}
       to={href}
       {...authorText}
     >
       {/* One run of text: a standalone link is a flex box by touch (`pageLinkTarget`), which
           drops the space that opens ` · edited` where the mark is a box beside the words. */}
-      <span>{words}</span>
+      <span className={standalone ? STANDALONE_WORDS : undefined}>{words}</span>
     </Link>
   );
 }

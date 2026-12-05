@@ -907,7 +907,8 @@ export const pageControlHitArea =
  * 2.5.5 excepts a link inside a sentence, which a line of links is not). It carries no
  * `dispatch-inline-link`, the mark that gives a link in a sentence 6 px of padding by touch
  * (`styles.css`), and it carries `dispatch-page-control`'s mark, which takes it out of the 44 px
- * floor there.
+ * floor there. Steps' link to the statement a step serves, whose words may wrap, is at least
+ * 36 px tall instead and grows with them (`issue-page/node-line.tsx`'s `STANDALONE_LINK`).
  */
 export const pageLinkTarget = `dispatch-page-control any-pointer-coarse:inline-flex any-pointer-coarse:h-9 any-pointer-coarse:min-w-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center ${pageControlHitArea}`;
 
