@@ -1,6 +1,7 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  type Query as CacheEntry,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
@@ -399,6 +400,26 @@ export const handoffsQuery = (key: string) =>
     queryFn: () => api.listHandoffs(key),
   });
 
+/** The first event of one issue's log after `lastReadSeq`, the reader's read mark
+ *  (`GET /api/v1/issues/{key}/events?after=&limit=1`): the moment the reader's unread starts,
+ *  which the Conversation marks its unread conversations from
+ *  (`features/conversation/ConversationTab.tsx`). */
+export const issueUnreadBoundaryQuery = (key: string, lastReadSeq: number) =>
+  queryOptions({
+    queryKey: ["events", key, "unread-boundary", lastReadSeq],
+    queryFn: () => api.getIssueEvents(key, { after: lastReadSeq, limit: 1 }),
+  });
+
+/** The newest event of one issue's log (`GET /api/v1/issues/{key}/events?limit=1&order=desc`):
+ *  the issue's head, which a dwell on the end of the conversation marks the issue read through -
+ *  today's Conversation (`features/conversation/ConversationTab.tsx`) and the new page's end of
+ *  the outline (`features/issue-page/IssueReadMark.tsx`) read the one key. */
+export const issueHeadEventQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["events", key, "head"],
+    queryFn: () => api.getIssueEvents(key, { limit: 1, order: "desc" }),
+  });
+
 /** The live blocks of one document (`GET /api/v1/artifacts/{id}/blocks`): the document's own
  *  reference panel, the Plan tab's task list and the Spec tab's marks of what changed since the
  *  reader's last visit (`features/doc/spec-marks.ts`) read the same key, so a tab opened after
@@ -435,6 +456,85 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryKey: ["artifact", artifactId, "text"],
     queryFn: () => api.getArtifactText(artifactId),
   });
+
+/** An admission read of a live document's text started before the editor's own code arrived
+ *  (`startAdmissionRead`), and what decides whether the editor's admission may still take it. */
+interface EarlyAdmission {
+  /** The address the read was started at. */
+  readonly pathname: string;
+  /** The cache entry the read writes. */
+  readonly query: CacheEntry | undefined;
+  readonly read: Promise<ArtifactText>;
+}
+
+/** The admission reads started ahead of their editor, by document, each until an admission
+ *  takes it (`admissionTextRead`). */
+const earlyAdmissions = new Map<string, EarlyAdmission>();
+
+/** One fresh read of the document's live text, whatever the key holds (`staleTime: 0`); a read
+ *  already out under the key is that same read, and no second one is sent. */
+function freshLiveText(client: QueryClient, artifactId: string): Promise<ArtifactText> {
+  return client.fetchQuery({ ...liveTextQueryOptions(artifactId), staleTime: 0 });
+}
+
+/** Whether the editor's admission of `artifactId` may take `early` as its own read: at the
+ *  address the read was started at, while the cache still holds the entry that read wrote - the
+ *  entry a change of sign-in empties, and that nobody reading the text for the cache's whole
+ *  `gcTime` drops - and no event has invalidated it since. */
+function takesEarlyAdmission(
+  client: QueryClient,
+  artifactId: string,
+  early: EarlyAdmission
+): boolean {
+  const entry = client
+    .getQueryCache()
+    .find({ exact: true, queryKey: liveTextQueryOptions(artifactId).queryKey });
+  return (
+    early.pathname === window.location.pathname &&
+    entry !== undefined &&
+    entry === early.query &&
+    !entry.state.isInvalidated
+  );
+}
+
+/**
+ * Starts the live editor's admission read of `artifactId`'s text (`admissionTextRead`) before the
+ * editor's own code has arrived, so a late chunk delays the editor and adds no wave of reads (R9
+ * of dispatch://INFRA-6276). It is that admission's own read, made fresh after the landing has
+ * answered, never the text the landing carried: the editor's admission takes it, in flight or
+ * answered, in place of a read of its own. Called by what draws a page's reads while its code is
+ * on its way (`features/shell/PageReads.tsx`), for exactly the document the page admits as it
+ * mounts. A read already started that the admission may still take is not started again.
+ */
+export function startAdmissionRead(client: QueryClient, artifactId: string): void {
+  const started = earlyAdmissions.get(artifactId);
+  if (started !== undefined && takesEarlyAdmission(client, artifactId, started)) return;
+  const read = freshLiveText(client, artifactId);
+  // The admission reads a refusal as its own answer; until one takes the read, nothing does.
+  read.catch(() => undefined);
+  earlyAdmissions.set(artifactId, {
+    pathname: window.location.pathname,
+    query: client
+      .getQueryCache()
+      .find({ exact: true, queryKey: liveTextQueryOptions(artifactId).queryKey }),
+    read,
+  });
+}
+
+/**
+ * The live editor's admission read of `artifactId`'s text (`features/doc/ProofDocument.tsx`,
+ * `admit`): a fresh read, whatever the key holds, whose answer alone decides whether the editor
+ * connects. The first admission takes the read `startAdmissionRead` started for the document,
+ * still out or answered, where it may (`takesEarlyAdmission`); every other admission - a later
+ * one, a socket refused as outside the schema, a blocked one admitted again - reads afresh.
+ */
+export function admissionTextRead(client: QueryClient, artifactId: string): Promise<ArtifactText> {
+  const early = earlyAdmissions.get(artifactId);
+  earlyAdmissions.delete(artifactId);
+  return early !== undefined && takesEarlyAdmission(client, artifactId, early)
+    ? early.read
+    : freshLiveText(client, artifactId);
+}
 
 /** Which version of a document the reader last read (`GET /api/v1/me/documents/{id}/read`),
  *  which is what marks the blocks that changed since; the visit's own record of what it showed
@@ -1494,10 +1594,10 @@ function seedDocumentPage(
 /** One document under the three keys its readers share: the artifact itself
  *  (`artifactQueryOptions`), its live text (`liveTextQueryOptions`), which the landing reads in
  *  the form that read is served, under `Dispatch-Asks: 1` (`getLanding`), and its blocks
- *  (`artifactBlocksQuery`). The live editor's admission read of that text is deliberately not
- *  started here: it carries `staleTime: 0`, so it reads again whatever this key holds and
- *  whatever a read started here had already answered, which measured as two requests for one
- *  document rather than one (`features/doc/ProofDocument.tsx`, `admit`). */
+ *  (`artifactBlocksQuery`). The text seeded here stands for no admission of the live editor:
+ *  the editor admits a document on a fresh read of its own (`admissionTextRead`), which the
+ *  page starts ahead of the editor's code where that code is still on its way
+ *  (`startAdmissionRead`), never on this seed (`features/doc/ProofDocument.tsx`, `admit`). */
 function seedDocument(
   client: QueryClient,
   artifact: Artifact,

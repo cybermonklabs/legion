@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
+import { issueStateRequest } from "../../api/client";
 import {
+  issueHeadEventQuery,
   issueMessagesQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
@@ -34,10 +35,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const state = useQuery(userStateQuery());
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read.
-  const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-    queryKey: ["events", issueKey, "head"],
-  });
+  const head = useQuery(issueHeadEventQuery(issueKey));
   const headSeq = head.data?.[0]?.seq ?? 0;
   // The reads the outline draws the conversation from, under the keys and by the requests it
   // makes them with (`useIssueTree.ts`), as `outline-reads.ts` holds them. Until each holds an

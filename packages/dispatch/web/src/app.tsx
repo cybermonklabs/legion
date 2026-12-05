@@ -86,6 +86,7 @@ import {
   useKeymap,
 } from "./features/shell/keymap";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
+import { PageReads } from "./features/shell/PageReads";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -1339,7 +1340,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+            {/* While a page's code is on its way, its skeleton stands in its place, and what the
+                page reads as it mounts goes out already (`PageReads`), so a late chunk delays the
+                page and adds no wave of reads. */}
+            <Suspense
+              fallback={
+                <>
+                  {issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}
+                  <PageReads />
+                </>
+              }
+            >
               <Routes>
                 <Route element={<InboxPage />} path="/" />
                 <Route element={<AnswersPage />} path={ANSWERS_PATH} />

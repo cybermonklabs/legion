@@ -20,6 +20,7 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import {
+  admissionTextRead,
   artifactBlocksQuery,
   artifactQueryOptions,
   liveTextQueryOptions,
@@ -912,31 +913,31 @@ export function ProofDocument({
     // A blocked admission waits for the next successful read of the text, which a repair upload
     // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
     // content this build cannot read yet reads the text again on its own timer instead.
-    // `staleTime: 0` is what makes each of these reads the admission's own: the landing seed puts
-    // the document's text in that key before any of this mounts (`api/queries.ts`,
-    // `seedDocument`), and this read goes out all the same.
+    // Each of these reads is the admission's own (`admissionTextRead`), fresh whatever the key
+    // holds: the landing seed puts the document's text in that key before any of this mounts
+    // (`api/queries.ts`, `seedDocument`), and this read goes out all the same. The first may be
+    // one the page started ahead of this code (`startAdmissionRead`), which it takes in place of
+    // a read of its own: made after the landing, as this one would be, only sooner.
     const admit = () => {
-      const textRead = queryClient
-        .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
-        .then(
-          () => undefined,
-          async (error: unknown) => {
-            if (isArtifactNotFound(error)) {
-              try {
-                const { deletePendingEdits } = await importWhenOnline(
-                  () => import("./pending-edits")
-                );
-                await deletePendingEdits(artifact.id);
-              } catch (deleteError) {
-                console.error(
-                  "Could not delete pending browser edits for a removed document",
-                  deleteError
-                );
-              }
+      const textRead = admissionTextRead(queryClient, artifact.id).then(
+        () => undefined,
+        async (error: unknown) => {
+          if (isArtifactNotFound(error)) {
+            try {
+              const { deletePendingEdits } = await importWhenOnline(
+                () => import("./pending-edits")
+              );
+              await deletePendingEdits(artifact.id);
+            } catch (deleteError) {
+              console.error(
+                "Could not delete pending browser edits for a removed document",
+                deleteError
+              );
             }
-            return admissionBlock(error);
           }
-        );
+          return admissionBlock(error);
+        }
+      );
       void Promise.all([textRead, loadTransport()])
         .then(([block, connect]) => {
           if (!mounted) {

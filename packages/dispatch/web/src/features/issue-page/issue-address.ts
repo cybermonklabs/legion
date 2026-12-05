@@ -1,12 +1,8 @@
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
-import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { fragmentBlock, presetOf } from "./address-preset";
-import { historyIds } from "./agents-only";
-import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
-import { blockNodeId } from "./statement-rules";
 
 /**
  * What one address of the issue page says.
@@ -196,69 +192,12 @@ export function issueAddress(
   };
 }
 
-/**
- * The id `target` names where it is a turn of a thread the panel's history holds, which the page
- * opens in that history rather than in the outline: a message of a thread the Legion daemon
- * began, a person's reply in it included, or a comment of a thread tied to no text that no person
- * wrote in (`agents-only.ts`). Undefined for every other target, and while the reads that tell
- * are not in. `asks` is the asks read, which tells a reply under a question the outline draws
- * from one under an approval request, which it does not; a caller that has not read the asks
- * passes `undefined`, and a reply under any ask is then the outline's.
- */
-export function historyItem(
-  target: AddressTarget | undefined,
-  comments:
-    | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
-    | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
-): string | undefined {
-  if (target?.kind !== "item") return undefined;
-  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
-}
-
-/** The chain from `root` down to the first node `wanted` answers for, the root first, or
- *  undefined when the tree holds no such node. */
-function pathToNode(
-  root: TreeNode,
-  wanted: (node: TreeNode) => boolean
-): readonly TreeNode[] | undefined {
-  if (wanted(root)) return [root];
-  for (const child of root.children) {
-    const below = pathToNode(child, wanted);
-    if (below !== undefined) return [root, ...below];
-  }
-  return undefined;
-}
-
-/**
- * The chain from the issue down to the node `target` names, the issue first. An ask is the
- * block the server indexed it from where it has one, so an item is looked up by its node id
- * first and by the `dispatch://` address of that item second.
- *
- * A block is looked up inside the document its address names, since a node's id is
- * `<slug>#b-<id>` (`statement-rules.ts`'s `blockNodeId`) and a block id is the author's, unique
- * inside one document alone: `/issues/KEY/artifacts/plan-md#b-t1` would otherwise land on the
- * spec's own `#b-t1`. An address naming no document - a `#b-` fragment on the issue's own
- * address - has only the block id to go on, and the first node carrying it answers. The
- * children's address names the first child of their group.
- */
-export function pathToTarget(
-  root: TreeNode,
-  target: AddressTarget | undefined
-): readonly TreeNode[] | undefined {
-  if (target === undefined) return undefined;
-  if (target.kind === "children") return pathToNode(root, (node) => node.type === "child_issue");
-  if (target.kind === "block") {
-    if (target.document !== undefined) {
-      const id = blockNodeId(target.document, target.id);
-      return pathToNode(root, (node) => node.id === id);
-    }
-    const suffix = `#b-${target.id}`;
-    return pathToNode(root, (node) => node.id.endsWith(suffix));
-  }
-  const byId = pathToNode(root, (node) => node.id === target.id);
-  if (byId !== undefined) return byId;
-  const address = `/${target.id}`;
-  return pathToNode(root, (node) => node.reference?.endsWith(address) === true);
+/** Whether the page at `address` draws the end of the outline, which reads the issue once the
+ *  reader has seen it (`IssueReadMark`): where the address names Conversation and opens no
+ *  document, the one place the conversation's outline ends, since a view, Dashboard among them,
+ *  draws no outline (dispatch://INFRA-5702/spec#b-r-new-page). The foot draws it by this rule
+ *  (`slots/foot.tsx`), and what reads the page ahead of its code (`OutlinePageReads`) reads the
+ *  mark's head by it. */
+export function drawsReadMark(address: Pick<IssueAddress, "document" | "preset">): boolean {
+  return address.preset === "conversation" && address.document === undefined;
 }

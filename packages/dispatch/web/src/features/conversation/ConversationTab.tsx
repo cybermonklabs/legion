@@ -7,7 +7,9 @@ import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import {
   handoffsQuery,
   issueAskThreadsQuery,
+  issueHeadEventQuery,
   issueMessagesQuery,
+  issueUnreadBoundaryQuery,
   ownerCommentsQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -1083,15 +1085,9 @@ export function ConversationTab({
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is
   // ordered by activity, not by sequence, so the log is read for this and for the head alone.
-  const unreadBoundary = useQuery({
-    queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
-  });
+  const unreadBoundary = useQuery(issueUnreadBoundaryQuery(issueKey, lastReadSeq));
   // The issue's head: what a dwell on the newest conversation marks read.
-  const head = useQuery({
-    queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-  });
+  const head = useQuery(issueHeadEventQuery(issueKey));
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;
   const conversations = useMemo(
