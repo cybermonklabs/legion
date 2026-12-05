@@ -344,7 +344,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
