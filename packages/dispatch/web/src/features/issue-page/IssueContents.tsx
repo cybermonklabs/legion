@@ -47,6 +47,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import {
   type LineNames,
   MORE_PARTS,
+  type OneLineBox,
   oneLineCut,
   referenceStandIns,
   statedLine,
@@ -166,11 +167,12 @@ interface EntryLine {
 /** The pixels a line of the list spends beside its words (design parts 3.2 and 4), each on the
  *  page's spacing scale: its 4 px side margins, which keep the line, a control, 4 px inside the
  *  scroller's edge, its 4 px right padding, the 4 px it starts at and 16 px a level for six
- *  levels at most; the fold mark's 16 and the kind's mark's 16, and the 4 px gaps between the
- *  line's parts; and after the words the waiting dot's 8 and each mark's 12 px shape, the 2 px
- *  between it and its count, and the 6 px between marks (the prototype's `.cnts`). So at 280 px
- *  an entry of the first level keeps 227 px of the pane's 279 inside its border for its words,
- *  the 200 px of about 30 characters that part 3.2 asks for, with room for a scrollbar. */
+ *  levels at most; the fold column's 16 with a mouse (`twisty`; by touch 36, `FOLD_COLUMN`) and
+ *  the kind's mark's 16, and the 4 px gaps between the line's parts; and after the words the
+ *  waiting dot's 8 and each mark's 12 px shape, the 2 px between it and its count, and the 6 px
+ *  between marks (the prototype's `.cnts`). So at 280 px an entry of the first level keeps 227 px
+ *  of the pane's 279 inside its border for its words with a mouse, the 200 px of about 30
+ *  characters that part 3.2 asks for, with room for a scrollbar, and 207 px by touch. */
 const ROW = {
   gap: 4,
   indent: 16,
@@ -184,6 +186,31 @@ const ROW = {
   twisty: 16,
   waiting: 8,
 };
+
+/** The custom property the list sets the width of its fold column in (`FOLD_COLUMN`). */
+export const FOLD_COLUMN_PROPERTY = "--contents-fold";
+
+/**
+ * The list's fold column, the box an entry draws its fold mark in, as wide in an entry that holds
+ * no others, so every entry's kind's mark and words start at one x: 16 px with a mouse, and by
+ * touch the 36 px box of a row's fold control (design part 4), round which the control draws its
+ * 44 px hit area. The control, the room an entry that holds no others keeps in its place and each
+ * guide take the width from the property, and each line's cut reads it with the list's box
+ * (`foldColumnOf`), so the words keep the room the column leaves them.
+ */
+const FOLD_COLUMN = "[--contents-fold:16px] any-pointer-coarse:[--contents-fold:36px]";
+
+/** The width of `list`'s fold column in CSS pixels, as its classes set it (`FOLD_COLUMN`), read
+ *  with each reading of the list's box (`box`), against which every entry's cut is summed: by
+ *  touch the column is 20 px wider, and the words keep 20 px less. The column's width with a
+ *  mouse where the list, its box or the property is not there to read. */
+function foldColumnOf(list: HTMLElement | null, box: OneLineBox | undefined): number {
+  if (list === null || box === undefined) return ROW.twisty;
+  const width = Number.parseFloat(
+    window.getComputedStyle(list).getPropertyValue(FOLD_COLUMN_PROPERTY)
+  );
+  return width > 0 ? width : ROW.twisty;
+}
 
 /** The line's words are 14 px: 0.875 rem; a mark's count, and the parts after an index line's
  *  words, are 12 px. */
@@ -590,8 +617,9 @@ export function contentsEntryIds(entries: readonly ContentsEntry[]): ReadonlySet
  * its author wrote it; a node with no words is named by its
  * kind's word. An entry is one line at every width, and its accessible name holds its whole first
  * line where the line is cut (the architect's ruling 4): its 16 px fold mark beside its own words
- * where it holds entries, its kind's dot, its words, its waiting dot and its marks, 16 px a level
- * for six levels, 32 px tall with a mouse and 44 px by touch (part 4). The list scrolls in no box
+ * where it holds entries, in a fold column 16 px wide with a mouse and 36 px by touch
+ * (`FOLD_COLUMN`), its kind's dot, its words, its waiting dot and its marks, 16 px a level for six
+ * levels, 32 px tall with a mouse and 44 px by touch (part 4). The list scrolls in no box
  * of its own: the pane or the sheet it stands in is the one scroller, which it opens and keeps the
  * line of the reader's place in view in (`useScrollerPlace`).
  *
@@ -674,6 +702,9 @@ export function ContentsList({
   const section = useRef<HTMLElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(list);
+  // The fold column's width, read with each reading of the box (`foldColumnOf`), which the cut
+  // counts before the words.
+  const twisty = useMemo(() => foldColumnOf(list.current, box), [box]);
   useScrollerPlace(
     section,
     indexPlace !== undefined || (open && rows.length > 0),
@@ -719,7 +750,7 @@ export function ContentsList({
           ? undefined
           : oneLineCut({
               after: 0,
-              before: ROW.twisty + ROW.gap + ROW.kind + ROW.gap + after,
+              before: twisty + ROW.gap + ROW.kind + ROW.gap + after,
               room: box.width - ROW.margins - ROW.paddingRight - indent,
               text: words,
               widthOf: (text) =>
@@ -731,7 +762,7 @@ export function ContentsList({
       const drawnWords = cut === undefined ? whole : references.named(drawnLine(cut));
       return { drawnWords, indent, isCurrent, level, marks, unnamed, whole };
     },
-    [box, lineNames]
+    [box, lineNames, twisty]
   );
   // The list's one tab stop, always on a drawn line, so Tab never skips the list: the line the
   // reader last moved to, else the nearest drawn entry at or above the marked one - a fold above
@@ -826,7 +857,7 @@ export function ContentsList({
       </SectionLine>
       <div
         aria-label={CONTROL_LABELS.contents}
-        className="min-w-0 overflow-x-hidden"
+        className={`min-w-0 overflow-x-hidden ${FOLD_COLUMN}`}
         hidden={!open}
         // Marks the list while chunks of entries are still to come (`useRowChunks`), which a
         // browser row that reads the entries waits out (`row-chunks.ts`'s `ROWS_PENDING`).
@@ -860,24 +891,34 @@ export function ContentsList({
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
+              {/* One guide per level above the entry, at the middle of that level's fold mark:
+                  half the fold column into the level. */}
               {Array.from({ length: level }, (_, guide) => (
                 <i
                   aria-hidden="true"
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
                   // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={guide}
-                  style={{ left: `${ROW.inset + guide * ROW.indent + ROW.twisty / 2}px` }}
+                  style={{
+                    left: `calc(${ROW.inset + guide * ROW.indent}px + var(${FOLD_COLUMN_PROPERTY}) / 2)`,
+                  }}
                 />
               ))}
               {holds ? (
-                // The entry's own fold mark, directly left of its words, 16 px wide. The whole
-                // line is the target a hit area would be, so the control draws none and takes
-                // no tab stop: the arrow keys fold and unfold (design part 4). It is the page's
-                // control height, which takes it out of the 44 px floor below 1280 px, where a
-                // 44 px box took 28 px of the entry's words and made the line 44 px tall.
+                // The entry's own fold control, its 16 px mark directly left of its words, out
+                // of the tab order: the arrow keys fold and unfold. Its box is the fold column
+                // (`FOLD_COLUMN`) at the page's control height, which takes it out of the 44 px
+                // floor below 1280 px: with a mouse 16 by 28 px in the 32 px line, as before; by
+                // touch a row fold control's 36 px box with its 44 px hit area centred on it
+                // (design part 4), which fills the 44 px line's height and reaches 4 px into
+                // its left gutter - the line's 4 px start keeps it 4 px inside the scroller's
+                // edge - and 4 px into the gap after the box, so it meets neither the kind's
+                // mark, nor the words, nor another entry's control. The hit area is positioned
+                // and comes after the line's guides, so it is drawn over them and a press
+                // anywhere in it reaches the control.
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
-                  className={`inline-flex w-4 shrink-0 items-center justify-center ${pageControlHeight} ${pageQuietText}`}
+                  className={`inline-flex w-(--contents-fold) shrink-0 items-center justify-center ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     fold(node.id, !folded.has(node.id));
@@ -888,7 +929,9 @@ export function ContentsList({
                   <FoldMark open={!folded.has(node.id)} />
                 </button>
               ) : (
-                <span aria-hidden="true" className="size-4 shrink-0" />
+                // The fold column kept empty, so the entry's words start where those of an
+                // entry that holds others do.
+                <span aria-hidden="true" className="h-4 w-(--contents-fold) shrink-0" />
               )}
               {/* The kind's mark: its dot in a 16 px box, the page's one mark size. */}
               <span

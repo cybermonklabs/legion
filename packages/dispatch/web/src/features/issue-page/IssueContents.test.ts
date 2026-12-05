@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
+import { pageControlHeight, pageControlHitArea } from "../../theme/classes";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -18,6 +19,7 @@ import {
   type ContentsEntry,
   ContentsList,
   contentsOf,
+  FOLD_COLUMN_PROPERTY,
   type IndexLine,
   IndexSection,
   keptInView,
@@ -470,6 +472,67 @@ test("an entry whose row leaves its line no word end stays one line, its whole l
     expect(row?.textContent?.split(DEEP_QUESTION).length).toBe(2);
   } finally {
     wide.unmount();
+  }
+});
+
+// Design part 4 (A1 by touch): an entry that holds others keeps its fold control, which by touch
+// takes a row fold control's form - its 16 px mark in a 36 px box at the page's control height,
+// with the 44 px hit area centred on it - in a fold column the list sets 16 px wide with a mouse
+// and 36 px by touch, which an entry that holds no others keeps empty, so every entry's words
+// start at one x, 20 px further in by touch. happy-dom reads no media query and lays nothing out,
+// so the case reads the classes that give each, and hands the list the column's width by touch
+// as a browser computes it from them, which each line is cut to.
+test("by touch an entry's fold control is a 36 px box with its 44 px hit area, and each entry's words keep the room its fold column leaves", () => {
+  const ownStyle = window.getComputedStyle;
+  const style = spyOn(window, "getComputedStyle").mockImplementation(
+    (element: Element, pseudo?: string | null) => {
+      const computed = ownStyle.call(window, element, pseudo);
+      if (element.getAttribute("role") !== "tree") return computed;
+      return new Proxy(computed, {
+        get: (target, key) =>
+          key === "getPropertyValue"
+            ? (name: string) =>
+                name === FOLD_COLUMN_PROPERTY ? "36px" : target.getPropertyValue(name)
+            : Reflect.get(target, key),
+      });
+    }
+  );
+  try {
+    // 267 px, as with a mouse above: the deep question's line keeps the 104 px it has there less
+    // the column's 20 more, 84 px, short of "Configurat…" (88 px): 9 characters and the ellipsis.
+    const view = drawList(deep, 267);
+    try {
+      const tree = view.container.querySelector<HTMLElement>('[role="tree"]');
+      for (const token of ["[--contents-fold:16px]", "any-pointer-coarse:[--contents-fold:36px]"]) {
+        expect(tree?.classList.contains(token), `the list does not carry ${token}`).toBe(true);
+      }
+      const holder = view.container.querySelector<HTMLElement>('[data-contents-entry="ask-0"]');
+      if (holder === null) throw new Error("the list draws no entry for ask-0");
+      const fold = within(holder).getByRole("button", { name: CONTROL_LABELS.fold });
+      for (const token of `w-(--contents-fold) ${pageControlHeight} ${pageControlHitArea}`.split(
+        " "
+      )) {
+        expect(fold.classList.contains(token), `the fold control does not carry ${token}`).toBe(
+          true
+        );
+      }
+      const leaf = view.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
+      expect(
+        leaf?.querySelector("button"),
+        "an entry that holds no others draws a control in its line"
+      ).toBeNull();
+      expect(
+        [...(leaf?.children ?? [])].some(
+          (part) => part.tagName === "SPAN" && part.classList.contains("w-(--contents-fold)")
+        ),
+        "an entry that holds no others keeps no fold column"
+      ).toBe(true);
+      expect(leaf?.querySelector("[data-contents-line]")?.textContent).toBe("Configura…");
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    style.mockRestore();
   }
 });
 
