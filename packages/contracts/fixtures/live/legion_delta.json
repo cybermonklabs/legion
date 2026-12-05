@@ -23,6 +23,8 @@
             "phase": "admitted",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 1,
+            "tree_slot": null,
+            "slot_since": "2026-10-03T01:15:00Z",
             "waiting_place": null,
             "roles": [
               "architect"
@@ -32,6 +34,28 @@
             "slot_use": "working",
             "waiting": null,
             "tree": "ACME-3",
+            "children": 0
+          },
+          {
+            "key": "ACME-5",
+            "title": "The re-admitted root",
+            "priority": 2,
+            "resolved_priority": 2,
+            "priority_from": null,
+            "phase": "admitted",
+            "phase_since": "2026-10-02T23:00:00Z",
+            "slot": 2,
+            "tree_slot": null,
+            "slot_since": "2026-10-02T23:00:00Z",
+            "waiting_place": null,
+            "roles": [
+              "architect"
+            ],
+            "blocked_by": [],
+            "waiting_on": null,
+            "slot_use": "working",
+            "waiting": null,
+            "tree": "ACME-5",
             "children": 0
           }
         ]
@@ -54,6 +78,8 @@
             "phase": "implementing",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 0,
+            "tree_slot": null,
+            "slot_since": "2026-10-02T21:00:00Z",
             "waiting_place": null,
             "roles": [
               "implementer"
@@ -90,7 +116,30 @@
       {
         "id": "retro",
         "label": "Retro",
-        "cards": []
+        "cards": [
+          {
+            "key": "ACME-6",
+            "title": "The child in retro under its root's slot",
+            "priority": 2,
+            "resolved_priority": 2,
+            "priority_from": null,
+            "phase": "retro",
+            "phase_since": "2026-10-02T22:00:00Z",
+            "slot": null,
+            "tree_slot": 2,
+            "slot_since": null,
+            "waiting_place": null,
+            "roles": [
+              "implementer"
+            ],
+            "blocked_by": [],
+            "waiting_on": null,
+            "slot_use": null,
+            "waiting": null,
+            "tree": "ACME-5",
+            "children": 0
+          }
+        ]
       },
       {
         "id": "merging",
@@ -115,6 +164,8 @@
             "phase": "awaiting_children",
             "phase_since": "2026-10-02T20:00:00Z",
             "slot": null,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [],
             "blocked_by": [
@@ -146,10 +197,10 @@
       }
     ],
     "header": {
-      "slots_in_use": 2,
+      "slots_in_use": 3,
       "slot_cap": 3,
       "p0_holders": null,
-      "trees": 2,
+      "trees": 3,
       "queue_length": 0,
       "read_at": "2026-10-03T01:29:30Z",
       "read_ok": true,
@@ -198,8 +249,8 @@
       }
     },
     "fields": {
-      "columns": "60afacf4636af06d",
-      "header": "3465a82e58eabecb"
+      "columns": "a640f1a475220b11",
+      "header": "243ad4b2d76496a3"
     }
   }
 }

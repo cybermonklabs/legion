@@ -26,9 +26,25 @@
 // of days and the shape of each row, so a small load in a pod exercises every table and every
 // read the full one does.
 //
-// A file of this package that is not a test imports no seeder of the test rigs, so the loader
-// writes the history with code of its own (internal/textcheck's
-// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram).
+// The history has one writer, this package's: WriteINFRA writes INFRA's issue history and
+// WriteDelivery its delivery history. Load calls them, and so does the eval registry's
+// measurement fixture (evals/evalbench), with no StateURL: that loader writes INFRA's
+// legion_settings row itself and its own projects, readings and failure day on top of the history,
+// drawn with this package's draws (NewRand, Within, Between, Lasting, SHA) over the history's
+// Repos, FirstRunID, Runs, DeployStages and CheckStages.
+//
+// Both benches' commands, legionbench/cmd and evals/evalbench/measure, also measure with this
+// package's instrument (instrument.go): Postgres's statement log (SetStatementLog, ScanExecutions,
+// ParseParameters), whose executions each bench filters by rules of its own, the size of a log a
+// read starts at (FileSize) and the median of a measurement's runs (Median). They wait for a
+// server's consumers to catch up with this package's wait (consumers.go, AwaitConsumers), each
+// with the consumers, the pace and the timeout policy of its own.
+//
+// The loader writes the history with code of its own, sized for a load on the build farm. It
+// takes each session's actor and each comment's id from legionseed (SessionActor, CommentID), so
+// a load writes the actors and the comment ids that legionseed's history writes for the same role,
+// issue and seq. It imports no test-only seeder (legiontest, deliverytest), which
+// internal/textcheck's TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram refuses.
 package legionbench
 
 import (
@@ -69,9 +85,9 @@ const (
 	observedDays = 120
 )
 
-// repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
+// Repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
 // reads and whose pull requests a deploy ships.
-var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
+var Repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 
 // actor is the actor every row this package writes that records one names.
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
@@ -91,7 +107,7 @@ type Spec struct {
 	TenTimes bool
 	// StateURL is the daemon address INFRA's legion_settings row names: the stand-in's
 	// (StandIn), which the server's Legion state intake reads whole as it starts, where the
-	// server has NATS. Required.
+	// server has NATS. Load requires it; WriteINFRA writes no legion_settings row without it.
 	StateURL string
 	// FirstRead holds the load to what R7's Job measures: a database whose issue_facts holds no
 	// row and whose issue_facts_computed records no build, so the server that boots on it makes
@@ -155,19 +171,19 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 			return nil, fmt.Errorf("a FirstRead load is for the server's first whole read of the Legion facts, and this database holds only %v of issue_facts and issue_facts_computed", held)
 		}
 	}
-	if err := checkEmpty(ctx, pool); err != nil {
+	if err := CheckEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
 	started := time.Now()
 	step := func(what string) {
 		logf("%s done after %s", what, time.Since(started).Round(time.Second))
 	}
-	history, err := writeInfra(ctx, pool, spec)
+	history, err := WriteINFRA(ctx, pool, spec)
 	if err != nil {
 		return nil, err
 	}
 	step("INFRA's issues, events, handoffs and observations")
-	if err := writeDelivery(ctx, pool, spec, history); err != nil {
+	if err := WriteDelivery(ctx, pool, spec, history); err != nil {
 		return nil, err
 	}
 	step("INFRA's delivery history")
@@ -194,10 +210,10 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	return counts, nil
 }
 
-// checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's
-// counts are the history's only where nothing else is there, and its consumer reset is right only
-// for a store no consumer has read.
-func checkEmpty(ctx context.Context, pool *store.Pool) error {
+// CheckEmpty refuses a database that holds a project, an issue or a delivery row: a load's counts
+// are its history's only where nothing else is there, and its consumer reset is right only for a
+// store no consumer has read. Load opens with it, and so does evalbench's.
+func CheckEmpty(ctx context.Context, pool *store.Pool) error {
 	var projects, issues, pullRequests, runs int64
 	if err := pool.QueryRow(ctx, `
 		select (select count(*) from projects), (select count(*) from issues),

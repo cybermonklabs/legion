@@ -1,0 +1,34 @@
+kind: Changed
+body: |-
+  On a computed eval, `POST /api/v1/projects/{key}/evals`, served at `/api/v2` too, sets only how
+  the number is judged and who answers for it: the target with its inclusiveness and judges, the
+  `min_n` of `pr-ci`'s job series, the owner role, person, issue, links, state and what replaced
+  it, and the method. A write naming any field of the computation (name, question, number rule,
+  decision, failure modes, unit, direction, kind, source, any series field but `min_n`, or a
+  series the eval does not hold) is `400 EVAL_FIELD_COMPUTED` naming the field, and stores
+  nothing; a logged eval takes every other field. Every reader of a field the write takes uses
+  it: a `source` other than `logged` is `400 EVAL_FIELD_INVALID`, since only the seeded catalogue
+  makes an eval computed, and a `min_n` on any series but `pr-ci`'s `job:*`, the one series a
+  read ranks by it, is `400 EVAL_FIELD_INVALID` naming `series[i].min_n`. A version that lists or
+  unlists a logged eval's series lists or unlists its stored day rows with it. A write that names
+  a field a person sets records on its version that a person set it, whether or not the value
+  moved, so `target: null` on an eval whose target is already off writes a version rather than
+  nothing. The seed carries a person's `min_n` forward like the target instead of reverting it,
+  and where it takes over a catalogue slug a reading registered first, it sets the catalogue's
+  target unless a register write named the target, its inclusiveness or its judges (a write of
+  other fields alone, such as the unit or the person, does not stop it), the catalogue's `min_n`
+  on `pr-ci`'s job series where no write named one, and, where no one wrote one, its method.
+  A target judge of one of the six delivery evals (`deploy-frequency`, `change-fail-rate`,
+  `merge-to-production`, `pr-open-to-merge`, `deploy-run-success` and `unowned-p0`) that names
+  no figure the delivery measures and the Pipeline state of it (`unowned-p0`'s `issues.n`, or any
+  statistic or series the eval does not state) is `400 EVAL_FIELD_INVALID` naming
+  `target_judges[i]`. A target no reading could meet or miss is `400 EVAL_FIELD_INVALID` naming
+  `target`, judged on the version the write leaves: a target of one of those six that names its
+  judges lies in the range of each, from 0 to 1 for a rate (`runs.rate`, `per_deploy.rate`,
+  `per_pr.rate`, `upper_bound.rate`) and 0 or more for every other judge, whatever the eval's
+  unit, so `deploy-run-success`, in `ratio`, takes 300 judged by `runs.concluded`; any other
+  target lies in its unit's range, from 0 to 1 in `ratio` and 0 or more in a count, a duration or
+  a size.
+time: 2026-11-29T16:30:00Z
+custom:
+    Issue: pr6294

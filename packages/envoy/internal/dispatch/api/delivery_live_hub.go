@@ -120,7 +120,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	case view.computing || view.dirty:
 		// The recompute under way, or the one the view already waits for, answers it.
 	default:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe, true)
 	}
 	return true
 }
@@ -202,19 +202,21 @@ const deliveryHubFeedBuffer = 1024
 // pglisten.Listener), of a read of a Legion daemon and of a write of a run on the same connection
 // (legion.StateChannel, workflowstore.RunsChannel), and of a committed event from the event stream
 // relay's feed, the live paths' one reader of the event log; marks dirty only the views the change
-// can touch; recomputes each dirty view once per burst, one recompute at a time, as the GET
-// routes' population read and pure compute; re-runs the compute alone, reading nothing, when
-// something leaves a preset window; and sends each subscriber only the keys whose revision
-// differs from what it holds.
+// can touch; recomputes each dirty view once per burst, as the GET routes' population read and
+// pure compute, one at a time but for the evals views, up to evalsRecomputes of which run at once
+// beside it; re-runs the compute alone, reading nothing, when something leaves a preset window;
+// and sends each subscriber only the keys whose revision differs from what it holds.
 //
 // Each run of the hub is a generation (hubGeneration): the first Subscribe of a hub with no sub
 // starts one, and the drop of its last sub stops it, at once, with no grace period, so a process
 // with no open page holds no connection for the hub and reads neither log for it. A generation
 // runs three goroutines on a context of its own: the listener; the intake, which alone moves the
 // change log's cursor, applies the relay's events and marks views dirty; and the worker, which
-// alone recomputes, so one recompute runs at a time. Its relay subscription, which waits for a
-// safe horizon, is taken on a fourth that ends once it has (seedEvents), at the start and after
-// a feed closes. A generation owns its views and conns, and
+// alone starts a recompute: it runs each recompute of a delivery view, a Legion view or an expiry
+// itself, one at a time, and each of an evals view on a goroutine of its own, up to
+// evalsRecomputes at once (recomputeAside). Its relay subscription, which waits for a safe
+// horizon, is taken on another goroutine that ends once it has (seedEvents), at the start and
+// after a feed closes. A generation owns its views and conns, and
 // the drop of its last conn is what stops it, so a goroutine of a stopped generation reaches only
 // its own empty maps, never the next generation's, and returns once its context ends.
 type deliveryHub struct {
@@ -230,8 +232,10 @@ type deliveryHub struct {
 	// observe, when set, is told of each recompute, connection and event; tests set it.
 	observe func(deliveryHubNote)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
+	// running counts every generation's goroutines. A generation's own are added under mu and only
+	// while closed is false, so no such Add can follow the Wait in wait; an evals view's recompute
+	// is added by the worker (recomputeAside), a goroutine running already counts, so its Add
+	// starts while the count is above zero, which sync.WaitGroup allows at any moment.
 	running sync.WaitGroup
 
 	mu sync.Mutex
@@ -240,6 +244,21 @@ type deliveryHub struct {
 	// generation is the running generation, nil while no conn holds a sub.
 	generation *hubGeneration
 }
+
+// evalsRecomputes is the most recomputes of evals views a generation runs at once
+// (recomputeAside). One rewrite of a delivery settings change marks every evals view of each
+// project whose rows it moves, and each recompute is one snapshot read of the shared pool: on the
+// build farm, 168 evals views marked at once were answered one after another for 1.0-1.6 s, 6-10
+// ms each, which with the rewrite's own commit passed the 2 s a settings write has to reach every
+// view. Four at once brought a project's 52 open views to 13 rounds, and at ten times the stated
+// run rate the last of the 8 views a change of the production job names moved was sent 290 ms
+// after the rewrite's commit; eight at once bring them to 7 rounds. Each recompute's
+// read holds one connection (readContext), so the recomputes hold at most eight of the shared
+// pool's 64 connections (store's sharedPoolSize), as many as a Delivery timeline request holds for
+// its reads side by side (readDeliveryRows) and twice the four a broadcast's delivery holds for the
+// same reason (broadcastDeliveryWorkers). Evals views alone run aside: they judge no freshness,
+// where the delivery views' reads set the one verdict in the order they run.
+const evalsRecomputes = 8
 
 // hubGeneration is one run of the hub. ctx, stop and the channels are set once at its start; the
 // rest is guarded by the hub's mu. views and conns are emptied by the drops that stop it, and no
@@ -261,6 +280,9 @@ type hubGeneration struct {
 	// could hold one the intake never took past g's end, which neither would cancel, and the relay
 	// would keep its generation, its LISTEN connection and its reads of the event log for it.
 	feeds chan hubEventFeed
+	// evalsSlots holds one token for each recompute of an evals view under way, at most
+	// evalsRecomputes (recomputeAside).
+	evalsSlots chan struct{}
 
 	views map[string]*deliveryView // by canonical view key
 	conns map[deliveryLiveConn]map[string]*deliverySub
@@ -282,8 +304,10 @@ type hubGeneration struct {
 	// event heard meanwhile decided, by issue; nil at every other time, and from a feed taken
 	// during that read on (applyFeed), so the set read with the feed stands. The read may have
 	// passed an issue's row before that issue's event committed, so the event's state is applied
-	// over what the read found. One recompute runs at a time (work), so one record serves the
-	// generation.
+	// over what the read found. One read of them is under way at a time: only a view that shows
+	// the unowned P0 list reads them, which the worker recomputes itself, one at a time (work), and
+	// an evals view, the one kind whose recompute runs aside (recomputeAside), shows none. So one
+	// record serves the generation.
 	p0Heard map[string]bool
 	// fresh is the freshness row as last heard, and sent the verdict last sent; known is false
 	// until the first recompute sets them, silently. heard counts the freshness rows applied from a
@@ -321,11 +345,13 @@ func (c hubClockOf) At(at time.Time, f func()) hubTimer {
 type deliveryView struct {
 	spec deliveryLiveSpec
 	subs map[*deliverySub]struct{}
-	// dirty is set when a change can have moved the view's answer; immediate when a sub waits for
-	// its first answer, which no quiet delays. firstDirty and lastDirty time the coalescing, and
-	// notBefore holds a failed read's retry back. A recompute clears dirty and immediate once its
-	// read holds its change position (deliveryHub.read), not when it begins: whatever marked the
-	// view until then was committed before the reads that follow, which answer it.
+	// dirty is set when a change can have moved the view's answer; immediate when the mark waits
+	// for no quiet: a sub waits for its first answer, or an eval_days change's rows or figures
+	// arrived together (delivery.EvalDaysImmediate, markChangesLocked). firstDirty and lastDirty
+	// time the coalescing, and notBefore holds a failed read's retry back. A recompute clears dirty
+	// and immediate once its read holds its change position (deliveryHub.read), not when it begins:
+	// whatever marked the view until then was committed before the reads that follow, which answer
+	// it.
 	dirty, immediate      bool
 	firstDirty, lastDirty time.Time
 	notBefore             time.Time
@@ -357,7 +383,9 @@ type deliveryView struct {
 	readingSeq int64
 	changedAt  *time.Time
 	// from and at are the window start and the pipeline clock the last answer resolved; expiry is
-	// the next moment something leaves it, zero for a custom range or a pinned at.
+	// the next moment something leaves it, zero for a custom range or a pinned at, and of an evals
+	// view the moment the refresher's age its answer states moves a step (readEvalsView), zero
+	// where it states none.
 	from, at time.Time
 	expiry   time.Time
 	// issues are the issue keys the population names, ancestors theirs, and sessions each
@@ -381,17 +409,18 @@ type deliverySub struct {
 }
 
 // deliveryLiveSpec is a subscribed view, resolved: its kind, its window (a preset's length in days,
-// or a custom range), its query without from and to, a pipeline view's pinned at, a Legion view's
-// project, a legion_issue view's issue, and the canonical key identical views share.
+// or a custom range), its query without from and to, a pipeline view's pinned at, a Legion or
+// evals view's project, a legion_issue view's issue, and the canonical key identical views share.
 type deliveryLiveSpec struct {
 	kind     string
 	preset   int
 	from, to time.Time
 	query    url.Values
 	at       *time.Time
-	// project is the project whose daemon a Legion view (viewReadsLegion) reads: the one a legion
-	// view's board shows, and the one a legion_issue view's key names (parseLegionIssueLiveView).
-	// A delivery view names none.
+	// project is the project whose daemon a Legion view (viewReadsLegion) reads, or whose evals an
+	// evals view lists: the one a legion view's board shows, the one a legion_issue view's key
+	// names (parseLegionIssueLiveView), and the one an evals view names. A delivery view names
+	// none.
 	project string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
@@ -433,9 +462,15 @@ type deliveryHubNote struct {
 
 const (
 	// A dirty view is recomputed once no change has marked it for viewQuiet, or viewMaxWait after
-	// the first did, whichever comes first.
+	// the first did, whichever comes first, but for a mark that waits for no quiet
+	// (markDirtyLocked). The quiet coalesces a burst of marks into one recompute. viewMaxWait bounds
+	// what marks that keep coming less than viewQuiet apart can hold a view back: under a stream of
+	// changes the refresher answers each at once (evals.RefresherGap), so its passes and their
+	// echoes mark a view every few hundred milliseconds, and a change has 2 s from its commit to
+	// reach every view, which its passes and the recompute itself share. A second leaves them the
+	// other second.
 	viewQuiet   = 250 * time.Millisecond
-	viewMaxWait = 2 * time.Second
+	viewMaxWait = time.Second
 	// deliveryLiveRetry is how long a view whose read failed waits before the next.
 	deliveryLiveRetry = 5 * time.Second
 	// deliveryLivePage is how many changes one catch-up read takes.
@@ -444,16 +479,22 @@ const (
 	// names them stale: freshness.ts's three missed five-minute intervals.
 	deliveryStaleAfter = 3 * delivery.ReconcileInterval
 
-	deliveryCauseSubscribe = "subscribe"
-	deliveryCauseChange    = "change"
-	deliveryCauseExpiry    = "expiry"
+	deliveryCauseSubscribe       = "subscribe"
+	deliveryCauseChange          = "change"
+	deliveryCauseSettingsRewrite = "settings-rewrite"
+	deliveryCauseRebuild         = "rebuild"
+	deliveryCauseDefaults        = "defaults"
+	deliveryCauseFirstPaint      = "first-paint"
+	deliveryCauseExpiry          = "expiry"
 )
 
 // What marked a view, as a recompute's line counts it (deliveryView.marks), beside a subscribe
 // (deliveryCauseSubscribe) and a delivery change, which counts by its own kind (delivery.Change's
-// Kind, issue_facts among them): an event the relay delivered (applyEventLocked, and the events a
-// read heard, recheckHeardLocked); a record the Legion intake made of a project's daemon, a batch
-// of its state events or a whole read, or a write of the project's Legion setting
+// Kind, issue_facts among them) but for an immediate eval_days change, which counts by its cause
+// (settings-rewrite, rebuild, defaults or first-paint: delivery.EvalDaysImmediate,
+// markChangesLocked): an event the relay delivered (applyEventLocked, and the events a read
+// heard, recheckHeardLocked); a record the Legion intake made of a project's daemon, a batch of
+// its state events or a whole read, or a write of the project's Legion setting
 // (dirtyLegionProject); a write of an issue's run (dirtyLegionIssue); a connection of the listener
 // (dirtyLegionViews); the event feed taken (applyFeed); a lost change cursor (catchUpChanges); and
 // the retry of a read that failed (recompute).
@@ -493,11 +534,12 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
-		barrier: make(chan chan struct{}),
-		feeds:   make(chan hubEventFeed),
-		views:   map[string]*deliveryView{},
-		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:      map[string]struct{}{},
+		barrier:    make(chan chan struct{}),
+		feeds:      make(chan hubEventFeed),
+		evalsSlots: make(chan struct{}, evalsRecomputes),
+		views:      map[string]*deliveryView{},
+		conns:      map[deliveryLiveConn]map[string]*deliverySub{},
+		p0:         map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
@@ -573,14 +615,17 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 // announces every whole read, failed or not: the header and an issue's
 // read carry the read itself, so a view whose daemon stopped answering moves as surely as one
 // whose issues did. A setting's write moves every such view too: the board appears or is refused,
-// and an issue's view says whether the project names a daemon (configured).
+// and an issue's view says whether the project names a daemon (configured). The Legion views are
+// the ones that show a daemon's state: a view that names the project and shows none (an evals
+// view) is left, since the intake records each daemon at every batch of its state events and
+// nothing such a view shows moves with that record.
 func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion && view.spec.project == project {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionState)
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionState, false)
 		}
 	}
 }
@@ -594,7 +639,7 @@ func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun, false)
 		}
 	}
 }
@@ -614,7 +659,7 @@ func (h *deliveryHub) dirtyLegionViews(g *hubGeneration) {
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
+			h.markDirtyLocked(g, view, now, deliveryMarkConnected, false)
 		}
 	}
 }

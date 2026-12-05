@@ -91,6 +91,16 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/evals/evalfixture",
+		reason: "The eval registry's fixture loader, which writes a project's history through deliveryseed and legionseed for the eval tests and the bench.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/evals/evalbench",
+		reason: "The eval registry's measurement bench, which loads its database through evalfixture and legionbench and which only the bench's mains link.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -133,6 +143,21 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalbench/cmd",
+		reason: "Loads the eval bench's database, the history and the readings of its projects, which evalbench/job.sh then measures.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalbench/measure",
+		reason: "Times and judges the eval list's first paints, and the bench's checks of them, against a server evalbench/job.sh runs.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalfixture/cmd",
+		reason: "Loads the eval fixture into a database for a measurement or a by-hand check.",
 	},
 	{
 		kind:   entryKeptImport,

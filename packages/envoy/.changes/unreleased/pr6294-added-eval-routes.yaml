@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Dispatch serves the eval routes, each at `/api/v1` and at the same path under `/api/v2`: the
+  list reads `GET /api/v1/projects/{key}/evals` and, across projects, `GET /api/v1/evals`; one
+  eval's versions, `GET /api/v1/projects/{key}/evals/{slug}`; the register write
+  `POST /api/v1/projects/{key}/evals`; the readings write
+  `POST /api/v1/projects/{key}/evals/{slug}/readings`; and `PUT` and
+  `DELETE /api/v1/projects/{key}/evals/{slug}/readings/{id}`, which answer
+  `405 READING_APPEND_ONLY`, beside the items read `GET /api/v1/projects/{key}/evals/{slug}/items`.
+  The delivery socket (`/ws/delivery`) takes an `evals` live view, which names a project, its
+  window and the rest of the list read's query, and sends the list read's answer as its snapshot
+  and the answer's changes as deltas. The Legion board's cards, in
+  `GET /api/v1/projects/{key}/legion/board` and the `legion` live view, carry `slot_since`, when
+  Dispatch first recorded the slot the card's issue holds of its own, and `tree_slot`, the slot of
+  the issue's tree root for an issue that holds none of its own. Deleting a project removes its
+  eval data in the delete's own transaction (migration `20261129162825`), so a project made again
+  under the same key reads none of it. Every live view, the timeline, measures, pipeline,
+  `legion`, `legion_issue` and `evals` views alike, now has a maximum coalescing wait of one
+  second instead of two. Under a steady stream of changes, this permits up to twice as many
+  recomputes.
+time: 2026-12-05T19:11:52Z
+custom:
+    Issue: pr6294

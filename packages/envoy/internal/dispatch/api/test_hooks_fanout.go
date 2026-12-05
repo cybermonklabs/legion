@@ -48,10 +48,15 @@ const (
 	// "LOOP"), the copy locks' (docs.copiedAsksLockNamespace, "COPY"), the owner locks'
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
-	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
+	// a person's marks' (personMarksLockNamespace, "MARK"), the stored eval figures'
+	// (evals.lockProjectFigures, "FIGS"), the eval refresher's watch of a person's write
+	// (evals.watchLockNamespace, "YELD"), an eval rebuild's refold records'
+	// (evals.refoldLockNamespace, "RFLD"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
+	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
+	// (store.repoRenameLockNamespace, "RNAM"), the delivery change log's
+	// (delivery.lockChangesStatement, 6900) and the Legion observations'
+	// (legion.ObservationsLockKey, 6901). The second key is the listening connection's
 	// backend pid, which no other live connection has, so two processes' keys never meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every

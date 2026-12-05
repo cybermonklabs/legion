@@ -944,9 +944,7 @@ func deliverySource(t *testing.T) map[string]*ast.File {
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// No writer in this slice records these reserved kinds.
-	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
-	all, pending := slices.Clone(reserved), slices.Clone(reserved)
+	var all, pending []string
 	for _, file := range deliverySource(t) {
 		for _, decl := range file.Decls {
 			decl, ok := decl.(*ast.GenDecl)
@@ -971,7 +969,9 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 						t.Fatal(err)
 					}
 					all = append(all, kind)
-					if name.Name == "ChangeKindIssueFacts" || name.Name == "ChangeKindIssueFilings" {
+					switch name.Name {
+					case "ChangeKindIssueFacts", "ChangeKindIssueFilings",
+						"ChangeKindEvalReadings", "ChangeKindEvalVersions", "ChangeKindEvalDays":
 						pending = append(pending, kind)
 					}
 				}

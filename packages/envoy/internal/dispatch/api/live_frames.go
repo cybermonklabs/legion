@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,16 +22,18 @@ import (
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
 
-// The five delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
+// The six delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
 // three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
 // project (legion_board.go), and the fifth one issue's Legion state (legion_issue.go). Neither
-// Legion view has a window: each shows what the daemon's state says now.
+// Legion view has a window: each shows what the daemon's state says now. The sixth is one
+// project's evals (evals.go), the list read over a window and a compare range.
 const (
 	deliveryLiveTimeline = "timeline"
 	deliveryLiveMeasures = "measures"
 	deliveryLivePipeline = "pipeline"
 	legionBoardView      = "legion"
 	legionIssueView      = "legion_issue"
+	evalsView            = "evals"
 )
 
 // The two views beside the delivery views: the event feed, and one session's live conversation.
@@ -50,8 +53,10 @@ type DeliveryLiveWindow struct {
 // DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
 // Query, the query string the page would send to the GET route without from/to (search and every
 // facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window; and a legion_issue view names its Issue and nothing else, which
-// is all GET /api/v1/issues/{key}/legion reads.
+// since the board has no window; a legion_issue view names its Issue and nothing else, which is
+// all GET /api/v1/issues/{key}/legion reads; and an evals view names its Project, its Window and
+// its Query, the query string the page would send to GET /api/v1/projects/{key}/evals without
+// from/to (the compare range, the repositories, the kind and the page).
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
@@ -224,10 +229,11 @@ func liveEnded(sub, reason string) LiveEnded {
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
 // (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
+// LEGION_NOT_CONFIGURED, one issue's NOT_FOUND, and the evals view's INVALID_QUERY for a query
+// its route refuses and PROJECT_NOT_FOUND for a project no row holds, one that is no project key
+// among them), the socket's own (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent view's
+// (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription it
+// refuses, and is empty for a frame Dispatch could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`
@@ -246,8 +252,8 @@ type LiveHeartbeat struct {
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
 // viewReads is what a view kind's answer is read from, and the hub derives from it everything that
-// differs between the two sources: what moves the view, whether its spec holds a project, whether
-// it judges freshness, and what its subscribers are refused with (refusal).
+// differs between the sources: what moves the view, whether its spec holds a project, whether it
+// judges freshness, and what its subscribers are refused with (refusal).
 type viewReads int
 
 const (
@@ -265,7 +271,20 @@ const (
 	// an issue of such a project with its configured false body (readLegionIssue), so a
 	// legion_issue view is never refused it.
 	viewReadsLegion
+	// viewReadsEvals is one project's eval registry rows: the view names that project, the
+	// changes that touch it are its project's readings, versions and day rows (touchedBy), it
+	// judges no freshness, and a project no row holds is the read's PROJECT_NOT_FOUND.
+	viewReadsEvals
 )
+
+// namesProject is whether a view that reads r is one project's, so its spec holds that project
+// and the shared gate (parseDeliveryLiveView) lets a frame's project through to its parse: the
+// Legion board, one issue's Legion state and the evals list are each one project's (a
+// legion_issue view's project is its key's, and its parse refuses one the frame names), and the
+// delivery views are the deployment's.
+func (r viewReads) namesProject() bool {
+	return r == viewReadsLegion || r == viewReadsEvals
+}
 
 // refusal is the code and message a view's subscribers are refused with when its read answered
 // err, and refused false for an err that is a failed read, which the hub retries. A deployment
@@ -273,9 +292,10 @@ const (
 // that outlives /api/v1 (deliveryNotConfigured, legionNotConfigured): DELIVERY_NOT_CONFIGURED to a
 // delivery view, and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read
 // answers legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a
-// Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
-// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND. The
-// socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
+// Legion board or an evals list of a project that does not exist is loadProject's 404
+// PROJECT_NOT_FOUND, and a legion_issue view of a key Dispatch holds no issue of is
+// readLegionIssue's 404 NOT_FOUND. The socket is no /api route, so each code is named as /api/v1
+// names it (liveRefusal).
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError
 	switch {
@@ -294,10 +314,10 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // read a subscription and an answer. A kind's behaviour is declared here and nowhere else, so the
 // hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
 // each of its files. What a view names beside its kind is its parse's to read and refuse, but for
-// a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
-// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
-// existing kind's parse ignores an `issue` member of any type, as it always did, and only
-// legion_issue's reads one.
+// a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no one
+// project (viewReads.namesProject: the timeline, measures and pipeline) before that kind's parse
+// runs. An existing kind's parse ignores an `issue` member of any type, as it always did, and
+// only legion_issue's reads one.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type
@@ -432,6 +452,31 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		parse: parseLegionIssueLiveView,
 		read:  (*deliveryHub).readLegionIssueView,
 	},
+	// One project's evals: the body of GET /api/v1/projects/{key}/evals, read by the route's own
+	// function (readEvalList). Its items are sent eval by eval, by id, since a write moves one
+	// eval's rows at a time (a reading, a version of its definition, the refresher's rewrite of
+	// its day rows); every other field is sent whole. The window is whole UTC days, which for a
+	// preset move only when a day turns, so a page holding it is sent it only then; the compare
+	// range is the one the view's query names, which never moves. The freshness's refresher age is
+	// measured at the moment of the read, so its revision leaves that age out, and the hub's read
+	// folds in its coarse step instead (refresherAgeStep): it goes with the freshness when the
+	// folded rows' own age moves, or the step does, which the view's expiry reads (readEvalsView).
+	//
+	// It shows the unowned-p0 eval, whose count the list reads from the project's stored row of
+	// today alone, so a P0 issue's event, which moves no stored row, marks no evals view: the
+	// refresher's rewrite of that row, which the same event wakes, logs the eval_days change that
+	// marks the views of that project alone.
+	evalsView: {
+		body:  reflect.TypeFor[evalListResponse](),
+		lists: []string{"items"},
+		whole: map[string][]string{
+			"total": nil, "limit": nil, "offset": nil, "window": nil, "compare": nil,
+			"freshness": {"refresher_age_seconds"},
+		},
+		reads: viewReadsEvals,
+		parse: parseEvalsLiveView,
+		read:  (*deliveryHub).readEvalsView,
+	},
 }
 
 // classes is the view kind's own entry; a spec the hub holds always names a kind the table has,
@@ -447,4 +492,35 @@ func deliveryLiveRevision(encoded []byte) string {
 	hash := fnv.New64a()
 	_, _ = hash.Write(encoded)
 	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// refresherAgeLastStep is the refresher age past which refresherAgeStep moves no step more: some
+// two years, past any age a deployment's refresher keeps, and short of the doubling that would
+// overflow a time.Duration.
+const refresherAgeLastStep = time.Minute << 20
+
+// refresherAgeStep is the coarse form of the refresher's age that an evals view keeps in its
+// freshness's revision, which leaves the exact age out, and the age at which it next moves: 1
+// under a minute, and one more for each doubling of the age from a minute on (2 from one minute, 3
+// from two, 4 from four), so its page is sent the age again within twice the time it last held,
+// and a read whose age moved within one step sends nothing. Past refresherAgeLastStep the step
+// moves no more, and next is 0.
+func refresherAgeStep(age time.Duration) (step int, next time.Duration) {
+	step, next = 1, time.Minute
+	for age >= next {
+		if next >= refresherAgeLastStep {
+			return step + 1, 0
+		}
+		step, next = step+1, 2*next
+	}
+	return step, next
+}
+
+// foldRefresherAgeStep folds step, the coarse refresher age an evals body states
+// (refresherAgeStep), into the revision of its freshness, the field that states the age: e is a
+// body just encoded, which no subscriber holds yet.
+func (e *deliveryLiveEncoded) foldRefresherAgeStep(step int) {
+	freshness := e.fields["freshness"]
+	freshness.rev = deliveryLiveRevision([]byte(freshness.rev + "/" + strconv.Itoa(step)))
+	e.fields["freshness"], e.revs.Fields["freshness"] = freshness, freshness.rev
 }

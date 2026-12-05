@@ -64,10 +64,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
-// share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// Twenty-one entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three
+// loaders share one, the boot rename pass's five statement builders share another, the migration
+// runners' four writers of their version tables share a third, the broker's hold store's five
+// writers share a fourth and the eval staged figures' one statement builder has a fifth
+// (stagedFiguresException) - and each says why. Everything else on the list holds the item's owner,
 // which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
 // transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
@@ -177,6 +178,9 @@ var itemRowWriters = map[string]map[string]string{
 			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
 			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
+	"internal/dispatch/evals/staged_figures.go": {
+		"stagedWrites": stagedFiguresException,
+	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
@@ -218,9 +222,11 @@ var itemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": repoRenamePassException,
-		"nameWrite":    repoRenamePassException,
-		"urlWrite":     repoRenamePassException,
+		"collisionsOn":    repoRenamePassException,
+		"nameWrite":       repoRenamePassException,
+		"ownerCollisions": repoRenamePassException,
+		"ownerWrite":      repoRenamePassException,
+		"urlWrite":        repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -245,10 +251,11 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
 
-// repoRenamePassException is why the boot rename pass's three statement builders are on the
+// repoRenamePassException is why the boot rename pass's five statement builders are on the
 // census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
 // name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
-// given holds one of the stored repository fields repoRenameLines lists, none of them an item
+// given holds one of the stored repository fields repoRenameLines lists, or the eval day rows'
+// owner keys that name a repository (ownerWrite, ownerCollisions), none of them an item
 // row: the pass writes no comment, message or ask and no block-state row of one, so there is no
 // owner lock for it to take. The only advisory lock it takes is its own, one line at a time
 // (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
@@ -256,6 +263,22 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
+
+// stagedFiguresException is why the shared rule of the eval staged figures is on the census with
+// no owner lock. stagedWrites builds the statements that write staged figures into the stored
+// figures: the merge of a commit's staged first paints (evals' mergeStagedPaint, through
+// paintMergeStatements) and a rebuild's apply (applyStagedFigures, through stagedRangeApplies and
+// stagedDayApplies). It names each statement's tables with a format verb, filled from a
+// staged-figure kind (stagedKind), which this scan cannot read (formattedTableWrite). Those tables
+// are eval_range_figures and eval_day_figures beside their staging tables, never an item row, and
+// each transaction that runs the statements takes the project's figures lock before the first of
+// them (lockProjectFigures, in mergeStagedPaint and in applyStagedFigures).
+const stagedFiguresException = "none, and none to take: it builds the statements that write the " +
+	"eval staged figures into the stored figures (evals' paintMergeStatements, stagedRangeApplies " +
+	"and stagedDayApplies), whose tables a staged-figure kind names (stagedKind): " +
+	"eval_range_figures and eval_day_figures beside their staging tables, never an item row. Each " +
+	"transaction that runs them takes the project's figures lock first (lockProjectFigures, in " +
+	"mergeStagedPaint and applyStagedFigures)"
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
@@ -291,7 +314,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the eighteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the twenty-one entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -456,6 +479,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/evals/staged_figures.go": {"stagedWrites": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,
@@ -477,9 +501,11 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": itemRowNoOwnerLock,
-		"nameWrite":    itemRowNoOwnerLock,
-		"urlWrite":     itemRowNoOwnerLock,
+		"collisionsOn":    itemRowNoOwnerLock,
+		"nameWrite":       itemRowNoOwnerLock,
+		"ownerCollisions": itemRowNoOwnerLock,
+		"ownerWrite":      itemRowNoOwnerLock,
+		"urlWrite":        itemRowNoOwnerLock,
 	},
 }
 

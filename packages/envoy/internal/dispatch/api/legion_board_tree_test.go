@@ -1,11 +1,13 @@
 // legion_board_tree_test.go holds the tests of the tree walk the board and the metrics share, of
-// the Legion phase work that walk climbs through, and of the Delivery feed a failed Legion read
-// leaves running.
+// the Legion phase work that walk climbs through, of the slot a card carries of its own issue and
+// of its tree's, and of the Delivery feed a failed Legion read leaves running.
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -491,4 +493,115 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	head := eventHead(t, rig.database)
 	notifyChannel(t, rig.database, EventsChannel, "")
 	rig.waitForEventCursor(t, head, "an event written while every Legion read fails")
+}
+
+// TestACardCarriesTheSlotItsIssueHoldsSinceAndItsTreesSlot: a slot belongs to a tree's root, and a
+// child works under it, so a card carries the slot its issue holds of its own, when Dispatch first
+// recorded that slot, and the slot of its tree's root where it holds none (legion_board.go's
+// card). Of a root whose slot 3 Dispatch first recorded at t0 and its child, which holds none, the
+// board's GET answers the root slot 3, slot_since t0 and tree_slot null, and the child slot null,
+// tree_slot 3 and slot_since null; of an issue of another tree under a root that holds no slot, it
+// answers null for all three, and for that root too. A later whole read of the daemon that
+// observes the same slot on the root, and moves its phase, writes no slot row, since the Legion
+// intake writes a value that moved alone, so the root's slot_since stays t0 while its phase_since
+// moves to that read.
+func TestACardCarriesTheSlotItsIssueHoldsSinceAndItsTreesSlot(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedLegionProjects(t, handler, "INFRA")
+	daemon := newFakeLegionDaemon(t, handler, "INFRA")
+	t0 := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)
+	root := seedLegionIssue(t, database, "INFRA", 880, "The root holding slot 3", "a", nil, "")
+	child := seedLegionIssue(t, database, "INFRA", 881, "Its child, which holds no slot", "b", nil, root)
+	slotless := seedLegionIssue(t, database, "INFRA", 882, "The root holding no slot", "c", nil, "")
+	other := seedLegionIssue(t, database, "INFRA", 883, "Its child, in another tree", "d", nil, slotless)
+	for _, observed := range []struct{ issue, field, value string }{
+		{root, legion.FieldPhase, `"admitted"`}, {root, legion.FieldSlot, `3`},
+		{child, legion.FieldPhase, `"implementing"`},
+		{slotless, legion.FieldPhase, `"awaiting_children"`},
+		{other, legion.FieldPhase, `"implementing"`},
+	} {
+		seedLegionObservation(t, database, "INFRA", observed.issue, observed.field, observed.value, t0)
+	}
+	seedLegionRead(t, database, "INFRA", t0, "")
+
+	// cards is each card of the board's GET by its key, as the route's JSON writes it, so a field
+	// the route leaves out fails as surely as one that holds another value.
+	cards := func(what string) map[string]map[string]json.RawMessage {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET the board: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		var board struct {
+			Columns []struct {
+				Cards []map[string]json.RawMessage `json:"cards"`
+			} `json:"columns"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
+			t.Fatalf("%s: decode the board: %v", what, err)
+		}
+		byKey := map[string]map[string]json.RawMessage{}
+		for _, column := range board.Columns {
+			for _, card := range column.Cards {
+				var key string
+				if err := json.Unmarshal(card["key"], &key); err != nil {
+					t.Fatalf("%s: a card's key %s: %v", what, card["key"], err)
+				}
+				byKey[key] = card
+			}
+		}
+		return byKey
+	}
+	// moment is the time a card's field holds, nil for null, failing where the field is absent.
+	moment := func(what, key, field string, card map[string]json.RawMessage) *time.Time {
+		t.Helper()
+		raw, written := card[field]
+		if !written {
+			t.Fatalf("%s: %s's card writes no %s", what, key, field)
+		}
+		var at *time.Time
+		if err := json.Unmarshal(raw, &at); err != nil {
+			t.Fatalf("%s: %s's %s is %s: %v", what, key, field, raw, err)
+		}
+		return at
+	}
+	// requireSlots fails unless each card writes the slot and the tree's slot wanted, null as
+	// "null", and the root's slot_since is t0 and every other card's null.
+	requireSlots := func(what string, got map[string]map[string]json.RawMessage) {
+		t.Helper()
+		for _, want := range []struct{ key, slot, treeSlot string }{
+			{root, "3", "null"}, {child, "null", "3"}, {slotless, "null", "null"}, {other, "null", "null"},
+		} {
+			card, held := got[want.key]
+			if !held {
+				t.Fatalf("%s: the board holds no card for %s", what, want.key)
+			}
+			for field, value := range map[string]string{"slot": want.slot, "tree_slot": want.treeSlot} {
+				if raw, written := card[field]; !written || string(raw) != value {
+					t.Errorf("%s: %s's %s = %s (written %t), want %s", what, want.key, field, raw, written, value)
+				}
+			}
+			since := moment(what, want.key, "slot_since", card)
+			switch {
+			case want.key == root && (since == nil || !since.Equal(t0)):
+				t.Errorf("%s: %s's slot_since = %v, want %s, when Dispatch first recorded its slot", what, want.key, since, t0.Format(time.RFC3339Nano))
+			case want.key != root && since != nil:
+				t.Errorf("%s: %s's slot_since = %s, want null: it holds no slot of its own", what, want.key, since.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	requireSlots("the first read", cards("the first read"))
+
+	// The daemon's next whole read finds the root planning, in the same slot.
+	daemon.read(t, database, legionStateOf("INFRA", fmt.Sprintf(`
+		%q:{"key":%q,"phase":"planning","slot":{"index":3}},
+		%q:{"key":%q,"phase":"implementing"},
+		%q:{"key":%q,"phase":"awaiting_children"},
+		%q:{"key":%q,"phase":"implementing"}`, root, root, child, child, slotless, slotless, other, other)))
+	later := cards("the later read")
+	requireSlots("the later read", later)
+	if since := moment("the later read", root, "phase_since", later[root]); since == nil || !since.After(t0) {
+		t.Errorf("the later read: %s's phase_since = %v, want after %s: the read that moved its phase was recorded later", root, since, t0.Format(time.RFC3339Nano))
+	}
 }

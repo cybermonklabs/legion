@@ -30,23 +30,29 @@ const (
 	stagingApplyJob = "staging-release / apply"
 	stagingE2EJob   = "staging-e2e / run"
 	rollupJob       = "checks-complete"
-	firstRunID      = int64(9_000_000_001)
 )
+
+// FirstRunID is the id of the history's first run: its runs (Spec.Runs) take the ids from it on,
+// in creation order.
+const FirstRunID = int64(9_000_000_001)
 
 // authors are the population authors every pull request is written by.
 var authors = []string{"dev-ana", "dev-ben", "dev-chi", "dev-dai", "dev-eli"}
 
-// deployStages are the deploy workflow's jobs, each with how long it usually takes.
-var deployStages = []struct {
-	name   string
-	median time.Duration
-}{
+// DeployStage is one job of the deploy workflow: its name and how long it usually takes.
+type DeployStage struct {
+	Name   string
+	Median time.Duration
+}
+
+// DeployStages are the deploy workflow's jobs, in the order they run.
+var DeployStages = []DeployStage{
 	{"build / image", 6 * time.Minute}, {"build / assets", 4 * time.Minute}, {"migrate / check", 2 * time.Minute},
 	{stagingApplyJob, 4 * time.Minute}, {stagingE2EJob, 16 * time.Minute}, {"production-release / plan", 2 * time.Minute},
 	{productionJob, 6 * time.Minute}, {"notify / release", time.Minute},
 }
 
-// The deploy stages a run fails or is cancelled in, by their index in deployStages.
+// The deploy stages a run fails or is cancelled in, by their index in DeployStages.
 const (
 	buildStage        = 0
 	stagingApplyStage = 3
@@ -54,19 +60,19 @@ const (
 	productionStage   = 6
 )
 
-// checkStage is one PR-checks job besides the roll-up: how long it usually takes, how often it
-// fails and the share of runs that run it.
-type checkStage struct {
-	name   string
+// CheckStage is one PR-checks job besides the roll-up: its name, and what the history's draw of
+// it reads: how long it usually takes, how often it fails and the share of runs that run it.
+type CheckStage struct {
+	Name   string
 	median time.Duration
 	fails  float64
 	runs   float64
 }
 
-// checkStages are the PR-checks workflow's 39 jobs besides the roll-up: deliverytest's nine and
+// CheckStages are the PR-checks workflow's 39 jobs besides the roll-up: deliverytest's nine and
 // thirty shards of the test suite, so a run holds 40 jobs.
-var checkStages = func() []checkStage {
-	stages := []checkStage{
+var CheckStages = func() []CheckStage {
+	stages := []CheckStage{
 		{"build / compile", 3 * time.Minute, 0.02, 1}, {"build / unit", 8 * time.Minute, 0.05, 1},
 		{"lint", 90 * time.Second, 0.03, 1}, {"typecheck", 150 * time.Second, 0.02, 1},
 		{"test / api", 12 * time.Minute, 0.04, 1}, {"test / web", 9 * time.Minute, 0.03, 1},
@@ -74,7 +80,7 @@ var checkStages = func() []checkStage {
 		{"security / scan", 4 * time.Minute, 0.01, 1},
 	}
 	for shard := 1; len(stages) < checkJobs-1; shard++ {
-		stages = append(stages, checkStage{fmt.Sprintf("test / shard-%02d", shard), 6 * time.Minute, 0.01, 1})
+		stages = append(stages, CheckStage{fmt.Sprintf("test / shard-%02d", shard), 6 * time.Minute, 0.01, 1})
 	}
 	return stages
 }()
@@ -82,7 +88,7 @@ var checkStages = func() []checkStage {
 // Settings is the one delivery_settings row the history is read by.
 func Settings() delivery.DeliverySettings {
 	return delivery.DeliverySettings{
-		DeployRepo: repos[0], DeployWorkflowPath: ".github/workflows/deploy.yml",
+		DeployRepo: Repos[0], DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{productionJob}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors: authors, ExcludedRepos: []string{},
 		StagingE2EJobName: new(stagingE2EJob), StagingApplyJobName: new(stagingApplyJob), PRChecksRollupJobName: new(rollupJob),
@@ -139,26 +145,26 @@ type jobRow struct {
 	conclusion *string
 }
 
-// sha is a commit id from rng.
-func sha(rng *rand.Rand) string {
+// SHA is a commit id from rng.
+func SHA(rng *rand.Rand) string {
 	return fmt.Sprintf("%016x%016x%08x", rng.Uint64(), rng.Uint64(), rng.Uint32())
 }
 
-// within is a moment in [0, span), to the second.
-func within(rng *rand.Rand, span time.Duration) time.Duration {
+// Within is a moment in [0, span), to the second.
+func Within(rng *rand.Rand, span time.Duration) time.Duration {
 	return time.Duration(rng.Int64N(int64(span/time.Second))) * time.Second
 }
 
-// between is a duration in [low, high], to the second.
-func between(rng *rand.Rand, low, high time.Duration) time.Duration {
+// Between is a duration in [low, high], to the second.
+func Between(rng *rand.Rand, low, high time.Duration) time.Duration {
 	return low + time.Duration(rng.Int64N(int64((high-low)/time.Second)+1))*time.Second
 }
 
 // planPullRequests draws the pull requests: spread over the last runDays days, three in five into
 // the deploy repository, each open about seventy minutes, one in five a rework, and most naming an
 // INFRA issue whose life holds the pull request, with that issue's implementer as its session.
-func planPullRequests(spec Spec, history infraHistory) []plannedPR {
-	rng := newRand(spec.Seed, "pull requests")
+func planPullRequests(spec Spec, history History) []plannedPR {
+	rng := NewRand(spec.Seed, "pull requests")
 	count := spec.scaled(pullRequests, 3)
 	start := spec.Now.Add(-runDays * 24 * time.Hour)
 	opened := make([]time.Time, len(history.issues))
@@ -170,18 +176,18 @@ func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 		pr := &prs[i]
 		switch u := rng.Float64(); {
 		case u < 0.6:
-			pr.repo = repos[0]
+			pr.repo = Repos[0]
 		case u < 0.85:
-			pr.repo = repos[1]
+			pr.repo = Repos[1]
 		default:
-			pr.repo = repos[2]
+			pr.repo = Repos[2]
 		}
-		pr.merged = start.Add(within(rng, runDays*24*time.Hour))
-		pr.created = pr.merged.Add(-min(max(lasting(rng, 70*time.Minute, 1.1), 3*time.Minute), 5*24*time.Hour))
+		pr.merged = start.Add(Within(rng, runDays*24*time.Hour))
+		pr.created = pr.merged.Add(-min(max(Lasting(rng, 70*time.Minute, 1.1), 3*time.Minute), 5*24*time.Hour))
 		if rng.Float64() >= 0.1 {
-			pr.firstCommit = new(pr.created.Add(-between(rng, 10*time.Minute, 8*time.Hour)))
+			pr.firstCommit = new(pr.created.Add(-Between(rng, 10*time.Minute, 8*time.Hour)))
 		}
-		pr.author, pr.mergeCommitSHA = authors[rng.IntN(len(authors))], sha(rng)
+		pr.author, pr.mergeCommitSHA = authors[rng.IntN(len(authors))], SHA(rng)
 		pr.additions, pr.deletions = int32(1+rng.IntN(400)), int32(rng.IntN(200))
 		pr.rework = rng.Float64() < reworkShare
 		pr.session = fmt.Sprintf("s-helper-%02d", rng.IntN(helperSessions))
@@ -213,7 +219,7 @@ func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 
 // dailyRuns is how many deploy runs and PR-checks runs planRuns draws a day: deployRuns and
 // checkRuns at the spec's scale, ten times each under TenTimes. The history holds runDays days of
-// them, whose run ids are firstRunID on, in creation order.
+// them (Runs).
 func (s Spec) dailyRuns() (deploys, checks int) {
 	rate := 1
 	if s.TenTimes {
@@ -222,15 +228,22 @@ func (s Spec) dailyRuns() (deploys, checks int) {
 	return s.scaled(deployRuns, 1) * rate, s.scaled(checkRuns, 1) * rate
 }
 
+// Runs is how many runs the history holds: runDays days of dailyRuns, whose ids are FirstRunID on,
+// below FirstRunID+Runs, in creation order.
+func (s Spec) Runs() int64 {
+	deploys, checks := s.dailyRuns()
+	return int64(runDays * (deploys + checks))
+}
+
 // planRuns draws the runs of the last runDays days (dailyRuns a day): deploy runs on main of the
 // deploy repository and PR-checks runs of its pull requests, in creation order.
 func planRuns(spec Spec, prs []plannedPR) []plannedRun {
-	rng := newRand(spec.Seed, "runs")
+	rng := NewRand(spec.Seed, "runs")
 	deploys, checks := spec.dailyRuns()
 	start := spec.Now.Add(-runDays * 24 * time.Hour)
 	var deployPRs []plannedPR
 	for _, pr := range prs {
-		if pr.repo == repos[0] {
+		if pr.repo == Repos[0] {
 			deployPRs = append(deployPRs, pr)
 		}
 	}
@@ -239,10 +252,10 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 	for day := range runDays {
 		from := start.AddDate(0, 0, day)
 		for range deploys {
-			runs = append(runs, plannedRun{kind: delivery.DeliveryRunKindDeploy, created: from.Add(within(rng, 24*time.Hour)), draw: rng.Uint64()})
+			runs = append(runs, plannedRun{kind: delivery.DeliveryRunKindDeploy, created: from.Add(Within(rng, 24*time.Hour)), draw: rng.Uint64()})
 		}
 		for range checks {
-			created := from.Add(within(rng, 24*time.Hour))
+			created := from.Add(Within(rng, 24*time.Hour))
 			// A pull request of the deploy repository merged within three days of the run.
 			low := sort.Search(len(deployPRs), func(i int) bool { return !deployPRs[i].merged.Before(created.Add(-72 * time.Hour)) })
 			high := sort.Search(len(deployPRs), func(i int) bool { return deployPRs[i].merged.After(created.Add(72 * time.Hour)) })
@@ -263,23 +276,23 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 // run's own draw so a second build of it is the same.
 func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 	rng := rand.New(rand.NewPCG(spec.Seed, run.draw))
-	row := deliveryRow{id: id, kind: run.kind, sha: sha(rng), created: run.created}
+	row := deliveryRow{id: id, kind: run.kind, sha: SHA(rng), created: run.created}
 	var jobs []jobRow
 	var last time.Time
 	conclusion := string(delivery.DeliveryRunConclusionSuccess)
 	if run.kind == delivery.DeliveryRunKindDeploy {
 		row.branch, row.event = "main", "push"
-		row.headAt = run.created.Add(-between(rng, 10*time.Second, 3*time.Minute))
-		row.started = run.created.Add(between(rng, 5*time.Second, time.Minute))
+		row.headAt = run.created.Add(-Between(rng, 10*time.Second, 3*time.Minute))
+		row.started = run.created.Add(Between(rng, 5*time.Second, time.Minute))
 		jobs, conclusion, last = deployJobsOf(rng, row.started)
 	} else {
 		row.prNumber = new(int32(run.prNumber))
 		row.branch, row.event = fmt.Sprintf("feature/%d", run.prNumber), "pull_request"
-		row.headAt = run.created.Add(-between(rng, time.Minute, 30*time.Minute))
-		row.started = run.created.Add(between(rng, 0, 30*time.Second))
+		row.headAt = run.created.Add(-Between(rng, time.Minute, 30*time.Minute))
+		row.started = run.created.Add(Between(rng, 0, 30*time.Second))
 		jobs, conclusion, last = checkJobsOf(rng, row.started)
 	}
-	completed := last.Add(between(rng, 3*time.Second, 15*time.Second))
+	completed := last.Add(Between(rng, 3*time.Second, 15*time.Second))
 	// A job GitHub had not started by the end is not listed yet, a job still going has no
 	// completion and no conclusion, and neither has the run while any of its jobs is going.
 	finished := completed.Before(spec.Now)
@@ -323,20 +336,20 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 		cancelled = productionStage
 	}
 	conclusion := delivery.DeliveryRunConclusionSuccess
-	jobs := make([]jobRow, 0, len(deployStages))
-	at := started.Add(between(rng, 5*time.Second, 20*time.Second))
+	jobs := make([]jobRow, 0, len(DeployStages))
+	at := started.Add(Between(rng, 5*time.Second, 20*time.Second))
 	stopped := false
-	for stage, step := range deployStages {
+	for stage, step := range DeployStages {
 		if stopped {
-			jobs = append(jobs, finishedJob(step.name, at, at, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, finishedJob(step.Name, at, at, delivery.DeliveryJobConclusionSkipped))
 			continue
 		}
-		begun := at.Add(between(rng, 2*time.Second, 20*time.Second))
-		took := max(lasting(rng, step.median, 0.3).Round(time.Second), time.Second)
+		begun := at.Add(Between(rng, 2*time.Second, 20*time.Second))
+		took := max(Lasting(rng, step.Median, 0.3).Round(time.Second), time.Second)
 		switch stage {
 		case cancelled:
 			at = begun.Add(time.Duration(float64(took) * (0.2 + 0.6*rng.Float64())).Round(time.Second))
-			jobs = append(jobs, finishedJob(step.name, begun, at, delivery.DeliveryJobConclusionCancelled))
+			jobs = append(jobs, finishedJob(step.Name, begun, at, delivery.DeliveryJobConclusionCancelled))
 			conclusion, stopped = delivery.DeliveryRunConclusionCancelled, true
 		case failed:
 			result := delivery.DeliveryJobConclusionFailure
@@ -344,11 +357,11 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 			if timedOut {
 				result, at = delivery.DeliveryJobConclusionTimedOut, begun.Add(45*time.Minute)
 			}
-			jobs = append(jobs, finishedJob(step.name, begun, at, result))
+			jobs = append(jobs, finishedJob(step.Name, begun, at, result))
 			conclusion, stopped = delivery.DeliveryRunConclusionFailure, true
 		default:
 			at = begun.Add(took)
-			jobs = append(jobs, finishedJob(step.name, begun, at, delivery.DeliveryJobConclusionSuccess))
+			jobs = append(jobs, finishedJob(step.Name, begun, at, delivery.DeliveryJobConclusionSuccess))
 		}
 	}
 	return jobs, string(conclusion), at
@@ -360,19 +373,19 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 func checkJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time) {
 	jobs := make([]jobRow, 0, checkJobs)
 	last, anyFailed := started, false
-	for _, check := range checkStages {
-		begun := started.Add(between(rng, 0, 90*time.Second))
+	for _, check := range CheckStages {
+		begun := started.Add(Between(rng, 0, 90*time.Second))
 		if rng.Float64() >= check.runs {
-			jobs = append(jobs, finishedJob(check.name, begun, begun, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, finishedJob(check.Name, begun, begun, delivery.DeliveryJobConclusionSkipped))
 			continue
 		}
-		took := max(lasting(rng, check.median, 0.35).Round(time.Second), time.Second)
+		took := max(Lasting(rng, check.median, 0.35).Round(time.Second), time.Second)
 		result, ended := delivery.DeliveryJobConclusionSuccess, begun.Add(took)
 		if rng.Float64() < check.fails {
 			anyFailed = true
 			result, ended = delivery.DeliveryJobConclusionFailure, begun.Add(time.Duration(float64(took)*(0.3+0.7*rng.Float64())).Round(time.Second))
 		}
-		jobs = append(jobs, finishedJob(check.name, begun, ended, result))
+		jobs = append(jobs, finishedJob(check.Name, begun, ended, result))
 		if ended.After(last) {
 			last = ended
 		}
@@ -389,12 +402,12 @@ func checkJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time
 		jobs = append(jobs, finishedJob(rollupJob, stop, stop, delivery.DeliveryJobConclusionCancelled))
 		return jobs, string(delivery.DeliveryRunConclusionCancelled), stop
 	}
-	begun := last.Add(between(rng, 2*time.Second, 10*time.Second))
+	begun := last.Add(Between(rng, 2*time.Second, 10*time.Second))
 	result := delivery.DeliveryJobConclusionSuccess
 	if anyFailed {
 		conclusion, result = delivery.DeliveryRunConclusionFailure, delivery.DeliveryJobConclusionFailure
 	}
-	last = begun.Add(between(rng, 3*time.Second, 15*time.Second))
+	last = begun.Add(Between(rng, 3*time.Second, 15*time.Second))
 	jobs = append(jobs, finishedJob(rollupJob, begun, last, result))
 	return jobs, string(conclusion), last
 }
@@ -416,7 +429,7 @@ func (s *jobSource) Next() bool {
 		if s.run >= len(s.runs) {
 			return false
 		}
-		s.id = firstRunID + int64(s.run)
+		s.id = FirstRunID + int64(s.run)
 		s.jobs, s.at = s.runs[s.run].build(s.spec, s.id).jobs, 0
 		s.run++
 	}
@@ -426,22 +439,23 @@ func (s *jobSource) Next() bool {
 
 func (s *jobSource) Values() ([]any, error) {
 	job := s.jobs[s.at-1]
-	s.values = append(s.values[:0], repos[0], s.id, job.name, job.started, job.completed, job.conclusion)
+	s.values = append(s.values[:0], Repos[0], s.id, job.name, job.started, job.completed, job.conclusion)
 	return s.values, nil
 }
 
 func (s *jobSource) Err() error { return nil }
 
-// writeDelivery writes the delivery settings, the pull requests, the runs and their jobs.
+// WriteDelivery writes INFRA's delivery history after WriteINFRA wrote history: the delivery
+// settings (Settings), the pull requests, the runs (Spec.Runs, FirstRunID on) and their jobs.
 //
 // The three tables' triggers log each row into delivery_changes, the 24-hour feed of what changed
 // that the live views and the Legion facts consumer read from their cursors. The history is no
-// change any reader is owed: Load starts each reader at the feed's head, as on a store a seeder
-// wrote before any pass. So the rows are written in one transaction that turns the three triggers
-// off for its own length (a DDL Postgres rolls back with the transaction, so a load that fails
-// leaves them on), rather than logging millions of rows no reader reads before the retention
-// prunes them.
-func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
+// change any reader is owed: the load that calls it (Load, or evals/evalbench's) starts each
+// reader at the feed's head, as on a store a seeder wrote before any pass. So the rows are written
+// in one transaction that turns the three triggers off for its own length (a DDL Postgres rolls
+// back with the transaction, so a load that fails leaves them on), rather than logging millions of
+// rows no reader reads before the retention prunes them.
+func WriteDelivery(ctx context.Context, pool *store.Pool, spec Spec, history History) error {
 	if _, err := delivery.PutSettings(ctx, pool, Settings(), actor); err != nil {
 		return fmt.Errorf("write the delivery settings: %w", err)
 	}
@@ -484,9 +498,9 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	}
 	runRows := make([][]any, len(runs))
 	for i, run := range runs {
-		row := run.build(spec, firstRunID+int64(i))
-		url := "https://github.com/" + repos[0] + "/actions/runs/" + strconv.FormatInt(row.id, 10)
-		runRows[i] = []any{repos[0], row.id, string(row.kind), row.prNumber, row.sha, row.headAt, row.started, row.created,
+		row := run.build(spec, FirstRunID+int64(i))
+		url := "https://github.com/" + Repos[0] + "/actions/runs/" + strconv.FormatInt(row.id, 10)
+		runRows[i] = []any{Repos[0], row.id, string(row.kind), row.prNumber, row.sha, row.headAt, row.started, row.created,
 			row.completed, row.conclusion, url, row.branch, row.event, row.completed != nil}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"delivery_runs"}, []string{"repo", "run_id", "kind", "pr_number", "head_sha",

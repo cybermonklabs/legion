@@ -146,11 +146,12 @@ type Deps struct {
 	// a link stored under either name of a pair. The zero value holds no pairs.
 	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
-	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
-	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
-	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
-	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
+	// for (delivery.Attributor.ReadThroughCommitPulls), and those the eval registry's delivery day
+	// rows count (evals.New), owes the merge window the reads of the pull requests whose links an
+	// issue write changes (delivery.Attributor.QueueLinkedReads), and marks their head rows after
+	// the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps builds it of Renames and
+	// MergeWindowRepos, so it attributes by the same pairs renamedRepo and resolveIssueRef read, and
+	// owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
@@ -278,6 +279,15 @@ type Deps struct {
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
+	// Build is the build this process runs as, which the eval day rows a readings write keeps
+	// record as the build that wrote them (eval_days.built_by): the string the eval day-row
+	// refresher records against every row it writes (cmd/dispatch's processBuild), so the
+	// refresher never reads a row this process wrote as another build's. It differs from
+	// BuildCommit where nothing stamped the binary: BuildCommit is then empty, and Build is a
+	// string of this one process (buildversion's answer and a suffix drawn at its start). Empty in
+	// a process that names none, whose readings write then fails rather than write a row no build
+	// owns.
+	Build string
 	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
 	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
 	// is hashed into every list validator (listETag), so two builds never answer one ETag for
@@ -452,6 +462,8 @@ type DepsInput struct {
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
+	// Build is the build this process runs as; see Deps.Build.
+	Build string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
@@ -565,6 +577,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Metrics:                input.Metrics,
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
+		Build:                  input.Build,
 		BuildCommit:            input.BuildCommit,
 		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
@@ -2784,11 +2797,23 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	return read.Bytes(), nil
 }
 
-// WriteJSON writes body as the JSON response with the given status.
+// WriteJSON writes body as the JSON response with the given status. The body is encoded whole
+// before the status is written, as json.Encoder.Encode builds it, with the newline Encode ends it
+// with, so a body that cannot be encoded (a +Inf, a time past year 9999) answers the server's 500
+// INTERNAL, and is logged, rather than the status with an empty body: an empty 2xx is a success
+// that carries nothing, and a keyed write would answer its retry the same nothing. WriteJSON holds
+// no request to read the version from, and INTERNAL is one name and one status in both versions,
+// so the 500 is written as /api/v2 names it.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	var encoded bytes.Buffer
+	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
+		slog.Error("dispatch: a JSON answer cannot be encoded", "status", status, "error", err)
+		writeVersionedError(w, apiV2, apicode.InternalError, 0, "internal server error")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
+	if _, err := w.Write(encoded.Bytes()); err != nil {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}
 }

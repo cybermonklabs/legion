@@ -88,6 +88,21 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The move of committed change rows from the change log's outbox into the log, which an eval
+	// write runs after its own transaction committed and marked the key (delivery.DrainAfterCommit,
+	// through evals.Store.drainChanges): the project create's seed, the eval register write and the
+	// eval readings write reach it. It moves one batch of rows any writer committed, never writes
+	// the request's own, and each row is moved once, so a repeat after a takeover moves only what is
+	// pending then; a failure is only logged, and the rows wait for the next drain.
+	"delivery.drainOneBatch": "moves committed change rows into the log after the write marked its key, each row once",
+	// The staging a register write that moves a logged eval's fold key begins before it folds the
+	// first paints of the cuts it marks (evals.commitPaints.planPaints): one eval_rebuilds
+	// row of state staged, committed on its own so the folds that stage into it, side by side on
+	// connections of their own, can name it. No pass walks, verifies or flips such a row, and the
+	// write's own transaction, which the commit step marks, is what points a mark at it (painted).
+	// A repeat after a takeover begins a staging of its own; one that no mark points at has its
+	// staged rows deleted by the refresher (evals' cleanRebuilds), and no read lays it.
+	"evals.commitPaints.planPaints": "begins a staging no read lays until the write's own marked transaction points a mark at it",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

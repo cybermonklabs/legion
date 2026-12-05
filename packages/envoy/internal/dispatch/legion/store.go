@@ -67,7 +67,7 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
 // immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
 // read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
+// (legionseed's seeding.write). It is the change log's lock in shape (delivery's
 // lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
 // id this build draws is therefore drawn only once every row of this build below it has committed
 // or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
