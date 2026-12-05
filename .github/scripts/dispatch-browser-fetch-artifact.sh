@@ -65,11 +65,12 @@
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh
 #   [--id <artifact-id> [--producer <job name>]] <out-dir> <artifact-name>
-# CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
-# attempt that did not complete" of the shard and alone jobs, at the step "Download the
-# dashboard again, after a first attempt that did not complete" of each job that serves the
-# dashboard, and, through .github/scripts/dispatch-browser-leg-check.sh, at the step "Compare the
-# shard legs' row ids" of the shard and alone jobs; its tests
+# CI runs it in dispatch-browser.yaml, with --id, at the steps "Fail the leg when the run skipped
+# the binaries job", "Download the binaries by its id, first read" and "Download the binaries
+# again, after a first attempt that did not complete" of the shard and alone jobs, and at the
+# three steps of the same names for the dashboard in each job that serves the dashboard; and,
+# without --id, through .github/scripts/dispatch-browser-leg-check.sh, at the step "Compare the
+# shard legs' row ids" of the shard and alone jobs. Its tests
 # (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 

@@ -47,10 +47,11 @@
 # reason.
 #
 # One commit races nothing: `.github/workflows/ci.yaml#tool-fallback` and
-# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each declare
-# `needs: [changes, ci-images]`, so the copy of the new row is filled before either reads it, and
-# no other job waits on that copy, because an install reaches the copy only where its primary did
-# not serve the bytes.
+# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each start beside the ci-images job and,
+# before their first install, wait in place on their own runner until its step that fills the
+# copy succeeded (.github/scripts/wait-in-place.sh). So the copy of the new row is filled before
+# either reads it, and no other job waits on that copy, because an install reaches the copy only
+# where its primary did not serve the bytes.
 # The one window it leaves, said out loud: a raise merged while that tool's release asset is
 # down and its copy is not yet filled. In that window the tool has exactly the single source it
 # has today, which is what every install of it had before this file existed.

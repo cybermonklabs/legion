@@ -14,9 +14,12 @@
 # workflow's own `lane` input, `pull-request`, `full` or `references`: it decides which projects
 # run, whether the run is held to the `@pr` rows and whether it is held to the references lane's
 # spec files, and an unknown one ends this script below.
-# <connections> is the connection limit each stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# <connections> is the connection limit each stack's Postgres must allow. The binaries job reads
+# it and writes it into its artifact as connections.txt, because this job's container has no Go
+# to compute it with. .github/scripts/dispatch-browser-place-binaries.sh reads it back from the
+# read of that artifact that completed, at the step "Place the binaries of the attempt that
+# completed", and the browser step gives it to this script as
+# `${{ steps.place-binaries.outputs.connections }}`. It becomes DISPATCH_E2E_PG_CONNECTIONS below.
 # <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
 # denominator below. The job's matrix is the one place the count is written, and this argument
 # is how it reaches Playwright

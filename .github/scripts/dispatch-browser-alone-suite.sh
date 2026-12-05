@@ -13,9 +13,12 @@
 # blob report this leg writes, the row count file beside it and the title of the sampler's
 # readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
 # into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
-# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# <connections> is the connection limit the stack's Postgres must allow. The binaries job reads
+# it and writes it into its artifact as connections.txt, because this job's container has no Go
+# to compute it with. .github/scripts/dispatch-browser-place-binaries.sh reads it back from the
+# read of that artifact that completed, at the step "Place the binaries of the attempt that
+# completed", and the browser step gives it to this script as
+# `${{ steps.place-binaries.outputs.connections }}`. It becomes DISPATCH_E2E_PG_CONNECTIONS below.
 #
 # Both are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
