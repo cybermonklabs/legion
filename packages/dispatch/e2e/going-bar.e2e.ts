@@ -6,7 +6,7 @@ import { asUser } from "./users";
 
 // One bar from anywhere, and it says what it will act on. `Ctrl+K` (`Cmd+K` under a Mac's user
 // agent, as the iPhone project's is: `modKey`) opens it on every page, the document editor
-// included; `/` and `g p` open the same bar; the chip inside the box is seeded from the page and
+// included; `/` and `g p` open the same bar; the chip under the bar is seeded from the page and
 // `Tab`/`Backspace` move it; an empty input lists the person's recent items and then the page's
 // actions, as main lists them, and the words typed narrow the actions to those whose name holds
 // them (design v3, state 1).
@@ -36,10 +36,10 @@ function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });
 }
 
-/** What the bar says it will act on: the chip inside the box, on its left, in short words ("the
- *  project CORE", "the whole project", "a block"), whose tooltip says it in full ("Acting on the
- *  project CORE · …"). Not the project chip of the filters the Filter trigger adds to the bar's
- *  row of controls, which narrows the search and carries its own Remove control. */
+/** What the bar says it will act on: the chip under the bar's row of controls, in short words
+ *  ("the project CORE", "the whole project", "a block"), whose tooltip says it in full ("Acting
+ *  on the project CORE · …"). Not the project chip of the filters the Filter trigger adds to the
+ *  bar's row of controls, which narrows the search and carries its own Remove control. */
 function chip(page: Page): Locator {
   return bar(page).getByTestId("going-box-chip");
 }

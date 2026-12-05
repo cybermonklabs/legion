@@ -17,16 +17,17 @@ import {
   scopeOfProject,
 } from "./bar-scope";
 
-/** The chip the bar acts through: its words in the box, the two keys that move it, and what each
- *  offer acts on at the level those keys have left it at. The filter chips in the row of controls
- *  are another thing and read as one: they say which items the words search, each with a Remove
- *  control of its own, while this chip says what the bar acts on and is moved by Tab and
+/** The chip the bar acts through: its words under the bar, the two keys that move it, and what
+ *  each offer acts on at the level those keys have left it at. The filter chips in the row of
+ *  controls are another thing and read as one: they say which items the words search, each with a
+ *  Remove control of its own, while this chip says what the bar acts on and is moved by Tab and
  *  Backspace alone. */
 export interface BarScope {
   /** What the bar acts on, in the chip's words (design v3, state 1): the page's own - the
    *  issue's key, the document's name, the selected issues, or the project - and "the whole
    *  project" or "a block" once `Backspace` widened it or `Tab` narrowed it; undefined on a page
-   *  that puts nothing under the bar. The box carries it on its left. */
+   *  that gives the bar nothing to act on. It stands under the bar's row of controls, which holds
+   *  controls alone. */
   readonly chip: string | undefined;
   /** The chip's words in full, with the keys that move it, for the chip's tooltip; undefined
    *  where there is no chip. */

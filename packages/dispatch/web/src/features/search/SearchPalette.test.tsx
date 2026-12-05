@@ -3172,7 +3172,7 @@ test("a conversation older than an hour gets no Continue, and Recent heads the l
   }
 });
 
-test("the chip sits in the box on its left, and Backspace in the empty box widens it to the whole project", async () => {
+test("the chip stands under the bar, outside its controls, and Backspace in the empty box widens it to the whole project", async () => {
   const user = userOnFakeClock();
   const view = renderPalette({ entries: ["/issues/LEGION-2"] });
 
@@ -3184,12 +3184,16 @@ test("the chip sits in the box on its left, and Backspace in the empty box widen
       "title",
       "Acting on LEGION-2 · Backspace in the empty box: the whole project"
     );
-    // The chip and the Filter trigger are inside the box's frame, on either side of the words,
-    // and no line above the box says what the bar acts on.
-    expect(box.parentElement?.firstElementChild).toBe(chip);
-    expect(box.parentElement?.lastElementChild).toBe(
+    // The control bar holds controls alone: the box first, then the Filter trigger. The chip is
+    // no control, so it stands under the bar (R8), and no line above the box says what the bar
+    // acts on.
+    const row = bar();
+    expect(row.querySelector(`[data-control="${CONTROL.searchBox}"]`)).toBe(box);
+    expect(row.querySelector(`[data-control="${CONTROL.panelTrigger}"]`)).toBe(
       screen.getByRole("button", { name: "Filter" })
     );
+    expect(row.contains(chip)).toBe(false);
+    expect(row.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(screen.queryByTestId("search-scope")).toBeNull();
 
     await user.click(box);
@@ -3279,7 +3283,7 @@ test("after the arrows, new words let a best match take the head again as it arr
 
 // The bar after Enter (design v2, state 2; spec R1, R3, R10): the search parts leave it and it is
 // the conversation, the question at its top with "Thinking…" and its seconds from the moment of
-// Enter, and the box under it reading what Enter does now, with the chip, the level and Stop;
+// Enter, and the box under it reading what Enter does now, with the chip, the mode menu and Stop;
 // Esc in the empty box stops the run; New brings the search back. Words sent while the run works
 // wait under it (state 3's last bullet): × drops them, and the run's end sends them as the next
 // turn, or as the revision of the plan it ended waiting on.
@@ -3418,8 +3422,8 @@ test("Enter turns the bar into the conversation at once: the search parts leave,
     expect(screen.getByTestId("going-run-words")).toHaveTextContent(WORDS);
     expect(screen.getByTestId("going-thinking")).toHaveTextContent("Thinking… 0 s");
     expect(screen.getByTestId("going-title")).toHaveTextContent("Who looks after the comet");
-    // The box is the one it was, still focused, now under the conversation, with the chip on its
-    // left and the level beside it.
+    // The box is the one it was, still focused, now under the conversation, the first control of
+    // the bar, with the mode menu in the bar's display slot and the chip under the bar.
     expect(talkBox()).toBe(box);
     expect(box).toHaveFocus();
     expect(box).toHaveAttribute("placeholder", "Ask a follow-up…");
@@ -3429,18 +3433,23 @@ test("Enter turns the bar into the conversation at once: the search parts leave,
       0
     );
     expect(screen.getByTestId("going-box-chip")).toHaveTextContent("the project LEGION");
-    expect(screen.getByTestId("going-level")).toBeInTheDocument();
+    expect(within(controlBar("the search bar")).getByTestId("going-level-button")).toHaveAttribute(
+      "data-control",
+      CONTROL.displayMenu
+    );
 
     await tick(1000);
     expect(screen.getByTestId("going-thinking")).toHaveTextContent("Thinking… 1 s");
 
-    // Dispatch answers the start: the run's own turn goes on counting from Enter, and Stop sits
-    // at the box's right while it works.
+    // Dispatch answers the start: the run's own turn goes on counting from Enter, and Stop, the
+    // bar's one main action, stands in the bar while it works.
     await act(async () => create(runRecord("r-1", WORDS)));
     await waitFor(() => expect(screen.getByTestId("going-run")).toBeInTheDocument());
     expect(screen.queryByTestId("going-run-starting")).toBeNull();
     expect(screen.getByTestId("going-thinking")).toHaveTextContent("Thinking… 1 s");
-    expect(screen.getByTestId("going-stop")).toBeInTheDocument();
+    expect(
+      within(controlBar("the search bar")).getByRole("button", { name: "Stop" })
+    ).toHaveAttribute("data-control", CONTROL.barAction);
 
     // The run's first step ends the Thinking line.
     bar.send("r-1", "call", { kind: "read", label: "Reading LEGION-3", step: 2, tool: "read" });

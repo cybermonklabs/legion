@@ -73,8 +73,9 @@ test("the operator forms are offered as the words are typed, and each narrows th
 
     // All three are offered under Filter from the first keystroke, so a person who knows none
     // of them is told what the box can do while they are using it. They sit in the panel the
-    // Filter trigger at the box's right opens, and show nowhere else (design v3, state 1);
-    // `AnchoredPanel` portals that panel to the body rather than into the dialog.
+    // Filter trigger opens, which stands after the box in the bar's row of controls, and show
+    // nowhere else (design v3, state 1); `AnchoredPanel` portals that panel to the body rather
+    // than into the dialog.
     const forms = (await openFilterPanel(page, dialog)).getByTestId("search-operators");
     const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
     await search.fill("brass");

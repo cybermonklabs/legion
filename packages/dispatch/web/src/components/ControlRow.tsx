@@ -229,10 +229,9 @@ function triggerOf(root: Element): HTMLElement | null {
  * first field. A chip's press arms the hand-off at the list's root (`armOnPress`), as every
  * component that hands its focus off arms it at its own, so its going is the reader's. A chip that
  * takes the focus stands whole in the panel's box, as every control in an anchored panel does
- * (`AnchoredPanel`). The command bar's own Filter panel lists its chips with it too
- * (`SearchPalette`'s `SearchNarrowing`), since its trigger stands in its box and not in the bar.
+ * (`AnchoredPanel`).
  */
-export function PanelChips({
+function PanelChips({
   chips,
   size,
 }: {
@@ -318,10 +317,6 @@ export interface ControlRowProps<TData = unknown> {
    *  space, and an item of **More** where the page keeps it there (`more`, `checked`) and below
    *  640 px of the bar's width. */
   readonly actions?: readonly BarActionProps[];
-  /** A box of the page's own drawing in the search box's place, for the one page whose box holds
-   *  more than a search box: the command bar's (`SearchPalette`), whose frame holds its context
-   *  chip, its input and its Filter trigger (`BoxRow`). A bar given it draws no `search`. */
-  readonly box?: ReactNode;
   /** The chips of the narrowings that are on, in the bar's line after the trigger, behind one
    *  **+N more** where they do not fit, and at the top of the trigger's panel at every width. */
   readonly chips?: readonly FilterChip[];
@@ -500,7 +495,6 @@ export interface ControlRowProps<TData = unknown> {
  */
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
-  box,
   chips,
   className,
   clear,
@@ -764,15 +758,6 @@ export function ControlRow<TData = unknown>({
         {searchBox}
       </div>
     );
-  // A box of the page's own (`box`) stands in the search box's slot, at its own least width.
-  const firstSlot =
-    inPhone || box === undefined ? (
-      searchSlot
-    ) : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-slot="">
-        {box}
-      </div>
-    );
 
   // **Filter** and **Clear filters**, one group. The trigger's panel lists the chips at its top,
   // above the page's own fields, each with its remove control.
@@ -912,7 +897,7 @@ export function ControlRow<TData = unknown>({
     >
       {phone === undefined ? (
         <>
-          {firstSlot}
+          {searchSlot}
           {switchSlot}
           {segments === undefined ? null : (
             <span

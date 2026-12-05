@@ -2508,7 +2508,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   const seed = await seedKeptSearch();
   const bar = page.getByRole("dialog", { name: "Search" });
   const box = bar.getByRole("combobox", { name: "Search" });
-  // Spec R2: what the bar acts on is the chip in the box, whose title says it in full.
+  // Spec R2: what the bar acts on is the chip under its row of controls, whose title says it in
+  // full.
   const scope = bar.getByTestId("going-box-chip");
   // Four issues, and the project document, which is grouped under its own name.
   const harbour = [
@@ -2646,7 +2647,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await expect(page.getByTestId("issue-header")).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  // Spec R2: the chip in the box names what the bar acts on, and its title says it in full.
+  // Spec R2: the chip under the bar's row of controls names what the bar acts on, and its title
+  // says it in full.
   await expect(scope).toHaveAttribute("title", new RegExp(`Acting on ${seed.rollout}`));
   await expect(
     bar.getByRole("group", { name: "Actions" }).getByRole("option"),

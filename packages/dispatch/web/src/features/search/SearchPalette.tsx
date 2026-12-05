@@ -25,13 +25,13 @@ import type {
   SearchOperator,
   SearchResult,
 } from "../../api/types";
-import { ControlRow, PanelChips } from "../../components/ControlRow";
+import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
+import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
@@ -48,7 +48,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  expandedButtonAccent,
   inputClasses,
   kbdHint,
   secondaryButtonCompact,
@@ -74,14 +73,13 @@ import { History } from "../going/History";
 import { usePlanCardKeys } from "../going/PlanRows";
 import { BROWSER_PANEL_KEYS } from "../going/panel-states";
 import {
-  BoxFrame,
-  BoxRow,
   boxHint,
-  boxInputClassName,
-  boxInputStyle,
   boxWords,
+  ContextChip,
   ConversationHeader,
   MoveButton,
+  useConversationBoxRow,
+  useLevelMenu,
 } from "../going/RunControls";
 import { NO_MODEL_WORDS } from "../going/run-states";
 import { useAsk } from "../going/useAsk";
@@ -929,15 +927,15 @@ function AuthorFilter({
 }
 
 /**
- * The Filter trigger at the box's right and the panel it opens (design v3, state 1), which hold
- * the four narrowings the bar offers and the search syntax help, and show nowhere else: a
- * project, an issue status, an author and the day since which the item was last written, then
- * the three operator forms the words can use, each marked where the query uses it
- * (`SearchOperators`). The trigger counts the narrowings that are on (`Filter · 2`), and "/" in
- * the empty box opens it, which is why the bar holds it open or shut (`open`). Each narrowing is
- * a control in the panel while it is unset and a chip in the bar's control bar once the person
- * has chosen, which the panel lists at its top too (`PanelChips`), as every control bar's Filter
- * panel does, and pressing that chip drops that narrowing alone and brings its control back.
+ * The four narrowings the bar offers and the search syntax help, as the props of the control
+ * bar's one trigger (`ControlRow`, **Filter**) and the content of the panel it opens (design v3,
+ * state 1), which show nowhere else: a project, an issue status, an author and the day since
+ * which the item was last written, then the three operator forms the words can use, each marked
+ * where the query uses it (`SearchOperators`). "/" in the empty box opens the panel too, which is
+ * why the bar holds it open or shut (`open`). Each narrowing is a control in the panel while it
+ * is unset and a chip in the bar once the person has chosen, which the panel lists at its top
+ * too, as every control bar's Filter panel does, and pressing that chip drops that narrowing
+ * alone and brings its control back.
  *
  * The project and the status are each picked from the shared list's single-pick mode
  * (`MultiSelect`), a text box over the options that narrows them. Its `option` rows join neither
@@ -955,9 +953,7 @@ function AuthorFilter({
  * have failed when the panel opens: it says which, as the Agents composer's Issue list does,
  * rather than call an unread list empty.
  */
-function SearchNarrowing({
-  chips,
-  count,
+function useSearchNarrowing({
   filters,
   onFilters,
   onOpenChange,
@@ -965,10 +961,6 @@ function SearchNarrowing({
   operators,
   projects,
 }: {
-  /** The chips of the narrowings that are on, which the panel lists at its top. */
-  chips: readonly FilterChip[];
-  /** How many narrowings are on. */
-  count: number;
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   onOpenChange: (open: boolean) => void;
@@ -976,7 +968,7 @@ function SearchNarrowing({
   /** The operator forms the answer read the query as using. */
   operators: readonly SearchOperator[];
   projects: UseQueryResult<Project[]>;
-}): ReactNode {
+}): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
   const filterList = useNestedPanels<FilterListName>(open);
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
@@ -993,90 +985,81 @@ function SearchNarrowing({
       set({ author: typed });
     }
   };
-  return (
-    <PanelTrigger
-      align="right"
-      // Held down while the panel shows, as History is while it shows; it stands inside the
-      // box's frame, which draws the border (`BoxFrame`).
-      appearance={{ className: `${secondaryButtonCompact} ${expandedButtonAccent}`, kind: "class" }}
-      count={count === 0 ? undefined : count}
-      label="Filter"
-      onOpenChange={(next) => {
-        // Shutting the panel is leaving the author box as much as moving off it is: a press
-        // outside takes the box away with the panel, before it could lose focus on its own. An
-        // Escape has emptied the box by then, so its shut takes nothing.
-        if (!next) takeAuthor();
-        onOpenChange(next);
-      }}
-      open={open}
-      stacked
-    >
-      {() => (
-        <>
-          {chips.length === 0 ? null : <PanelChips chips={chips} size="comfortable" />}
-          {filters.project === undefined ? (
-            <MultiSelect
-              {...filterList("project")}
-              emptyMessage={
-                projects.isPending
-                  ? "Loading projects…"
-                  : projects.isError || projectList.length > 0
-                    ? "No project matches that."
-                    : "No projects yet"
-              }
-              error={projects.isError ? "Could not load projects." : null}
-              label="Project"
-              mode="single"
-              onPick={(project) => set({ project })}
-              options={projectList.map((project) => project.key)}
-              searchLabel="Search projects"
+  return {
+    label: "Filter",
+    onOpenChange: (next) => {
+      // Shutting the panel is leaving the author box as much as moving off it is: a press
+      // outside takes the box away with the panel, before it could lose focus on its own. An
+      // Escape has emptied the box by then, so its shut takes nothing.
+      if (!next) takeAuthor();
+      onOpenChange(next);
+    },
+    open,
+    stacked: true,
+    children: () => (
+      <>
+        {filters.project === undefined ? (
+          <MultiSelect
+            {...filterList("project")}
+            emptyMessage={
+              projects.isPending
+                ? "Loading projects…"
+                : projects.isError || projectList.length > 0
+                  ? "No project matches that."
+                  : "No projects yet"
+            }
+            error={projects.isError ? "Could not load projects." : null}
+            label="Project"
+            mode="single"
+            onPick={(project) => set({ project })}
+            options={projectList.map((project) => project.key)}
+            searchLabel="Search projects"
+          />
+        ) : null}
+        {filters.status === undefined ? (
+          <MultiSelect
+            {...filterList("status")}
+            emptyMessage="No status matches that."
+            label="Status"
+            mode="single"
+            onPick={(status) => set({ status })}
+            optionLabel={statusText}
+            options={issueStatuses}
+            searchLabel="Search statuses"
+          />
+        ) : null}
+        {filters.author === undefined ? (
+          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
+        ) : null}
+        {/* The date box carries its words on screen: a browser draws an empty one as its own
+            date format and nothing else, so without them a reader cannot tell what the box
+            narrows. */}
+        {filters.updatedSince === undefined ? (
+          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
+            Updated since
+            <input
+              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+              onChange={(event) => {
+                // A date the reader types is taken once its year is whole: an engine reports a
+                // valid date from the year's first digit (Chromium reads `2` as the year 0002),
+                // and taking that would narrow to a year the reader is still typing and draw
+                // the box away from under their next keys. The box holds no `value` of its
+                // own: React puts a controlled empty value back after every change it hands
+                // here, so Chromium's date would be emptied at each digit before its year is
+                // whole.
+                const { value } = event.target;
+                if (Number(value.slice(0, 4)) >= 1000) {
+                  set({ updatedSince: value });
+                }
+              }}
+              type="date"
             />
-          ) : null}
-          {filters.status === undefined ? (
-            <MultiSelect
-              {...filterList("status")}
-              emptyMessage="No status matches that."
-              label="Status"
-              mode="single"
-              onPick={(status) => set({ status })}
-              optionLabel={statusText}
-              options={issueStatuses}
-              searchLabel="Search statuses"
-            />
-          ) : null}
-          {filters.author === undefined ? (
-            <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
-          ) : null}
-          {/* The date box carries its words on screen: a browser draws an empty one as its own
-              date format and nothing else, so without them a reader cannot tell what the box
-              narrows. */}
-          {filters.updatedSince === undefined ? (
-            <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-              Updated since
-              <input
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-                onChange={(event) => {
-                  // A date the reader types is taken once its year is whole: an engine reports a
-                  // valid date from the year's first digit (Chromium reads `2` as the year 0002),
-                  // and taking that would narrow to a year the reader is still typing and draw
-                  // the box away from under their next keys. The box holds no `value` of its
-                  // own: React puts a controlled empty value back after every change it hands
-                  // here, so Chromium's date would be emptied at each digit before its year is
-                  // whole.
-                  const { value } = event.target;
-                  if (Number(value.slice(0, 4)) >= 1000) {
-                    set({ updatedSince: value });
-                  }
-                }}
-                type="date"
-              />
-            </label>
-          ) : null}
-          <SearchOperators inUse={operators} />
-        </>
-      )}
-    </PanelTrigger>
-  );
+          </label>
+        ) : null}
+        <SearchOperators inUse={operators} />
+      </>
+    ),
+  };
 }
 
 export function SearchPalette({
@@ -1142,18 +1125,23 @@ function PaletteDialog({
   // words last changed, and since a conversation last took the list's place. Until they do, a
   // best match or Continue arriving takes the head, so Enter opens it (R2).
   const [arrowed, setArrowed] = useState(false);
-  // The filters and the search syntax help, in the panel the Filter trigger at the box's right
-  // opens, and opened by "/" in the empty box too (design v3, state 1).
+  // The filters and the search syntax help, in the panel the Filter trigger after the box opens,
+  // and opened by "/" in the empty box too (design v3, state 1).
   const [filtersOpen, setFiltersOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // The search's parts under the box, one column that scrolls where the window is too short for
   // the list's one row.
   const searchPartsRef = useRef<HTMLDivElement>(null);
+  // The dialog's strip, which holds the control bar and so the box: while the bar is drawn, a
+  // choice in the mode menu and "Say what to do instead" put the cursor in that box
+  // (`focusConversationBox`).
+  const stripRef = useRef<HTMLDivElement>(null);
+  useConversationBoxRow(stripRef);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  // What the bar will act on, in the words the chip in the box says it in, the two keys that
+  // What the bar will act on, in the words the chip under the bar says it in, the two keys that
   // move it, and what each offer acts on at the level they have left it at.
   const scope = useBarScope(query);
   // The person's recent items, read from the browser on the render that opens the bar: the
@@ -1179,7 +1167,10 @@ function PaletteDialog({
   const refusal = useGoingValue((of) => of.refusal);
   const talking = useGoingValue((of) => of.conversation !== undefined || of.starting !== undefined);
   const asksBack = useGoingValue(asksPerson);
+  const working = useGoingValue(conversationWorking);
   const asking = useAsk(scope.context);
+  // How much work the next run may do: the mode menu, in the control bar's display slot.
+  const levelMenu = useLevelMenu();
   // The plan card's keys from the box while a plan waits: ↑ in the empty box moves into the card.
   const cardKeys = usePlanCardKeys();
   // Words sent while the run worked go once it no longer works.
@@ -1280,6 +1271,15 @@ function PaletteDialog({
   // What search made of the words, read from its own answer rather than parsed a second time
   // here. A Dispatch that predates the field answers none, so the bar marks no operator.
   const operators = searchOperators(search.data?.query?.operators);
+  // The Filter trigger's props and its panel's fields, which the control bar draws before Enter.
+  const narrowing = useSearchNarrowing({
+    filters,
+    onFilters: setFilters,
+    onOpenChange: setFiltersOpen,
+    open: filtersOpen,
+    operators,
+    projects,
+  });
   // The hits answer the query in the box, so a query still in flight shows none: the message
   // below the list says which of "type more", "searching", "failed" and "nothing" it is. A
   // refresh that fails keeps the answer the query already has, and so do the hits.
@@ -1789,56 +1789,37 @@ function PaletteDialog({
   });
   // The box, one element in every state of the bar, so the person's focus and words stay in it as
   // the bar turns from the search into the conversation and back. Before Enter it is the combobox
-  // of the list under it; as a conversation it is a plain text box. It is the shared search box
-  // (`SearchBox`), bare, since its frame draws the border: the frame holds the context chip on
-  // its left and, before Enter, the Filter trigger on its right; each keeps its place, empty
-  // where it does not show, so the input is the same element throughout. It takes words past the
-  // search's limit, which the bar names under the list rather than cutting them.
-  const box = (
-    <BoxFrame chip={scope.chip} chipTitle={scope.chipTitle}>
-      <SearchBox
-        bare
-        className={boxInputClassName}
-        combobox={
-          talking
-            ? undefined
-            : { activeId: activeRow?.id, controls: "search-results", expanded: rows.length > 0 }
-        }
-        data-testid="bar-box"
-        label={talking ? "Ask the command bar" : "Search"}
-        maxLength={null}
-        onChange={(value) => {
-          setQuery(value);
-          // A new query is a new list, so the highlight is undecided again and the first
-          // hits to answer it take the head.
-          setActive({ hits: "", id: null, left: false });
-          setArrowed(false);
-          // A failed filing belongs to the words it failed on.
-          if (filing?.state === "failed") {
-            dropFiling();
-          }
-        }}
-        onKeyDown={talking ? handleTalkKey : handleSearchKey}
-        placeholder={placeholder}
-        ref={inputRef}
-        style={boxInputStyle(placeholder)}
-        type={talking ? "text" : "search"}
-        value={query}
-      />
-      {talking ? null : (
-        <SearchNarrowing
-          chips={narrowingChips}
-          count={narrowings.length}
-          filters={filters}
-          onFilters={setFilters}
-          onOpenChange={setFiltersOpen}
-          open={filtersOpen}
-          operators={operators}
-          projects={projects}
-        />
-      )}
-    </BoxFrame>
-  );
+  // of the list under it; as a conversation it is a plain text box. It is the control bar's search
+  // box (`ControlRow`'s `search`), the first control of its line in every state, so the input is
+  // the same element throughout. It takes words past the search's limit, which the bar names
+  // under the list rather than cutting them.
+  const box: SearchBoxProps = {
+    combobox: talking
+      ? undefined
+      : { activeId: activeRow?.id, controls: "search-results", expanded: rows.length > 0 },
+    "data-testid": "bar-box",
+    label: talking ? "Ask the command bar" : "Search",
+    maxLength: null,
+    onChange: (value) => {
+      setQuery(value);
+      // A new query is a new list, so the highlight is undecided again and the first hits to
+      // answer it take the head.
+      setActive({ hits: "", id: null, left: false });
+      setArrowed(false);
+      // A failed filing belongs to the words it failed on.
+      if (filing?.state === "failed") {
+        dropFiling();
+      }
+    },
+    onKeyDown: talking ? handleTalkKey : handleSearchKey,
+    placeholder,
+    ref: inputRef,
+    type: talking ? "text" : "search",
+    value: query,
+  };
+  // What Enter does where the box's words do not say it, under the bar while a conversation is
+  // open (`boxHint`).
+  const hint = talking ? boxHint(asking, query) : undefined;
   // What Enter does on the highlighted row, for the foot.
   const enterHint = enterWord(activeRow);
 
@@ -1905,24 +1886,43 @@ function PaletteDialog({
           ) : null}
           <div
             className={`shrink-0 p-3 ${history ? "hidden" : ""} ${talking ? "border-t" : "border-b"} ${borderDefault}`}
+            ref={stripRef}
           >
             {/* The bar's control bar (`ControlRow`), which is the dialog's own strip rather than
-                a row added to it: the box the words are typed in, with the Filter trigger at its
-                right before Enter, in the search box's place (`box`), and after it a chip for
-                each narrowing that is on. The bar stands in every state of the command bar, so
-                the box in it stays the same element. */}
+                a row added to it: one line of controls in the order every control bar keeps -
+                the box the words are typed in, first; before Enter, the Filter trigger and a
+                chip for each narrowing that is on; the mode menu; and while the run works Stop,
+                the bar's one main action, last. The bar stands in every state of the command
+                bar, and the box keeps its slot in it, so the box stays the same element. */}
             <ControlRow
-              box={
-                <div className="min-w-0 flex-1">
-                  <BoxRow
-                    box={box}
-                    hint={talking ? boxHint(asking, query) : undefined}
-                    onStop={asking.stop}
-                  />
-                </div>
-              }
               chips={talking ? undefined : narrowingChips}
+              display={levelMenu}
+              main={
+                working
+                  ? {
+                      icon: <span aria-hidden="true" className="size-2.5 rounded-sm bg-current" />,
+                      label: "Stop",
+                      onPress: asking.stop,
+                    }
+                  : undefined
+              }
+              search={box}
+              trigger={talking ? undefined : { ...narrowing, count: narrowings.length }}
             />
+            {/* What the bar holds that is no control stands under it, from the box's left edge,
+                as every control bar's does (R8): the hint of what Enter does (design v3, Keys:
+                "the hint under the box says so"), then the context chip, what the bar acts on,
+                whose whole words are its tooltip. */}
+            {hint === undefined ? null : (
+              <p className={`mt-1 text-xs ${textMutedOnSurface}`} data-testid="going-box-hint">
+                {hint}
+              </p>
+            )}
+            {scope.chip === undefined ? null : (
+              <div className="mt-2 flex min-w-0">
+                <ContextChip chip={scope.chip} title={scope.chipTitle} />
+              </div>
+            )}
             {refusal === undefined ? null : (
               <p className={`mt-2 text-xs ${dangerText}`} role="alert">
                 {refusal}

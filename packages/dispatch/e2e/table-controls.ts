@@ -2007,7 +2007,17 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     case "Delivery page":
       return ['search-box "Search pull requests"', 'panel-trigger "Filter"'];
     case "search bar":
-      return ['search-box "Search"', 'panel-trigger "Filter"'];
+      // The mode menu after the trigger, in the display slot. `readBar` names a control by its
+      // title before its words, so where the trigger draws the mode's name it reads as its hover
+      // words; below 640 px it draws its glyph alone, named by the mode that is on, Standard for
+      // a reader who chose none.
+      return [
+        'search-box "Search"',
+        'panel-trigger "Filter"',
+        narrow
+          ? 'display-menu "Standard"'
+          : 'display-menu "How much work the next run may do. A change applies from the next message."',
+      ];
     case "Artifacts tab":
       return narrow
         ? ['search-box "Filter artifacts"', 'more-menu "More"']

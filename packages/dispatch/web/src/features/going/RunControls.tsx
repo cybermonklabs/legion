@@ -1,7 +1,14 @@
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { GoingRun } from "../../api/types";
-import { DisplayMenu } from "../../components/DisplayMenu";
+import { DisplayMenu, type DisplayMenuProps } from "../../components/DisplayMenu";
 import { pillClassName } from "../../components/Pill";
 import { PinIcon } from "../../components/PinButton";
 import {
@@ -39,59 +46,76 @@ const LEVELS: readonly {
   { label: "Deep", level: "deep", use: "big changes and reports; can take minutes" },
 ];
 
+/** What the mode menu says on hover: what a mode sets, and from when. */
+const LEVEL_HINT = "How much work the next run may do. A change applies from the next message.";
+
 /**
- * The mode control (design v3, state 12): a small text button at the left of the box that names
- * how much work the next run may do, "Standard ▾", and the shared display menu of the three modes,
- * each with one line on what it is for (`DisplayMenu`). A change applies from the next message,
- * as the button's hover says. The menu is one pick that a choice ends (`closeOnChoice`): Enter,
- * Space, Down and Up open it on the mode that is on, and the arrows choose in it as in any radio
- * group; a choice puts the cursor back in the box (`focusConversationBox`), else leaves it on the
- * button; Escape closes it and gives the focus back to the button, and leaves the bar and the
- * panel open. The menu stands over the page, so the bar's frame, which cuts off what overflows
- * it, never cuts it, and clear of the whole row the button is in, whose box is taller than the
- * button, so it never covers a corner of the box beside it.
+ * The mode menu (design v3, state 12): a trigger that names how much work the next run may do by
+ * the mode that is on, "Standard", and the shared display menu of the three modes, each with one
+ * line on what it is for (`DisplayMenu`), as the props of that menu. A change applies from the
+ * next message, as the trigger's hover says. The menu is one pick that a choice ends
+ * (`closeOnChoice`): Enter, Space, Down and Up open it on the mode that is on, and the arrows
+ * choose in it as in any radio group; a choice puts the cursor back in the box
+ * (`focusConversationBox`), else leaves it on the trigger; Escape closes it and gives the focus
+ * back to the trigger, and leaves the bar and the panel open. The menu stands over the page, so a
+ * frame that cuts off what overflows it never cuts it. The bar hands these props to its control
+ * bar's display slot, which draws the trigger at the bar's control height; the panel draws them
+ * beside its box (`LevelControl`).
  */
-export function LevelControl(): ReactNode {
+export function useLevelMenu(): DisplayMenuProps {
   const chosen = useGoingValue((of) => of.level);
   const [open, setOpen] = useState(false);
+  return {
+    closeOnChoice: true,
+    "data-testid": "going-level-button",
+    focusAfterChoice: focusConversationBox,
+    label: "Mode",
+    onOpenChange: setOpen,
+    open,
+    openOnArrow: true,
+    sections: [
+      {
+        id: "level",
+        onChange: (value) => {
+          const level = LEVELS.find((one) => one.level === value)?.level;
+          if (level !== undefined) setLevel(level);
+        },
+        options: LEVELS.map(({ label, level, use }) => ({
+          detail: `— ${use}`,
+          label,
+          value: level,
+        })),
+        value: chosen,
+      },
+    ],
+    trigger: LEVELS.find((one) => one.level === chosen)?.label ?? chosen,
+    triggerHint: LEVEL_HINT,
+  };
+}
+
+/**
+ * The panel's mode control (design v3, state 12): the mode menu (`useLevelMenu`) as a small text
+ * button at the left of the panel's box, "Standard ▾". The menu stands clear of the whole row the
+ * button is in, whose box is taller than the button, so it never covers a corner of the box
+ * beside it.
+ */
+export function LevelControl(): ReactNode {
+  const menu = useLevelMenu();
   const wrapper = useRef<HTMLDivElement>(null);
-  const named = LEVELS.find((one) => one.level === chosen)?.label ?? chosen;
   return (
     <div className="shrink-0" data-testid="going-level" ref={wrapper}>
       <DisplayMenu
-        closeOnChoice
-        data-testid="going-level-button"
-        focusAfterChoice={focusConversationBox}
-        label="Mode"
-        onOpenChange={setOpen}
-        open={open}
-        openOnArrow
+        {...menu}
         placeClearOf={() => wrapper.current?.parentElement ?? null}
-        sections={[
-          {
-            id: "level",
-            onChange: (value) => {
-              const level = LEVELS.find((one) => one.level === value)?.level;
-              if (level !== undefined) setLevel(level);
-            },
-            options: LEVELS.map(({ label, level, use }) => ({
-              detail: `— ${use}`,
-              label,
-              value: level,
-            })),
-            value: chosen,
-          },
-        ]}
         trigger={
           <>
-            {named} <span aria-hidden="true">▾</span>
+            {menu.trigger} <span aria-hidden="true">▾</span>
           </>
         }
         // One width whatever the mode is named, so the box beside it never moves as the mode
         // changes (design v3, state 12), with the caret right after the label and the room left
         // after it, never across the button from a short label.
         triggerClassName={`inline-flex min-h-11 w-20 items-center justify-start gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${textSecondaryOnSurface} ${surfaceMutedHoverBg}`}
-        triggerHint="How much work the next run may do. A change applies from the next message."
       />
     </div>
   );
@@ -386,14 +410,25 @@ export function focusConversationBox(): boolean {
   return box !== undefined && box !== null;
 }
 
+/** Makes the element `row` holds the row of the conversation's box on the screen while it is
+ *  drawn, so `focusConversationBox` puts the cursor in the first box it holds: the panel's
+ *  `BoxRow`, or the bar's strip, whose control bar holds the bar's box. */
+export function useConversationBoxRow(row: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const shown = row.current ?? undefined;
+    shownBoxRow = shown;
+    return () => {
+      if (shownBoxRow === shown) shownBoxRow = undefined;
+    };
+  }, [row]);
+}
+
 /** The padding and line of the box's input, which set the box's height inside its frame's border
  *  (`BoxFrame`), with the floor `styles.css` puts on every input below `xl`. */
 const boxLineClassName = "py-2 text-sm";
 
-/** The input the person types in, inside the box's frame (`BoxFrame`), which draws its border.
- *  The clear button a browser draws in a search box keeps a gap from the words before it, which
- *  it would otherwise touch where the words fill the box. */
-export const boxInputClassName = `block min-w-0 flex-1 px-1.5 ${boxLineClassName} outline-none [&::-webkit-search-cancel-button]:ms-2 ${bgTransparent}`;
+/** The input the person types in, inside the box's frame (`BoxFrame`), which draws its border. */
+export const boxInputClassName = `block min-w-0 flex-1 px-1.5 ${boxLineClassName} outline-none ${bgTransparent}`;
 
 /**
  * The least width of the box's input, from what it says it does now (`placeholder`, `boxWords`):
@@ -405,18 +440,51 @@ export function boxInputStyle(placeholder: string): CSSProperties {
   return { minWidth: `calc(${[...placeholder].length}ch + 0.75rem)` };
 }
 
-/** The words a chip of a project says before its key, which a screen reader hears and the box
- *  shows only in the chip's tooltip. */
+/** The words a chip of a project says before its key, which a screen reader hears and the chip
+ *  shows only in its tooltip. */
 const PROJECT_WORDS = /^(the project )(\S+)$/u;
 
 /**
- * The conversation's box, in the bar and in the panel (design v3, states 1, 2 and 10): one frame
- * holding the context chip on its left (`chip`, cut where the chip ends, its whole words in
- * `chipTitle`), then `children` - the input, and in the bar before Enter its Filter trigger - so
- * the chip stands in the same place on every surface. A project's chip shows its key alone,
+ * The context chip (design v3, states 1, 2 and 10): what the next run acts on (`chip`), cut where
+ * the chip ends, its whole words in its tooltip (`title`). A project's chip shows its key alone,
  * "OPS", as the design draws a chip, and keeps "the project OPS" for a screen reader and its
- * tooltip, so it stays whole beside Stop in the panel. Where the frame is narrow, the chip is cut
- * before the input's words are (`boxInputStyle`).
+ * tooltip, so it stays whole beside Stop in the panel. The panel draws it in its box's frame
+ * (`BoxFrame`), and the bar under its control bar, which holds controls alone.
+ */
+export function ContextChip({
+  chip,
+  title,
+}: {
+  readonly chip: string;
+  readonly title: string | undefined;
+}): ReactNode {
+  const project = PROJECT_WORDS.exec(chip);
+  return (
+    <span
+      // `shrink!` over the pill's own `shrink-0`: in a frame, the chip, not what the box says,
+      // gives way.
+      className={`${pillClassName("label")} max-w-48 min-w-0 shrink!`}
+      data-testid="going-box-chip"
+      title={title}
+    >
+      <span className="min-w-0 truncate">
+        {project === null ? (
+          chip
+        ) : (
+          <>
+            <span className="sr-only">{project[1]}</span>
+            {project[2]}
+          </>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The panel's box (design v3, state 10): one frame holding the context chip on its left
+ * (`ContextChip`, `chip` with its whole words in `chipTitle`), then `children`, the input. Where
+ * the frame is narrow, the chip is cut before the input's words are (`boxInputStyle`).
  */
 export function BoxFrame({
   children,
@@ -427,42 +495,22 @@ export function BoxFrame({
   readonly chip: string | undefined;
   readonly chipTitle: string | undefined;
 }): ReactNode {
-  const project = chip === undefined ? null : PROJECT_WORDS.exec(chip);
   return (
     <div
       className={`flex min-w-48 flex-1 items-center gap-1.5 rounded-lg border px-1.5 ${inputClasses(true)} ${focusWithinBorder}`}
     >
-      {chip === undefined ? null : (
-        <span
-          // `shrink!` over the pill's own `shrink-0`: the chip, not what the box says, gives way.
-          className={`${pillClassName("label")} max-w-48 min-w-0 shrink!`}
-          data-testid="going-box-chip"
-          title={chipTitle}
-        >
-          <span className="min-w-0 truncate">
-            {project === null ? (
-              chip
-            ) : (
-              <>
-                <span className="sr-only">{project[1]}</span>
-                {project[2]}
-              </>
-            )}
-          </span>
-        </span>
-      )}
+      {chip === undefined ? null : <ContextChip chip={chip} title={chipTitle} />}
       {children}
     </div>
   );
 }
 
 /**
- * The row of the conversation's box, in the bar and in the panel (design v3, states 2 and 12):
- * the mode control at its left, the box itself (`box`, its `BoxFrame` with the context chip), and
- * Stop at its right while the run works; under it, the hint of what Enter does (`boxHint`). The
- * box keeps its place among the row's parts in every state, so the element the person types in,
- * and its focus, stay as the row changes. While the row is drawn, `focusConversationBox` puts the
- * cursor in its box.
+ * The row of the panel's box (design v3, states 10 and 12): the mode control at its left, the box
+ * itself (`box`, its `BoxFrame` with the context chip), and Stop at its right while the run works;
+ * under it, the hint of what Enter does (`boxHint`). The box keeps its place among the row's parts
+ * in every state, so the element the person types in, and its focus, stay as the row changes.
+ * While the row is drawn, `focusConversationBox` puts the cursor in its box.
  */
 export function BoxRow({
   box,
@@ -475,13 +523,7 @@ export function BoxRow({
 }): ReactNode {
   const working = useGoingValue(conversationWorking);
   const row = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const shown = row.current ?? undefined;
-    shownBoxRow = shown;
-    return () => {
-      if (shownBoxRow === shown) shownBoxRow = undefined;
-    };
-  }, []);
+  useConversationBoxRow(row);
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2" ref={row}>

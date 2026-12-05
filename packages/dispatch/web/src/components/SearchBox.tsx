@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 
 import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
 import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
@@ -7,10 +7,6 @@ import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from ".
 import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
-  /** For the one box whose host draws the fill, the border and the padding around it: the
-   *  command bar, whose box stands between its chip and its Filter trigger in one frame. The box
-   *  then wears `className` alone, and no title, since the frame cuts no query short. */
-  readonly bare?: boolean;
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
    *  radius belong to the box, so one page's search never looks like another's. Where the box
    *  draws a `hint`, it is the layout of the box and its hint together. */
@@ -55,8 +51,6 @@ export interface SearchBoxProps {
   /** The input itself, for a page whose shortcut puts the reader in it (the Inbox's `f`). */
   readonly ref?: Ref<HTMLInputElement>;
   readonly size?: ControlSize;
-  /** For the command bar's box, the least width the words it shows need. */
-  readonly style?: CSSProperties;
   /** `"text"` for the command bar's box while it holds a conversation: the same input, then no
    *  search. Every other box is a search box. */
   readonly type?: "search" | "text";
@@ -74,10 +68,9 @@ export const SEARCH_HINT_ROOM = "pr-8";
  * ring as well as the border, because a page whose shortcut lands the reader here must show
  * them where they are. Outside `NoTooltips`, the title shows the whole query if present and
  * the limit if capped, on separate lines when both are present. Inside `NoTooltips`, the box
- * uses the issue page's field colours and sets no title, and a bare box sets none anywhere.
+ * uses the issue page's field colours and sets no title.
  */
 export function SearchBox({
-  bare = false,
   className,
   combobox,
   "data-testid": testId,
@@ -93,7 +86,6 @@ export function SearchBox({
   placeholder,
   ref,
   size = "comfortable",
-  style,
   type = "search",
   value,
 }: SearchBoxProps): ReactNode {
@@ -127,7 +119,7 @@ export function SearchBox({
     <input
       aria-keyshortcuts={hint}
       aria-label={label}
-      className={bare ? className : boxClass}
+      className={boxClass}
       data-control={CONTROL.searchBox}
       data-testid={testId}
       hidden={wrapped ? undefined : hidden}
@@ -138,8 +130,7 @@ export function SearchBox({
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       ref={ref}
-      style={style}
-      title={bare ? undefined : title}
+      title={title}
       type={type}
       value={value}
       {...drives}
