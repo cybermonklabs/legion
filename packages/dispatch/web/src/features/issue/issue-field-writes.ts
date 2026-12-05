@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
+import { isPages } from "../../api/corrected-post";
 import { mergeIssue } from "../../api/issue-cache";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -375,7 +376,9 @@ function newestPicks(client: QueryClient, watch: Watch, issueKey?: string): Show
 /** The moments of the client's answers, in one order: each read's request, stamped as it is sent
  *  (`sent`) for as long as the client's watch lives, whether a pick is live then or not - each
  *  attempt of the read, its first and each retry, where the client tells each attempt
- *  (`DispatchQueryClient`), and else the read's first, as its fetch begins; a read of a project's
+ *  (`DispatchQueryClient`), and else the read's first, as its fetch begins; an infinite read's
+ *  (`useInfiniteQuery`) as each fetch of it begins, since its answer holds the page its first
+ *  request asked for, whichever page a later request or a retry asks for; a read of a project's
  *  list that waits for the project's board moves stamped again as its request goes out once they
  *  are answered (`sendWaiting`) - and each landing of a write, as its answer arrives, before
  *  anything the landing starts is sent (`confirmLanding`). A read sent before the watch began has
@@ -384,12 +387,10 @@ let clock = 0;
 const sentAt = new WeakMap<Query, number>();
 
 /** A read of an issue's detail, a list of issues or the Inbox as Dispatch answered it, cut to how
- *  each issue it holds shows the fields a pick changes (`answeredLooks`), with the moment its
- *  request went out (`sentAt`). */
-interface Read {
-  readonly at: number;
-  readonly looks: ReadonlyMap<string, Look>;
-}
+ *  each issue it holds shows the fields a pick changes (`answeredLooks`), by the issue's key, each
+ *  with the moment the request it came in went out (`sentAt`): one moment for every issue of the
+ *  read, but where a further page of an infinite read added its issues at its own (`keepAnswer`). */
+type Read = ReadonlyMap<string, Confirmed>;
 
 /** How a field of an issue shows as Dispatch last confirmed it, with the moment of the answer it
  *  comes from (`clock`). */
@@ -430,17 +431,33 @@ function answersOf(client: QueryClient): Answers {
  *  issue's query keeps the issue it holds, picks and all, over an answer older than that issue
  *  (`issueQuery`). That promise hands the answer on a moment later, so the moment and the record
  *  it goes in are taken now: an answer given before whoever is signed in changed is not kept for
- *  the person after (`reset`). */
+ *  the person after (`reset`). A further page of an infinite read (`fetchNextPage`) answers with
+ *  every page the read holds, the ones before it as the cache held them when it was asked for,
+ *  picks shown over them and all: of that answer the new page alone is Dispatch's, kept over what
+ *  the reads of the pages before it answered, each issue of those at the moment of its own read. */
 function keepAnswer(client: QueryClient, query: Query): void {
   const at = sentAt.get(query) ?? 0;
   const { reads } = answersOf(client);
   const { queryHash, queryKey } = query;
+  const further = query.state.fetchMeta?.fetchMore?.direction;
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
-    // Last in the order the reads answered: of two with no stamp, the later is the newer.
-    reads.delete(queryHash);
-    reads.set(queryHash, { at, looks: answeredLooks(queryKey, data) });
+    const looks = new Map(further === undefined ? undefined : reads.get(queryHash));
+    const answered = further === undefined ? data : newPage(data, further);
+    for (const [key, look] of answeredLooks(queryKey, answered)) looks.set(key, { at, look });
+    // Last in the order the reads answered: of two with no stamp, the later is the newer. A
+    // further page keeps the place of the read it adds to.
+    if (further === undefined) reads.delete(queryHash);
+    reads.set(queryHash, looks);
   });
+}
+
+/** The page a further page's fetch of an infinite read added to `data`, the read's pages, as
+ *  pages of their own: the last of them for a next page, the first for a previous one. */
+function newPage(data: unknown, direction: "forward" | "backward"): unknown {
+  if (!isPages(data)) return data;
+  const at = direction === "forward" ? data.pages.length - 1 : 0;
+  return { pages: data.pages.slice(at, at + 1), pageParams: data.pageParams.slice(at, at + 1) };
 }
 
 /** How `of`'s field shows as Dispatch last confirmed it: the field in the newest answer Dispatch
@@ -463,13 +480,14 @@ function confirmedOf(
   let newest = kept.landings.get(name);
   // Of the answers that hold the issue, only the Inbox's name who its rows wait on (`waiting`).
   let inbox: Confirmed | undefined;
-  for (const { at, looks } of kept.reads.values()) {
-    const answered = looks.get(of.issueKey);
+  for (const read of kept.reads.values()) {
+    const answered = read.get(of.issueKey);
     if (answered === undefined) continue;
-    const waits = of.field === "assignee" && answered.waiting !== undefined;
-    if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
+    const { at } = answered;
+    const waits = of.field === "assignee" && answered.look.waiting !== undefined;
+    if (waits && (inbox === undefined || at >= inbox.at)) inbox = answered;
     if (newest !== undefined && at < newest.at) continue;
-    const look = fieldLook(answered, of.field);
+    const look = fieldLook(answered.look, of.field);
     if (look !== undefined) newest = { at, look };
   }
   if (newest === undefined) {
@@ -593,10 +611,10 @@ function putBack(
 }
 
 /** Stamps the read of `query` as sent now (`sentAt`): an attempt of it starts, its first or a
- *  retry, and its request goes out - but for a read of a project's list while a board move of
- *  the project is unanswered, which is noted as one that waits (`waiting`), and whose request
- *  goes out once the moves are answered (`sendWaiting`). A hold of an older value on the query
- *  ends: its next answer is this request's (`holdReads`). */
+ *  retry, and its request goes out, or a fetch of an infinite read begins - but for a read of a
+ *  project's list while a board move of the project is unanswered, which is noted as one that
+ *  waits (`waiting`), and whose request goes out once the moves are answered (`sendWaiting`). A
+ *  hold of an older value on the query ends: its next answer is this request's (`holdReads`). */
 function sent(client: QueryClient, watch: Watch, query: Query): void {
   sentAt.set(query, ++clock);
   const project = listedProject(query.queryKey);
@@ -606,14 +624,14 @@ function sent(client: QueryClient, watch: Watch, query: Query): void {
 }
 
 /** What one change of the client's cache does. A read is stamped as its fetch begins (`sent`)
- *  where the client does not tell each attempt of it, and the answer of each read of a cache a
- *  pick shows on is kept as Dispatch gave it (`keepAnswer`), whether a pick is live or not; a
- *  query the client lets go of takes its answer and its hold with it. While the watch shows a
- *  field or holds a read: an answer of a read, or a merge of another write's answer, on such a
- *  cache has each field a pick of which is live shown again over it as the newest live write of
- *  that field; an answer of a read older than the value a landing or a put back left for a field
- *  shown on it (`holdReads`) has that value shown again over it, and ends its hold, as its
- *  failure, its cancelling or a new request of that query (`sent`) does. */
+ *  where the client does not tell each attempt of it or it is an infinite read, and the answer
+ *  of each read of a cache a pick shows on is kept as Dispatch gave it (`keepAnswer`), whether a
+ *  pick is live or not; a query the client lets go of takes its answer and its hold with it.
+ *  While the watch shows a field or holds a read: an answer of a read, or a merge of another
+ *  write's answer, on such a cache has each field a pick of which is live shown again over it as
+ *  the newest live write of that field; an answer of a read older than the value a landing or a
+ *  put back left for a field shown on it (`holdReads`) has that value shown again over it, and
+ *  ends its hold, as its failure, its cancelling or a new request of that query (`sent`) does. */
 function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEvent): void {
   if (writing) return;
   const { query } = event;
@@ -625,9 +643,13 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   }
   if (event.type !== "updated") return;
   const { action } = event;
-  // A client that tells each attempt of a read has it stamped then (`begin`); any other tells
-  // only the first, as the read's fetch begins.
-  if (action.type === "fetch" && !(client instanceof DispatchQueryClient)) {
+  // A client that tells each attempt of a read has it stamped then (`begin`), but for an
+  // infinite read, which it tells once for each page: that read, and every read of any other
+  // client, which tells only the first, is stamped as its fetch begins.
+  if (
+    action.type === "fetch" &&
+    (!(client instanceof DispatchQueryClient) || query.queryType === "infinite")
+  ) {
     sent(client, watch, query);
   }
   const fetched = action.type === "success" && action.manual !== true;
@@ -751,19 +773,20 @@ function sendWaiting(client: QueryClient, watch: Watch): void {
 }
 
 /** Begins the watch of `client`, whose store `writes` is, where it has none, for as long as the
- *  client lives: of each attempt of a read, where the client tells each (`DispatchQueryClient`),
- *  which stamps it (`sent`); of its cache - each read's request and answer, and what each answer
- *  does to the picks shown (`answered`); of its store, since a write of another kind that sets a
- *  field a pick shows can join the issue's line after the surface that made it has written its
- *  own cache, and of what becomes of each write - what its landing told, and each field it was
- *  followed for (`ended`); and of its board moves, each change of which shows the newest write of
- *  each field again, each landing with no answer of which stored each field it set
- *  (`landedMove`), and the last of a project's answered sends each read of its lists that waited
- *  for them (`sendWaiting`). Its listeners hear every change of the app, so while the watch
- *  shows no field and holds no read each one returns at once - but for the attempts', which still
- *  stamp a read sent, the cache's, which still keeps an answer given, the store's outcomes, which
- *  still keep what a landing told, and the board moves', which still keep a move's landing with
- *  no answer and stamp a waiting read as it goes out. */
+ *  client lives: of each attempt of a read but an infinite one, where the client tells each
+ *  (`DispatchQueryClient`), which stamps it (`sent`); of its cache - each read's request and
+ *  answer, and what each answer does to the picks shown (`answered`); of its store, since a
+ *  write of another kind that sets a field a pick shows can join the issue's line after the
+ *  surface that made it has written its own cache, and of what becomes of each write - what its
+ *  landing told, and each field it was followed for (`ended`); and of its board moves, each
+ *  change of which shows the newest write of each field again, each landing with no answer of
+ *  which stored each field it set (`landedMove`), and the last of a project's answered sends
+ *  each read of its lists that waited for them (`sendWaiting`). Its listeners hear every change
+ *  of the app, so while the watch shows no field and holds no read each one returns at once -
+ *  but for the attempts', which still stamp a read sent, the cache's, which still keeps an
+ *  answer given, the store's outcomes, which still keep what a landing told, and the board
+ *  moves', which still keep a move's landing with no answer and stamp a waiting read as it goes
+ *  out. */
 function begin(client: QueryClient, writes: Writes): Watch {
   const begun = watches.get(client);
   if (begun !== undefined) return begun;
@@ -781,7 +804,7 @@ function begin(client: QueryClient, writes: Writes): Watch {
   if (client instanceof DispatchQueryClient) {
     client.onAttempt((queryHash) => {
       const query = client.getQueryCache().get(queryHash);
-      if (query !== undefined) sent(client, watch, query);
+      if (query !== undefined && query.queryType !== "infinite") sent(client, watch, query);
     });
   }
   writes.subscribe(() => {

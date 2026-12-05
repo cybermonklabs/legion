@@ -1,5 +1,5 @@
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
-import { useMemo } from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
@@ -61,6 +61,18 @@ declare module "@tanstack/react-table" {
     value?: [TData, TValue];
   }
 }
+
+/** A table can retain internal queue positions for actions without rendering a partial order. */
+export const QueuePlacesContext = createContext(true);
+
+function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
+  const counted = useContext(QueuePlacesContext);
+  return !counted || place === undefined ? null : (
+    <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
+      #{place}
+    </span>
+  );
+}
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
@@ -119,14 +131,7 @@ const renderings = (
     accessorFn: (item) => item.queue,
     sortUndefined: "last",
     sortDescFirst: false,
-    cell: ({ getValue }) => {
-      const place = getValue<number | undefined>();
-      return place === undefined ? null : (
-        <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
-          #{place}
-        </span>
-      );
-    },
+    cell: ({ getValue }) => <QueuePlace place={getValue<number | undefined>()} />,
   },
   key: {
     header: "Key",

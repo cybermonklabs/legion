@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The preamble the acceptance drivers share: the bearer each run reads, the directory it works in,
-# the lines it prints for a check, the CLI it runs and the steps of the two looks at production.
+# the lines it prints for a check, the CLI it runs and the steps of the three looks at production.
 # Sourced, never run. Each function that refuses prints why on stderr and exits the calling script
 # with 2; one that names its usage calls the caller's own `usage`.
 #
@@ -204,14 +204,16 @@ hold_roles() {
   pass "$section" "gave the roles of $issue: $*"
 }
 
-# The two looks at production, priorities-production.sh and priority-list-production.sh, share
-# what follows: each reads Dispatch's access log in production's container logs, and only once
-# production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
-# on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
-# exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
-# LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
-# `fleet_waits` its `fleet`, `since_s` and `since` as the caller leaves them.
+# The looks at production, priorities-production.sh, priority-list-production.sh and
+# priority-page-production.sh, share what follows: each reads Dispatch's access log in
+# production's container logs, and only once production's fleet serves a commit that carries
+# MERGE_SHA. A look that cannot measure prints why on stderr and exits 2, as a refusal above does;
+# a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`
+# and `work`, `fleet_commit` its `base` and `work`, `carries` its `merge` (MERGE_SHA, checked) and
+# `work`, `container_log`, through which `access_log` reads, its `work` and LOGGING_PROJECT,
+# `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and `fleet_waits` its
+# `fleet`, `since_s` and `since` as the caller leaves them. The two probes of the issue list send
+# reads of their own, whose steps come last and name what they read of the look.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -305,6 +307,18 @@ access_log() {
   container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
 }
 
+# request_fields LINE WHOSE: sets `status` and `elapsed`, the status and the elapsed_ms LINE holds,
+# an access log line of a request with a space before and after it. A line that lacks either ends
+# the run, which cannot measure, on `WHOSE holds no status:LINE` or `WHOSE holds no
+# elapsed_ms:LINE`.
+# shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
+request_fields() {
+  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
+  status=$((10#${BASH_REMATCH[1]}))
+  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
+  elapsed=$((10#${BASH_REMATCH[1]}))
+}
+
 # announcement: the server's newest announcement of a build in production's container logs over
 # the 7 days before now, the entry's own time and its line. The server writes that line once, when
 # every live server process serves one build
@@ -367,4 +381,448 @@ fleet_waits() {
   printf "production's fleet serves %s, and its three hours start at %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
     "$fleet" "$since" "$(stamp $((since_s + wait_s)))" "$since" "$fleet"
   exit 3
+}
+
+# now: the host's clock, in seconds since the epoch. A clock that answers no count of seconds ends
+# the look, which cannot measure.
+now() {
+  local seconds
+  seconds="$(date -u +%s)"
+  [[ "$seconds" =~ ^[0-9]+$ ]] || cannot_measure "date -u +%s answered $seconds, not a count of seconds"
+  printf '%s' "$seconds"
+}
+
+# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT and curl's stderr in $work/curl.
+# Sets `code`, 000 where no answer came, and `elapsed_us`, curl's time_total in microseconds, the
+# whole --max-time where curl wrote none.
+# shellcheck disable=SC2034 # $elapsed_us is this function's answer, read by its caller
+# shellcheck disable=SC2154 # max_time_s is set by the look that sources this file
+fetch() {
+  local out="$1" url="$2" total=''
+  shift 2
+  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
+    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+  read -r code total <"$work/written" || true
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    local fraction="${BASH_REMATCH[2]}000000"
+    elapsed_us=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6}))
+  elif [[ "$total" =~ ^[0-9]+$ ]]; then
+    elapsed_us=$((10#$total * 1000000))
+  else
+    elapsed_us=$((max_time_s * 1000000))
+  fi
+}
+
+# The probes of the issue list, priority-list-production.sh's reads of its three forms and
+# priority-page-production.sh's reads of the page's first-rows request, each named by its
+# User-Agent, whose access log lines a look reads back. The probe id is the fleet's commit, a slash
+# and 16 random hex digits. A later look takes the probe's PROBE_ID, PROBE_AT and PROBE_STOPPED,
+# sends nothing, and reads that probe's lines back. The steps below read what the look sets:
+# `forms`, the forms in the order the probe sends them; `reads_per_form` and `stop_after`;
+# `wanted`, yes where the look measures a fleet that carries MERGE_SHA and no where BEFORE_DEPLOY=1
+# measures one that does not, and `before_deploy`; `log_window_s`, `log_pause_s` and `log_pauses`;
+# `base`, `merge` and `work`. `probe_log_wait` calls the look's own `read_log` and `complete`, as
+# `hold_roles` calls its `send`.
+
+# fleet_serves_merge WAIT: the steps before a probe is sent. /healthz's `fleet_commit` must carry
+# MERGE_SHA by GitHub's compare (`wanted` yes), or with BEFORE_DEPLOY=1 must not (`wanted` no), and
+# the look waits otherwise (exit 3); then that commit must have served for WAIT seconds since
+# FLEET_SINCE (`fleet_since`, `fleet_waits`), which BEFORE_DEPLOY=1 skips. Sets `fleet`.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+fleet_serves_merge() {
+  local now_s
+  fetch "$work/healthz" "$base/healthz"
+  fleet_commit "$code"
+  carries "$fleet"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then
+      printf "production's fleet serves %s, which carries %s (GitHub's compare: %s), and BEFORE_DEPLOY=1 measures a fleet that does not\n" \
+        "$fleet" "$merge" "$compared"
+    else
+      printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s)\n" \
+        "$fleet" "$merge" "$compared"
+    fi
+    exit 3
+  fi
+  if ((before_deploy)); then
+    printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
+      "$fleet" "$merge" "$compared"
+  else
+    now_s="$(now)"
+    fleet_since "$now_s"
+    fleet_waits "$now_s" "$1"
+  fi
+}
+
+# largest_priority: the live priority with the most open issues by GET /api/v1/priorities, which
+# counts each priority's open work by status (`work.by_status`). Sets `priority` and `open_issues`,
+# and prints them. An answer other than 200, or one that names no live priority with an open
+# issue, ends the look, which cannot measure.
+# shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
+largest_priority() {
+  local largest
+  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  [[ "$code" == 200 ]] ||
+    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
+  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+    | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
+  read -r priority open_issues <<<"$largest" || true
+  [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
+    cannot_measure "no live priority has an open issue: $(head -c 300 "$work/priorities")"
+  printf 'priority %s: %s open issues\n' "$priority" "$open_issues"
+}
+
+# probe_starts: the probe a look sends. Sets `probe_id`, the fleet's commit, a slash and 16 random
+# hex digits; `probe_at_s`, a minute before now, from which the look reads the probe's lines back;
+# and `probe_at`, that time as a look prints it.
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_starts() {
+  probe_id="$fleet/$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
+  probe_at_s=$(($(now) - 60))
+  probe_at="$(stamp "$probe_at_s")"
+}
+
+# probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
+# a look prints them, all three or none. Sets `replay` to 1 where they are given, and then
+# `probe_id`, `probe_commit` (the commit inside the probe id), `probe_at`, `probe_at_s` (PROBE_AT
+# in seconds since the epoch) and `stopped`; and to 0 where none is. A value no look prints ends
+# the look, which cannot measure.
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_inputs() {
+  local names
+  replay=0
+  [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]] || return 0
+  [[ -n "${PROBE_ID:-}" && -n "${PROBE_AT:-}" && -n "${PROBE_STOPPED:-}" ]] ||
+    cannot_measure "PROBE_ID, PROBE_AT and PROBE_STOPPED come together, as the line that ends a look prints them"
+  [[ "$PROBE_ID" =~ ^([0-9a-f]{40})/[0-9a-f]{16}$ ]] ||
+    cannot_measure "PROBE_ID is $PROBE_ID, not a commit's 40 hex digits, a slash and 16 hex digits"
+  probe_commit="${BASH_REMATCH[1]}"
+  probe_id="$PROBE_ID"
+  probe_at="$PROBE_AT"
+  epoch PROBE_AT
+  probe_at_s="$epoch_s"
+  stopped="$PROBE_STOPPED"
+  printf -v names '%s|' "${forms[@]}"
+  if [[ "$stopped" =~ ^(${names%|}):([0-9]+)$ ]]; then
+    ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
+      cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
+  elif [[ "$stopped" != none ]]; then
+    cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as ${forms[0]}:$stop_after"
+  fi
+  replay=1
+}
+
+# probe_replays: the step of a look that took an earlier probe (`replay`): the commit inside its
+# probe id must carry MERGE_SHA, or with BEFORE_DEPLOY=1 must not, else the probe read another
+# build and the look cannot measure.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_replays() {
+  local relation
+  carries "$probe_commit"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
+    cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
+  fi
+  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+}
+
+# probe_log_wait: the probe's lines the log holds (the look's `read_log`), read again every
+# `log_pause_s` seconds, at most `log_pauses` times, until the log holds every line the probe sent
+# (the look's `complete`).
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_log_wait() {
+  local pauses=0
+  read_log
+  until complete || ((pauses >= log_pauses)); do
+    sleep "$log_pause_s"
+    pauses=$((pauses + 1))
+    read_log
+  done
+}
+
+# probe_ends MISSING RESTART: the line a look that did not fail ends on where it waits (exit 3),
+# from the host's clock (`now`). With MISSING 1 the log lacks lines of the probe: within the two
+# hours after PROBE_AT the look is read again in ten minutes with the probe's values; after them
+# those lines are lost. With RESTART 1 a form stopped where the server was not slow. Each of those
+# two owes a new probe an hour from now. With neither, the look goes on.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_ends() {
+  local now_s
+  (($1 || $2)) || return 0
+  now_s="$(now)"
+  if (($1)); then
+    if ((now_s < probe_at_s + log_window_s)); then
+      printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' \
+        "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped"
+      exit 3
+    fi
+    printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
+  fi
+  printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $((now_s + 3600)))"
+  exit 3
+}
+
+# The check of the priority page in the lab, priority-page-lab.sh, prints these two lines of its
+# browser run's loads, which read the caller's `most_rows`, the most rows a read behind a load's
+# first rows may ask for.
+
+# navigation_line FILE: `navigation to the first row: p90 N ms over M loads`, the times FILE holds,
+# one a line, from each load's navigation to its first row; nothing where it holds none.
+navigation_line() {
+  [[ -s "$1" ]] || return 0
+  printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$1")" "$(wc -l <"$1")"
+}
+
+# first_page_read URL: whether URL is a first-page read: a read from offset 0 (or naming no
+# offset) whose limit is 1 to `most_rows`.
+# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
+first_page_read() {
+  local limit offset=0
+  [[ "$1" =~ [?\&]limit=([0-9]+)(\&|$) ]] || return 1
+  limit="${BASH_REMATCH[1]}"
+  [[ "$1" =~ [?\&]offset=([0-9]+)(\&|$) ]] && offset="${BASH_REMATCH[1]}"
+  ((10#$limit >= 1 && 10#$limit <= most_rows && 10#$offset == 0))
+}
+
+# paged_line MISSING LOADS: the `paged:` verdict. It holds where each of the LOADS loads sent a
+# first-page read (`first_page_read`), and misses where MISSING of them sent none.
+# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
+paged_line() {
+  if (($1 == 0)); then
+    printf 'paged: every load sends a first-page read with a limit of at most %d\n' "$most_rows"
+  else
+    printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d\n' \
+      "$1" "$2" "$most_rows"
+  fi
+}
+
+# read_issue_page_rows MODULE [FORM]: the shared page-size import for both checks. FORM=whole
+# allows a checkout with no export, but refuses one whose app still pages these reads.
+# Every failed paged import uses the same failure report.
+read_issue_page_rows() {
+  local module="$1" form="${2:-paged}" valid=0
+  require_commands bun
+  page_rows="$(bun -e 'import(process.argv.at(-1)).then((m) => console.log(m.ISSUE_PAGE_ROWS))' \
+    "$module" 2>"$work/issue-pages")" || page_rows=''
+  [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] && valid=1
+  if [[ "$form" == whole ]]; then
+    ((valid == 0)) ||
+      cannot_measure "READS_WHOLE=1, but $module exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app reads the in-flight fault list and listAll in pages"
+    page_rows=''
+  elif ((valid == 0)); then
+    cannot_measure "$module exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages"))"
+  fi
+}
+
+# listall_check MODULE ADVANCES PATH: whether the issues table actions' `listAll`
+# (`everyAdvancesIssue` of MODULE, the checkout's web/src/api/queries.ts) sends exactly one
+# request, PATH, the whole read the check's listAll line times. Its requests are recorded under a
+# stand-in fetch that answers a whole read with 450 rows and a page with its part of them, so a
+# listAll that reads in pages sends every page it would. Prints the verdict line and sets
+# listall_same to 1 or 0; a module that cannot be read, or exports no everyAdvancesIssue, cannot be
+# measured (exit 2).
+listall_check() {
+  local module="$1" advances="$2" path="$3" sent
+  require_commands bun
+  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
+  sent="$(bun -e '
+    const [module, advances] = process.argv.slice(-2);
+    const sent = [];
+    globalThis.document ??= { querySelectorAll: () => [] };
+    const rows = (from, count) => Array.from({ length: count }, (_, i) => ({ key: `LAB-${from + i}` }));
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input), "http://lab.invalid");
+      sent.push(url.pathname + url.search);
+      if (!url.searchParams.has("limit")) return Response.json(rows(0, 450));
+      const limit = Number(url.searchParams.get("limit"));
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const count = Math.max(0, Math.min(limit, 450 - offset));
+      return Response.json({ issues: rows(offset, count), total: 450, limit, offset });
+    };
+    import(module)
+      .then(async (m) => {
+        if (typeof m.everyAdvancesIssue !== "function") throw new Error("exports no everyAdvancesIssue");
+        await m.everyAdvancesIssue({ advances });
+        console.log(sent.join("\n"));
+      })
+      .catch((error) => {
+        console.error(String(error));
+        process.exit(1);
+      });
+  ' "$module" "$advances" 2>"$work/listall-probe")" ||
+    cannot_measure "$module: the table actions' listAll could not be read ($(head -c 600 "$work/listall-probe"))"
+  # shellcheck disable=SC2034 # $listall_same is this function's answer, read by its caller
+  if [[ "$sent" == "$path" ]]; then
+    listall_same=1
+    printf 'listAll: the table actions send only the whole read timed here\n'
+  else
+    listall_same=0
+    printf 'listAll: the table actions send other reads than the whole read timed here (%s)\n' \
+      "$(tr '\n' ' ' <<<"$sent" | head -c 600)"
+  fi
+}
+
+# listall_spans API FORM RUNS ADVANCES: times the issues table actions' `listAll` where the app
+# calls it, RUNS times, against the lab server at `base` with the bearer in `$work/auth`. API is
+# the checkout's web/src/api. Its own client (`api` of client.ts) sends every read as the page
+# sends it, through a fetch that passes each request on to the server, and a read's span runs from
+# its first request's start to the end of its last answer's body, on this one process's clock. In
+# each run the paged form first sends main's single read of the listing alone
+# (`api.listIssues({ advances: [ADVANCES] })`, as main's listAll sends it), then the checkout's
+# own listAll (`everyAdvancesIssue` of queries.ts) and its own first page of the listing
+# (`advancesIssuePage`) together, as the page sends its first page beside its whole read. The
+# whole form (READS_WHOLE=1, whose checkout holds no such listAll) sends main's single read alone,
+# and nothing else. Writes the spans in ms, one a line, to $work/listall-span (the checkout's
+# listAll, or the whole form's single read), $work/listall-single-span and
+# $work/listall-first-span, and each answer other than 200 to $work/listall-failed as
+# `<read> <status>`. Each request goes under the user agent `<agent_prefix>/listall/<run>`,
+# `<agent_prefix>/listall-single/<run>` or `<agent_prefix>/listall/<run>/first`, so the access
+# log tells the server's time for it. A checkout whose modules cannot be read, or a read that ends
+# in no answer, cannot be measured (exit 2).
+# shellcheck disable=SC2154 # base and agent_prefix are set by the check that sources this file
+listall_spans() {
+  local api="$1" form="$2" runs="$3" advances="$4"
+  require_commands bun
+  : >"$work/listall-span" && : >"$work/listall-single-span" && : >"$work/listall-first-span"
+  : >"$work/listall-failed"
+  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
+  bun -e '
+    const [api, form, runs, advances, base, auth, prefix, out] = process.argv.slice(-8);
+    globalThis.document ??= { querySelectorAll: () => [] };
+    (async () => {
+      const fs = await import("node:fs");
+      const { AsyncLocalStorage } = await import("node:async_hooks");
+      const header = fs.readFileSync(auth, "utf8").trim();
+      const colon = header.indexOf(": ");
+      const reading = new AsyncLocalStorage();
+      const send = globalThis.fetch;
+      globalThis.fetch = async (input, init = {}) => {
+        const read = reading.getStore();
+        if (read === undefined) throw new Error("a request outside a timed read");
+        const url = new URL(String(input), "http://lab.invalid");
+        const headers = new Headers(init.headers);
+        headers.set(header.slice(0, colon), header.slice(colon + 2));
+        headers.set("User-Agent", read.agent);
+        read.start = Math.min(read.start, performance.now());
+        const answer = await send(base + url.pathname + url.search, {
+          method: init.method ?? "GET",
+          headers,
+          signal: init.signal,
+        });
+        const body = await answer.arrayBuffer();
+        read.end = Math.max(read.end, performance.now());
+        if (answer.status !== 200) read.failed.push(answer.status);
+        const kept = new Headers(answer.headers);
+        kept.delete("content-encoding");
+        kept.delete("content-length");
+        return new Response(body, { status: answer.status, statusText: answer.statusText, headers: kept });
+      };
+      const { api: client } = await import(`${api}/client.ts`);
+      if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
+      const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
+      for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
+        if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
+      const spans = { whole: [], single: [], first: [] };
+      const failed = [];
+      const timed = async (spansOf, kind, agent, body) => {
+        const read = { agent, start: Number.POSITIVE_INFINITY, end: Number.NEGATIVE_INFINITY, failed: [] };
+        await reading.run(read, async () => {
+          try {
+            await body();
+          } catch (error) {
+            if (read.failed.length === 0) throw error;
+          }
+        });
+        if (!(read.end >= read.start)) throw new Error(`${agent} sent no request`);
+        spans[spansOf].push(Math.ceil(read.end - read.start));
+        for (const status of read.failed) failed.push(`${kind} ${status}`);
+      };
+      const single = () => client.listIssues({ advances: [advances] });
+      for (let run = 1; run <= Number(runs); run++) {
+        if (form !== "paged") {
+          await timed("whole", "listall", `${prefix}/listall/${run}`, single);
+          continue;
+        }
+        await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
+        await Promise.all([
+          timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
+          timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
+            queries.advancesIssuePage({ advances }, false, 0)
+          ),
+        ]);
+      }
+      const lines = (values) => values.map((value) => `${value}\n`).join("");
+      fs.writeFileSync(`${out}/listall-span`, lines(spans.whole));
+      fs.writeFileSync(`${out}/listall-single-span`, lines(spans.single));
+      fs.writeFileSync(`${out}/listall-first-span`, lines(spans.first));
+      fs.writeFileSync(`${out}/listall-failed`, lines(failed));
+    })().catch((error) => {
+      console.error(String(error));
+      process.exit(1);
+    });
+  ' "$api" "$form" "$runs" "$advances" "$base" "$work/auth" "$agent_prefix" "$work" \
+    2>"$work/listall-timer" ||
+    cannot_measure "the table actions' listAll could not be timed ($(head -c 600 "$work/listall-timer"))"
+}
+
+# listall_line SPAN SINGLE FIRST SERVER SINGLE_SERVER NODE: the listAll timing, printed as
+# information and never a verdict: `listall_check` is the verdict on listAll. SPAN is the p90 of
+# the timed listAll and SERVER the p90 of the server's time for its reads, in whole ms; NODE names
+# the node the run is on. In the paged form SINGLE and SINGLE_SERVER are main's single read's in
+# the same run, the line gives SPAN's ratio to SINGLE, and FIRST is the first page's p90. With
+# SINGLE empty (the whole form, READS_WHOLE=1, which times main's single read alone) the line gives
+# SPAN and SERVER alone.
+listall_line() {
+  local span="$1" single="$2" first="$3" server="$4" single_server="$5" node="$6" runs
+  runs="$(wc -l <"$work/listall-span")"
+  if [[ -n "$single" ]]; then
+    printf "listAll timing (information): p90 %d ms over %d runs, %s times main's single read p90 of %d ms; server p90 %d ms against %d ms; first page p90 %d ms; node %s\n" \
+      "$span" "$runs" "$(awk -v a="$span" -v b="$single" 'BEGIN { printf "%.2f", a / b }')" \
+      "$single" "$server" "$single_server" "$first" "$node"
+  else
+    printf "listAll timing (information): p90 %d ms over %d runs of main's single read alone; server p90 %d ms; node %s\n" \
+      "$span" "$runs" "$server" "$node"
+  fi
+}
+
+# held_pages_line FILE WHOLE HIGHEST ASSIGNED FAILED: validate the lab browser's held-page
+# observations, print its verdict, and update failed. Kept here so the real driver step can be
+# exercised in a bounded subprocess without starting its database or server.
+held_pages_line() {
+  local file="$1" whole_form="$2" highest="$3" assigned="$4" held_ok whole_ok
+  failed="$5"
+  jq -e '.waiting.sorted.held and .waiting.filtered.held' "$file" >/dev/null ||
+    cannot_measure "the browser run recorded no load while the whole read was held"
+  printf 'held requests: the key sort %s; the assignee filter %s\n' \
+    "$(jq -r '.waiting.sorted.heldRequests // 0' "$file")" \
+    "$(jq -r '.waiting.filtered.heldRequests // 0' "$file")"
+  if ((!whole_form)) && ! jq -e '.waiting | [.sorted, .filtered]
+    | all((.heldRequests | type) == "number" and .heldRequests > 0)' "$file" >/dev/null; then
+    if ((failed)); then
+      printf 'while pages load: not measured; held no whole read and an earlier check failed\n'
+      return 0
+    fi
+    cannot_measure "cannot measure: a paged held-pages load held no whole read"
+  fi
+  # shellcheck disable=SC2016 # jq variables, not shell variables
+  held_ok="$(jq -r --arg waits 'Filters and sorts apply once every issue is in.' '.waiting
+    | [.sorted, .filtered] | all((.held == [] and .says == $waits) or .held == .after)' "$file")"
+  # shellcheck disable=SC2016
+  whole_ok="$(jq -r --arg highest "$highest" --arg assigned "$assigned" '.waiting
+    | .sorted.after[0] == $highest and .filtered.after == [$assigned]' "$file")"
+  if [[ "$held_ok" != true ]]; then
+    printf 'while pages load: a filter or a sort shows a partial result (%s)\n' \
+      "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$file")"
+    failed=1
+  elif [[ "$whole_ok" != true ]]; then
+    printf 'while pages load: a filter or a sort does not show the whole result once every page is in (%s)\n' \
+      "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$file")"
+    failed=1
+  else
+    printf 'while pages load: the filter and the sort show no partial result, then the whole result\n'
+  fi
 }

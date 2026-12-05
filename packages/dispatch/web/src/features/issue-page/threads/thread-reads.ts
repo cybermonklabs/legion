@@ -32,7 +32,7 @@ export const EVENTS_PAGE = 200;
 
 /** Whether `error` is what a page read rejects with where the build that answered serves no page:
  *  one from before the pages answers the route's bare list while a release rolls out
- *  (`threadPageNotOffered` in `api/client.ts`), and a read again would reach the same build as
+ *  (`pageNotOffered` in `api/client.ts`), and a read again would reach the same build as
  *  likely as not. Threads draws its older-build sentence for it. */
 export function isOlderBuild(error: unknown): boolean {
   return (

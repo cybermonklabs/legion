@@ -3,7 +3,9 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   keepPreviousData,
+  type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -18,6 +20,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -497,6 +500,83 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
   });
 
+/** One page of an advances listing, `ISSUE_PAGE_ROWS` issues from `offset`
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`): what the paged read and the whole read
+ *  a page at a time each ask for. The production probe's test builds the first page through it,
+ *  so the probe sends the request this page sends, and the lab's check c-paged-page sends it
+ *  beside `listAll` as the page sends its first page (`listall_spans` in
+ *  `e2e/acceptance/lib.sh`). */
+export const advancesIssuePage = (listing: AdvancesListing, open: boolean, offset: number) =>
+  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
+ *  (`listAll`, `issues-table-actions.ts`), the read a table read in pages swaps to. The lab's
+ *  check c-paged-page imports it to time it where the app calls it (`listall_spans` in
+ *  `e2e/acceptance/lib.sh`), and to hold that it sends exactly `main`'s single request
+ *  (`listall_check`). */
+export const everyAdvancesIssue = (listing: AdvancesListing) =>
+  api.listIssues(advancesIssuesParams(listing));
+
+/** The first page of an advances listing, which a table read in pages (`readsInPages`) draws
+ *  while its whole read (`advancesIssuesQuery`) is out. It is an infinite read of that one page,
+ *  so the list caches' pick and refresh handling of paged lists (`isPages`) applies to it. Its key
+ *  sits under the whole read's, so one refresh of the listing reaches both while both are read. */
+export const advancesIssueFirstPageQuery = (listing: AdvancesListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...advancesIssuesQuery(listing, open).queryKey, "pages"],
+    queryFn: () => advancesIssuePage(listing, open, 0),
+    initialPageParam: 0,
+    getNextPageParam: (): number | undefined => undefined,
+  });
+
+/** How many times a table's whole read (`useIssuePages`) is read again, one time after another,
+ *  after it fails, before the table says it could not load its issues: a server that refuses the
+ *  read every time would otherwise be asked without end. */
+export const WHOLE_READ_AGAIN = 2;
+
+type IssueReadDecision = "whole" | "read-again" | "give-up";
+interface IssueReadState {
+  checked: number;
+  retries: number;
+  decision: IssueReadDecision;
+}
+
+const issueReadStates = new WeakMap<object, IssueReadState>();
+
+/** The read-again state of the whole read under `queryKey` in `client`: one per listing, which
+ *  every table that reads the listing shares, not one per mounted table. Removing the query
+ *  releases it. */
+export function issueReadState(client: QueryClient, queryKey: QueryKey) {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  if (query === undefined) throw new Error("The issue listing query has not been created.");
+  let state = issueReadStates.get(query);
+  if (state === undefined) {
+    state = { checked: -1, retries: 0, decision: "whole" };
+    issueReadStates.set(query, state);
+  }
+  return { query, state };
+}
+
+/** Whether the whole read's settled attempt `attempt` holds the listing (`answered`), is read
+ *  again, or the table gives up and says it could not load its issues. Each attempt counts once
+ *  however many tables check it, and an answer resets the count of reads again in a row. */
+export function issueReadDecision(
+  state: IssueReadState,
+  attempt: number,
+  answered: boolean
+): IssueReadDecision {
+  if (answered) {
+    state.retries = 0;
+    state.decision = "whole";
+  } else if (state.checked !== attempt) {
+    state.decision = state.retries < WHOLE_READ_AGAIN ? "read-again" : "give-up";
+    if (state.decision === "read-again") state.retries += 1;
+  }
+  state.checked = attempt;
+  return state.decision;
+}
+
 /** Every live priority with the work under each and the two faults beside them
  *  (`GET /api/v1/priorities`), in rank order. `projects` narrows the counts to the work of those
  *  projects and nothing else: the rows are the deployment's whichever projects are named. Its
@@ -634,7 +714,8 @@ export const deliverySettingsQuery = () =>
 /** Where the next page of an offset-paged list starts, for an infinite query's
  *  `getNextPageParam`: after the rows this page answered, and nowhere once those reach the
  *  total the answer carries. `GET /api/v1/me/answers` and `GET /api/v1/people/{login}/nodes`
- *  both answer that shape (api.myAnswersQuery), so both pages read their next page from here. */
+ *  answer that shape (api.myAnswersQuery), so both read their next page from here. Issue tables
+ *  read their first page beside one whole read instead (`useIssuePages`). */
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;

@@ -158,7 +158,8 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
 }
 
 /**
- * Dispatch's query client: TanStack's, except that no read ever has two requests in flight.
+ * Dispatch's query client: TanStack's, except that no query has two fetches in flight. A fetch
+ * can group parallel HTTP requests, as the rest page of an issue listing does.
  * `refetchQueries` - and through it `invalidateQueries` and `resetQueries`, which TanStack routes
  * through this method - never cancels a running request. A query that is already fetching is
  * fetched once more when that fetch settles, so an invalidation a mutation makes mid-fetch still
@@ -190,7 +191,7 @@ export class DispatchQueryClient extends QueryClient {
 
   /** Tells `listener` the hash of a query each time the query calls its function from now on:
    *  once for each attempt of a read - its first and each retry, which TanStack makes within one
-   *  fetch - as the attempt starts, and once for each page an infinite query reads. */
+   *  fetch - as the attempt starts, and once for each cache page an infinite query reads. */
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
     return () => this.#attempts.delete(listener);

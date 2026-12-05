@@ -5,6 +5,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar, withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -35,6 +36,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
+import { issuePageOf } from "./issue-page-fixture";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
@@ -137,12 +139,16 @@ function table(
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     full,
     open,
+    whole,
     inMain = false,
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
     open?: Promise<IssueSummary[]>;
+    /** What every whole read of a priority's work (`advances`) answers, as a table read in pages
+     *  reads it beside its first page: a promise the row settles when it lets the read through. */
+    whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
   } = {},
   props: {
@@ -160,8 +166,13 @@ function table(
     ),
   ].map((key) => issue(key, { status: "triage" }));
   // The listing route as the server answers it: `open` leaves the closed rows out, and
-  // `advances` keeps the issues that carry that relation, whichever project they are in.
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
+  // `advances` keeps the issues that carry that relation, whichever project they are in. It
+  // answers in the one turn the route's own stand-in always took, which the rows on the fake clock
+  // count on: a read whole hands it back as it is.
+  const answered = (options: {
+    open?: boolean;
+    advances?: string[];
+  }): IssueSummary[] | Promise<IssueSummary[]> => {
     if (!options.open && full) return full;
     if (options.open && open) return open;
     return [...issues, ...parents].filter(
@@ -170,7 +181,17 @@ function table(
         (options.advances === undefined ||
           (issue.advances ?? []).some((relation) => options.advances?.includes(relation.id)))
     );
-  });
+  };
+  const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
+    whole !== undefined && options.advances !== undefined
+      ? whole
+      : Promise.resolve(answered(options))
+  );
+  // A priority's work is read a page at a time (`readsInPages`), answered from the same rows, cut
+  // where the request names.
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(await answered(options), options)
+  );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const registry = spyOn(api, "listAgents").mockImplementation(async () => agents ?? []);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
@@ -212,13 +233,14 @@ function table(
     view.unmount();
     client.clear();
     listing.mockRestore();
+    pages.mockRestore();
     state.mockRestore();
     registry.mockRestore();
     viewer.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   });
-  return { client, listing, registry, view };
+  return { client, listing, pages, registry, view };
 }
 
 /** Fills in the in-page dialog an epic is named or renamed through, once it opens. */
@@ -3818,6 +3840,72 @@ test("a column filter press that sends the List off to read its issues leaves th
   expect(view).toHaveFocus();
 });
 
+// The server's rank collation can order "a" before "B", while Legion's queue compares ranks by
+// byte order. An issue on a later page can therefore be ahead of every queued issue on the first.
+// Neither a row nor the selection bar may choose a predecessor from that partial queue.
+for (const from of ["row", "selection bar"] as const) {
+  test(`Start next from the ${from} waits for the held whole read before placing an issue in the queue`, async () => {
+    const user = userEvent.setup();
+    const sent: { path: string; body: unknown }[] = [];
+    const send = spyOn(api, "send").mockImplementation(async (request) => {
+      sent.push({ path: request.path, body: request.body });
+      return savedIssue(request.path.slice(request.path.lastIndexOf("/") + 1)) as never;
+    });
+    restores.push(() => send.mockRestore());
+    const advances = [{ id: "ship-it", inherited: false }];
+    const rows = Array.from({ length: 200 }, (_, index) =>
+      issue(`CORE-${index + 1}`, {
+        advances,
+        labels: ["legion"],
+        priority: 1,
+        rank: `a${String(index + 1).padStart(3, "0")}`,
+      })
+    );
+    // Last in the server's rank collation but first in Legion's byte-ordered queue.
+    rows.push(issue("CORE-201", { advances, labels: ["legion"], priority: 1, rank: "B" }));
+    const later = Promise.withResolvers<void>();
+    table(
+      rows,
+      "",
+      { whole: later.promise.then(() => rows) },
+      { listing: { advances: "ship-it" } }
+    );
+    try {
+      await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+      const row = await waitFor(() => {
+        const drawn = [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].find(
+          (candidate) => candidate.dataset.issueRow !== "CORE-1"
+        );
+        if (drawn === undefined) throw new Error("No queued row after CORE-1 is drawn");
+        return drawn;
+      });
+      const key = row.dataset.issueRow ?? "";
+      if (from === "selection bar")
+        await user.click(within(row).getByRole("checkbox", { name: `Select ${key}` }));
+      const controls =
+        from === "row"
+          ? within(row)
+          : within(screen.getByRole("toolbar", { name: "Selected issues" }));
+      const start = controls.getByRole("button", { name: /^Start next/ });
+      await user.click(start);
+      // Without the hold this writes before CORE-1, overlooking CORE-201 on the held page.
+      expect(sent).toEqual([]);
+      expect(start).toHaveAttribute("aria-disabled", "true");
+      expect(start).toHaveTextContent("once every issue is in");
+      await act(async () => later.resolve());
+      await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+      await user.click(start);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { path: `/api/v1/issues/${key}`, body: { rank: { before: "CORE-201" } } },
+        ])
+      );
+    } finally {
+      await act(async () => later.resolve());
+    }
+  });
+}
+
 // A row's own Start next is held (`aria-disabled`, `heldPress`) from its press until the list
 // read again moves its issue up the queue and takes the Start next away: it keeps the focus while
 // its write is out, and its going is the reader's doing, so the focus goes to a control of that
@@ -5551,15 +5639,16 @@ test("the List sorts an inherited P0 with its own P0s, above P2", async () => {
   expect(listedKeys(), "List sorted by Priority").toEqual(["ACME-1", "ACME-2", "ACME-3"]);
 });
 
-test("a scoped table lists the issues the server answers for the priority, over every project", async () => {
-  const { listing } = table(
+test("a scoped table lists the issues the server answers for the priority, over every project, a page at a time", async () => {
+  const { listing, pages } = table(
     [
       issue("CORE-1"),
       issue("CORE-2", { advances: [{ id: "PRI-7", inherited: false }] }),
       issue("OPS-3", { advances: [{ id: "PRI-7", inherited: true }] }),
     ],
     "",
-    undefined,
+    // The app's own query client, so the reads counted below are the ones the page sends.
+    { client: appQueryClient() },
     // A scoped table that names no layout, the fallback: the priority's own listing, no project
     // and the priorities' titles. `PriorityPage` passes the same with a layout and key of its own
     // (`priority-page-work`).
@@ -5572,9 +5661,15 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  // The narrowing is the server's, and it names no project: a priority belongs to none.
-  expect(listing).toHaveBeenCalledWith({ advances: ["PRI-7"], open: true });
-  expect(listing.mock.calls.every(([options]) => options?.project === undefined)).toBe(true);
+  // The narrowing is the server's, and it names no project: a priority belongs to none. The
+  // priority's work is read as its first page, in the server's order, and exactly one whole read
+  // of the same open listing beside it.
+  expect(pages.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
+  ]);
+  expect(listing.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true },
+  ]);
   // The table is named for what it lists rather than for a project it does not stand on.
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
@@ -7683,4 +7778,44 @@ describe("selection bar line pointer focus and List keymap", () => {
       unregisterHelp();
     }
   });
+});
+
+test("Queue places stay hidden while the whole read is held and then show the complete queue order", async () => {
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    issue(`CORE-${index + 1}`, {
+      advances,
+      labels: ["legion"],
+      rank: `a${String(index + 1).padStart(3, "0")}`,
+    })
+  );
+  rows.push(issue("CORE-201", { advances, labels: ["legion"], rank: "B" }));
+  const release = Promise.withResolvers<void>();
+  table(
+    rows,
+    "",
+    { whole: release.promise.then(() => rows) },
+    {
+      listing: { advances: "ship-it" },
+      layout: { key: "held-queue-places", opens: ["key", "title", "queue"] },
+    }
+  );
+  try {
+    await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+    const drawn = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>("[data-issue-row]");
+      if (row === null) throw new Error("No issue row is drawn");
+      return row;
+    });
+    const number = Number(drawn.dataset.issueRow?.slice("CORE-".length));
+    expect(screen.queryAllByTitle("Legion starts issues in this order")).toHaveLength(0);
+    await act(async () => release.resolve());
+    await waitFor(() =>
+      expect(within(drawn).getByTitle("Legion starts issues in this order")).toHaveTextContent(
+        `#${number + 1}`
+      )
+    );
+  } finally {
+    await act(async () => release.resolve());
+  }
 });

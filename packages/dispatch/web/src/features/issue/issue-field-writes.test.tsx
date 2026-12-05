@@ -1,5 +1,11 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
-import { focusManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  focusManager,
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -38,6 +44,7 @@ import type {
   IssueDetails,
   IssuePriority,
   IssueSummary,
+  IssueSummaryPage,
   Project,
   UpdateIssueInput,
 } from "../../api/types";
@@ -3109,6 +3116,231 @@ test("a pick shows on the issue tables of the Priorities view, over their answer
       })
     );
     expect(shown()).toBe(0);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+/** The key of a table of the Priorities view read a page at a time (`advancesIssuePagesQuery`),
+ *  whose data is its pages. */
+const pagedKey = ["issues", "advances", "priority-1", "open", "pages"] as const;
+/** The issue on the first page of that table, before CORE-1 on the second. */
+const firstPageRow: IssueSummary = { ...summary, key: "CORE-2" };
+
+/** The pages of that table, CORE-1 on its second page at `priority`. */
+function pagesHolding(priority: IssuePriority | null): InfiniteData<IssueSummaryPage, number> {
+  const page = (offset: number, issues: IssueSummary[]) => ({ issues, limit: 1, offset, total: 2 });
+  return {
+    pageParams: [0, 1],
+    pages: [page(0, [firstPageRow]), page(1, [{ ...summary, priority }])],
+  };
+}
+
+/** The pages of that table the client holds. */
+function heldPages(client: DispatchQueryClient) {
+  return client.getQueryData<InfiniteData<IssueSummaryPage, number>>(pagedKey)?.pages;
+}
+
+// A table read a page at a time holds its pages, each with its rows under `issues`: a pick shows
+// on the row in its page, over each answer of the pages while it is out, and that answer is what
+// a refusal puts back, as on a table read whole.
+test("a pick shows on a table read a page at a time, over its pages' answers, and a refusal puts back the priority they answered", async () => {
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+  const client = signedInHolding(
+    [detailKey, { ...details, priority: 3 }],
+    [pagedKey, pagesHolding(3)]
+  );
+  const reads = dispatchReads();
+  reads.store(3);
+  const view = renderIn(client, <CachedPriority reads={reads} />);
+  const user = userEvent.setup();
+  try {
+    const before = heldPages(client);
+    await pickPriority(user, "P1");
+    const picked = heldPages(client);
+    expect(picked?.[1]?.issues?.[0]?.priority).toBe(1);
+    // The page that does not hold the issue is the same page, row and all.
+    expect(picked?.[0]).toBe(before?.[0]);
+    // Another person sets P0, and a read of the pages answers with it while P1 is out: P1 stays
+    // shown over it.
+    reads.store(0);
+    await act(() =>
+      client.fetchInfiniteQuery({
+        queryKey: pagedKey,
+        queryFn: async ({ pageParam }) => pagesHolding(0).pages[pageParam] as IssueSummaryPage,
+        initialPageParam: 0,
+        getNextPageParam: (last: IssueSummaryPage) =>
+          last.offset < 1 ? last.offset + 1 : undefined,
+        pages: 2,
+      })
+    );
+    expect(heldPages(client)?.[1]?.issues?.[0]?.priority).toBe(1);
+    expect(shownPriority()).toBe("P1");
+
+    // P1 is refused: back on P0, the newest answer, the pages' read, not the issue's P3 before it.
+    // The issue's read the refusal starts is held until what the refusal put back is checked.
+    const answerReads = reads.hold();
+    await act(async () => {
+      save.reject(closed());
+      await save.promise.catch(() => undefined);
+    });
+    await screen.findByRole("alert");
+    expect(heldPages(client)?.[1]?.issues?.[0]?.priority).toBe(0);
+    expect(shownPriority()).toBe("P0");
+    await act(async () => answerReads());
+    expect(shownPriority()).toBe("P0");
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// Where the client keeps no answer - its caches were written by hand - a refusal puts back what
+// the caches showed at the first pick, which a table read a page at a time holds on its pages.
+test("a refused pick puts back the priority a table read a page at a time showed at the first pick, where the client keeps no answer", async () => {
+  const patchIssue = answerIssuePatches().mockRejectedValueOnce(closed());
+  const client = signedInHolding([pagedKey, pagesHolding(3)]);
+  const view = renderIn(
+    client,
+    <PriorityControl issueKey={issue.key} priority={issuePriority({ ...summary, priority: 3 })} />
+  );
+  const user = userEvent.setup();
+  try {
+    await pickPriority(user, "P1");
+    await screen.findByRole("alert");
+    expect(heldPages(client)?.[1]?.issues?.[0]?.priority).toBe(3);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+/** The pages of the table read a page at a time, CORE-1 on its first page at `priority` and CORE-2
+ *  on its second. */
+function pagesLeading(priority: IssuePriority | null): InfiniteData<IssueSummaryPage, number> {
+  const page = (offset: number, issues: IssueSummary[]) => ({ issues, limit: 1, offset, total: 2 });
+  return {
+    pageParams: [0, 1],
+    pages: [page(0, [{ ...summary, priority }]), page(1, [firstPageRow])],
+  };
+}
+
+/** Where the page after `last` starts, as the table's paged read reads it, of the two pages. */
+const nextOfTwo = (last: IssueSummaryPage) => (last.offset < 1 ? last.offset + 1 : undefined);
+
+// An infinite read asks for its pages one after another within one fetch, and its answer holds
+// the first page's rows as that page's request found them. A refresh of the two pages whose first
+// page was sent before P2 landed is held at the landing, and the request of its second page, sent
+// after it, ends no hold: the answer lands with P3 on the first page, P2 is shown over it, and the
+// answer is as old as its first page's request. P0 is then refused, and what it puts back is P2,
+// the landing's answer, not the P3 of that older page.
+test("a read of two pages whose first page was sent before a pick landed shows the landed value over that page, and a refusal puts it back", async () => {
+  const save = Promise.withResolvers<Issue>();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => save.promise)
+    .mockImplementationOnce(() => refusal.promise);
+  const client = signedInHolding(
+    [detailKey, { ...details, priority: 3 }],
+    [pagedKey, pagesLeading(3)]
+  );
+  const reads = dispatchReads();
+  reads.store(3);
+  // What Dispatch stores, which each page's read is composed from as it reaches Dispatch.
+  let stored: IssuePriority | null = 3;
+  const view = renderIn(client, <CachedPriority reads={reads} />);
+  const user = userEvent.setup();
+  try {
+    await pickPriority(user, "P2");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }]));
+    // The refresh's first page reaches Dispatch before the save does, and answers once the save
+    // has landed; its second page is read after the landing.
+    const firstPage = Promise.withResolvers<void>();
+    const refresh = client.fetchInfiniteQuery({
+      queryKey: pagedKey,
+      queryFn: async ({ pageParam }) => {
+        const page = pagesLeading(stored).pages[pageParam] as IssueSummaryPage;
+        if (pageParam === 0) await firstPage.promise;
+        return page;
+      },
+      initialPageParam: 0,
+      getNextPageParam: nextOfTwo,
+      pages: 2,
+    });
+    stored = 2;
+    reads.store(2);
+    await act(async () => {
+      save.resolve({ ...issue, priority: 2 });
+      await save.promise;
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await act(async () => {
+      firstPage.resolve();
+      await refresh;
+    });
+    expect(heldPages(client)?.[0]?.issues?.[0]?.priority).toBe(2);
+
+    await pickPriority(user, "P0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }, { priority: 0 }]));
+    // The reads the refusal starts are held until what it put back is checked.
+    const answerReads = reads.hold();
+    await act(async () => {
+      refusal.reject(closed());
+      await refusal.promise.catch(() => undefined);
+    });
+    await screen.findByRole("alert");
+    expect(heldPages(client)?.[0]?.issues?.[0]?.priority).toBe(2);
+    expect(shownPriority()).toBe("P2");
+    await act(async () => answerReads());
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// A further page's fetch (`fetchNextPage`) answers with every page the read holds, the first as
+// the cache held it when the fetch began: with P1, the live pick, shown over it. Of that answer
+// the new page alone is Dispatch's, so a refusal of P1 puts back P3, the first page's own answer,
+// not P1 itself.
+test("a further page read while a pick is live keeps the first page as Dispatch answered it, and a refusal puts that back", async () => {
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+  const client = signedInHolding([detailKey, { ...details, priority: 3 }]);
+  const reads = dispatchReads();
+  reads.store(3);
+  const pageOptions = {
+    queryKey: pagedKey,
+    queryFn: async ({ pageParam }: { pageParam: number }) =>
+      pagesLeading(3).pages[pageParam] as IssueSummaryPage,
+    initialPageParam: 0,
+    getNextPageParam: nextOfTwo,
+  };
+  const view = renderIn(client, <CachedPriority reads={reads} />);
+  const user = userEvent.setup();
+  try {
+    // The table's first page, read before the pick.
+    await act(() => client.fetchInfiniteQuery({ ...pageOptions, pages: 1 }));
+    await pickPriority(user, "P1");
+    expect(heldPages(client)?.[0]?.issues?.[0]?.priority).toBe(1);
+    const observer = new InfiniteQueryObserver(client, {
+      ...pageOptions,
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    await act(() => observer.fetchNextPage());
+    expect(heldPages(client)?.map((page) => page.offset)).toEqual([0, 1]);
+    expect(heldPages(client)?.[0]?.issues?.[0]?.priority).toBe(1);
+
+    const answerReads = reads.hold();
+    await act(async () => {
+      save.reject(closed());
+      await save.promise.catch(() => undefined);
+    });
+    await screen.findByRole("alert");
+    expect(heldPages(client)?.[0]?.issues?.[0]?.priority).toBe(3);
+    expect(shownPriority()).toBe("P3");
+    await act(async () => answerReads());
   } finally {
     view.unmount();
     patchIssue.mockRestore();
