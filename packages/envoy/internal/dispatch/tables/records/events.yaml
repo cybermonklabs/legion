@@ -4,6 +4,26 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: events_issue_sessions_deleted
+    function: events_issue_sessions_deleted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_inserted
+    function: events_issue_sessions_inserted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_truncated
+    function: events_issue_sessions_truncated
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_updated
+    function: events_issue_sessions_updated
+    owner: legion
+    writes:
+      - issue_sessions
   - name: events_notify
     function: events_notify
     owner: platform
@@ -15,8 +35,13 @@ triggers:
     writes:
       - session_titles
 functions:
+  - events_issue_sessions_deleted
+  - events_issue_sessions_inserted
+  - events_issue_sessions_truncated
+  - events_issue_sessions_updated
   - events_notify
   - events_session_title
+  - recompute_issue_session
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-

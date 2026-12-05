@@ -1,0 +1,17 @@
+table: issue_sessions_fill
+owner: legion
+class: backfill
+lifecycle: one-time
+retire: >-
+  The fill ends when production's issue_sessions_fill row is gone, which store.FillIssueSessions
+  deletes after the batch that reads no more events. Then a contract migration, naming the first
+  legion-envoy release whose boot neither runs that fill nor reads this row, drops the table, and
+  the change that drops it removes the fill's call from cmd/dispatch's boot.
+lifecycle_reason: >-
+  The boot's batched pass records the last events (issue_key, seq) it covered; the row is there
+  while the fill is owed, and migration 20261204124952 seeds it only over a database that already
+  holds events.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

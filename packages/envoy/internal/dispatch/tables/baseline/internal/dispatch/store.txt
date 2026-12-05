@@ -25,6 +25,8 @@ dynamic func readSearchItems sites=1 writes=
 dynamic func returnedKeys sites=1 writes=
 dynamic func rewriteRepoRenameLine sites=3 writes=
 dynamic func tryMachineLoginApprovals sites=1 writes=
+owner decl fillIssueSessionsFirstBatchQuery sites=1 writes=issue_sessions
+owner decl fillIssueSessionsNextBatchQuery sites=1 writes=issue_sessions
 owner decl revokeSessionsSQL sites=1 writes=user_sessions
 owner func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs
 owner func DPoPProofs.Sweep sites=1 writes=dpop_proofs
@@ -43,3 +45,4 @@ owner func PgSessionStore.EnsureSession sites=1 writes=user_sessions
 owner func PgSessionStore.RevokeSessions sites=1 writes=user_sessions
 owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
 owner func Store.fillPriorityMembersBatch sites=2 writes=priority_members,priority_members_fill
+owner func Store.tryFillIssueSessionsBatch sites=4 writes=issue_sessions,issue_sessions_fill

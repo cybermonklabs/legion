@@ -2,6 +2,7 @@ dynamic func Coverage sites=1 writes=
 dynamic func countsTransaction sites=1 writes=
 dynamic func coverStep.run sites=1 writes=
 dynamic func coverageRead sites=1 writes=
+dynamic func foreignRowsExist sites=1 writes=
 dynamic func recountGroups sites=1 writes=
 dynamic func refreshIssueStates sites=1 writes=
 dynamic func scanPending sites=1 writes=
@@ -10,7 +11,6 @@ place decl countsLock sites=1 writes=
 place decl coverageReadStatement sites=1 writes=
 place decl dropForeignVectors sites=1 writes=embeddings
 place decl foldDeltas sites=1 writes=search_coverage_counts,search_coverage_deltas
-place decl foreignRows sites=1 writes=
 place decl foreignRowsLeft sites=1 writes=
 place decl goneIssueKeys sites=1 writes=
 place decl issueClasses sites=1 writes=

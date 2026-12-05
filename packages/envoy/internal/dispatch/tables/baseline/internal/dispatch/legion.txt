@@ -4,6 +4,7 @@ dynamic func readPosition sites=2 writes=
 dynamic func readSessionIssues sites=1 writes=
 place decl insertRead sites=1 writes=legion_reads
 place func DeleteSettings sites=1 writes=legion_settings
+place func FirstSessionEvents sites=1 writes=
 place func GetSettings sites=1 writes=
 place func Intake.applyBatch sites=3 writes=legion_event_cursors,legion_event_parts,legion_reads
 place func ListSettings sites=1 writes=

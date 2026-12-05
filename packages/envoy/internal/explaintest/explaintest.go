@@ -18,23 +18,20 @@
 // plan an index is lost in, explained (GenericPlan) or run and measured (AnalyzedGenericPlan),
 // runs a statement with sequential scans off and measures the plan it read its rows by
 // (AnalyzedPlan), measures the plan made for a statement's values under the caller's own settings
-// (AnalyzedPlanUnder), and writes a plan's shape for a test's log (Outline). A test that holds
-// such a plan to a check it writes itself holds the same check to failing a control's plan
-// (RequireControlFails). For a statement over a batch of rows (batch.go) it runs the statement a
-// writer sent, after the statements it sent first, under each plan-cache mode (ExplainAfter), and
-// holds the analyzed plan to reading the batch once and each named table by a probe of one row's
-// key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail it
-// (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's own
-// settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
+// (AnalyzedPlanUnder), writes a plan's shape for a test's log (Outline), and logs that shape with
+// the shared buffers the plan's top node hit and read and each index scan's condition (LogPlan). A
+// test that holds such a plan to a check it writes itself holds the same check to failing a
+// control's plan (RequireControlFails). For a statement over a batch of rows (batch.go) it runs
+// the statement a writer sent, after the statements it sent first, under each plan-cache mode
+// (ExplainAfter), and holds the analyzed plan to reading the batch once and each named table by a
+// probe of one row's key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail
+// it (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's
+// own settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
 // RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
-// reading once the list the statement is given. cipher/enroll, cipher/requests, dispatch/access,
-// dispatch/api, dispatch/benchtime, dispatch/delivery, dispatch/docs, dispatch/embedqueue,
-// dispatch/graphcensus, dispatch/graphstore, dispatch/legion/legionbench, dispatch/legion/metrics,
-// dispatch/legionfacts, dispatch/refs, dispatch/sessionanswers, dispatch/store and
-// dispatch/textversions each pin a plan with these checks, so they live here once rather than as a
-// second (or third) hand copy of the same recursive walk; it is an ordinary package rather than a
-// _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
-// identical reasoning).
+// reading once the list the statement is given. The plan tests of many packages hold their plans
+// to these checks, so they live here once rather than as a second (or third) hand copy of the same
+// recursive walk; it is an ordinary package rather than a _test.go file because Go cannot share
+// test-only code across packages (see internal/stacktest's identical reasoning).
 package explaintest
 
 import (
@@ -583,6 +580,21 @@ func Outline(t testing.TB, plan json.RawMessage) string {
 		lines[i] = strings.Repeat("  ", depths[i]) + side + outlineName(node)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// LogPlan logs plan under label for a test that judges it: the shared buffers its top node, and so
+// the whole statement, hit and read and their total, its Outline, and each index scan with its
+// condition (IndexScans).
+func LogPlan(t testing.TB, label string, plan json.RawMessage) {
+	t.Helper()
+	top := planNodes(t, plan)[0]
+	var scans []string
+	for _, scan := range IndexScans(t, plan) {
+		scans = append(scans, fmt.Sprintf("%s: %s", scan, cmp.Or(scan.Cond, "no index condition")))
+	}
+	hit, read := top.SharedHitBlocks, top.SharedReadBlocks
+	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s\n%s",
+		label, hit, read, hit+read, Outline(t, plan), strings.Join(scans, "\n"))
 }
 
 // outlineName names node as Outline and requireListReadOnce cite it: its type, its kind of join

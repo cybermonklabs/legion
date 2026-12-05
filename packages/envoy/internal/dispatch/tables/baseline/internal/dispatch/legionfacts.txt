@@ -7,6 +7,7 @@ dynamic func readRows sites=1 writes=
 dynamic func workflowMoved sites=1 writes=
 place decl boardSelect sites=1 writes=
 place decl changedPullRequestsQuery sites=1 writes=
+place decl legionProjectsQuery sites=1 writes=
 place decl lostMergesQuery sites=1 writes=
 place decl openRowsQuery sites=1 writes=
 place decl otherBuildsFilingsQuery sites=1 writes=
