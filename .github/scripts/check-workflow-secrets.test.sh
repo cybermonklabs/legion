@@ -8,13 +8,16 @@
 # a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's two
 # jobs, the scan and the edit job, read the term list in their fixed shape alone, so a change of
 # that shape that could run the pull request's code, read the list elsewhere or on a fork's path,
-# or add a job, a step or a scope, is refused; a directory with no workflow, or one the check
-# cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
+# or add a job, a step or a scope, is refused; pr-title-repair.yaml, the completion handler of old
+# pr-title.yaml rows, holds its fixed trigger, condition, permissions and steps though it names no
+# secret; a directory with no workflow, or one the check cannot read, is UNKNOWN, never clean; and
+# the repository's own workflows pass.
 #
 # Each case writes workflows under a temporary directory and runs the check over that directory, so
 # the check under test is the file CI runs. The trusted scanner's cases start from the repository's
 # own private-names.yaml and change one thing in one named job, since its two jobs repeat many
-# lines. A case labelled G-<row> is that guard-test row of dispatch://INFRA-7988's plan.
+# lines, and the handler's from its own pr-title-repair.yaml. A case labelled G-<row> is that
+# guard-test row of dispatch://INFRA-7988's plan.
 #
 # Run from anywhere: .github/scripts/check-workflow-secrets.test.sh
 # CI runs it in ci.yaml's test job.
@@ -25,6 +28,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-workflow-secrets.py"
 repo_root=$(cd "$script_dir/../.." && pwd)
 trusted_file="$repo_root/.github/workflows/private-names.yaml"
+handler_file="$repo_root/.github/workflows/pr-title-repair.yaml"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -415,6 +419,73 @@ fi
 check "G-shape: the edit job, reading no list, with a step of its own: exits 1" "$(is "$status" 1)"
 check "G-shape: the edit job, reading no list, with a step of its own: says why" \
   "$(contains "$out" "job pr-title: reads no stored secret, but is one of the two jobs of private-names.yaml, which hold their fixed shape on pull_request_target, and it does not run exactly its 7 steps")"
+
+echo "case: G-handler: the completion handler of old pr-title.yaml rows holds its fixed shape, though it names no secret"
+# handler <name> [where old new]: a fixture holding the repository's pr-title-repair.yaml alone, with
+# one change in its job (`repair`) or in the whole file (`workflow`).
+handler() {
+  local root
+  root=$(fixture "$1")
+  if [ ! -f "$handler_file" ]; then
+    status=missing
+    out="no $handler_file"
+    return
+  fi
+  cp "$handler_file" "$root/.github/workflows/pr-title-repair.yaml"
+  if [ $# -eq 4 ]; then mutate "$root/.github/workflows/pr-title-repair.yaml" "$2" "$3" "$4"; fi
+  run_check "$root"
+}
+check "G-handler: the repository holds .github/workflows/pr-title-repair.yaml" "$(is "$([ -f "$handler_file" ] && echo yes)" yes)"
+handler g-handler-as-is
+check "G-handler: the handler as it is: exits 0" "$(is "$status" 0)"
+# handler_refuses <label> <where> <the reason, a regex> <old> <new>: one change of the handler, which
+# the check refuses naming that reason as the handler's first unmet requirement.
+handler_refuses() {
+  n=$((n + 1))
+  handler "g-handler-$n" "$2" "$4" "$5"
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: says why" "$(contains "$out" "pr-title-repair.yaml: the completion handler of old pr-title.yaml rows holds its fixed trigger, condition, permissions and steps, but $3")"
+}
+trigger_said="its trigger is not workflow_run alone, on the completion of the PR Title workflow alone"
+handler_refuses "G-handler: another workflow's completions" workflow "$trigger_said" \
+  $'    workflows: [PR Title]\n' $'    workflows: [PR Title, CI]\n'
+handler_refuses "G-handler: another trigger source beside workflow_run" workflow "$trigger_said" \
+  $'on:\n  workflow_run:\n' $'on:\n  pull_request:\n  workflow_run:\n'
+handler_refuses "G-handler: a run's request as well as its completion" workflow "$trigger_said" \
+  $'    types: [completed]\n' $'    types: [completed, requested]\n'
+handler_refuses "G-handler: another conclusion" repair "its if: is not .github.event.workflow_run.conclusion == 'failure' " \
+  $'== \'cancelled\'\n' $'== \'cancelled\' || github.event.workflow_run.conclusion == \'success\'\n'
+handler_refuses "G-handler: an extra scope" repair "its permissions are not actions write, contents read and pull-requests read alone" \
+  $'      pull-requests: read\n' $'      pull-requests: read\n      checks: write\n'
+handler_refuses "G-handler: a write scope for a read" repair "its permissions are not actions write, contents read and pull-requests read alone" \
+  $'      contents: read\n' $'      contents: write\n'
+handler_refuses "G-handler: the workflow's own scopes" workflow "its workflow.s permissions are not {}" \
+  $'permissions: {}\n' $'permissions:\n  actions: write\n'
+handler_refuses "G-handler: a secret" repair "it names stored secret DEPLOY_KEY, and it reads none" \
+  $'          LEGACY_RUN_ID: ${{ github.event.workflow_run.id }}\n' \
+  $'          LEGACY_RUN_ID: ${{ github.event.workflow_run.id }}\n          KEY: ${{ secrets.DEPLOY_KEY }}\n'
+handler_refuses "G-handler: an extra step" repair "it does not run exactly its 3 steps" \
+  $'    steps:\n' $'    steps:\n      - run: echo hello\n'
+handler_refuses "G-handler: a second job" workflow "its jobs are other, repair, not the one job repair" \
+  $'jobs:\n' $'jobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hello\n'
+handler_refuses "G-handler: a checkout of the run's head" repair \
+  "step 1, the checkout of main.s commit at trusted/ carries another with: than its fixed one: ref is not in it" \
+  $'          path: trusted\n' $'          ref: ${{ github.event.workflow_run.head_sha }}\n          path: trusted\n'
+handler_refuses "G-handler: Go set up from a head's tools module" repair \
+  "step 2, the setup of Go for the repair carries another with: than its fixed one: go-version-file is candidate/tools/go.mod, not trusted/tools/go.mod" \
+  $'          go-version-file: trusted/tools/go.mod\n' $'          go-version-file: candidate/tools/go.mod\n'
+handler_refuses "G-handler: the event's text in the command" repair \
+  'step 3, the completion repair runs .go run ./ci/cmd/pr-title-repair completion repair --repo "$GITHUB_REPOSITORY" --run "${{ github.event.workflow_run.id }}" --apply., not ' \
+  '--run "$LEGACY_RUN_ID"' '--run "${{ github.event.workflow_run.id }}"'
+handler_refuses "G-handler: the helper built from a head's tools" repair \
+  "step 3, the completion repair carries .working-directory: candidate/tools., not .working-directory: trusted/tools." \
+  $'        working-directory: trusted/tools\n' $'        working-directory: candidate/tools\n'
+handler_refuses "G-handler: a runner of its own" repair "it runs on self-hosted, not a GitHub-hosted runner" \
+  $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'
+handler_refuses "G-handler: a long timeout" repair "its timeout-minutes is 360, not a whole number from 1 to 10" \
+  $'    timeout-minutes: 10\n' $'    timeout-minutes: 360\n'
+handler_refuses "G-handler: a job env" repair "the job carries env, which can change what its steps run" \
+  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    env:\n      BASH_ENV: x\n'
 
 echo "case: a directory the check cannot read in full is UNKNOWN, never clean"
 root=$(fixture empty)

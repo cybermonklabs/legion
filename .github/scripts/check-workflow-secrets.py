@@ -27,7 +27,11 @@ What it refuses, reporting every fault of every file in one run:
   3. a job that forwards a stored secret to a reusable workflow (`secrets:` naming one) or hands it
      every secret (`secrets: inherit`): a called workflow's job reads its secret from its own
      Environment, which `on.workflow_call` cannot pass;
-  4. a directory with no workflow file, a file that is not YAML or has no `on:`: UNKNOWN, never
+  4. .github/workflows/pr-title-repair.yaml, the completion handler of old pr-title.yaml rows, in
+     any shape but its fixed one (handler_gap below), although it names no stored secret: it holds
+     `actions: write` on a workflow_run event, so another trigger or condition, a scope, a secret,
+     a step or a checkout of a head is refused;
+  5. a directory with no workflow file, a file that is not YAML or has no `on:`: UNKNOWN, never
      clean.
 
 Comments and string literals name nothing: the check reads every `${{ … }}` expression of the
@@ -93,6 +97,8 @@ TRUSTED_WITH = {"path": "trusted", "persist-credentials": False}
 HEAD_WITH = {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}
 TREE_ENV = {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}
 TEXT_ENV = {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}
+SETUP_GO_WITH = {"go-version-file": "trusted/tools/go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
+                 "cache": False}
 
 
 def checkout(what, fixed, wanted):
@@ -122,9 +128,7 @@ EDIT_STEPS = (
     command("step 5, the public-only check of a fork's text", {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}"},
             TEXT_RUN, {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
     ("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED}, "uses",
-     re.compile(re.escape(SETUP_GO)), SETUP_GO, "with",
-     {"go-version-file": "trusted/tools/go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
-      "cache": False}),
+     re.compile(re.escape(SETUP_GO)), SETUP_GO, "with", SETUP_GO_WITH),
     command("step 7, the repair of the head's newest pr-title.yaml row",
             {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", "working-directory": "trusted/tools"},
             REPAIR_RUN, {"GITHUB_TOKEN": "${{ github.token }}", "PR_NUMBER": "${{ github.event.pull_request.number }}",
@@ -141,6 +145,28 @@ SCANNER_JOBS = {
                {"actions": "write", **READ_SCOPES}, "actions write and contents, issues and pull-requests read alone",
                EDIT_STEPS),
 }
+
+# The completion handler of old pr-title.yaml rows: on a `PR Title` run's completion it runs main's
+# repair helper with the run's id alone, in one job that takes a runner only for a failed or
+# cancelled run and holds `actions: write` beside the two reads its helper needs. It names no
+# stored secret, and holds its shape all the same: a workflow_run job runs main's file, and this
+# one may re-run another workflow's run.
+HANDLER_PATH = ".github/workflows/pr-title-repair.yaml"
+HANDLER_JOB = "repair"
+HANDLER_TRIGGER = {"workflow_run": {"workflows": ["PR Title"], "types": ["completed"]}}
+HANDLER_IF = "github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'"
+HANDLER_SCOPES = {"actions": "write", "contents": "read", "pull-requests": "read"}
+HANDLER_WORKFLOW_KEYS = {"name", "on", True, "permissions", "jobs"}
+HANDLER_JOB_KEYS = {"if", "runs-on", "timeout-minutes", "permissions", "steps"}
+HANDLER_TIMEOUT = 10
+HANDLER_RUN = 'go run ./ci/cmd/pr-title-repair completion repair --repo "$GITHUB_REPOSITORY" --run "$LEGACY_RUN_ID" --apply'
+HANDLER_STEPS = (
+    checkout("step 1, the checkout of main's commit at trusted/", {}, TRUSTED_WITH),
+    ("step 2, the setup of Go for the repair", {}, "uses", re.compile(re.escape(SETUP_GO)), SETUP_GO, "with",
+     SETUP_GO_WITH),
+    command("step 3, the completion repair", {"working-directory": "trusted/tools"}, HANDLER_RUN,
+            {"GITHUB_TOKEN": "${{ github.token }}", "LEGACY_RUN_ID": "${{ github.event.workflow_run.id }}"}),
+)
 
 
 def texts(value):
@@ -286,7 +312,13 @@ def scanner_gap(document, name, job):
     outside = set(stored_names({key: value for key, value in job.items() if key != "steps"}))
     if outside:
         return f"the job's own keys name stored secret {shown(outside)}, which only the fixed env: of a step may"
-    steps = job.get("steps")
+    return steps_gap(job.get("steps"), wanted_steps)
+
+
+def steps_gap(steps, wanted_steps):
+    """The first of a job's steps that is not its fixed one, or None where each is: as many steps as
+    wanted, each carrying its name and its fixed keys alone, by its fixed action or command, with
+    its fixed `with:` or `env:`, and naming no stored secret in its name."""
     if not isinstance(steps, list) or len(steps) != len(wanted_steps) or not all(isinstance(s, dict) for s in steps):
         return f"it does not run exactly its {len(wanted_steps)} steps"
     for step, (what, fixed_keys, does, pattern, fixed, given, wanted) in zip(steps, wanted_steps):
@@ -307,6 +339,45 @@ def scanner_gap(document, name, job):
         if named:
             return f"{what} names stored secret {shown(named)} in its name, which only its fixed env: may"
     return None
+
+
+def handler_gap(document):
+    """The first requirement pr-title-repair.yaml does not meet, or None where it meets them all.
+
+    It runs on workflow_run alone, for the completion of the `PR Title` workflow's runs; its
+    permissions are {} but for its one job, `repair`, which runs only where the completed run
+    failed or was cancelled, on a GitHub-hosted runner for at most HANDLER_TIMEOUT minutes, with
+    `actions: write`, `contents: read` and `pull-requests: read` alone, and runs three steps: main's
+    commit checked out at trusted/ with no credential left behind (no ref, so no head's file),
+    setup-go pinned to a commit, and trusted/tools' repair helper given the run's id through `env:`.
+    It names no stored secret, and no other key of the workflow or the job may change what those
+    run."""
+    if set(document) - HANDLER_WORKFLOW_KEYS:
+        return f"its workflow carries {shown(set(document) - HANDLER_WORKFLOW_KEYS)}, which can change what its steps run"
+    triggers = [document[key] for key in (True, "on") if key in document]
+    if triggers != [HANDLER_TRIGGER]:
+        return "its trigger is not workflow_run alone, on the completion of the PR Title workflow alone"
+    if document.get("permissions") != {}:
+        return "its workflow's permissions are not {}"
+    named = set(stored_names(document)) - {"GITHUB_TOKEN"}
+    if named:
+        return f"it names stored secret {shown(named)}, and it reads none"
+    jobs = document["jobs"]
+    if set(jobs) != {HANDLER_JOB}:
+        return f"its jobs are {shown(jobs)}, not the one job {HANDLER_JOB}"
+    job = jobs[HANDLER_JOB] if isinstance(jobs[HANDLER_JOB], dict) else {}
+    if set(job) - HANDLER_JOB_KEYS:
+        return f"the job carries {shown(set(job) - HANDLER_JOB_KEYS)}, which can change what its steps run"
+    if job.get("if") != HANDLER_IF:
+        return f"its if: is not `{HANDLER_IF}`, which takes a runner only for a run that failed or was cancelled"
+    if job.get("runs-on") not in HOSTED:
+        return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({shown(HOSTED)})"
+    timeout = job.get("timeout-minutes")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= HANDLER_TIMEOUT:
+        return f"its timeout-minutes is {timeout}, not a whole number from 1 to {HANDLER_TIMEOUT}"
+    if job.get("permissions") != HANDLER_SCOPES:
+        return "its permissions are not actions write, contents read and pull-requests read alone"
+    return steps_gap(job.get("steps"), HANDLER_STEPS)
 
 
 def load(root):
@@ -359,6 +430,10 @@ def check(root):
     for path, document in documents.items():
         shared = {key: value for key, value in document.items() if key not in ("jobs", "on", True)}
         untrusted = sorted(triggers[path] & (UNTRUSTED_EVENTS | {UNKNOWN_CALLER}))
+        # The completion handler holds its fixed shape whether or not it names a secret.
+        if path == HANDLER_PATH and (gap := handler_gap(document)) is not None:
+            problems.append(f"{path}: the completion handler of old pr-title.yaml rows holds its fixed trigger, "
+                            f"condition, permissions and steps, but {gap}")
         for name, job in document["jobs"].items():
             job = job or {}
             where = f"{path}: job {name}"
