@@ -7,6 +7,11 @@ import { createIssue, createProject } from "./api";
 import { documentEditor } from "./editor";
 import { expect, test } from "./test";
 
+// DOM snapshots and screencast add renderer work inside the measured draw.
+// Failed first attempts retain actions and console, but not network data:
+// Playwright 1.64.1 records the network only when DOM snapshots are enabled.
+test.use({ trace: { mode: "retain-on-first-failure", screenshots: false, snapshots: false } });
+
 declare global {
   interface Window {
     /** `performance.now()` read in the frame after the 20th table was in the page, laid out,
