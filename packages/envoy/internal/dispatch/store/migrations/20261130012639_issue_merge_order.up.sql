@@ -12,8 +12,15 @@
 -- which the window's Dispatch reconcile writes; this migration stores none of it.
 --
 -- graph_edges is re-stated with the merge_after arm beside the blocked_by arm; every other arm,
--- the column list and the order of the arms are 20261120122700's. This is a new migration rather
--- than an edit of that one because a database runs each version once.
+-- the column list and the order of the arms are 20261125163554's, the last migration before this
+-- one to re-state the view: its three asks and ask_followers arms answer only the rows whose
+-- node_kind is null, and its tuple arm renders an ask's relations, in its `projects` case, in its
+-- sub-select's test and in two `exists` probes. This is a new migration rather than an edit of
+-- that one because a database runs each version once.
+--
+-- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
+-- for one release, as 20261125163554 keeps them: the root's own pull request deletes them.
+-- kept for one release: asks-arms
 --
 -- The kind check is widened: every stored row is blocked_by, which the new check admits. The
 -- release before this one writes and reads blocked_by alone - each statement it sends on
@@ -25,7 +32,7 @@
 alter table issue_links drop constraint issue_links_kind_check;
 alter table issue_links add constraint issue_links_kind_check check (kind in ('blocked_by', 'merge_after'));
 
--- graph_edges re-stated: every arm of 20261120122700, with the merge_after arm after blocked_by's.
+-- graph_edges re-stated: every arm of 20261125163554, with the merge_after arm after blocked_by's.
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all
@@ -43,6 +50,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'ask', k.id::text, 'anchored_to', 'artifact', a.ref_key, k.created_at, null
   from asks k join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
+  where k.node_kind is null
   union all
   select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null
   from comments c join artifacts a on a.id = (c.anchor->>'artifact_id')::uuid
@@ -50,6 +58,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'ask', k.id::text, 'owned_by', 'artifact', a.ref_key, k.created_at, null
   from asks k join artifacts a on a.id = k.artifact_id
+  where k.node_kind is null
   union all
   select 'comment', c.id::text, 'owned_by', 'artifact', a.ref_key, c.created_at, null
   from comments c join artifacts a on a.id = c.artifact_id
@@ -69,6 +78,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, null
   from ask_followers
+  where node_kind is null
   union all
   select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
@@ -145,12 +155,18 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
+             when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
+             when tuple.from_kind = 'ask' and tuple.kind = 'followed_by' then 'ask_follower'
+             when tuple.from_kind = 'ask' and tuple.kind = 'shaped' then 'block_ref'
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
       and ((tuple.from_kind = 'block' and tuple.kind = 'in_document')
            or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
-           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by')))
+           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
+           or (tuple.from_kind = 'ask' and tuple.kind = 'shaped'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
   ) edge
   join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
@@ -171,5 +187,14 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
           when 'comment' then exists (
             select 1 from comments projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask' then exists (
+            select 1 from asks projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask_follower' then exists (
+            select 1 from ask_followers projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected.session_id = edge.to_id
             offset 0)
         end;
