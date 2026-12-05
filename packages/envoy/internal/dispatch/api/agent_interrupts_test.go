@@ -366,7 +366,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	}}
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
-	stopDeadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	stopDeadline := start.Add(stopAnswerWait)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
 	defer fake.Set(stopDeadline.Add(lateStopAnswerWindow))
 
@@ -446,7 +446,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				defer shutdown()
 				fake := clocktest.New(time.Now())
 				start := fake.Now()
-				deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+				deadline := start.Add(stopAnswerWait)
 				defer fake.Set(deadline.Add(lateStopAnswerWindow))
 				releaseTransport := make(chan struct{})
 				defer close(releaseTransport)
@@ -543,7 +543,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
-			deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			deadline := fake.Now().Add(stopAnswerWait)
 			cutoff := deadline.Add(lateStopAnswerWindow)
 			defer fake.Set(cutoff)
 			go func() {
@@ -670,7 +670,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "silent"}, "alice").WithContext(t.Context())
 	response := httptest.NewRecorder()
 	done := make(chan struct{})
-	deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	deadline := fake.Now().Add(stopAnswerWait)
 	go func() {
 		defer close(done)
 		handler.ServeHTTP(response, request)
@@ -939,7 +939,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if hostSkew < 0 && !message.Deliveries[0].CreatedAt.After(hostStarted) {
 				t.Fatalf("pre-press attempt = %+v, want created after the skewed host's %v", message.Deliveries[0], hostStarted)
 			}
-			deadline := hostStarted.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			deadline := hostStarted.Add(stopAnswerWait)
 			cutoff := deadline.Add(lateStopAnswerWindow)
 			defer fake.Set(cutoff)
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
@@ -953,6 +953,9 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if err != nil {
 				t.Fatalf("the session did not receive its Stop request: %v", err)
 			}
+			// The press time is the database's clock when it runs the read beside the Stop: let the
+			// read return before the retry is made, as a person's retry comes long after it.
+			awaitStopPressRead(t, fake, deadline)
 
 			retry := retryDelivery(t, handler, message.ID, "steer", "alice")
 			if retry.Code != http.StatusCreated {
@@ -975,7 +978,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			}
 
 			if row.late {
-				awaitStopPressRead(t, fake, deadline)
 				fake.Set(deadline)
 				testwait.Receive(t, "the Stop's HTTP refusal before its answer", returned)
 				expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
@@ -1021,13 +1023,13 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 
 // heldPressRead is a pool tracer (testServerOptions.tracer) that, once armed, holds the Stop's
 // press-time read (stopPressTimeQuery) before pgx sends it, until the read's context ends or the
-// test lets it go (release, which the test closes at its cleanup). reached closes when the read is
-// held, and returned when it is let go.
+// test lets it go (release, from heldUntilReleased). reached closes when the read is held, and
+// returned when it is let go.
 type heldPressRead struct {
 	armed    atomic.Bool
 	reached  chan struct{}
 	returned chan struct{}
-	release  chan struct{}
+	release  <-chan struct{}
 }
 
 func (h *heldPressRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1076,12 +1078,10 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 					return nil, context.Canceled
 				}
 			}}
-			held := &heldPressRead{reached: make(chan struct{}), returned: make(chan struct{}), release: make(chan struct{})}
+			release, _ := heldUntilReleased(t)
+			held := &heldPressRead{reached: make(chan struct{}), returned: make(chan struct{}), release: release}
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), tracer: held})
-			// Registered after the server's cleanups, so it runs before them: a read still held
-			// would keep the pool's close waiting.
-			t.Cleanup(func() { close(held.release) })
 			withdrawn := []string{}
 			if row.withdraws {
 				withdrawn = append(withdrawn, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
@@ -1091,7 +1091,7 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := fake.Now()
-			deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			deadline := start.Add(stopAnswerWait)
 			defer fake.Set(deadline.Add(lateStopAnswerWindow))
 
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
@@ -1449,7 +1449,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		defer shutdown()
 		fake := clocktest.New(time.Now())
 		start := fake.Now()
-		deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+		deadline := start.Add(stopAnswerWait)
 		defer fake.Set(deadline.Add(lateStopAnswerWindow))
 		const stopped = `{"v":1,"outcome":"stopped","withdrawn":[]}`
 		asked := make(chan struct{})

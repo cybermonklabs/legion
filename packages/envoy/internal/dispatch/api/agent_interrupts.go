@@ -48,7 +48,9 @@ const stopPressTimeQuery = `select clock_timestamp()`
 // pressTime is the moment a person pressed Stop. Delivery attempts are stamped by the database,
 // not this host's clock, so the press is read from the database too. The read runs beside the Stop
 // (readPressTime): a slow or failed database never keeps the Stop from the session, and only a
-// withdrawal waits for the press time.
+// withdrawal waits for the press time. The press time is the database's clock when it runs the
+// read, which a healthy database does within milliseconds of the Stop; a slow one can run it after
+// the session got the Stop, and an attempt made in that gap then counts as the attempt at the press.
 type pressTime struct {
 	done chan struct{}
 	at   time.Time
@@ -63,13 +65,15 @@ type pressTime struct {
 // the handler has answered and the keyed write records that answer.
 func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{})}
-	read, cancel := s.clock().WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	// A plain goroutine, as the Stop's transport is: it only reads, and it ends by deadline.
-	go func() {
+	clock := s.clock()
+	read, cancel := clock.WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
+	// A read worker, not detached work that shutdown waits out: it only reads, and it ends by
+	// deadline.
+	s.goReadWorker(func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
-	}()
+	})
 	return press
 }
 
