@@ -64,9 +64,10 @@ type Stint struct {
 
 // Stand is where an issue stands over one stretch of its course.
 type Stand struct {
-	// InFlight says the issue has started and is not done, InTurn that a worker of it is in a
-	// turn, and Waiting that it is in flight and running no turn: work that waits to make its
-	// next start.
+	// InFlight says the issue has started, the first phase of a stretch of its work has begun,
+	// and is not done, by the one definition a run and a record both count by (flight); InTurn
+	// says a worker of it is in a turn, and Waiting that it is in flight and running no turn:
+	// work that waits to make its next start.
 	InFlight bool
 	InTurn   bool
 	Waiting  bool
@@ -185,7 +186,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	flights := recordedFlight(in, end)
 	course.Loops = recordLoops(in, end)
 	course.Waits = recordWaits(in)
-	course.LineWaits = recordLineWaits(in, course.Todo, flights)
+	course.LineWaits = recordLineWaits(in, course.Todo)
 	for _, slot := range in.Timeline.Slots {
 		course.Slots = append(course.Slots, slot.Start)
 	}
@@ -344,10 +345,10 @@ func endedBy(wait window.Wait) string {
 
 // recordLineWaits is each wait of in in the admission line the record shows: the time from the
 // issue reaching the line to its first work segment, and from the end of each segment to the
-// start of the next. Work that comes back after a reopen waits from that reopen, the start of
-// the stretch it falls in (flights), since the issue stood outside the workflow until then and
-// in no line, which is what a run of the same work counts (run.recordStart).
-func recordLineWaits(in *window.Issue, todo time.Time, flights []window.Span) []LineWaited {
+// start of the next. Work that comes back after a reopen waits from that reopen, the moment of
+// the record's reopen entry, since the issue stood outside the workflow until then and in no
+// line, which is what a run of the same work counts (run.recordStart).
+func recordLineWaits(in *window.Issue, todo time.Time) []LineWaited {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
 	var waits []LineWaited
@@ -357,9 +358,9 @@ func recordLineWaits(in *window.Issue, todo time.Time, flights []window.Span) []
 		if !first {
 			from = segments[at-1].End
 		}
-		for _, flight := range flights[min(1, len(flights)):] {
-			if flight.Holds(segment.Start) && flight.From.After(from) {
-				from = flight.From
+		for _, entry := range in.Timeline.Entries {
+			if entry.Reopen && entry.At.After(from) && !entry.At.After(segment.Start) {
+				from = entry.At
 			}
 		}
 		if from.IsZero() || segment.Start.Before(from) {
@@ -400,74 +401,111 @@ func rebuiltGroups(repo *window.Repository) int {
 	return rebuilt
 }
 
-// recordedFlight is each stretch the record shows in in flight over: from its first entry into
-// the workflow, or the start of its first recorded work, to the moment it left the workflow,
-// and one stretch more for each reopen the record shows after a leave, since an issue that
-// reopens is out of the workflow in between and in flight again from the reopen (R2). A
-// stretch the record never ends runs to end. An issue the record shows no work and no entry of
-// was never in flight, which is no stretch at all.
+// flight is where an issue stands in flight, by the one definition a run's timeline and a
+// record's both count by (Stand.InFlight): the issue has started, the first phase of a stretch
+// of its work has begun, and it is not done. A run moves it as its own work starts and finishes
+// (run.startIssue, run.leaveIfOver, run.enter), and the record moves it at the starts and the
+// leaves it shows (recordedFlight), so that R3's slowdown and R4's comparison of a run with its
+// record read two counts that differ only where the work does.
+type flight struct {
+	flying bool
+	since  time.Time
+}
+
+// start marks the first phase of a stretch of the issue's work begun at at, and answers whether
+// it began a stretch in flight: a start inside a stretch in flight begins none.
+func (f *flight) start(at time.Time) bool {
+	if f.flying {
+		return false
+	}
+	f.flying, f.since = true, at
+	return true
+}
+
+// finish marks the issue done, or out of the workflow, at at, and answers the stretch in flight
+// it ends, and whether it ended one: an issue not in flight ends none.
+func (f *flight) finish(at time.Time) (window.Span, bool) {
+	if !f.flying {
+		return window.Span{}, false
+	}
+	f.flying = false
+	return window.Span{From: f.since, To: at}, true
+}
+
+// recordedFlight is each stretch the record shows in in flight over (flight): from the start of
+// the first phase of each stretch of its work — its first work segment after its arrival and
+// after each reopen, the stretches a run runs it in (stagesOf) — to the first moment from then
+// on that the record shows it leaving the workflow (recordedLeaves). A stretch that starts
+// inside the one before it, which the record never shows leaving in between, is part of that
+// one; a stretch the record never ends runs to end; and an issue the record shows no work of
+// was never in flight, whatever entries and leaves the record holds of it.
 func recordedFlight(in *window.Issue, end time.Time) []window.Span {
-	var opens []time.Time
-	for _, entry := range in.Timeline.Entries {
-		opens = append(opens, entry.At)
-	}
-	first := time.Time{}
-	for _, segment := range in.Timeline.Segments {
-		if first.IsZero() || segment.Start.Before(first) {
-			first = segment.Start
-		}
-	}
-	if !first.IsZero() && (len(opens) == 0 || first.Before(opens[0])) {
-		opens = append([]time.Time{first}, opens...)
-	}
-	if len(opens) == 0 {
+	stages := stagesOf(in, arrivalOf(in), end)
+	if len(stages) == 0 {
 		return nil
 	}
-	leaves := make([]time.Time, 0, len(in.Timeline.Leaves))
-	for _, leave := range in.Timeline.Leaves {
-		leaves = append(leaves, leave.At)
-	}
-	if len(leaves) == 0 {
-		if done := recordedDone(in); !done.IsZero() {
-			leaves = append(leaves, done)
-		}
-	}
-	slices.SortFunc(opens, time.Time.Compare)
-	slices.SortFunc(leaves, time.Time.Compare)
-	var flights []window.Span
-	for _, open := range opens {
-		// An entry inside the stretch under way opens no stretch of its own: the record
-		// writes the entry of a tree beside the work that was already running.
-		if last := len(flights) - 1; last >= 0 && open.Before(flights[last].To) {
+	leaves := recordedLeaves(in)
+	var (
+		stood   flight
+		flights []window.Span
+		next    int
+	)
+	for _, stage := range stages {
+		if last := len(flights) - 1; last >= 0 && stage.recBase.Before(flights[last].To) {
 			continue
+		}
+		stood.start(stage.recBase)
+		for next < len(leaves) && leaves[next].Before(stage.recBase) {
+			next++
 		}
 		out := end
-		for _, leave := range leaves {
-			if leave.After(open) {
-				out = minTime(leave, end)
-				break
-			}
+		if next < len(leaves) {
+			out = minTime(leaves[next], end)
+			next++
 		}
-		if !out.After(open) {
-			continue
+		if stretch, _ := stood.finish(out); stretch.To.After(stretch.From) {
+			flights = append(flights, stretch)
 		}
-		flights = append(flights, window.Span{From: open, To: out})
 	}
 	return flights
 }
 
-// recordedDone is when the record shows in leaving the workflow for the last time: its last
-// leave, or its last move to done, the zero time for an issue it never shows leaving. An issue
-// that reopens and finishes again is done when it finishes, as a run of it is (run.leaveIfOver).
+// recordedLeaves is each moment the record shows in leaving the workflow, in time order: each
+// leave the daemon logged, at whatever status, and each move of its phase to done; and, for an
+// issue the daemon logged no leave of, each move of its Dispatch status out of the workflow
+// (raw.OutOfWorkflow), which is how a run reads an issue it runs no work of (run.finished).
+func recordedLeaves(in *window.Issue) []time.Time {
+	leaves := make([]time.Time, 0, len(in.Timeline.Leaves))
+	for _, leave := range in.Timeline.Leaves {
+		leaves = append(leaves, leave.At)
+	}
+	logged := len(leaves) > 0
+	for _, move := range in.Timeline.Moves {
+		if move.To == string(phase.Done) {
+			leaves = append(leaves, move.At)
+		}
+	}
+	if !logged {
+		for _, status := range in.Status {
+			if raw.OutOfWorkflow(status.Status) {
+				leaves = append(leaves, status.At)
+			}
+		}
+	}
+	slices.SortFunc(leaves, time.Time.Compare)
+	return leaves
+}
+
+// recordedDone is when the record shows in's status reaching done for the last time: its last
+// leave of the workflow at done (leftDone) or its last move to done, the zero time for an issue
+// it never shows reaching done. An issue that reopens and finishes again is done when it
+// finishes, as a run of it is (run.leaveIfOver).
 func recordedDone(in *window.Issue) time.Time {
 	done := time.Time{}
 	for _, leave := range in.Timeline.Leaves {
-		if leave.At.After(done) {
+		if leftDone(leave.Status) && leave.At.After(done) {
 			done = leave.At
 		}
-	}
-	if !done.IsZero() {
-		return done
 	}
 	for _, move := range in.Timeline.Moves {
 		if move.To == string(phase.Done) && move.At.After(done) {
@@ -475,6 +513,17 @@ func recordedDone(in *window.Issue) time.Time {
 		}
 	}
 	return done
+}
+
+// leftDone says whether a leave of the workflow at status reaches done: a leave that puts the
+// issue back at backlog, triage or icebox takes it out of the workflow and is no done (R4's
+// "the issues that reach done").
+func leftDone(status string) bool {
+	switch status {
+	case "backlog", "triage", "icebox":
+		return false
+	}
+	return true
 }
 
 // phases is the phase an issue stood in over time: the phase from each moment on.

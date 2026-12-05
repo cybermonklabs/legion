@@ -131,20 +131,25 @@ type issueRun struct {
 	// slot says the issue holds one of the cap's slots and slotSince when it took it; forWait
 	// says the run took its slot back while a wait on another issue stood over it, as the
 	// daemon marks such a release (record.Issue.ReleasedForWaitAt), so that an issue whose
-	// work goes on stands in the line for a slot again (run.pass).
+	// work goes on stands in the line for a slot again (run.pass), and givenAt is when its slot
+	// was last taken back, where it stands in that line.
 	slot      bool
 	slotSince time.Time
 	forWait   bool
-	// firstStart, slots and done are what the run answers of the issue.
+	givenAt   time.Time
+	// firstStart, slots and done are what the run answers of the issue; entered says the
+	// record had started it before the window's start (run.enter), so the run makes no first
+	// start of it.
 	firstStart time.Time
 	slots      []SlotSpan
 	done       time.Time
+	entered    bool
 	// course is what the measures of R4 read of the issue's own run (Timeline): the stretches
 	// it stood in, the rounds of its send-back loops, its waits on another issue, its waits in
 	// the admission line and the moments it took a slot.
 	course Course
-	// flying says the run counts the issue in flight: it has started and is not done.
-	flying bool
+	// flight says the run counts the issue in flight: it has started and is not done.
+	flight flight
 	// waitKind is the wait the run last read standing over the issue, "" for none, by which a
 	// change of it closes the wait before it (run.recordWait).
 	waitKind string

@@ -44,9 +44,10 @@ type flightAt struct {
 	count int
 }
 
-// recordedFlights is how many issues w shows in flight from each moment one of them entered or
-// left the workflow, in time order: what the slowdown factor reads the record's number in
-// flight at a segment's recorded start from.
+// recordedFlights is how many issues w shows in flight (recordedFlight) from each moment one of
+// them began a stretch in flight or ended one, in time order: what the slowdown factor reads the
+// record's number in flight at a segment's recorded start from, counted by the one definition
+// the run counts its own by (flight).
 func recordedFlights(w window.Window, end time.Time) []flightAt {
 	type step struct {
 		at    time.Time
@@ -175,16 +176,16 @@ func (r *run) record() {
 
 // recordStand puts where iss stands at the run's moment into its course.
 func (r *run) recordStand(iss *issueRun) {
-	if !iss.flying && len(iss.course.States) == 0 {
+	if !iss.flight.flying && len(iss.course.States) == 0 {
 		return
 	}
 	kind := ""
 	var since time.Time
-	if iss.flying || r.due(iss) {
+	if iss.flight.flying || r.due(iss) {
 		kind, since = r.heldOf(iss)
 	}
 	r.recordWait(iss, kind, since)
-	if !iss.flying {
+	if !iss.flight.flying {
 		iss.course.add(r.now, Stand{})
 		return
 	}
@@ -280,14 +281,16 @@ func (r *run) endedBy(iss *issueRun, kind string) string {
 
 // recordStart puts the issue's wait in the admission line before the start the run is making
 // into its course: the time from the moment its work came back to the line, which is the later
-// of the end of the work it last ran and the arrival of the work it stands at, to the start.
+// of the end of the work it last ran and the arrival of the work it stands at, to the start. A
+// start of an issue the record had started before the window's start is no first start
+// (issueRun.entered).
 func (r *run) recordStart(iss *issueRun) {
 	from := maxTime(iss.ended, iss.arrived())
 	if from.IsZero() || from.After(r.now) {
 		from = r.now
 	}
 	iss.course.LineWaits = append(iss.course.LineWaits, LineWaited{
-		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0,
+		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0 && !iss.entered,
 	})
 }
 
@@ -296,12 +299,12 @@ func (r *run) recordStart(iss *issueRun) {
 // moment it took one again. It is a wait before a return and never before a first start: the
 // issue was at work through the whole of it.
 func (r *run) recordReturn(iss *issueRun) {
-	from := r.now
-	if last := len(iss.slots) - 1; last >= 0 && !iss.slots[last].Given.IsZero() {
-		from = iss.slots[last].Given
+	from := iss.givenAt
+	if from.IsZero() {
+		from = r.now
 	}
 	iss.course.LineWaits = append(iss.course.LineWaits, LineWaited{
-		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0,
+		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0 && !iss.entered,
 	})
 }
 
@@ -362,6 +365,11 @@ func (r *run) timeline() Timeline {
 		course := &iss.course
 		course.Todo = arrivalOf(iss.in)
 		course.Done = iss.done
+		if len(iss.stages) == 0 {
+			// An issue the run runs no work of is done where the record shows it done: no
+			// rule moves it, and the scorecard gives such issues apart (DoneWithoutWork).
+			course.Done = recordedDone(iss.in)
+		}
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)
 		}

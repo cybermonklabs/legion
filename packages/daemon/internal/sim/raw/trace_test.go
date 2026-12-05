@@ -184,6 +184,48 @@ func TestAnIssueHoldingASlotAtTheStartByNoLineGetsItsSlotSpan(t *testing.T) {
 	}
 }
 
+// A visit that a pass move ends — here the design gate opening on an issue at admitted — ends its
+// work segment at that move where no turn of its worker ended inside it: the segment of a visit
+// the record shows leaving its phase is no segment the window's end cut, which a run would read
+// as work that runs on to the end of the window's reach.
+func TestAVisitAPassMoveEndsWithNoTurnEndsAtTheMove(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`,
+			`{"time":"2001-03-05T10:00:10Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-planner","generation":1}`,
+			`{"time":"2001-03-05T10:31:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:30:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	iss := w.Issues["ACME-1"]
+	if iss == nil {
+		t.Fatal("missing ACME-1")
+	}
+	got := segmentOf(iss, "admitted")
+	if got == nil {
+		t.Fatalf("no admitted segment in %+v", iss.Timeline.Segments)
+	}
+	want := struct {
+		start, end      time.Time
+		endedBy, reason string
+	}{mustAt(t, "2001-03-05T10:00:00Z"), mustAt(t, "2001-03-05T10:00:10Z"), "move", "gate_opened"}
+	if !got.Start.Equal(want.start) || !got.End.Equal(want.end) || got.EndedBy != want.endedBy || got.Outcome != want.reason {
+		t.Errorf("admitted segment runs %s to %s, ended by %q with outcome %q; want %s to %s, ended by %q with outcome %q",
+			got.Start, got.End, got.EndedBy, got.Outcome, want.start, want.end, want.endedBy, want.reason)
+	}
+}
+
 // The daemon tells an issue's wait on its children once for a generation of its tree, so a root
 // whose last open child closed, and that its architect files another child under before its own
 // phase starts, waits for that child with no line of its own: the reader gives it that second

@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -206,7 +207,7 @@ func TestEveryMeasureOfR4IsInTheOutput(t *testing.T) {
 		measure string
 		holds   []string
 	}{
-		{"done", []string{"done", "workLeft", "neverStarted"}},
+		{"done", []string{"done", "doneWithoutWork", "workLeft", "neverStarted"}},
 		{"waitOnlyForSlot", []string{"waitOnlyForSlot.average", "waitOnlyForSlot.max", "waitOnlyForSlot.hours"}},
 		{"startedWithoutSlot", []string{"startedWithoutSlot.average", "startedWithoutSlot.max", "startedWithoutSlot.hours"}},
 		{"pastReview", []string{"pastReview.holding.average", "pastReview.holding.max", "pastReview.holding.hours",
@@ -412,6 +413,142 @@ func TestTheRecordOfAReopenedIssueHoldsBothOfItsStretches(t *testing.T) {
 		} else if math.Abs(got-row.want) > 1e-9 {
 			t.Errorf("the record's scorecard gives %s as %g; want %g", row.name, got, row.want)
 		}
+	}
+}
+
+// The record counts an issue in flight by the one definition a run counts by: from the start of
+// the first phase of each stretch of its work to the moment it leaves the workflow, and never
+// for its time in the line before that start or for an entry with no work after it. It counts
+// an issue done only where its status reaches done, a leave at backlog, triage or icebox being
+// none, and gives apart how many of the issues done did no work in the window. A wait in the
+// line after a reopen runs from the reopen to the start of the work that comes back.
+func TestTheRecordCountsAnIssueInFlightFromItsFirstPhaseAndDoneOnlyAtDone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		issue func(t *testing.T) *window.Issue
+		want  map[string]float64
+	}{
+		{
+			// The daemon entered the issue at 09:00 and took it out at backlog at 10:00, and
+			// no phase of it ever started.
+			name: "an issue entered with no work and taken out at backlog",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "09:00")
+				issue.Status = append(issue.Status, window.StatusAt{At: at(t, "10:00"), Status: "backlog"})
+				issue.Timeline = window.IssueTimeline{
+					Entries: []window.Entry{{At: at(t, "09:00"), Tree: "ACME-1", Generation: 1}},
+					Leaves:  []window.Leave{{At: at(t, "10:00"), Status: "backlog"}},
+				}
+				return issue
+			},
+			want: map[string]float64{
+				"inFlight.hours": 0, "inFlight.max": 0, "workLeft": 0,
+				"waitOnlyForSlot.hours": 0, "waitOnlyForSlot.max": 0,
+				"startedWithoutSlot.hours": 0, "startedWithoutSlot.max": 0,
+				"done": 0, "doneWithoutWork": 0,
+			},
+		},
+		{
+			// The daemon entered the issue at 08:00 and it waited in the line for two hours:
+			// it is in flight from the start of its implementing at 10:00 to its leave at
+			// 12:00, two hours, and it never stood started without a slot.
+			name: "an issue entered at 08:00 whose first phase starts at 10:00",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "08:00")
+				issue.Timeline = window.IssueTimeline{
+					Entries:  []window.Entry{{At: at(t, "08:00"), Tree: "ACME-1", Generation: 1}},
+					Slots:    []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "12:00")}},
+					Turns:    turns(t, "implementer", "10:00", "12:00"),
+					Segments: segments(t, phase.Implementing, "10:00", "12:00"),
+					Leaves:   []window.Leave{{At: at(t, "12:00"), Status: "done"}},
+				}
+				return issue
+			},
+			want: map[string]float64{
+				"inFlight.hours": 2, "inFlight.max": 1, "workLeft": 0,
+				"waitOnlyForSlot.hours": 0, "startedWithoutSlot.hours": 0,
+				"slotHours.inTurn":                  2,
+				"lineWait.firstStart.medianMinutes": 120,
+				"done":                              1, "doneWithoutWork": 0,
+			},
+		},
+		{
+			// The daemon entered the issue at 09:00 and it left the workflow at done at 11:00
+			// with no phase started: one issue done, and that one did no work.
+			name: "an issue that reaches done with no work",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "09:00")
+				issue.Status = append(issue.Status, window.StatusAt{At: at(t, "11:00"), Status: "done"})
+				issue.Timeline = window.IssueTimeline{
+					Entries: []window.Entry{{At: at(t, "09:00"), Tree: "ACME-1", Generation: 1}},
+					Leaves:  []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+				}
+				return issue
+			},
+			want: map[string]float64{
+				"done": 1, "doneWithoutWork": 1, "neverStarted": 1,
+				"inFlight.hours": 0, "workLeft": 0, "waitOnlyForSlot.hours": 0,
+			},
+		},
+		{
+			// The issue implements from 09:00 to 10:00 and leaves, is entered again at 12:00
+			// and waits in the line half an hour before it implements from 12:30 to 13:00: in
+			// flight for an hour and a half, and its return waited 30 minutes.
+			name: "a reopened issue waits in the line after its reopen",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "09:00")
+				issue.Status = append(issue.Status,
+					window.StatusAt{At: at(t, "10:00"), Status: "done"},
+					window.StatusAt{At: at(t, "12:00"), Status: "todo"},
+					window.StatusAt{At: at(t, "13:00"), Status: "done"})
+				issue.Timeline = window.IssueTimeline{
+					Entries: []window.Entry{
+						{At: at(t, "09:00"), Tree: "ACME-1", Generation: 1},
+						{At: at(t, "12:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
+					},
+					Slots: []window.SlotSpan{
+						{Start: at(t, "09:00"), End: at(t, "10:00")},
+						{Start: at(t, "12:30"), End: at(t, "13:00")},
+					},
+					Turns:    turns(t, "implementer", "09:00", "10:00", "implementer", "12:30", "13:00"),
+					Segments: segments(t, phase.Implementing, "09:00", "10:00", phase.Implementing, "12:30", "13:00"),
+					Leaves: []window.Leave{
+						{At: at(t, "10:00"), Status: "done"},
+						{At: at(t, "13:00"), Status: "done"},
+					},
+				}
+				return issue
+			},
+			want: map[string]float64{
+				"inFlight.hours": 1.5, "inFlight.max": 1, "waitOnlyForSlot.hours": 0,
+				"lineWait.firstStart.medianMinutes": 0,
+				"lineWait.return.medianMinutes":     30,
+				"done":                              1, "doneWithoutWork": 0,
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := window.Window{
+				Format: window.Format, Project: "ACME",
+				From: at(t, "08:00"), To: at(t, "20:00"),
+				Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
+				TickInterval: window.Duration(2 * time.Hour),
+				Issues:       map[string]*window.Issue{"ACME-1": row.issue(t)},
+			}
+			measured := map[string]float64{}
+			for _, each := range MeasuresOf(Score(w)) {
+				measured[each.Name] = each.Value
+			}
+			for _, name := range slices.Sorted(maps.Keys(row.want)) {
+				if got, ok := measured[name]; !ok {
+					t.Errorf("the record's scorecard holds no measure %s", name)
+				} else if math.Abs(got-row.want[name]) > 1e-9 {
+					t.Errorf("the record's scorecard gives %s as %g; want %g", name, got, row.want[name])
+				}
+			}
+		})
 	}
 }
 

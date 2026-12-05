@@ -111,7 +111,9 @@ func workerPhase(p Phase) bool {
 	return role != "" && role != "architect"
 }
 
-func outOfWorkflow(status string) bool {
+// OutOfWorkflow says whether a Dispatch status stands out of Legion's workflow: an issue at
+// triage, backlog, icebox or done is none the daemon works.
+func OutOfWorkflow(status string) bool {
 	switch status {
 	case "triage", "backlog", "icebox", "done":
 		return true

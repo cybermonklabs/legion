@@ -625,7 +625,7 @@ func takenOutBefore(iss *issueTrace) (string, bool) {
 			continue
 		}
 		if seen {
-			return ev.Issue.Status, outOfWorkflow(ev.Issue.Status)
+			return ev.Issue.Status, OutOfWorkflow(ev.Issue.Status)
 		}
 		seen = true
 	}
@@ -1565,7 +1565,7 @@ func (b *traceBuilder) childrenAt(parent string, candidates []string, at time.Ti
 			continue
 		}
 		// A child that a tree ran and left Legion's work (out of workflow) holds nothing.
-		if child.entryAt(at) != nil && child.visitAt(at) == nil && outOfWorkflow(st.Status) {
+		if child.entryAt(at) != nil && child.visitAt(at) == nil && OutOfWorkflow(st.Status) {
 			continue
 		}
 		open = append(open, key)
@@ -1833,6 +1833,12 @@ func (b *traceBuilder) segments(iss *issueTrace) {
 				if end := lastTurnEnd(iss, v.workerStart, v.exit); !end.IsZero() {
 					seg.End, seg.EndedBy = end, "turn"
 				}
+			}
+			// A visit no registration and no turn of its worker ended inside, such as an
+			// admitted visit the gate opened, ends at its exit: the record shows the issue
+			// leaving the phase there, so the segment is none the window's end cut.
+			if seg.End.IsZero() {
+				seg.End, seg.EndedBy = v.out.at, "move"
 			}
 		case v.left:
 			seg.EndedBy = "left"

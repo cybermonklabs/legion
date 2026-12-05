@@ -533,6 +533,8 @@ Then it prints each measure, by the name this page gives it, with its mean over 
 These are the measures of the spec's R4, each over the window, in a run's output and in a window's own scorecard.
 
 - **`done`**: the issues that reach `done` in the window.
+  A leave at `backlog`, `triage` or `icebox` is no `done`.
+  `doneWithoutWork` is how many of them stood in flight at no moment of the window: issues that did no work in it, which no rule moves, counted apart so that a reader sees their share.
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
 - **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
@@ -553,6 +555,7 @@ These are the measures of the spec's R4, each over the window, in a run's output
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, and `window_end` for a wait still standing at the window's end.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
+  An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
 
@@ -600,6 +603,8 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
+  The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
+  Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
   If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.

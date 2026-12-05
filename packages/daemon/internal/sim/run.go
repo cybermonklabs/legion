@@ -213,8 +213,11 @@ type queueEntry struct {
 	// the moment the entry enters the queue in the run.
 	stay int
 	// counted says the issue whose work it is has counted the entry already, which a stay
-	// that enters the queue again after a removal is before it is offered (run.reEnter).
-	counted bool
+	// that enters the queue again after a removal is before it is offered (run.reEnter), and
+	// standing says the stay stood in the queue at the window's start, where it enters the
+	// run's queue at the moment the record shows it entering (run.readQueues).
+	counted  bool
+	standing bool
 	// stays is how long the models say the stay lasts and drawn says they were asked: the
 	// outcome is drawn when the stay is offered, so that every merge rule reads the models
 	// and no exit of the window a forecast is about (run.drawStay).
@@ -445,8 +448,11 @@ type run struct {
 // newRun reads w into the state a run runs over, under the rules and the options given.
 func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority PriorityRule, opts Options) *run {
 	r := &run{
-		w:         w,
-		end:       w.End(),
+		w:   w,
+		end: w.End(),
+		// The run's clock starts at the window's start: what the record shows before it is
+		// the state the run enters there (run.enter), and no fact of the run falls before it.
+		now:       w.From,
 		admission: admission,
 		merge:     merge,
 		priority:  priority,
@@ -514,18 +520,23 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.shapeWork()
 	r.scheduleFacts()
 	r.readReaders()
+	r.enter()
+	r.cross()
 	return r
 }
 
 // readQueues reads each repository's merge queue stays: a stay of a pull request whose issue the
 // run runs is a fact of that issue's work, which moves with it, and every other stay enters at
-// the moment the record shows.
+// the moment the record shows. A stay that ended before the window's start is the record's
+// past, and one that stood in the queue at the start enters the run's queue there, at its place
+// in the order the stays entered (queueEntry.standing), counted by its issue from the start.
 //
 // A run that takes its outcomes from the models reads the first stay of each pull request of
 // its own project alone: the models give each stay its outcome, and a pull request they
 // remove enters the queue again at the moment they say (run.reEnter). Every stay of another
 // project's pull request is read, since R5 takes those entries from the held-out window.
 func (r *run) readQueues() {
+	var standing []*queueEntry
 	for _, name := range r.repos {
 		queue := &queueRun{repo: name, merged: map[int]bool{}}
 		r.queues[name] = queue
@@ -535,11 +546,23 @@ func (r *run) readQueues() {
 				if r.lengths != nil && try > 0 && !pull.OtherProject {
 					break
 				}
+				if !stay.Exited.IsZero() && !stay.Exited.After(r.w.From) {
+					continue
+				}
 				entry := &queueEntry{
 					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
 					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
 				}
 				iss, runs := r.issues[pull.Issue]
+				if stay.Entered.Before(r.w.From) {
+					entry.standing = true
+					if runs {
+						iss.inQueue++
+						entry.counted = true
+					}
+					standing = append(standing, entry)
+					continue
+				}
 				if !runs || len(iss.stages) == 0 {
 					r.schedule(event{at: stay.Entered, kind: PassMerge, repo: name, enter: entry})
 					continue
@@ -548,6 +571,10 @@ func (r *run) readQueues() {
 				stage.marks = append(stage.marks, mark{rec: stay.Entered, entry: entry})
 			}
 		}
+	}
+	slices.SortStableFunc(standing, func(a, b *queueEntry) int { return a.recEntered.Compare(b.recEntered) })
+	for _, entry := range standing {
+		r.schedule(event{at: r.w.From, kind: PassMerge, repo: entry.repo, enter: entry})
 	}
 }
 
@@ -597,12 +624,16 @@ func (r *run) readReady() {
 // readReads reads each recorded read of a pull request's merge state as a fact of the work of
 // the issue whose read it is: a rule that moves that work moves the read with it, and the run
 // answers the read where the work puts it (decideRead). A read of an issue the run runs no
-// work of falls at the moment the record shows.
+// work of falls at the moment the record shows. A read before the window's start is the
+// record's past, which the state the run enters there holds (run.enter), and no run answers it.
 func (r *run) readReads() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		for at := range iss.in.Timeline.MergeStateReads {
 			read := &iss.in.Timeline.MergeStateReads[at]
+			if read.At.Before(r.w.From) {
+				continue
+			}
 			if len(iss.stages) == 0 {
 				r.schedule(event{at: read.At, kind: PassMergeState, issue: key, read: read})
 				continue
@@ -615,14 +646,16 @@ func (r *run) readReads() {
 
 // readFilings reads each child a parent of the window filed as a fact of that parent's work: the
 // child's arrival waits for the filing, so a rule that moves the parent's start moves it (R2).
-// A child filed before its parent's work began arrives on its own.
+// A child filed before its parent's work began arrives on its own, and so does one filed before
+// the window's start, whose filing is the record's past (run.enter).
 func (r *run) readFilings() {
 	for _, key := range r.keys {
 		parent := r.issues[key]
 		for _, filing := range parent.in.Children {
 			child, runs := r.issues[filing.Child]
 			stage := markStage(parent, filing.At)
-			if !runs || len(child.stages) == 0 || stage == nil || filing.At.Before(stage.recBase) {
+			if !runs || len(child.stages) == 0 || stage == nil || filing.At.Before(stage.recBase) ||
+				filing.At.Before(r.w.From) {
 				continue
 			}
 			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
@@ -652,12 +685,18 @@ func markStage(iss *issueRun, rec time.Time) *stage {
 // scheduleFacts puts every fact of the window that can change what admission decides on the
 // heap: each arrival and reopen, each link taken up or off, each fact of a design gate, each
 // hold, each change of a priority or a rank, each ask opened and answered, each boot and the end
-// of each down span, and the tick the deployment woke on.
+// of each down span, and the tick the deployment woke on. A fact before the window's start
+// stands in the state the run enters there (run.enter) and makes no pass of its own, but for an
+// arrival, whose issue stands in the line at the start and arrives there.
 func (r *run) scheduleFacts() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		for _, stage := range iss.stages {
-			r.schedule(event{at: stage.arrive, kind: PassArrival, issue: key})
+			arrive := stage.arrive
+			if !arrive.IsZero() && arrive.Before(r.w.From) {
+				arrive = r.w.From
+			}
+			r.schedule(event{at: arrive, kind: PassArrival, issue: key})
 		}
 		for _, link := range iss.in.BlockedBy {
 			r.schedule(event{at: link.From, kind: PassLink, issue: key})
@@ -701,11 +740,12 @@ func (r *run) scheduleFacts() {
 	}
 }
 
-// schedule puts an event on the heap, leaving out one with no moment of its own and one that
-// falls at or after the end of the window's reach, which no run reaches. An event the run has
-// already passed falls at the moment the run stands at.
+// schedule puts an event on the heap, leaving out one with no moment of its own, one that falls
+// before the window's start, whose fact the state the run enters there holds (run.enter), and
+// one that falls at or after the end of the window's reach, which no run reaches. An event the
+// run has already passed falls at the moment the run stands at.
 func (r *run) schedule(ev event) {
-	if ev.at.IsZero() || !ev.at.Before(r.end) {
+	if ev.at.IsZero() || ev.at.Before(r.w.From) || !ev.at.Before(r.end) {
 		return
 	}
 	if ev.at.Before(r.now) {
@@ -949,9 +989,7 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 	due := time.Time{}
 	switch {
 	case iss.running && !iss.slot && iss.forWait:
-		if last := len(iss.slots) - 1; last >= 0 {
-			due = iss.slots[last].Given
-		}
+		due = iss.givenAt
 	case !iss.running && !iss.workOver():
 		due = iss.dueAt
 	}
@@ -1141,11 +1179,10 @@ func (r *run) startIssue(key string, slot bool) {
 	if slot && !iss.slot {
 		r.takeSlot(iss)
 	}
-	if iss.firstStart.IsZero() {
+	if iss.firstStart.IsZero() && !iss.entered {
 		iss.firstStart = r.now
 	}
-	if !iss.flying {
-		iss.flying = true
+	if iss.flight.start(r.now) {
 		r.flying++
 	}
 	if !iss.started {
@@ -1427,11 +1464,17 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 		}
 		entry := queue.waiting[place]
 		queue.waiting = slices.Delete(queue.waiting, place, place+1)
-		entry.entered = r.now
-		entry.wait = r.signals.queued(r.now)
+		// A stay that stood in the queue at the window's start entered it when the record
+		// shows, before the run began.
+		entered := r.now
+		if entry.standing {
+			entered = entry.recEntered
+		}
+		entry.entered = entered
+		entry.wait = r.signals.queued(entered)
 		entry.stay = len(queue.stays)
-		r.drawStay(entry, r.now)
-		queue.stays = append(queue.stays, Stay{Entered: r.now})
+		r.drawStay(entry, entered)
+		queue.stays = append(queue.stays, Stay{Entered: entered})
 		queue.entries = append(queue.entries, entry)
 		moved = true
 	}
@@ -1660,8 +1703,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	iss.done = r.now
 	iss.out = true
 	iss.stage++
-	if iss.flying {
-		iss.flying = false
+	if _, flew := iss.flight.finish(r.now); flew {
 		r.flying--
 	}
 	iss.started, iss.piece, iss.ran, iss.left, iss.stretch = false, 0, 0, 0, time.Time{}
@@ -1692,7 +1734,7 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 	if iss == nil || !iss.slot {
 		return
 	}
-	iss.slot, iss.forWait = false, forWait
+	iss.slot, iss.forWait, iss.givenAt = false, forWait, r.now
 	r.holders.drop(iss.place)
 	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
 		iss.slots[last].Given = r.now

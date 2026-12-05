@@ -35,6 +35,9 @@ const (
 var measureFacts = map[string][]testdoc.Fact{
 	"done": {
 		{Fact: "the issues that reach done", Phrase: "the issues that reach done in the window"},
+		{Fact: "that a leave at backlog, triage or icebox is no done",
+			Phrase: "A leave at backlog, triage or icebox is no done"},
+		{Fact: "the issues done with no work in the window, counted apart", Phrase: "doneWithoutWork"},
 		{Fact: "the work left at the window's end, counted apart", Phrase: "workLeft"},
 		{Fact: "the issues the record never started, counted apart", Phrase: "neverStarted"},
 	},
@@ -77,6 +80,8 @@ var measureFacts = map[string][]testdoc.Fact{
 		{Fact: "the slot-hours held with a worker in a turn", Phrase: "slotHours.inTurn"},
 		{Fact: "the slot-hours held with none", Phrase: "slotHours.noTurn"},
 		{Fact: "the issues in flight", Phrase: "inFlight"},
+		{Fact: "that an issue is in flight from the start of its first phase until it is done, in a run and a record alike",
+			Phrase: "in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record"},
 	},
 	"urgent": {
 		{Fact: "the number of urgent issues", Phrase: "the number of issues"},

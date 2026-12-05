@@ -70,7 +70,8 @@ func (r *run) recordedAt(at time.Time) (slotRule, bool) {
 // opens the retro after it moves each retro of a stage past the work that follows it, and a
 // close that does not moves it back before the merge. The pieces from the first one moved run
 // back to back from its own moment, since the record's own gaps between them are of the order
-// the record ran.
+// the record ran. A stage whose work began before the window's start keeps the order the
+// record ran it in: the run enters it at the place the record shows it at there (run.enter).
 func (r *run) shapeWork() {
 	if !r.shaped {
 		return
@@ -78,6 +79,9 @@ func (r *run) shapeWork() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		for _, stage := range iss.stages {
+			if stage.recBase.Before(r.w.From) && len(iss.in.Timeline.Segments) > 0 {
+				continue
+			}
 			recorded, known := r.recordedAt(stage.recBase)
 			if !known || recorded.retroAfterClose == r.rule.retroAfterClose {
 				continue

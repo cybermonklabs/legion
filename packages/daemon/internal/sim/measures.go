@@ -101,6 +101,9 @@ func (m measuring) span(from, to time.Time) Scorecard {
 		course := m.tl.Issues[key]
 		if !course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) {
 			card.Done++
+			if !course.inFlightOver(from, to) {
+				card.DoneWithoutWork++
+			}
 		}
 		if course.inFlightAt(to) {
 			card.WorkLeft++
@@ -242,6 +245,23 @@ func (c *Course) inFlightAt(at time.Time) bool {
 		stood = stint.InFlight
 	}
 	return stood
+}
+
+// inFlightOver says whether the course stood in flight at some moment of [from, to): a stretch
+// in flight that began before from counts where it stands on past from.
+func (c *Course) inFlightOver(from, to time.Time) bool {
+	for at, stint := range c.States {
+		if !stint.At.Before(to) {
+			break
+		}
+		if !stint.InFlight {
+			continue
+		}
+		if !stint.At.Before(from) || at+1 == len(c.States) || c.States[at+1].At.After(from) {
+			return true
+		}
+	}
+	return false
 }
 
 // waitMinutes is the median and the 90th percentile of the minutes, with how many of them are

@@ -408,7 +408,7 @@ func (r *run) readLine() {
 // runs no work, is not in flight, has no end held, has no start due, and its course holds where
 // it stands.
 func (r *run) settle(iss *issueRun) {
-	if iss.recorded && !iss.slot && !iss.running && !iss.flying && !iss.heldEnd && !r.due(iss) {
+	if iss.recorded && !iss.slot && !iss.running && !iss.flight.flying && !iss.heldEnd && !r.due(iss) {
 		r.active.drop(iss.place)
 	}
 }
