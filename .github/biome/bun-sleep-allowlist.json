@@ -8,10 +8,6 @@
       "category": "outside-process-or-server",
       "reason": "Coordinates real spawned channel server child processes and loopback socket hubs whose clocks no fake timer reaches."
     },
-    "packages/claude-envoy/tests/channel-nats.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Waits for a real loopback broker server HTTP token renewal that no in-process fake clock can advance."
-    },
     "packages/claude-envoy/tests/codex-real.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls for the record written by a real spawned Codex CLI hook subprocess against a live loopback server."
@@ -31,10 +27,6 @@
     "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Bounds exit of a real spawned channel server subprocess after a live reopen sequence."
-    },
-    "packages/claude-envoy/tests/mod-link.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Polls until a real HTTP POST crosses a live Unix domain socket into the running mod link server."
     },
     "packages/claude-envoy/tests/open-asks-hook.test.ts": {
       "category": "outside-process-or-server",
