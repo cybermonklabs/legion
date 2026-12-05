@@ -676,23 +676,26 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 // the block-index pass records the latest excerpt. It checks no cut, so it leaves the document's
 // freshness (reference_excerpt_freshness) as it is.
 //
-// It queues two statements. The first takes `for no key update`, in key order, each mention row of
-// the document owed in its snapshot (excerpt_version null), so that it waits for a reconciliation
-// of the previous build that is writing one of them and takes no owner lock, as that build's own
-// update of every row waits for it. Only such a row needs the lock: the second statement's update
-// skips a row owed in its snapshot without waiting on it, but waits by itself on a row it sets
-// null that such a reconciliation is writing, and judges that row again as it stands once its lock
-// is granted. The second, a statement of its own so that it reads what that reconciliation
-// committed, sets null only the rows not owed already, so a second version too large to cut before
-// any drain writes no row, and calls pg_notify on dispatch_excerpts_owed where the document holds a
-// mention row (a probe of refs_pkey), which wakes the reconciliation in every process at commit; a
-// document with no mention row wakes nothing, as that build's update of no row wakes nothing. A row
-// it sets null announces itself there too (refs_excerpts_owed_notify, migration 0153), and Postgres
-// folds the two into one notification; the call is what wakes the reconciliation where every row
-// was owed already and the statement writes none.
+// It queues two statements. The first takes `for no key update` every mention row of the document,
+// in key order: every row in one key order, the order in which the previous build's single update
+// takes them. A reconciliation of that build takes no owner lock, and its one update writes the
+// owed rows and the rows stamped below its version in refs_pkey order. Two writers that take their
+// rows in one order never each hold a row that the other waits for, the cycle that Postgres ends by
+// killing one of them (40P01, a version write answered 500), so the owe waits for such a
+// reconciliation at the first row both take. A lock of the owed rows alone leaves that cycle open:
+// the owe holds an owed row while its update waits on a stamped row before it that the
+// reconciliation writes, and the reconciliation then waits on the owed row. The second, a statement
+// of its own so that it reads what that reconciliation committed, sets null only the rows not owed
+// already, so a second version too large to cut before any drain writes no row, and calls pg_notify
+// on dispatch_excerpts_owed where the document holds a mention row (a probe of refs_pkey), which
+// wakes the reconciliation in every process at commit; a document with no mention row wakes
+// nothing, as that build's update of no row wakes nothing. A row it sets null announces itself
+// there too (refs_excerpts_owed_notify, migration 0153), and Postgres folds the two into one
+// notification; the call is what wakes the reconciliation where every row was owed already and the
+// statement writes none.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
 	b.Queue("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1 and excerpt_version is null
+		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id
 		for no key update
 	`, fromID)

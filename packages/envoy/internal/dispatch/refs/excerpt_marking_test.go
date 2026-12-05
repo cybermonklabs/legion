@@ -472,6 +472,14 @@ func TestASecondOweWritesNoOwedRowAndStillWakes(t *testing.T) {
 // reverse: ClearExcerpts commits first, and main's record then writes the owed row. An owe that
 // judged the row by its snapshot alone would pass the row that the open record was writing, leave
 // it recorded at an older version's read, and so end where main's does not.
+//
+// The third case is a document with two mentions at latest version 2: CORE-1, stamped at version
+// 1, before CORE-2, owed, in key order. Main's reconciliation updates both in one statement, in
+// refs_pkey order; a transaction stands for it, updates CORE-1 and holds it. The owe runs in a
+// second transaction and queues behind it; the first then updates CORE-2 and commits. Both must
+// commit, and the rows must end as they end with main's ClearExcerpts in the same order. An owe
+// that locked CORE-2 before it waited on CORE-1 would hold the row the reconciliation then waits
+// for, and Postgres would end one of the two with 40P01.
 func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -561,6 +569,81 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 		}
 		if ends[0] != ends[1] {
 			t.Errorf("this build's owe leaves the row holding %+v, and main's %+v; want main's", ends[0], ends[1])
+		}
+	})
+
+	t.Run("the owe waits for main's reconciliation at the first row both take", func(t *testing.T) {
+		core2 := Target{Kind: "issue", ID: "CORE-2"}
+		reconciled := map[Target]model.GraphExcerpt{
+			core1: read[core1],
+			core2: {BlockID: "b2", Text: "the cut of CORE-2 main's reconciliation read"},
+		}
+		ends := make([]map[string]stampedExcerpt, len(owes))
+		for index, owe := range owes {
+			ends[index] = func() map[string]stampedExcerpt {
+				id := document(excerptState{latest: 2, rows: []excerptRow{
+					{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "the cut of version 1"}},
+					{"CORE-2", stampedExcerpt{block: "b0", text: "the payload an owe kept"}},
+				}})
+				reconciliation, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin main's reconciliation: %v", err)
+				}
+				defer func() { _ = reconciliation.Rollback(ctx) }()
+				// One row of main's single update at a time, in its order and under its guard.
+				reconcile := func(target Target) error {
+					_, err := reconciliation.Exec(ctx, `
+						update refs set excerpt_version = 2, excerpt_block_id = $4, excerpt_text = $5
+						where from_kind = 'artifact' and from_id = $1 and to_kind = $2 and to_id = $3
+						  and (excerpt_version is null or excerpt_version < 2)
+					`, id, target.Kind, target.ID, reconciled[target].BlockID, reconciled[target].Text)
+					return err
+				}
+				if err := reconcile(core1); err != nil {
+					t.Fatalf("main's reconciliation of CORE-1: %v", err)
+				}
+				clear, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin %s: %v", owe.name, err)
+				}
+				defer func() { _ = clear.Rollback(ctx) }()
+				var clearPID uint32
+				if err := clear.QueryRow(ctx, `select pg_backend_pid()`).Scan(&clearPID); err != nil {
+					t.Fatalf("read %s's backend: %v", owe.name, err)
+				}
+				ended := make(chan error, 1)
+				go func() {
+					ended <- store.RunWrite(ctx, clear, func(b *store.WriteBatch) error {
+						owe.owe(b, id)
+						return nil
+					})
+				}()
+				if answer, early := storetest.WaitForQueuedBehind(t, reconciliation, clearPID, ended); early {
+					t.Fatalf("%s ended (%v) while main's reconciliation held CORE-1: it did not wait for that reconciliation", owe.name, answer)
+				}
+				if err := reconcile(core2); err != nil {
+					t.Fatalf("main's reconciliation of CORE-2, with %s queued behind its lock of CORE-1: %v", owe.name, err)
+				}
+				if err := reconciliation.Commit(ctx); err != nil {
+					t.Fatalf("commit main's reconciliation: %v", err)
+				}
+				if err := testwait.Receive(t, owe.name+" to end once main's reconciliation committed", ended); err != nil {
+					t.Fatalf("%s, after main's reconciliation of CORE-2 committed: %v", owe.name, err)
+				}
+				if err := clear.Commit(ctx); err != nil {
+					t.Fatalf("commit %s: %v", owe.name, err)
+				}
+				rows := documentRows(t, database.Pool, id)
+				return map[string]stampedExcerpt{"CORE-1": rows["CORE-1"].excerpt, "CORE-2": rows["CORE-2"].excerpt}
+			}()
+			for _, target := range slices.Sorted(maps.Keys(ends[index])) {
+				if row := ends[index][target]; row.version != 0 {
+					t.Errorf("after main's reconciliation and %s, the row of %s holds %+v; want it owed", owe.name, target, row)
+				}
+			}
+		}
+		if !maps.Equal(ends[0], ends[1]) {
+			t.Errorf("this build's owe leaves the rows holding %+v, and main's %+v; want main's", ends[0], ends[1])
 		}
 	})
 }
