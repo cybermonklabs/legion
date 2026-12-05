@@ -166,14 +166,15 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 }
 
 // A summary a role the deployment defines gives with a completion that names no handoff record is
-// carried whole: in `implementer checker`, the checker's fail with a summary of 1,500 UTF-16 units
-// gives the implementer's task a report_summary block of that whole summary with no rest, and the
-// checker's pass, after the implementer reports again, gives the architect a phase-finished notice
-// whose summary is the whole summary and whose words object counts no rest for it.
+// carried whole: in `implementer checker`, under a deployment that defines the checker
+// (deploymentEngine), the checker's fail with a summary of 1,500 UTF-16 units gives the
+// implementer's task a report_summary block of that whole summary with no rest, and the checker's
+// pass, after the implementer reports again, gives the architect a phase-finished notice whose
+// summary is the whole summary and whose words object counts no rest for it.
 func TestADeploymentRolesSummaryWithNoHandoffRecordIsCarriedWhole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
