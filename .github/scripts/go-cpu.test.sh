@@ -748,6 +748,15 @@ exit "$2"
 EOF
 }
 
+# server_standin <dir> <system identifier> <instance id>: a stand-in pg-counters in read mode, as
+# standin writes it, whose line is M4e's with that server's identifiers in place of M4e's, so a row
+# names the reader that read it.
+server_standin() {
+  standin "$1" read
+  local line=${m4_line//7715521568005943328/$2}
+  printf '%s' "${line//fe7181c7d3a2/$3}" > "$1/line"
+}
+
 # The fields of a postgres entry of a server read before and after, and of one not read.
 read_fields='["after", "before", "instance_id", "read_s", "server", "server_version_num", "source", "var", "vars"]'
 unread_fields='["read_s", "unread", "var", "vars"]'
@@ -797,6 +806,9 @@ cp "$work/stdout" "$d/direct.out"
 cp "$work/stderr" "$d/direct.err"
 check "the control: run alone, the binary exits 3" "$(is "$status" 3)"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$d/not-executable"
+# An executable file whose #! line names an interpreter that does not exist: its exec fails.
+printf '#!%s/no-such-interpreter\n' "$d" > "$d/missing-interpreter"
+chmod +x "$d/missing-interpreter"
 standin "$d/fail" fail
 standin "$d/connect-failed" "unread:connect failed"
 standin "$d/timeout" unread:timeout
@@ -813,6 +825,7 @@ m4c() {
 }
 m4c absent "$d/absent/pg-counters" "no reader" "with no file where GO_CPU_PG_COUNTERS points and no RUNNER_TEMP"
 m4c not-executable "$d/not-executable" "no reader" "with GO_CPU_PG_COUNTERS naming a file that is not executable"
+m4c missing-interpreter "$d/missing-interpreter" "no reader" "with GO_CPU_PG_COUNTERS naming an executable file whose #! interpreter does not exist, so it cannot start"
 m4c fail "$d/fail/pg-counters" "no reader" "with a pg-counters that prints no line and exits 1"
 check "which ran once: a reading after the binary is of no use with none before it" "$(is "$(called "$d/fail" 'len(calls)')" 1)"
 m4c garbled "$d/garbled/pg-counters" "no reader" "with a pg-counters whose second call prints no line"
@@ -856,6 +869,24 @@ run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner" GO_CPU_PG_COUNTER
 check "with GO_CPU_PG_COUNTERS naming no file, so does \$RUNNER_TEMP/pg-counters" "$(is "$status:$(row "$d/runner/go-test-events/cpu" '"after" in r["postgres"][0]'):$(called "$d/runner" 'len(calls)')" 0:true:4)"
 run env GITHUB_JOB=m4g RUNNER_TEMP="$d/elsewhere" HOME="$d/home" "$script_dir/go-cpu-runner.py" report
 check "go-cpu-runner.py report reads the row, pid and postgres and all, as one binary and no bad row" "$(is "$status:$(contains "$(sed -n 1p "$work/stdout")" '^go-cpu job: m4g binaries=1 nested=0 runs=0 user=[0-9.]* sys=[0-9.]* cpu=[0-9.]* wall=[0-9.]*$')" 0:true)"
+# Which reader the wrapper runs, told apart by the server its line names: GO_CPU_PG_COUNTERS's
+# when it is an executable file, else $RUNNER_TEMP/pg-counters, each read before and after.
+named_server=(7715521568005940001 a1a1a1a1a1a1)
+runner_server=(7715521568005940002 b2b2b2b2b2b2)
+# The row's one postgres entry is of the server a[1] and a[2] identify, with both readings of it,
+# the after a requested checkpoint later.
+read_of_server='len(r["postgres"]) == 1 and [[sorted(e), e["server"], e["before"]["instance_id"], e["after"]["instance_id"], e["after"]["num_requested"] - e["before"]["num_requested"]] for e in r["postgres"]] == [[json.loads(a[0]), a[1], a[2], a[2], 1]]'
+server_standin "$d/named" "${named_server[@]}"
+server_standin "$d/runner-both" "${runner_server[@]}"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner-both" GO_CPU_PG_COUNTERS="$d/named/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" \
+  "$wrapper" "$d/x.test" "$d/pid" 0
+check "with GO_CPU_PG_COUNTERS and \$RUNNER_TEMP/pg-counters both executable, the wrapper exits 0 and both readings are of the server GO_CPU_PG_COUNTERS's reader names" "$(is "$status:$(row "$d/runner-both/go-test-events/cpu" "$read_of_server" "$read_fields" "${named_server[@]}")" 0:true)"
+server_standin "$d/named-not-executable" "${named_server[@]}"
+chmod -x "$d/named-not-executable/pg-counters"
+server_standin "$d/runner-fallback" "${runner_server[@]}"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner-fallback" GO_CPU_PG_COUNTERS="$d/named-not-executable/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" \
+  "$wrapper" "$d/x.test" "$d/pid" 0
+check "with GO_CPU_PG_COUNTERS naming a reader that is not executable, the wrapper exits 0 and both readings are of the server \$RUNNER_TEMP/pg-counters names" "$(is "$status:$(row "$d/runner-fallback/go-test-events/cpu" "$read_of_server" "$read_fields" "${runner_server[@]}")" 0:true)"
 
 echo "case M4f: a test binary that never touches the server, with LEGION_TEST_PG_DSN set, as packages/envoy/testpool's, gets both readings"
 d="$work/m4f"
