@@ -161,8 +161,8 @@ func (g *handoffGitHub) serves() []string {
 
 // newHandoffHarness serves the daemon's routes over a real Postgres, reading GitHub at github as
 // the implement App for the implementer's completion, with facts recording every
-// fact the routes apply, refused as refusal says. The issue's repository is acme/widgets, so a
-// read minted for anyone but acme shows.
+// fact the routes apply, refused as refusal says, and every call of the completion route's hook.
+// The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -176,7 +176,7 @@ func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.G
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
-		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
 	}).Handler
 	return h, facts
 }
@@ -1550,10 +1550,10 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 }
 
 // A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, bumping only the root's generation,
-// and restarts the child's worker in the phase it stood in; the same completion there belongs to
-// the new generation, so the key names the tree's generation and the completion is applied rather
-// than answered already received.
+// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
+// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
+// completion there belongs to the new generation, so the key names the tree's run and the
+// completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
@@ -1570,7 +1570,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	facts.mu.Lock()
 	facts.refusal = nil
 	facts.mu.Unlock()
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation++ })
+	readmitRoot(t, h, "LEGION-208")
 	request.GrantID = planner.grant(t)
 	completion(t, h.complete(request))
 	if got := facts.recorded(); len(got) != 2 {
