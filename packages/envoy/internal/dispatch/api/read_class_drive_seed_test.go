@@ -153,6 +153,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
+		dashboardAssets: holdingSourceMap(driveSourceMap),
 	})
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
@@ -171,6 +172,10 @@ func (w *driveWorld) settleBacklinks(t *testing.T) {
 		return err
 	}, w.backlinkWorker.Definition)
 }
+
+// driveSourceMap is the one source map the drive's store of the dashboard builds' files holds,
+// under source-maps/<it>.
+const driveSourceMap = "index-drive.js.map"
 
 // waitReadWork joins the startup marker, every read stage (including a timed-out stage), the
 // statistics those stages started, and the writes the request or its stages detached. No request

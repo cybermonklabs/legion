@@ -22,15 +22,17 @@ export function isLiveSocket(socket: BrowserWebSocket): boolean {
 }
 
 /** Lets a routed live socket use Dispatch's own messages and preserves its close code, so a row
- *  that routes the live socket to hold one of its opens still talks to the real server. */
-export function connect(route: WebSocketRoute): void {
+ *  that routes the live socket to hold one of its opens still talks to the real server. `closed`,
+ *  where given, is told each code Dispatch closes the socket with, as the page is handed it. */
+export function connect(route: WebSocketRoute, closed?: (code: number | undefined) => void): void {
   const server = route.connectToServer();
-  server.onClose((code, reason) =>
-    route.close({
+  server.onClose((code, reason) => {
+    closed?.(code);
+    return route.close({
       ...(code === undefined ? {} : { code }),
       ...(reason === undefined ? {} : { reason }),
-    })
-  );
+    });
+  });
 }
 
 /** One `backlink_count` frame a page's live socket received: its place among every frame received
