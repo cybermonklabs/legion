@@ -97,11 +97,12 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   const threadAfterAnswer = margin.getByTestId(`thread-${ask.id}`);
   await expect(threadAfterAnswer.getByLabel("Reply")).toBeVisible();
   await threadAfterAnswer.getByLabel("Reply").fill("Shipping now.");
-  // The send stands in the foot under the whole thread, inside the card and outside the thread
-  // section, so a settled ask draws one box with one line under it, as an open ask's does
-  // (`AskThread.tsx`'s `sendInto` and `answerFoot`; c-fixes row 12, CR-8).
-  await expect(card.getByRole("button", { name: "Reply" })).toBeEnabled();
-  await card.getByRole("button", { name: "Reply" }).click();
+  // The send stands in the foot under the whole thread, which is drawn beside the card and the
+  // thread section rather than inside either (`AskThread.tsx`'s `sendInto` and `answerFoot`;
+  // c-fixes row 12, CR-8), so it is read in the margin that holds them both.
+  const replySend = margin.getByRole("button", { exact: true, name: "Reply" });
+  await expect(replySend).toBeEnabled();
+  await replySend.click();
   await expect(threadAfterAnswer.getByText("Shipping now.")).toBeVisible();
 
   // The thread reads oldest first, the order every surface shares (INFRA-450).
@@ -182,8 +183,8 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     releaseAsks();
     await expect(margin.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
     await expect(thread.getByLabel("Reply")).toHaveValue("Shipping now.");
-    // The send stands in the card's foot under the whole thread (`AskThread.tsx`'s `sendInto`).
-    await card.getByRole("button", { name: "Reply" }).click();
+    // The send stands in the foot under the whole thread, beside the card (`AskThread.tsx`).
+    await margin.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect(thread.getByText("Shipping now.")).toBeVisible();
   } finally {
     await alice.close();
@@ -514,9 +515,11 @@ test("a session retraction leaves its reason on the card and removes the human's
   await expect(conversation.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText(
     "Retracted"
   );
-  await expect(resolvedCard).toContainText("Retracted by session:e2e-sess…");
+  // A session with no title is named by the card's own word for one, as its byline names it,
+  // and never by its short address (`ask-agent.tsx`'s `AskResolutionActor`; root R22).
+  await expect(resolvedCard).toContainText("Retracted by An agent");
   await expect(resolvedCard).toContainText("A newer question supersedes this one.");
-  await expect(resolvedCard).not.toContainText("… - A newer question");
+  await expect(resolvedCard).not.toContainText("- A newer question");
 
   await alice.close();
 });

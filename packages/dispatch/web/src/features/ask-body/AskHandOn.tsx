@@ -25,11 +25,11 @@ import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../in
 import {
   badgeReachHandlers,
   badgeSelectBadge,
+  badgeSelectDesignTrigger,
+  badgeSelectDesignWrapper,
   badgeSelectPageBadge,
   badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
-  badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -355,12 +355,12 @@ function HandOnControl({
       {/* The wrapper is the tap target with the focus ring, and the badge inside it is the
           list's trigger. */}
       <span
-        className={page === null ? badgeSelectWrapper : badgeSelectPageWrapper}
+        className={page === null ? badgeSelectDesignWrapper : badgeSelectPageWrapper}
         data-ask-hand-on={ask.id}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         {list(
-          page === null ? badgeSelectTrigger : badgeSelectPageTrigger,
+          page === null ? badgeSelectDesignTrigger : badgeSelectPageTrigger,
           <span
             className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
             {...marks?.pageChrome}

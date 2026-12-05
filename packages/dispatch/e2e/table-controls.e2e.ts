@@ -3892,7 +3892,12 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
           'checkbox "Select Planner for broadcast" | button "Planner" | link "Open live conversation with Planner" | button "Copy session ID 019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" | button "Copy session title Planner" | link "box-1" | "· /srv/planner" | "planner" | time | link "Needs you 1" | button "Pin Planner"',
       },
       {
-        box: ["lines", 342, 342],
+        // Read from the page rather than from its lines: the row's tallest thing is its Pin,
+        // which is the design language's one control height, 36 px below 768 px
+        // (`components/PinButton.tsx`, Part 3, 15.1, with the 44 px press square `ds-control`
+        // draws around it), where `main` drew a 44 px box. The row above it is taller than
+        // either, since it carries "Needs you 1" as well, so its lines still decide it.
+        box: [118, 342, 342],
         parts:
           'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· /srv/reviewer" | "reviewer" | time | button "Pin Reviewer"',
       },
@@ -3912,26 +3917,29 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** An ask card's "Asked of" line from `md`, at the base: the 32 px of its badge's wrapper
- *  (`badgeSelectWrapper`'s `md:min-h-8`), with the hand-on laid over the badge taking no room -
- *  a native select then, a button now whose 44 px below 1280 px (styles.css) overhangs it. */
-const ASKED_OF_LINE = 32;
+/** An ask card's "Asked of" line from `md`: the card is a surface this part's design draws, so
+ *  its badge's wrapper is the design language's one control height, 28 px from 768 px up
+ *  (Part 3, 15.1, `badgeSelectDesignWrapper`), with the hand-on laid over the badge taking no
+ *  room - a native select at the base, a button now whose 44 px press square is its `::after`
+ *  and takes none either (`styles.css`). The base read 32 px, `badgeSelectWrapper`'s
+ *  `md:min-h-8`, which the surfaces #3729 draws keep. */
+const ASKED_OF_LINE = 28;
 
-/** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
- *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
- *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
- *  below 1280 px (`badgeSelectTrigger`). */
-const ASSIGNEE_BADGE = 32;
+/** The issue header's Assignee badge from `md`: its wrapper, the badge's own item in the
+ *  header's wrapping row. The header is this part's design too, so the wrapper is that same
+ *  28 px (`badgeSelectHeaderWrapper`), where the base read 32. */
+const ASSIGNEE_BADGE = 28;
 
-/** The Repository row's value in the Details of today's issue header from `md`: the line around
- *  the shared list trigger's wrapper, which is that wrapper's 32 px (`badgeSelectPageWrapper`'s
- *  `md:min-h-8`), since the trigger overhangs the wrapper below 1280 px (`badgeSelectPageTrigger`).
- *  The reference is still the head's own shared trigger box, not a reading at the base: R3's
+/** The Repository row's value where this part draws it: the issue's sidebar, which the reader
+ *  opens in place of `main`'s Details panel (the design's Part 2, 11.2). The row's value is a
+ *  box of its own around the shared list's trigger and the words beside it, 52 px, where
+ *  `main`'s Details line was the trigger's wrapper alone at 32 px (`badgeSelectPageWrapper`'s
+ *  `md:min-h-8`). The reference is the shared trigger's box, not a reading at the base: R3's
  *  intended difference from main's visible text box, which this change replaces with the shared
  *  list's trigger. At 6ef60ff0, the merge base when that line was read, the line holds that text
  *  box, and the same read of that line, this row's run over that commit's build, measured 44 px at
  *  1024x768. */
-const REPOSITORY_LINE = 32;
+const REPOSITORY_LINE = 52;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid

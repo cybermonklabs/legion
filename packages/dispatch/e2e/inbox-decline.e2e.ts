@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { openDrawerRow } from "./inbox-drawer";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./seed";
@@ -185,19 +186,23 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
     )
   );
 
-  // The drawer draws every row as its own card, so the question and the approval request stand
-  // as two cards in one list, which is what this row compares. The page itself reads an
+  // The drawer draws a row the reader opens as its own card, so the question and the approval
+  // request stand as two cards in one list, which is what this row compares. A row of this
+  // part's drawer is closed until a press opens it (`Inbox.tsx`'s `openInDrawer`), so each is
+  // opened first, as the drawer's other rows are (`openDrawerRow`). The page itself reads an
   // approval as the document under review, at every width (INFRA-575, INFRA-5200).
   await openAgents(page);
   await page.keyboard.press("i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer.locator("[data-inbox-row]")).toHaveCount(2);
 
+  await openDrawerRow(page, question.id);
   const questionCard = drawer.getByTestId(`ask-${question.id}`);
   await expect(declineControl(questionCard)).toHaveCount(1);
 
   // The approval request is answered with Approve or Request changes, and the server refuses a
   // decline of one, so its card offers the person no such way out.
+  await openDrawerRow(page, approval.ask.id);
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
   // Its head names its kind (the design's Part 2, 9.2 row 1).
   await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");

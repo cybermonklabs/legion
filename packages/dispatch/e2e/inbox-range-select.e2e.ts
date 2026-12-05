@@ -4,7 +4,7 @@ import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, openDisplayMenu, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import {
   inboxList,
   inboxPane,
@@ -421,7 +421,11 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const page = await inboxPage(alice);
     const dismisses = watchDismisses(page);
     await expect(rows(page)).toHaveCount(10);
-    expect(await bandHeadings(page)).toEqual(["P1 (3)", "P2 (3)", "P3 (4)"]);
+    // The first band draws no heading at this width: its first row shows its own band's marks,
+    // and the heading is one 44 px control that would push that row past the 128 px R2 v12
+    // holds it to (`Inbox.tsx`'s `groupItems` call, c-fixes row 27). The bands under it keep
+    // theirs, so this seed's three bands read as the two headings below the first.
+    expect(await bandHeadings(page)).toEqual(["P2 (3)", "P3 (4)"]);
     const drawn = await drawnIds(inboxList(page));
 
     // From the second row of the first band to the second row of the second band: the run is
@@ -717,7 +721,8 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
       await page.locator('[data-inbox-show-more="P2"]').click();
       await expect(rows(page)).toHaveCount(shown);
     }
-    expect(await bandHeadings(page)).toEqual(["P2 (300)"]);
+    // The one band is the first, which draws no heading at this width (c-fixes row 27, above).
+    expect(await bandHeadings(page)).toEqual([]);
     const drawn = await drawnIds(inboxList(page));
     await mark(page, drawn[0] ?? "").click();
     await mark(page, drawn[299] ?? "").click({ modifiers: ["Shift"] });
@@ -749,7 +754,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await inboxList(page)
       .getByRole("button", { name: /^P2 \(/ })
       .click();
-    expect(await bandHeadings(page)).toEqual(["P1 (60)", "P2 (4)", "P3 (4)"]);
+    expect(await bandHeadings(page)).toEqual(["P2 (4)", "P3 (4)"]);
     await expect(rows(page)).toHaveCount(50 + 1 + 4);
     await expect(row(page, ask)).toBeVisible();
     const across = await drawnIds(inboxList(page));
@@ -962,7 +967,10 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     const drawn = await drawnIds(inboxList(page));
     const selectedText = () => page.evaluate(() => window.getSelection()?.toString() ?? "");
 
-    // The third row's quoted words: the root's words the card quotes.
+    // The third row's quoted words: the root's words the card quotes. A row of this part's
+    // drawer is closed until a press opens it (`Inbox.tsx`'s `openInDrawer`), so it is opened
+    // first, as the drawer's other rows are (`openDrawerRow`).
+    await openDrawerRow(page, drawn[2] ?? "");
     const words = row(page, drawn[2] ?? "")
       .getByRole("paragraph")
       .filter({ hasText: /^Mirror root \d+$/ });

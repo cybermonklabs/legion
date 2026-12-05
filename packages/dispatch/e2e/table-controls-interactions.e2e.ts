@@ -313,10 +313,12 @@ const READING_WIDTHS = [
   { height: 664, width: 390 },
 ];
 
-/** Whether the Inbox's bar `row`, standing for the narrowings that are on, is in its narrow
- *  layout, below 640 px of its own width, where no chip stands in its line (R8): read here, so a
- *  row that reads the chips line reads the wide layout alone, and the Filter panel, which lists
- *  every chip below 640 px, is read by `k-bar`. */
+/** Whether the Inbox's bar `row`, standing for the narrowings that are on, draws no chip in its
+ *  line: below 640 px of its own width, where the bar is in its narrow layout (R8), and below
+ *  this part's split width, where the Inbox's head is the phone layout's one bar and its
+ *  narrowings stand behind Filter (the design's Part 2, 10.2; row 27 of INFRA-6758). Read here,
+ *  so a row that reads the chips line reads the wide layout alone, and the Filter panel, which
+ *  lists every chip there, is read by `k-bar`. */
 async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   const page = row.page();
   await showPhoneOptions(page);
@@ -326,10 +328,10 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-  if (width >= NARROW_BELOW) return false;
+  if (width >= NARROW_BELOW && hasReadingPane(page)) return false;
   await expect(
     control(row, CONTROL.chip),
-    `${where}: chips stand in the narrow bar's line`
+    `${where}: chips stand in the line of a bar that draws none`
   ).toHaveCount(0);
   return true;
 }
@@ -2784,7 +2786,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       word: "bo",
       // The list heads its people with Nobody, the row no pick takes, which "bo" leaves too.
       left: ["Nobody", "bob"],
-      picked: /^Asked of bob$/,
+      // Once the question waits on bob the card's line says so in its own words (the design's
+      // Part 2, 9.2; `ask-body-words.ts`'s `waiting_on`), where the base said "Asked of bob".
+      picked: /^Waiting on bob$/,
     },
     {
       // The reader's own questions, newest first. The row's question is picked first, so the
@@ -3233,11 +3237,15 @@ test("every list of options a reader picks from holds a text box that narrows it
         ? ["queue", /^#\d+ Cut the review queue$/]
         : ["ledger", /^#\d+ Retire the old ledger$/];
     await page.goto(`/issues/${seed.header}`);
-    // Edit priorities and the chips are the Advances row of the header's Details.
-    await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const editPriorities = header.getByRole("button", { exact: true, name: "Edit priorities" });
-    const chipLink = header.getByRole("link", { name: priorityOption });
+    // Edit priorities and the chips were the Advances row of the header's Details; this part
+    // draws that row in the issue's own sidebar (the design's Part 2, 11.2). In a row of the
+    // sidebar the trigger is named "Add a priority to <key>" while the issue advances none and
+    // "Edit priorities" otherwise (`priorityTriggerName`), so it is read by either name.
+    const details = await openIssueDetails(page);
+    const editPriorities = details.getByRole("button", {
+      name: new RegExp(`^(Edit priorities|Add a priority to ${seed.header})$`),
+    });
+    const chipLink = details.getByRole("link", { name: priorityOption });
     const drawn = await expect(editPriorities)
       .toBeVisible()
       .then(
@@ -3490,11 +3498,14 @@ test("Edit priorities opens its list in view with the focus in its text box, and
     for (const press of ["Enter", "click"] as const) {
       const at = `${size.width}x${size.height}, by ${press}`;
       await page.goto(`/issues/${issue.key}`);
-      // Edit priorities is in the Advances row of the header's Details, which the reader opens.
-      await openIssueDetails(page);
-      const trigger = page
-        .getByTestId("issue-header")
-        .getByRole("button", { exact: true, name: "Edit priorities" });
+      // Edit priorities is in the Advances row, which `main` drew in the header's Details and
+      // this part draws in the issue's own sidebar (the design's Part 2, 11.2). In a row of
+      // the sidebar the trigger is named "Add a priority to <key>" while the issue advances
+      // none and "Edit priorities" otherwise (`priorityTriggerName`), so it is read by either.
+      const details = await openIssueDetails(page);
+      const trigger = details.getByRole("button", {
+        name: new RegExp(`^(Edit priorities|Add a priority to ${issue.key})$`),
+      });
       await expect(trigger).toBeVisible();
       if (press === "Enter") {
         await trigger.focus();
@@ -4785,7 +4796,12 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      // A framed card draws its option list outside the answer form, which then holds the box
+      // and its controls alone (`AskBody.tsx`: `{framed ? null : optionList}`), so the choices
+      // are read where the card draws them rather than inside the form.
+      const form = turn
+        .locator("[data-ask-options]")
+        .filter({ has: page.getByRole("radio", { name: "Ship" }) });
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
       const ship = form.getByRole("radio", { name: "Ship" });
       const whole = await expect
@@ -6138,7 +6154,16 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+  // The strip draws More only where its panel holds something, and this part's card carries
+  // every control of the item in its own frame head, so an open question's strip draws none
+  // (`PhoneReadingView`'s `menuHolds`; step 9's review, fix 5). The bar that replaces it does
+  // draw one, for the selection's Snooze and Dismiss, so that control has no strip control to
+  // carry the focus back to.
+  await expect(
+    item(strip, "More"),
+    "the strip draws More over a card whose head holds the item's controls"
+  ).toHaveCount(0);
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     const control = item(strip, name);
     // An arrow with no row on its side is disabled, and a disabled control takes no focus.
     const state = await settledState(`${name} in the reading strip`, [
@@ -6195,7 +6220,14 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
   await selectRow(page, ask.id);
   const strip = readingView(page).locator("[data-inbox-reading-bar]");
   const scroller = paneScroller(page);
-  await scroller.evaluate((node) => node.scrollTo(0, 400));
+  // The strip hides for a scroll of the reader's alone: the view waits for a press, a wheel, a
+  // touch or a key in it, for the row it shows, before a downward scroll hides anything, since
+  // the column places itself as a row opens and that write scrolls as far as a reader would
+  // (`PhoneReadingView`; step 9's review). So the scroll below is made with the wheel, which
+  // is one of the four acts the view reads as the reader's.
+  await scroller.hover();
+  await page.mouse.wheel(0, 400);
+  await nextFrames(page);
   await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
   await page.keyboard.press("x");
   await page.getByRole("button", { name: "Clear selection" }).click();

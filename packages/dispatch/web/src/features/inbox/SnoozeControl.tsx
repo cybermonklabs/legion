@@ -12,7 +12,11 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import { badgeLow, dsLinkText, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
-import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
+import {
+  badgeSelectBadge,
+  badgeSelectDesignTrigger,
+  badgeSelectDesignWrapper,
+} from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
@@ -85,7 +89,7 @@ export function SnoozePick({
   const design = look === "design";
   return (
     <span
-      className={design ? "inline-flex min-w-0" : badgeSelectWrapper}
+      className={design ? "inline-flex min-w-0" : badgeSelectDesignWrapper}
       title={design && tooltips ? label : undefined}
     >
       <MultiSelect
@@ -106,7 +110,7 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={design ? dsGhostTrigger : badgeSelectTrigger}
+        triggerClassName={design ? dsGhostTrigger : badgeSelectDesignTrigger}
       >
         {design ? (
           // One inline row: the shared trigger draws the words it is given inside a box of its

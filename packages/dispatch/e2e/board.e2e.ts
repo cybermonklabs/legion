@@ -475,15 +475,11 @@ test("project list rows and board cards set an issue's priority in place", async
     const listRow = page.getByRole("row", { name: `${issue.key} Prioritized card`, exact: true });
     const listControl = listTrigger(listRow, `Priority of ${issue.key}`);
     await expect(priorityBadge(listRow, "P1")).toBeVisible();
-    // The badge stays small, and the trigger around it is bigger than the badge. `main` grew
-    // that box to 32 px from `md`; this part gives every shared trigger the design language's
-    // one control height, 28 px with a mouse (Part 3, 15.1), and hangs the 44 px touch target
-    // off it as an `::after` that takes no room in the row (`styles.css`), which the press
-    // square audit of `e2e/header-ask-card.e2e.ts` reads with touch.
+    // The badge stays small; the tap target around it is 32 px from md. The project Board is
+    // #3729's surface and keeps its own look: this part's control height is a look of its own
+    // (`badgeSelectDesignWrapper`), carried only by the surfaces its design draws.
     const listBox = await listControl.boundingBox();
-    const listBadge = await priorityBadge(listRow, "P1").boundingBox();
-    expect(listBox?.height ?? 0).toBeGreaterThanOrEqual(28);
-    expect(listBox?.height ?? 0).toBeGreaterThan(listBadge?.height ?? 0);
+    expect(listBox?.height ?? 0).toBeGreaterThanOrEqual(32);
     const listPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&

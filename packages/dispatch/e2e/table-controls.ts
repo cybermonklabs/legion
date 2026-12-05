@@ -335,7 +335,15 @@ export async function heightOf(locator: Locator): Promise<number> {
 
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
-const PHONE_ASK_BODY_TOP = 56;
+/** How far down the screen an opened card's own words may start at 390 px: the reading view's
+ *  44 px strip, the card's one 36 px head line and the design's 12 px step under it (Part 5,
+ *  21.2 rule 2), which is this part's `ITEM_CONTENT_STARTS_BY` in `e2e/inbox-phone.e2e.ts`.
+ *  The 56 px above was measured for a reading view that drew no head over the card; the
+ *  owner's finding of 2026-11-30 16:03Z puts the priority and Snooze there (difference 18;
+ *  dispatch://INFRA-6758 c-fixes row 15, Verification v25), and a run of 2026-12-05 read the
+ *  body at 90 px - the strip and that head, and no bar of #6908's over them, which would have
+ *  put it at 124. */
+const PHONE_ASK_BODY_TOP = 92;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -439,11 +447,15 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
   expect(Math.abs(height - PHONE_BAR_HEIGHT), `${where}: ${height}px high`).toBeLessThanOrEqual(1);
 }
 
+// The bar's own line, in reading order: the item's controls in its leading slot (Back and the
+// two steps, portalled there by the open item's head), then the selection's own Clear and its
+// overflow. The item's More is not among them: it stands only where its panel holds something,
+// and this part's card carries every control of the item in its own frame head
+// (`PhoneReadingView`'s `menuHolds`; step 9's review, fix 5).
 const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
   "Next item",
-  "More",
   "Clear selection",
   "More selection actions",
 ];
@@ -563,7 +575,6 @@ export async function expectPhoneInboxOneRow(
   // an open question and a control that opens nothing is not drawn (`PhoneReadingView`'s
   // `menuHolds`; step 9's review, fix 5). The bar that replaces the strip below does draw it,
   // since the selection's Snooze and Dismiss go in its panel.
-  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
   for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
@@ -587,12 +598,16 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneAskBody(card, scene.question, `${where}: opened question, one row marked`);
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
-  // Next item comes first so the control without the portal fails on its locator.
-  for (const name of readingButtons) {
+  // Next item comes first so the control without the portal fails on its locator. The bar's
+  // own overflow is named "More selection actions" (#6908's `SelectionBar`), where the strip's
+  // is "More": the bar holds the selection's Snooze and Dismiss behind it, and the item's
+  // controls stand in its leading slot beside Back.
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(selectionButton(name)).toBeVisible();
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
-  const more = selectionButton("More");
+  const more = selectionButton("More selection actions");
+  await expect(more, `${where}: the selection bar's own overflow`).toBeVisible();
   const itemMenu = view.locator("[data-inbox-more-menu]");
   await more.click();
   await expect(itemMenu).toBeVisible();
