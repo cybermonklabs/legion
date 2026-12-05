@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -436,7 +437,7 @@ func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
 		}
 	}
 	age("old")
-	if err := sweepRequestKeys(context.Background(), rig.database.Pool); err != nil {
+	if err := sweepRequestKeys(context.Background(), rig.database.Pool, contracts.IdempotencyKeyTTL, slog.Default()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	var kept []string

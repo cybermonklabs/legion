@@ -1,0 +1,25 @@
+{
+  "id": 1615007,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 22,
+  "type": "handoff.recorded",
+  "actor": {
+    "kind": "session",
+    "id": "01a22d74-302a-7171-840e-f4a5f0271543",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum dolor",
+      "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+      "session_title": "lorem ipsum dolor sit amet lo"
+    }
+  },
+  "notify": false,
+  "created_at": "2026-11-30T18:46:18.414804Z",
+  "payload": {
+    "phase": "lorem ips",
+    "version": 2,
+    "handoff_id": "58b4e2b3-ec4c-4e81-b99a-2a0de413309d"
+  }
+}

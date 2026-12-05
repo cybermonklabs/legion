@@ -1,0 +1,32 @@
+{
+  "id": 1615002,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 1660,
+  "type": "result.recorded",
+  "actor": {
+    "kind": "session",
+    "id": "01a22c57-9994-776c-b369-022a23bcb1fe",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum dolor s",
+      "cwd": "lorem ipsum dolor sit amet lor",
+      "session_title": "lorem ipsum dolor sit amet lore"
+    }
+  },
+  "notify": false,
+  "created_at": "2026-11-30T18:46:15.98594Z",
+  "payload": {
+    "role": "implementer",
+    "when": "lorem ipsum ",
+    "issue": "ACME-1",
+    "verdict": "lore",
+    "result_id": "37984057-6ba9-447b-b451-8149ae8508ae",
+    "commit_sha": "lorem ipsum dolor sit amet lorem ipsum d",
+    "check_issue": "ACME-1",
+    "check_version": 96,
+    "check_block_id": "lorem ipsum dolor sit amet ",
+    "check_artifact_id": "fc8193db-f6cf-4f9f-8c0b-1feb2e7e8614"
+  }
+}

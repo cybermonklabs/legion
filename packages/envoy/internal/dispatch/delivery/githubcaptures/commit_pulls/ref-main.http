@@ -1,0 +1,29 @@
+HTTP/2.0 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Wed, 02 Dec 2026 08:29:41 GMT
+Etag: W/"4e53fc6455824008f6728f98001a5b5a9f290fcad931cc8c2bcd4fc45239385b"
+Last-Modified: Fri, 20 Nov 2026 17:24:24 GMT
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: contents=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: C805:13E1EA:4942E8:72838D:6B0FD6F5
+X-Poll-Interval: 300
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14861
+X-Ratelimit-Reset: 1796202381
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 139
+X-Xss-Protection: 0
+
+{"ref":"refs/heads/main","node_id":"REF_kwDORFy7dq9yZWZzL2hlYWRzL21haW4","url":"https://api.github.com/repos/cybermonklabs/legion/git/refs/heads/main","object":{"sha":"5bf11def71b2c01ad35b33a5194898251869bf70","type":"commit","url":"https://api.github.com/repos/cybermonklabs/legion/git/commits/5bf11def71b2c01ad35b33a5194898251869bf70"}}

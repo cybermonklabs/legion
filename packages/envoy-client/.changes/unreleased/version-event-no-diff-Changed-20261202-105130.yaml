@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A new named version's card shows no diff, since Dispatch stores none for a new
+  `artifact.version` event; an event stored before that still shows the diff it carries.
+time: 2026-12-02T10:51:30Z
+custom:
+    Issue: version-event-no-diff

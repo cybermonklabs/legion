@@ -753,6 +753,36 @@ type server struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// retractionBeforeLock runs in a retraction between its first read of the result and the
+	// check issue's owner lock (retractCheckResultAs); nil, which every server the deployment
+	// builds leaves it, runs nothing. Only a test sets it, to hold a retraction there while the
+	// check-result retention deletes the result under that lock, so the order of the two is the
+	// test's choice rather than a race (TestARetractionRacingTheRetentionAnswersEitherRetractedOrNotFound).
+	retractionBeforeLock func()
+	// retentionTestBounds overrides the bounds of one pass of the check-result retention
+	// (retentionBounds, results_retention.go). Only a test sets it, so a row that proves what a
+	// full batch, a full held budget or a full read budget leaves to the next pass seeds a few rows
+	// rather than a thousand; a zero field, as every server the deployment builds leaves each one,
+	// means the package's constant (retentionBatch and its siblings).
+	retentionTestBounds retentionBounds
+	// retentionDeletesMergedHeads makes the check-result retention take a result at a merged
+	// pull request's head as at no head, which its rule never does. Only a test sets it: it is
+	// the negative control of the test that an old merged head still answers its result
+	// (TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore).
+	retentionDeletesMergedHeads bool
+	// retentionBeforeJudge lets a test record a result between the pass's first read and its
+	// locked read. It is nil on a deployed server.
+	retentionBeforeJudge func()
+	// retentionBeforeCommit runs in the check-result retention's transaction just before its
+	// commit, and its error stands in for the transaction failing; nil, which every server the
+	// deployment builds leaves it, runs nothing. Only a test sets it, to show that a pass whose
+	// transaction fails deletes, holds, moves and logs nothing.
+	retentionBeforeCommit func(context.Context, pgx.Tx) error
+	// requestKeyLogger is the logger a repeat that finds its key past its window logs that key's
+	// delete to (claimRequestKey, deleteExpiredRequestKeys); nil, which every server the deployment
+	// builds leaves it, logs to the default logger. Only a test sets it, to read that line with no
+	// swap of the default logger every test beside it shares.
+	requestKeyLogger *slog.Logger
 	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
 	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
 	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
@@ -989,12 +1019,13 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
-		Wait:              s.waitBackground,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
+		Wait:               s.waitBackground,
+		ArmExit:            s.natsExit.arm,
+		ResumeDeliveries:   s.resumeOwedDeliveries,
+		RetainCheckResults: s.retainCheckResults,
+		EventHead:          s.eventFeedHead,
+		EventHorizon:       s.horizon,
+		PostSystemMessage:  s.postSystemMessage,
 	}
 }
 
@@ -1010,6 +1041,11 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// RetainCheckResults is one pass of the check-result retention (retainCheckResults,
+	// results_retention.go), logging to the logger it is given: the superseded results of done
+	// issues a week after both their issues closed are deleted, and every result at an open or
+	// merged pull request's head is kept. The maintenance loop runs it last (RunMaintenanceSweep).
+	RetainCheckResults func(context.Context, *slog.Logger) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -3016,51 +3052,4 @@ func refuseClosed(open bool, write closedWrite) error {
 		return errIssueClosed
 	}
 	return nil
-}
-
-// namedVersionDiff is the diff a named version's event carries: from the version before it to it.
-// Either may be the version this transaction has just queued (ledger), which the table holds only
-// once Commit has run its insert, so each is taken from the ledger when it is that version, and
-// read from the table otherwise (transactionVersionMarkdown). A previous version that stores no
-// markdown - the file a document was before an upload made it one (storeArtifact), whose
-// converting upload names its version when it carries a summary - is read as the empty text, so
-// the diff is the whole of the named version.
-func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, version model.Version) (*string, error) {
-	if !version.Named || version.Number < 2 {
-		return nil, nil
-	}
-	previous, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number-1)
-	if err != nil {
-		return nil, fmt.Errorf("load previous artifact version: %w", err)
-	}
-	if !found {
-		return nil, nil
-	}
-	current, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number)
-	if err == nil && !found {
-		err = pgx.ErrNoRows
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load current artifact version: %w", err)
-	}
-	diff := text.UnifiedDiff(previous, current)
-	return &diff, nil
-}
-
-// transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
-// queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
-// version, which holds no markdown. False when neither holds it.
-func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
-	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
-		return markdown, true, nil
-	}
-	var markdown *string
-	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return deref(markdown), err == nil, err
 }

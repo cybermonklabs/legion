@@ -165,6 +165,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Kept a decision";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "access_group.changed":
+      return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":

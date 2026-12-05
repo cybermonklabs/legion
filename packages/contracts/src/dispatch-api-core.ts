@@ -400,6 +400,17 @@ export const PriorityUpdatedEventPayloadSchema = z
 
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
+/** `access_group.changed`: one access group was made, had its members or owner written, or was
+ *  deleted (`access.groupChangeEvent` in envoy's `internal/dispatch/access`). It names the group and
+ *  which of the three writes it was. A group belongs to no project, so the event names no owner
+ *  (`issue_key` null, `project` empty), wakes nobody (`notify` false) and the outbox publishes it
+ *  on no subject, as a priority's write. */
+export const AccessGroupChangedEventPayloadSchema = z
+  .strictObject({ name: z.string(), change: z.enum(["created", "updated", "deleted"]) })
+  .readonly();
+
+export type AccessGroupChangedEventPayload = z.output<typeof AccessGroupChangedEventPayloadSchema>;
+
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
  *  channels committed. It names the project and which change it was, and nothing else: no email,
  *  group name or channel id, since every reader of the project's events reads it. It is owned by
