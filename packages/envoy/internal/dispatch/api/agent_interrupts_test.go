@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -278,6 +279,26 @@ func awaitStopWork(t *testing.T, s *server) {
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
 
+// pressTimeAt is a press time whose read has already returned at, for a test that calls
+// waitForAgentStop on a server with no database.
+func pressTimeAt(at time.Time) *pressTime {
+	press := &pressTime{done: make(chan struct{}), at: at}
+	close(press.done)
+	return press
+}
+
+// awaitStopPressRead waits for the Stop's press-time read to return. The read is bounded by the
+// Stop's answer deadline on the server's fake clock, armed beside the answer wait's own, and it
+// releases that timer as it returns. A row that moved the fake to the deadline first would end the
+// read there, and a late answer would then fail its record for want of the press time.
+func awaitStopPressRead(t *testing.T, fake *clocktest.Fake, deadline time.Time) {
+	t.Helper()
+	testwait.Until(t, "the Stop's press-time read to return before its deadline", func() (int, bool) {
+		atDeadline := len(slices.DeleteFunc(fake.Armed(), func(at time.Time) bool { return !at.Equal(deadline) }))
+		return atDeadline, atDeadline <= 1
+	})
+}
+
 func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscription {
 	t.Helper()
 	session, err := testnats.ConnectSeed(t, uri, seed)
@@ -442,7 +463,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
 				outcome := make(chan error, 1)
 				go func() {
-					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start, start)
+					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start, deadline, pressTimeAt(start))
 					outcome <- err
 				}()
 				reply := testwait.Receive(t, "the pending Stop's reply context", pending)
@@ -550,6 +571,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				// before making the HTTP deadline ready.
 				testwait.Receive(t, "the Stop coordinator to finish after shutdown", reply.Done())
 			}
+			awaitStopPressRead(t, fake, deadline)
 			fake.Set(deadline)
 			testwait.Receive(t, "the keyed Stop's HTTP refusal at its deadline", returned)
 			expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
@@ -953,6 +975,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			}
 
 			if row.late {
+				awaitStopPressRead(t, fake, deadline)
 				fake.Set(deadline)
 				testwait.Receive(t, "the Stop's HTTP refusal before its answer", returned)
 				expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
@@ -992,6 +1015,121 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
 				t.Fatalf("withdrawal events = %+v, want exactly one naming attempt 1: %+v", got, want)
 			}
+		})
+	}
+}
+
+// heldPressRead is a pool tracer (testServerOptions.tracer) that, once armed, holds the Stop's
+// press-time read (stopPressTimeQuery) before pgx sends it, until the read's context ends or the
+// test lets it go (release, which the test closes at its cleanup). reached closes when the read is
+// held, and returned when it is let go.
+type heldPressRead struct {
+	armed    atomic.Bool
+	reached  chan struct{}
+	returned chan struct{}
+	release  chan struct{}
+}
+
+func (h *heldPressRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != stopPressTimeQuery || !h.armed.CompareAndSwap(true, false) {
+		return ctx
+	}
+	close(h.reached)
+	defer close(h.returned)
+	select {
+	case <-ctx.Done():
+	case <-h.release:
+	}
+	return ctx
+}
+
+func (h *heldPressRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A Stop's press time is read from the database's clock, and here that read is held, as a slow
+// database would hold it. The session is still asked. An answer that withdraws nothing reaches the
+// caller while the read is held. An answer that withdraws a message waits for the read, which ends
+// at the Stop's answer deadline; the caller then gets the record failure, and nothing is withdrawn.
+func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		withdraws bool
+	}{
+		{name: "answer withdraws nothing"},
+		{name: "answer withdraws a message", withdraws: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const turn = "held-press"
+			asked := make(chan struct{})
+			answers := make(chan agentstream.Frame)
+			ended := t.Context().Done()
+			source := interruptSource{Source: agentstream.NewMemory(), answer: func(send, _ context.Context, _, _ string) (agentstream.Frame, error) {
+				close(asked)
+				select {
+				case frame := <-answers:
+					return frame, nil
+				case <-send.Done():
+					return nil, send.Err()
+				case <-ended:
+					// The row has ended unanswered: a Stop that waits for the held read asks only
+					// once the cleanup lets the read go.
+					return nil, context.Canceled
+				}
+			}}
+			held := &heldPressRead{reached: make(chan struct{}), returned: make(chan struct{}), release: make(chan struct{})}
+			fake := clocktest.New(time.Now())
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), tracer: held})
+			// Registered after the server's cleanups, so it runs before them: a read still held
+			// would keep the pool's close waiting.
+			t.Cleanup(func() { close(held.release) })
+			withdrawn := []string{}
+			if row.withdraws {
+				withdrawn = append(withdrawn, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+			}
+			answer, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": withdrawn})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := fake.Now()
+			deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			defer fake.Set(deadline.Add(lateStopAnswerWindow))
+
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
+			response := httptest.NewRecorder()
+			returned := make(chan struct{})
+			// Armed only now: the seed and the Stop's own caller read the database too.
+			held.armed.Store(true)
+			go func() {
+				defer close(returned)
+				handler.ServeHTTP(response, request)
+			}()
+			testwait.Receive(t, "the Stop to ask the session while its press-time read is held", asked)
+			testwait.Receive(t, "the Stop's press-time read to be held", held.reached)
+			answers <- answer
+			if !row.withdraws {
+				testwait.Receive(t, "the Stop's answer while its press-time read is held", returned)
+				expectInterrupt(t, response, turn, agentstream.Stopped, []string{}, "")
+				select {
+				case <-held.returned:
+					t.Fatal("the press-time read returned before the Stop's deadline")
+				default:
+				}
+			} else {
+				// The handler arms its withdrawal write's limit once it holds the in-time answer.
+				fake.AwaitArmedAt(t, "the in-time Stop's withdrawal write", start.Add(served.keyedRunLimit()))
+				select {
+				case <-returned:
+					t.Fatalf("the Stop answered %d %s before its press-time read ended", response.Code, response.Body)
+				default:
+				}
+				fake.Set(deadline)
+				testwait.Receive(t, "the Stop's answer once its press-time read ran out its deadline", returned)
+				expectStopRefusal(t, response, apicode.InternalError, "internal server error")
+				if got := withdrawalEvents(t, database); len(got) != 0 {
+					t.Fatalf("a Stop with no press time wrote withdrawal events %+v", got)
+				}
+			}
+			awaitStopWork(t, served)
 		})
 	}
 }
@@ -1333,7 +1471,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 		outcome := make(chan result, 1)
 		go func() {
-			frame, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "in-time", start, start)
+			frame, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "in-time", start, deadline, pressTimeAt(start))
 			outcome <- result{frame, err}
 		}()
 		testwait.Receive(t, "the Stop request to reach the session", asked)

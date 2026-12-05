@@ -4,7 +4,10 @@ body: |-
   that existed when Stop was pressed. Retries created after the press keep their
   acceptance and are not marked withdrawn, even when the Stop answer arrives late.
   The press time comes from the database, so host clock skew cannot skip a
-  pre-press attempt or mark a post-press retry withdrawn.
+  pre-press attempt or mark a post-press retry withdrawn. Stop does not wait for
+  that read: the session receives the Stop even when the database is slow or
+  down. Only an answer that names withdrawals waits for the read, until the
+  answer deadline, and a read that fails there fails the withdrawal record.
 time: 2026-12-05T09:37:38Z
 custom:
     Issue: stop-withdrawn-attempt

@@ -36,7 +36,55 @@ type agentInterruptNoAnswerResponse struct {
 	Cause string `json:"cause,omitempty" enum:"no_responder,timeout,unreadable"`
 }
 
+// stopAnswerWait is how long a Stop waits for the session's answer: its answer deadline is this
+// long after the request passes its checks.
+const stopAnswerWait = time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond
+
 const lateStopAnswerWindow = time.Duration(contracts.AgentStreamInterruptLateAnswerMS) * time.Millisecond
+
+// stopPressTimeQuery reads the moment a person pressed Stop from the database's clock.
+const stopPressTimeQuery = `select clock_timestamp()`
+
+// pressTime is the moment a person pressed Stop. Delivery attempts are stamped by the database,
+// not this host's clock, so the press is read from the database too. The read runs beside the Stop
+// (readPressTime): a slow or failed database never keeps the Stop from the session, and only a
+// withdrawal waits for the press time.
+type pressTime struct {
+	done chan struct{}
+	at   time.Time
+	err  error
+}
+
+// readPressTime starts the read of the press time and returns without waiting for it. The read
+// ends by deadline, the Stop's answer deadline, so a late answer finds it ended. It is detached
+// from the request (detachedFrom): a keyed Stop whose handler returns early does not cut the read
+// mid-query and lose its pool connection. It runs on a hold mark of its own
+// (store.ForConcurrentWorker): the request's own mark can hold a connection while it runs, once
+// the handler has answered and the keyed write records that answer.
+func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
+	press := &pressTime{done: make(chan struct{})}
+	read, cancel := s.clock().WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
+	// A plain goroutine, as the Stop's transport is: it only reads, and it ends by deadline.
+	go func() {
+		defer close(press.done)
+		defer cancel()
+		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
+	}()
+	return press
+}
+
+// wait returns the press time once its read has ended, or ctx's error if ctx ends first.
+func (p *pressTime) wait(ctx context.Context) (time.Time, error) {
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	}
+	if p.err != nil {
+		return time.Time{}, fmt.Errorf("read stop press time: %w", p.err)
+	}
+	return p.at, nil
+}
 
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	clock := s.clock()
@@ -46,12 +94,6 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := outlivingTheClient(r)
-	// Delivery attempts are stamped by the database, not this host's clock.
-	var pressedAt time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&pressedAt); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read stop press time: %w", err))
-		return
-	}
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
 	// Require bare UUID text: uuid.Parse also accepts wrappers that are not subject tokens.
 	if problem == "" && len(sessionID) != 36 {
@@ -71,7 +113,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started, pressedAt)
+	deadline := clock.Now().Add(stopAnswerWait)
+	press := s.readPressTime(ctx, deadline)
+	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started, deadline, press)
 	elapsed := clock.Now().Sub(started)
 
 	outcome, cause := "no_answer", ""
@@ -109,7 +153,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, pressedAt)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -125,9 +169,8 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
 }
 
-func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, pressedAt time.Time) (agentstream.Frame, error) {
+func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
 	clock := s.clock()
-	deadline := clock.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
 
@@ -177,7 +220,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		defer stopCancelLate()
 		// A ready late answer can win the select against shutdown.
 		if s.lifetime.Err() == nil {
-			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, pressedAt, cutoff)
+			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
 	go func() {
@@ -192,7 +235,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 }
 
-func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, started, pressedAt, cutoff time.Time) {
+func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, press *pressTime, started, cutoff time.Time) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	clock := s.clock()
 	now := clock.Now()
@@ -207,7 +250,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
 		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, pressedAt)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}
 	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
@@ -256,8 +299,10 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks
 // independently of that order: issue owners first (as message corrections and retries do), then
-// message rows by ID. The latest attempt at the press is read after those locks are held.
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time) ([]string, withdrawalCounts, error) {
+// message rows by ID. The latest attempt at the press is read after those locks are held. It waits
+// for the press time only once the answer names a message it could withdraw, and a press-time read
+// that failed or ran out its deadline fails the record.
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
@@ -283,6 +328,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return withdrawn, counts, nil
 	}
 
+	pressedAt, err := press.wait(ctx)
+	if err != nil {
+		return nil, withdrawalCounts{}, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, withdrawalCounts{}, err
