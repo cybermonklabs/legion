@@ -803,10 +803,14 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // routes and thaws them once the leader holds both publishes. Under one message id the stream
 // would refuse the second publish while the first is in process. The first row's two publishes go
 // through a client of the row's own, connected to the leader as the rig's is, whose publish bound
-// and acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock): each waits
-// for the stream's acknowledgement after the thaw, however long a loaded machine takes to bring the
-// leader both publishes, where on the machine's clock either bound could end a publish the stream
-// stores before the thaw.
+// and acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock), and one
+// follower is stopped for the freeze. The stream's group then has one other voter, and a member
+// whose log lacks the two publishes the leader holds wins no election without the leader's vote,
+// which the leader gives no log behind its own. So however long a loaded machine keeps the routes
+// frozen, past nats-server's election timeout too, no election drops the two publishes: after the
+// thaw the leader, or the same member elected again, commits both and answers each. With both
+// followers up, such a freeze let them elect one of themselves and drop both publishes, and a held
+// acknowledgement wait then lasted until the binary's deadline.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -858,7 +862,14 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			cfg.client = client
 			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 			defer cancel()
-			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
+			// The row reads the stream's copies on the leader's member, since the rig's own reads
+			// (rig.js) may be connected to the follower the row stops.
+			reads := *rig
+			reads.js = rig.cluster.MemberJetStream(t, rig.leader)
+			heard, before := rig.hear(t, lane), reads.copies(t, ctx, lane)
+			follower := rig.cluster.Servers[(rig.leader+1)%len(rig.cluster.Servers)]
+			follower.Stop(t)
+			t.Cleanup(func() { follower.Start(t) })
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 			other := make(chan error, 1)
@@ -879,10 +890,10 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			testwait.Until(t, "the stream to store both exceptions on "+lane, func() (uint64, bool) {
-				got := rig.copies(t, ctx, lane)
+				got := reads.copies(t, ctx, lane)
 				return got, got >= before+2
 			})
-			if got := rig.copies(t, ctx, lane) - before; got != 2 {
+			if got := reads.copies(t, ctx, lane) - before; got != 2 {
 				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
 			}
 			if text := strings.TrimSpace(logs.String()); text != "" {
