@@ -6780,24 +6780,23 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		})
 	})
 
-	// The write that is judged here first commits and then publishes, so B learns of its commit
-	// before bob deletes. An earlier agent write through A, which this case does not judge, is
-	// what makes that hold at this row's first commit too: a commit on A closes B's room there
-	// unless an eviction of that room inside the last two seconds holds it off, so where the
-	// earlier write closes B's room, bob's tabs reconnect as a browser's do, and the judged write
-	// lands inside the window that close opened - B's room stays open, and behind.
+	// The write that is judged here first commits and then publishes, and bob deletes P on B in
+	// between. An earlier agent write through A, which this case does not judge, comes first. B
+	// hears of each commit on A and catches its room up to the stored head, and the room stays
+	// open: a catch-up closes and reloads only a room whose stored history was replaced under it,
+	// and a room its batch cannot be applied to fails and reloads (roomCatchUps, catchUpRoom and
+	// closeReplaced in internal/dispatch/docs/room_catch_up.go). So bob's other tab shows the
+	// earlier write; where B's room closed all the same, bob's tabs reconnect as a browser's do.
 	t.Run("after the commit: a delete on the other process is reported in lost_ops", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent publishes")
 		const earlier = "Intro, first.\n\nThe pear is ripe.\n\nOutro.\n"
 		if answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "Intro.", "Intro, first.", "", true), asAgent()); answer.status != http.StatusOK {
 			t.Fatalf("the agent's earlier write through A: %v", answer)
 		}
-		var evicted time.Time
 		if err := bobsOtherTab.AwaitText(t, markdown, earlier); err != nil {
 			if !peerEnded(bobsOtherTab) {
 				t.Fatalf("the agent's earlier write through A reached neither bob's tab on B nor closed it: %v", err)
 			}
-			evicted = time.Now()
 			t.Logf("the earlier write closed B's room (bob's tab: close code %d); bob's tabs reconnect", bobsOtherTab.CloseCode())
 			bob = pair.reconnectSynced(t, pair.b, "bob", artifactID)
 			bobsOtherTab = pair.reconnectSynced(t, pair.b, "bob", artifactID)
@@ -6814,11 +6813,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		// The write is committed; bob's delete reaches B's room now, and B stores it 300 ms on.
 		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
 		deleteP(t, artifactID, bob, bobsOtherTab, "Intro, first.\n\nOutro.\n")
-		if !evicted.IsZero() {
-			if spent := time.Since(evicted); spent >= 1500*time.Millisecond {
-				t.Fatalf("the judged write and bob's delete took %v of B's two-second eviction window, so B's room may close before the write is judged; this case measured nothing", spent)
-			}
-		}
 		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterCommit) {
 			t.Fatalf("the release found no write parked")
 		}
