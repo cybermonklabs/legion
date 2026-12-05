@@ -2889,6 +2889,40 @@ test("A17 a cold load of Threads or of Dashboard, no view that draws the pane op
   });
 });
 
+// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, Details opened and a row focused,
+// then Threads pressed by the pointer.
+test("A17 a press of Threads from a focused Decisions row leaves Details on the issue's own facts, not the row's @views", async ({
+  browser,
+}) => {
+  // The press takes the focus off the view it leaves before it navigates (`IssuePresets.tsx`'s
+  // `leaveTheView`), so the view's own blur clears the node Details draws, as `focused-node.tsx`'s
+  // rule says for a focus that leaves the tree for anywhere but Details, and Threads sets none:
+  // "The row you are on" (root R14) then names no row that is off the screen (this issue's
+  // architect, dispatch://INFRA-6968/comment/c0a8b785-5d4e-4e81-9b2c-0570db13a647).
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions");
+    await openDetails(page);
+    const row = issuePage(page).locator("[data-decisions-body] [data-node-row]").first();
+    await expect(row, "Decisions draws no row at 1440×900").toHaveCount(1);
+    await row.focus();
+    const node = await focusedNodeId(page);
+    expect(node, "the focus is on no Decisions row").not.toBeNull();
+    const facts = page.getByTestId("desktop-margin-shell").getByTestId("focused-node-facts");
+    await expect(facts, "Details draws no facts of the focused Decisions row").toHaveAttribute(
+      "data-focused-node",
+      node ?? ""
+    );
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.threads));
+    await expect(threadsView(page), "the press of Threads drew no Threads view").toBeVisible();
+    await expect(
+      facts,
+      "Details still draws the facts of the Decisions row the press left, not the issue's own"
+    ).toHaveAttribute("data-focused-node", seed.key);
+  });
+});
+
 // SLOW(>=2s): the views seed, then Conversation loaded at 1440 px, In short folded and the view
 // switched to Spec and back.
 test("A17 In short folded stays folded across a move to another view and back, in the load @views", async ({
