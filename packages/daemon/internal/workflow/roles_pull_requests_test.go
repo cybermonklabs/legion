@@ -312,13 +312,13 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	})
 }
 
-// The merge of each pull request of the set, a linked one included, opens the production check of
-// that merge, naming its repository, its number and its merge commit (dispatch://INFRA-5910 D6,
-// spec v14 / Verification v17). Keeping two checks side by side is INFRA-4116 part 2 (#6136). A
-// merge that leaves the issue in merging opens its check with no look, since no look runs while the
-// issue is in the workflow (record.WhyLookDoesNotHold), and the merge that closes the issue queues
-// the first look of its own check, one the outbox runs (dispatch://INFRA-5910, the architect's
-// decision of round 3, point 1).
+// The merge that closes the issue opens the production check of that merge, the newest merge of
+// the set, a linked one included, naming its repository, its number and its merge commit
+// (dispatch://INFRA-5910 D6, spec v15 / Verification v20). Keeping two checks side by side is
+// INFRA-4116 part 2 (#6136). A merge that leaves the issue in merging opens no check, since no look
+// runs while the issue is in the workflow (record.WhyLookDoesNotHold), and the merge that closes
+// the issue queues the first look of its check, one the outbox runs (dispatch://INFRA-5910, the
+// architect's decision of round 4).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
@@ -357,22 +357,17 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				}
 				mustSpend(t, s.id, apply(s.id, s.fact))
 				check := productionCheck(t, pool, root.Key)
-				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
-					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
-				}
 				all := lookStarts(t, pool, root.Key)
 				if i < len(steps)-1 {
 					stillOpen(t, pool, root.Key, phase.Merging, s.id+" with "+s.other+" open")
-					for _, start := range all {
-						if start.CheckOpenedAt.Equal(check.OpenedAt) {
-							t.Fatalf("after %s, which leaves %s in merging, a look start of its check is queued, %+v, want none: its first look waits for the close",
-								s.id, root.Key, start)
-						}
-					}
-					if check.Looks != 0 || check.LookOpen {
-						t.Fatalf("after %s, which leaves %s in merging, its check = %+v, want no look: its first look waits for the close", s.id, root.Key, check)
+					if check != nil || len(all) > 0 {
+						t.Fatalf("after %s, which leaves %s in merging, its check = %+v and %d look start(s) are queued, want none while it runs",
+							s.id, root.Key, check, len(all))
 					}
 					continue
+				}
+				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
+					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
 				}
 				closedDone(t, pool, root.Key, s.id+", the second merge")
 				done := storedIssue(t, pool, root.Key)
@@ -392,7 +387,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		})
 	}
 
-	t.Run("the first read of a link whose pull request merged before it opens the check of that merge", func(t *testing.T) {
+	t.Run("the first read of a link whose pull request merged before it tells the architect once and opens no check while the issue runs", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -403,21 +398,19 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the first read of "+linkedPR+", merged", apply("read-6990",
 			linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")))
-		oneCheckOneNotice := func(after string) {
+		noCheckOneNotice := func(after string) {
 			t.Helper()
-			check := productionCheck(t, pool, root.Key)
-			if check == nil || !check.Open() || check.Repo != deployLink.Repo || check.Number != deployLink.Number ||
-				check.MergeSHA != deployMerged.MergeSHA {
-				t.Fatalf("the check of %s after %s = %+v, want open for %s at %s", root.Key, after, check, linkedPR, deployMerged.MergeSHA)
+			if check := productionCheck(t, pool, root.Key); check != nil {
+				t.Fatalf("the check of %s after %s = %+v, want none while %s runs", root.Key, after, check, root.Key)
 			}
 			if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
 				t.Fatalf("after %s the architect of %s holds %+v, want one pr-merged that names %s", after, root.Key, told, linkedPR)
 			}
 		}
-		oneCheckOneNotice("the first read of the link")
+		noCheckOneNotice("the first read of the link")
 		clock.now = clock.now.Add(time.Minute)
 		mustSpend(t, "a repeat merge event after the read", apply("merged-6990", deployMerged))
-		oneCheckOneNotice("the merge event after the read")
+		noCheckOneNotice("the merge event after the read")
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" with "+ownPR+" open")
 	})
 }

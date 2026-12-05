@@ -12,13 +12,12 @@ import (
 )
 
 // The production check of the merge whose close a linked pull request held starts its first look
-// once the issue closes (dispatch://INFRA-5910 D6: each merge has its own production check).
-// LEGION-208, in merging, links acme/deploy#6990, open. Its own #42 merges: the link holds the
-// close, so the issue stays in merging, and the check of #42's merge opens. The outbox runs a look
-// start only for an issue out of the workflow (record.WhyLookDoesNotHold: the issue in the
-// workflow), so a start queued while the issue waits in merging finishes without acting when the
-// outbox runs it, at once. The link is then removed, and the issue closes at that judge. The check
-// of #42 stands open, and a start of its look that the outbox would run must be queued by then.
+// once the issue closes (dispatch://INFRA-5910 D6: the check opens when the issue leaves the
+// workflow). LEGION-208, in merging, links acme/deploy#6990, open. Its own #42 merges: the link
+// holds the close, so the issue stays in merging, and no check opens, since no look runs while the
+// issue is in the workflow (record.WhyLookDoesNotHold) (the architect's decision of round 4). The
+// link is then removed, and the issue closes at that judge. The check of #42 stands open, and a
+// start of its look that the outbox would run must be queued by then.
 //
 // The fault it catches: a check opened at a merge whose close a link holds, whose one look start
 // is queued while the issue is still in the workflow, and a close whose openCheck finds the check
@@ -36,14 +35,9 @@ func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
 	stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42 with "+linkedPR+" open")
 
-	held := storedIssue(t, pool, root.Key)
 	before := lookStarts(t, pool, root.Key)
-	if check := productionCheck(t, pool, root.Key); check != nil {
-		for _, start := range before {
-			if why := record.WhyLookDoesNotHold(&held, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID); why == "" {
-				t.Fatalf("premise: a look start queued while %s waits in merging holds for the outbox, want it refused as the issue in the workflow", root.Key)
-			}
-		}
+	if check := productionCheck(t, pool, root.Key); check != nil || len(before) > 0 {
+		t.Fatalf("premise: while %s waits in merging its check = %+v and %d look start(s) are queued, want none while it runs", root.Key, check, len(before))
 	}
 
 	clock.now = clock.now.Add(time.Minute)

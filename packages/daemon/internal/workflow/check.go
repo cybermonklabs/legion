@@ -53,39 +53,23 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // to check.
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
-// handed to that role's live session; the rows are the same, since the start resumes either.
-//
-// An issue still in the workflow (InWorkflow) gets the record and its bound row and no look
-// (Looks 0): a merge whose close a pull request of its set holds (closeMerged), and the merge of a
-// pull request of its set that is not its own while the issue runs (mergedNotOwn). No look runs
-// while the run holds the issue, so a start queued then would finish without acting at the
-// outbox's fence (record.WhyLookDoesNotHold). Whether the issue is in the workflow is read from its
-// record as this transaction has written it, which is what that fence reads, and not from the
-// caller's copy: a leave's copy can predate the leave's own write of the issue (beginLinger writes
-// the root done on a copy of its own). The first look starts when the same merge's check is met
-// again at the issue's close (leave, closeMerged in a lingering tree, mergedNotOwn after its
-// judge): the check of that merge that started no look is written again from now, with the role
-// and the bound it opened with, its OpenedAt now and its bound row at the bound counted from now,
-// so the bound's look still says the check's own bound since the issue closed (checkBound), and its
-// first look starts, woken by the merge. Nothing named the check that started no look: its
-// OpenedAt is what its looks, their rows and their reports carry, and it had none. Its bound row
-// comes due before the new bound and is deferred to it (checkBound). A close on another merge
-// replaces it, as below.
-//
-// One check per issue: a second merge of the same issue — a rerun's, whose check outlived the
-// re-entry (ReenterChild), or another pull request of its set — replaces the earlier record, whose
-// bound row the new check then defers to its own bound (checkBound). An earlier check still open
-// closes first, as not run (markCheckClosed:
+// handed to that role's live session; the rows are the same, since the start resumes either. Each
+// caller opens it once the issue is out of the workflow, where its look can run: the leave, on the
+// newest merge of the issue's set (checkMergeAtLeave), the close of a lingering tree's member
+// (closeMerged), and the later merge that carries a stacked merge on (openStackedChecks). No merge
+// opens one while the issue is in the workflow (dispatch://INFRA-5910 D6). One check per issue: a
+// second merge of the same issue — a rerun's, whose check outlived the re-entry (ReenterChild) —
+// replaces the earlier record, whose bound row the new check then defers to its own bound
+// (checkBound). An earlier check still open closes first, as not run (markCheckClosed:
 // its look's task ends with it, and no claim is closed and nothing suspended, since the merge's
 // own close decides those and the new check's look starts the same role), and its close's line
 // names the merge that replaced it, written before the line of the new check's open. It closes so
 // in a project that checks nothing too, since the merge it waited for is superseded either way.
-// The same merge seen again otherwise — a done child a person parks and sets done again, each move
-// a leave, or a held close judged again while the issue is still in the workflow — opens nothing
-// and closes nothing, since the check it has, open or recorded, is that merge's (checksMerge). The
-// check's OpenedAt is its identity (record.ProductionCheck.ID), so it is the clock truncated to the
-// microsecond, Postgres's timestamptz precision: the value the rows and facts of this transaction
-// carry equals the one every later read of the record returns.
+// The same merge seen again — a done child a person parks and sets done again, each move a leave —
+// opens nothing and closes nothing, since the check it has, open or recorded, is that merge's
+// (checksMerge). The check's OpenedAt is its identity (record.ProductionCheck.ID), so it is the
+// clock truncated to the microsecond, Postgres's timestamptz precision: the value the rows and
+// facts of this transaction carry equals the one every later read of the record returns.
 func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, wake bool) error {
 	existing, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
@@ -103,7 +87,7 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, p
 			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number)
 		return nil
 	}
-	if same && (!existing.Open() || existing.Looks > 0) {
+	if same {
 		state := "open"
 		if !existing.Open() {
 			state = "closed as " + string(existing.Outcome)
@@ -112,45 +96,20 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, p
 			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number, "check", existing.OpenedAt, "state", state)
 		return nil
 	}
-	recorded, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	runs := recorded != nil && record.InWorkflow(*recorded)
-	if same && runs {
-		e.logOnCommit(ctx, "workflow: production check not opened again: the issue's check is this merge's, and its first look waits for the issue's close",
-			"issue", issue.Key, "mergeCommit", pr.MergeSHA, "pullRequest", pr.Number, "check", existing.OpenedAt, "phase", recorded.Phase)
-		return nil
-	}
-	bound := e.cfg.ProductionCheckBound
-	if same {
-		role, bound = existing.Role, existing.BoundAt.Sub(existing.OpenedAt)
-	}
 	now := e.now().Truncate(time.Microsecond)
 	check := record.ProductionCheck{
 		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: pr.Repo, Number: pr.Number, MergeSHA: pr.MergeSHA,
-		OpenedAt: now, BoundAt: now.Add(bound), Role: role, OpenedGeneration: issue.Generation,
+		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role, OpenedGeneration: issue.Generation,
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{}, check.BoundAt); err != nil {
 		return err
-	}
-	if runs {
-		e.logOnCommit(ctx, "workflow: production check opened; its first look waits for the issue's close", "issue", issue.Key,
-			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number, "role", role, "bound", check.BoundAt, "phase", recorded.Phase)
-		return e.store.PutProductionCheck(ctx, tx, check)
 	}
 	first := "live"
 	if wake {
 		first = "wake"
 	}
-	if same {
-		e.logOnCommit(ctx, "workflow: production check written again at the issue's close, which starts its first look", "issue", issue.Key,
-			"mergeCommit", pr.MergeSHA, "pullRequest", pr.Number, "role", role, "openedAtMerge", existing.OpenedAt, "bound", check.BoundAt,
-			"firstLook", first)
-	} else {
-		e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "mergeCommit", pr.MergeSHA, "pullRequest", pr.Number,
-			"role", role, "bound", check.BoundAt, "firstLook", first)
-	}
+	e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "mergeCommit", pr.MergeSHA, "pullRequest", pr.Number,
+		"role", role, "bound", check.BoundAt, "firstLook", first)
 	return e.startLook(ctx, tx, issue, &check, wakeMerge, pr.MergeSHA, false)
 }
 
@@ -842,22 +801,16 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 // checkBound is the check's bound coming due (intake.CheckBound, the check_bound row at its
 // bound_at). A closed check, or one whose last look has started, changes nothing. A row that comes
 // due before the check's bound is an earlier check's of the same issue, replaced by a later merge
-// or written again at the issue's close (openCheck), and is deferred to this check's bound. A look
-// open at the bound defers it by the look bound: the look's own bound ends the look first. A check
-// that started no look, whose issue still awaits its merge (awaitsMerge: in merging or held from
-// it, where a pull request of its set holds the close or the merge of its own is still to come),
-// defers it by the look bound too: its first look waits for the issue's close, which writes the
-// check of that merge again with its bound counted from then, or replaces it with the check of the
-// merge that closes the issue (openCheck). An issue otherwise back in the workflow — a root
+// (openCheck), and is deferred to this check's bound. A look open at the bound defers it by the
+// look bound: the look's own bound ends the look first. An issue back in the workflow — a root
 // reopened inside its linger — closes the check as not run, since no look can run while its
 // implementer works the new run, and the run's own merge opens its own. Otherwise the last look
 // starts, told that it is the last and the check's own bound (BoundAt less OpenedAt, which a later
 // change of the project's bound leaves alone) counted from the issue's close, which opened the
-// check, or wrote it again where it opened while the issue was still in the workflow (openCheck),
-// and comes after the merge for a merge that waited on the issues beneath it (closeMerged), and
-// nothing of why the looks before it were pending, which the daemon does not know: production not
-// carrying the merge yet, or a merge it carries with a requirement only the deploy can show still
-// unobserved.
+// check (openCheck) and comes after the merge for a merge that waited on the issues beneath it
+// (closeMerged), and nothing of why the looks before it were pending, which the daemon does not
+// know: production not carrying the merge yet, or a merge it carries with a requirement only the
+// deploy can show still unobserved.
 func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBound) (intake.Result, error) {
 	check, err := e.store.ProductionCheck(ctx, tx, fact.Issue)
 	if err != nil || check == nil || !check.Open() || check.Last {
@@ -877,11 +830,6 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 		return intake.Result{}, err
 	}
 	if record.InWorkflow(issue) {
-		if check.Looks == 0 && awaitsMerge(issue) {
-			e.logOnCommit(ctx, "workflow: production check bound deferred: the check's first look waits for its issue's close", "issue", issue.Key,
-				"mergeCommit", check.MergeSHA, "phase", issue.Phase)
-			return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{}, now.Add(CheckLookBound))
-		}
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}

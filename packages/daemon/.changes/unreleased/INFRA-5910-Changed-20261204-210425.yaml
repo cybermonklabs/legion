@@ -9,10 +9,13 @@ body: |-
     of the issue is open (INFRA-4091). It hears each repository a link names, and reads each pull
     request in its own repository. A merge no longer closes the issue while a pull request the issue
     links is open: the issue waits in `merging`, the architect is told once of each pull request
-    that holds the close (`pr-holds-close`), with the way out, remove its link or have it merged,
-    and the production check that merge opens starts its first look once the issue closes. The
-    merge of a linked pull request, into the default branch or into another issue's branch, judges
-    the close again. A pull request closed without a merge while another that holds the close is
+    that holds the close (`pr-holds-close`), with the way out, remove its link or have it merged.
+    No merge opens a production check while the issue is in the workflow: the issue's leave, at its
+    close or at a person's `done`, opens the check of the newest merge of its pull requests, a
+    linked one's included, and starts its first look. The merge of a linked pull request, into the
+    default branch or into another issue's branch, judges the close again; the task's own pull
+    request, linked or not, is the task's own, and its merge into another issue's branch is a
+    stacked merge. A pull request closed without a merge while another that holds the close is
     open (one the issue links, or the task's own) is told as `pr-closed-others-open` and moves
     nothing; the close of the last one that holds the close first reads the task's branch on GitHub
     again, judges the close again where another pull request merged, and sends `pr-closed-unmerged`

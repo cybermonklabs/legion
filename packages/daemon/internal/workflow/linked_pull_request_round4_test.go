@@ -76,16 +76,16 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 }
 
 // The production check of a linked pull request's merge that lands while its issue still runs
-// starts its first look when the issue leaves the workflow, whatever ends it, since that check
-// opens with no look until the issue's close (mergedNotOwn, openCheck; dispatch://INFRA-5910 D6
-// and the architect's decision of round 3, point 1). LEGION-209, in reviewing, links
-// acme/deploy#6990, open; #6990 merges into main, and its check opens with no look. Its own #43
-// is then closed without a merge, and a person ends LEGION-209 with done. The check of #6990's
-// merge stands open, and a start of its first look that the outbox runs is queued by then.
+// opens when the issue leaves the workflow, whatever ends it, and its first look starts then: no
+// merge opens a check while the issue is in the workflow, and the leave opens the check of the
+// newest merge of the issue's set (checkMergeAtLeave; dispatch://INFRA-5910 D6 and the architect's
+// decision of round 4). LEGION-209, in reviewing, links acme/deploy#6990, open; #6990 merges into
+// main, and no check opens. Its own #43 is then closed without a merge, and a person ends
+// LEGION-209 with done. The check of #6990's merge stands open, and a start of its first look that
+// the outbox runs is queued by then.
 //
-// The fault it catches: a leave that writes a held check again only for the issue's own merge
-// (leave's merged, openCheckIfMerged), under which the check of #6990's merge has no look until
-// its bound, by default fourteen days after the merge, and that one look is also its last.
+// The fault it catches: a leave that opens the check of the issue's own merge alone (leave's
+// merged, openCheckIfMerged), under which #6990's merge, the one merge of the set, is never checked.
 func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -100,8 +100,8 @@ func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMe
 
 	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 	stillOpen(t, pool, child.Key, phase.Reviewing, "the merge of "+linkedPR)
-	if check := productionCheck(t, pool, child.Key); check == nil || !check.Open() || check.Number != deployLink.Number || check.Looks != 0 {
-		t.Fatalf("premise: after the merge of %s the check of %s = %+v, want open for #%d with no look while %s runs", linkedPR, child.Key, check, deployLink.Number, child.Key)
+	if check := productionCheck(t, pool, child.Key); check != nil {
+		t.Fatalf("premise: after the merge of %s the check of %s = %+v, want none while %s runs", linkedPR, child.Key, check, child.Key)
 	}
 
 	clock.now = clock.now.Add(time.Minute)

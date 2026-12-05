@@ -3783,7 +3783,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		if pr.MergedIntoIssueBase {
 			return nil
 		}
-		return e.closeMergedTelling(ctx, tx, s, pr)
+		return e.closeMergedTelling(ctx, tx, s, pr, nil)
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are

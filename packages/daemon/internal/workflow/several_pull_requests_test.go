@@ -269,9 +269,10 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		}
 	})
 
-	// The check of the held merge started no look, so no look of it runs in the Sandbox the
-	// linger's close deletes, and the close does not wait on it (checksTheLingerWaitsOn).
-	t.Run("a member of a lingering tree whose check waits for its close, and the linger's expiry", func(t *testing.T) {
+	// In a project that checks production, the held merge opens no check while the member is in
+	// the workflow (dispatch://INFRA-5910 D6), so the linger's close has no check of it to wait on
+	// (checksTheLingerWaitsOn) and hands the member over.
+	t.Run("a member of a lingering tree whose held merge opens no check, and the linger's expiry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		clock := &checkClock{now: stepClock}
@@ -285,12 +286,12 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
 		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
-		if check := productionCheck(t, pool, child.Key); check == nil || !check.Open() || check.Number != 43 || check.Looks != 0 {
-			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want open for #43 with no look", child.Key, check)
+		if check := productionCheck(t, pool, child.Key); check != nil {
+			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want none while %s is in the workflow", child.Key, check, child.Key)
 		}
 		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
 		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
-			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and its check has no look to wait on", got, child.Key, linkedPR)
+			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and it has no check to wait on", got, child.Key, linkedPR)
 		}
 	})
 
