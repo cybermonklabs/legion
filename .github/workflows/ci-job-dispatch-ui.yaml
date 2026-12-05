@@ -53,6 +53,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
+      # files and git's output only; the header of each group file gives what it fails on.
+      - name: Check the web package's guides and scripts
+        run: bun run census:structure --group guidance --group scripts
+        working-directory: packages/dispatch
       - name: Typecheck proof editor
         run: bun run typecheck
         working-directory: packages/proof-editor

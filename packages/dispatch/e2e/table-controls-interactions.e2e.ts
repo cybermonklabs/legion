@@ -1630,7 +1630,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
 // draws again the control it was made on: the Inbox's reading column at 1440, and the project
 // List, the Delivery page and the Artifacts tab at 1440 and 390.
 // `@firefox` and `@webkit`: a focused control taken away fires no `focusout` in these engines, the
-// clause of `playwright.config.ts` on a focused control taken away.
+// clause of `e2e/README.md`, "The Playwright configuration", on a focused control taken away.
 test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -1768,9 +1768,9 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
 // pick closed by Tab or Shift+Tab out of its text box leaves the focus on its trigger, on a page
 // and in a dialog (round 12). `@firefox` and `@webkit`: each engine keeps a Tab order of its own -
 // a stop for each field of a date box, one for a radio group - and the panel follows the engine's,
-// the clause of `playwright.config.ts` on the engine's own Tab order; and each engine takes the
-// focus out of a text box the close removes in its own way, the clause on how the engine takes
-// the focus out of one on Tab.
+// the clause of `e2e/README.md`, "The Playwright configuration", on the engine's own Tab order;
+// and each engine takes the focus out of a text box the close removes in its own way, the clause
+// on how the engine takes the focus out of one on Tab.
 test("Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit", async ({
   page,
 }) => {
@@ -3828,7 +3828,8 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
 // position, or that of a box that clips it, differs from what it was at the last read that found
 // it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
 // Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
-// the clause of the `webkit` project that names the page-own focus row (e2e/playwright.config.ts).
+// the clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The
+// Playwright configuration").
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {

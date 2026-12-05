@@ -85,7 +85,7 @@ function repository(): Repository {
   mkdirSync(join(root, "packages", "proof-editor", "src"), { recursive: true });
   copyFileSync(GATE, join(dispatch, "web", "scripts", "clone-gate.ts"));
   writeFileSync(
-    join(dispatch, "web", "scripts", "jscpd-baseline.json"),
+    join(dispatch, "web/scripts/jscpd-baseline.json"),
     `${JSON.stringify({ version: 1, fingerprints: {} }, null, 2)}\n`
   );
   writeFileSync(join(dispatch, "web", "src", "original.ts"), `${ORIGINAL.join("\n")}\n`);
@@ -362,7 +362,7 @@ test("a workflow_dispatch that names migration-base compares the push with that 
   const root = resolve(repo.dispatch, "..", "..");
   const before = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
   writeFileSync(
-    join(repo.dispatch, "web", "scripts", "jscpd-baseline.json"),
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
     `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
   );
   commit(repo, "a push that grows the baseline");

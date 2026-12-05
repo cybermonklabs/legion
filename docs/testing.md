@@ -722,6 +722,32 @@ under `packages/dispatch`, and each command runs there.
   `drop database … with (force)`, which refuses a login that is not a superuser, as CI's is not,
   while an autovacuum worker is attached (the doc of `dropDatabase` says why).
 
+## A Dispatch browser row
+
+A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rules, in which each `e2e/` path is under `packages/dispatch`:
+
+- A row binds `page`, `browser` or `context`, and a file it writes goes under
+  `testInfo.outputPath()`. A claim that needs no browser goes in `e2e/__tests__/` or a Go test
+  (`e2e/no-browser-rows.ts`).
+- A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
+  `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
+- A helper whose next step depends on what the page shows reads it with `settledState`
+  (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
+- An assertion fails with the change reverted, and what decides its scope, such as the seeding
+  or a selector, is asserted too and seen failing once: a selector that cannot fail is no guard.
+- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`, and takes its
+  timeout from `rowLimit(...)` (`e2e/__tests__/bounded-subprocess.ts`).
+- A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
+  `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
+- A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line
+  beside it.
+- In an Inbox test, move focus and the pointer off a row before you expect it to leave the list:
+  the Inbox keeps the row under the reader's hand drawn (`ViewportAnchor`, `heldRow`), and
+  `.check()` and `.click()` leave the pointer on it.
+- In the windowed Agents list, role queries skip a hidden row where CSS locators, `getByText` and
+  counts do not (`shownAgentRows` and `agentRow` in `e2e/agents.ts`), and `toBeHidden()` passes
+  when nothing matches, so put `toHaveCount(1)` beside it where the row must be mounted.
+
 ## Unix sockets in Go tests
 
 A unix socket path must be 107 bytes or shorter. Linux's `sun_path` holds 108 bytes with the
@@ -1857,6 +1883,81 @@ Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` fr
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
 `.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
+
+## What a spec costs the browser lane
+
+Paths in this section are from `packages/dispatch` where that directory holds them, and from the repository root otherwise.
+
+In most merge groups the full browser lane is the last check to finish, and its slowest leg
+decides when it finishes. So the time a spec adds to its leg is time each change in the merge
+queue waits.
+
+A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the
+merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and
+uploads as `dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
+no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is
+not in it. A row is one test in one project. Its time is the duration of every attempt it ran,
+summed, since a retry is time its leg spent. An attempt Playwright skipped counts no time, and a
+file whose every row was skipped is not listed. `e2e/tools/shard-weights.ts` reads a row's time
+the same way. A test runs once in each project that takes it: `chromium` by its file, and
+`iphone`, `webkit` and `firefox` by a tag in its title (packages/dispatch/e2e/README.md, "Projects"). So a spec that
+four projects run can cost up to four times its tests.
+
+To measure the lane, read the report of a passed merge-group run of ci.yaml. A run whose change
+did not select the browser lane holds no such report, and `gh run download` then fails. The
+report of a passed run is the one its last attempt uploaded. This prints every spec with a row
+that ran, the costliest first, with its rows, its share of the lane's row time and the projects
+that ran it, and fails on a report that holds none:
+
+```bash
+gh run list --repo cybermonklabs/legion --workflow ci.yaml --event merge_group --status success --limit 10
+run=<run id> # a passed run from the list above
+attempt="$(gh run view "$run" --repo cybermonklabs/legion --json attempt --jq .attempt)"
+dir="$(mktemp -d)"
+gh run download "$run" --repo cybermonklabs/legion --name "dispatch-browser-report-$attempt" --dir "$dir"
+jq -er '
+  [.. | objects | select(has("tests") and has("file")) as $spec
+    | $spec.tests[] | .projectName as $project
+    | [.results[] | select(.status != "skipped") | .duration] | select(length > 0)
+    | {file: $spec.file, project: $project, seconds: (add / 1000)}]
+  | (map(.seconds) | add // 0) as $lane
+  | if $lane == 0 then error("no row of this report ran") else . end
+  | group_by(.file)
+  | map({file: .[0].file, rows: length, seconds: (map(.seconds) | add),
+         projects: (map(.project) | unique | join(" "))})
+  | sort_by(-.seconds)
+  | (["seconds", "rows", "share", "projects", "file"] | @tsv),
+    (.[] | [(.seconds | round), .rows, "\(.seconds / $lane * 1000 | round / 10)%",
+            .projects, .file] | @tsv)
+' "$dir/report.json"
+```
+
+A spec that only the multiprocess, embedder or visual job runs is not in that report. Read the
+time of each job's browser step instead:
+
+```bash
+gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
+```
+
+To measure a new spec before it merges, run the full lane on its pull request and read that
+run's report with the same commands. Add the label `lane:dispatch_browser` to the pull request.
+The label takes effect at the next push, or when you close and reopen the pull request, and
+each later push runs the full lane again, so take the label off once the run passes
+(`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`). Then set
+`run` to the passed ci.yaml run of the pull request's head, and run the commands above from the
+`attempt=` line on:
+
+```bash
+pr=<number>
+gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
+# after the next push, once the CI run of the new head has passed:
+head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
+run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
+```
+
+One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread
+on the shard job's browser step). Compare a spec's row-seconds with the lane's in the same run,
+not with another run's.
 
 ## A test asserts no count of work a broker may repeat
 

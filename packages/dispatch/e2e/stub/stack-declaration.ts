@@ -1,5 +1,5 @@
 /** The one reader of a spec file's `@stack` declaration: whether its rows run stubbed or on the
- *  real stack, and why (packages/dispatch/README.md, "The stubbed layer").
+ *  real stack, and why (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  A declaration is a JSDoc tag, the last part of the `/**` comment that starts at the file's
  *  first byte: `@stack real` and the server behaviour its rows need, or `@stack stub` and why a

@@ -136,9 +136,10 @@ function groupFlags(): { readonly names: readonly string[] } | { readonly malfor
 if (import.meta.main) {
   const flags = groupFlags();
   if ("malformed" in flags) {
-    // The command lists the groups by this call, of the directory beside this file, because a
-    // census group that names each file's loader reads this call by its text here, so it stays
-    // written out.
+    // The command lists the groups by this call, of the directory beside this file, and keeps it
+    // written out: the census group `scripts` reads it by its text here, with the
+    // `.endsWith(".ts")` filter and the `import()` in `runCensus`, to give each group file its
+    // place.
     const groups = groupNames(readdirSync(join(import.meta.dir, "groups")));
     console.log(
       `UNKNOWN: ${flags.malformed}; each argument is --group <name>, and the groups are: ` +
