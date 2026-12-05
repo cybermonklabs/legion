@@ -38,6 +38,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -997,8 +998,8 @@ function useOnScreenUnderHeads(
   };
 }
 
-/** Scrolls the page until `element` stands below its view's column heads, where its top is
- *  under them; nothing where the heads are not drawn. */
+/** Scrolls what carries `element` - the page, on the issue page - until `element` stands below
+ *  its view's column heads, where its top is under them; nothing where the heads are not drawn. */
 function clearOfHeads(element: HTMLElement): void {
   const heads = element
     .closest("[data-spec-body]")
@@ -1006,7 +1007,7 @@ function clearOfHeads(element: HTMLElement): void {
     ?.getBoundingClientRect();
   if (heads === undefined || heads.height === 0) return;
   const top = element.getBoundingClientRect().top;
-  if (top < heads.bottom) window.scrollBy({ top: top - heads.bottom - CLEARANCE });
+  if (top < heads.bottom) moveTheScroll(element, top - heads.bottom - CLEARANCE);
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower

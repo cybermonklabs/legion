@@ -3,7 +3,7 @@
 # downloads from its own run, run for each of the two artifacts it reads: the binaries, four
 # files, and the dashboard, a page with its assets under assets/ and its notices. Each case starts
 # a stand-in GitHub on 127.0.0.1: the run's artifact list, which holds this caller's binaries and
-# dashboard beside the other caller's, as a run of a pull request labelled full-ci does, and
+# dashboard beside the other caller's, as when both the pull-request and references lanes run, and
 # answers a `name=` query with the artifacts of that name, as the REST API does; the artifact's
 # API address, which redirects to a blob address on another host name (localhost); and the blob,
 # which serves a fixture zip and honours a byte range. A case's mode makes the blob stall partway

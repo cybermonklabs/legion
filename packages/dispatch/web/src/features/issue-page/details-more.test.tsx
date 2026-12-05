@@ -2743,16 +2743,30 @@ test("an agents' turn's address draws the history down to it, and each following
   const log = Array.from({ length: 25 }, (_, index) => claimMade(25 - index, index + 1));
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(log);
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  // Each element the page brings into view.
-  const intoView: Element[] = [];
-  const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+  const id = AGENTS_THREAD.message.id;
+  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
+  // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
+  // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
+  // which happy-dom lays out as 0), and the page's scroll is only noted: each landing scrolls it
+  // by the same distance, which takes the turn's middle to the window's.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    intoView.push(this);
+    return this.getAttribute("data-history-item") === id
+      ? new DOMRect(0, 2000, 100, 100)
+      : real.call(this);
   });
-  const id = AGENTS_THREAD.message.id;
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
-    intoView.filter((element) => element.getAttribute("data-history-item") === id).length;
+    scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
   const hold: DrawerHold = {};
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
   const view = render(
@@ -2783,7 +2797,9 @@ test("an agents' turn's address draws the history down to it, and each following
     expect(turnMarked(id)).toBe(true);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names, scrolls]) spy.mockRestore();
+    for (const spy of [getIssueCoverage, getIssueEvents, names, scrolls, rect]) spy.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
   }
 });
 
@@ -3105,9 +3121,10 @@ interface PeopleHold {
   open?: (open: boolean) => void;
 }
 
-/** Details as the new page draws it around its People rows: a drawer, shut, whose box scrolls
- *  what Details holds - a row above the People rows, the People rows, a row below them, and the
- *  history, which an address that opens Details waits for. `of` is the issue. */
+/** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
+ *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
+ *  People rows, a row below them, and the history, which an address that opens Details waits for.
+ *  `of` is the issue. */
 function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
@@ -3116,7 +3133,7 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
-      <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+      <aside hidden={!open} style={{ position: "fixed" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
         <div data-testid="details-box" style={{ overflowY: "auto" }}>
           <div>
             <div data-testid="row-above" />
@@ -3164,15 +3181,15 @@ async function nextFrames(count: number): Promise<void> {
  * the case does not size. The history's block is laid out inside its row as blocks stack: each
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
- * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), a point of
- * the page names what is drawn there (`elementFromPoint`), and `scrollIntoView` scrolls the box
- * as the browser does. happy-dom lays nothing out, never calls a resize observer back and raises
- * no scroll event, so `grow` sets a row's height, by its `data-testid` or its `data-details-row`,
- * or an entry's by its `data-history-entry`, and `resized` calls every observer back, as the
- * browser does once a row's height has changed; `heightsChanged` calls back only the observers of
- * an element whose height changed, as the browser does; and `frame` is the next frame: the box's
- * scroll event, where the box moved since the last one, then the observers of what changed
- * height.
+ * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
+ * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
+ * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
+ * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
+ * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
+ * row's height has changed; `heightsChanged` calls back only the observers of an element whose
+ * height changed, as the browser does; and `frame` is the next frame: the box's scroll event,
+ * where the box moved since the last one, then the observers of what changed height.
  */
 function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const log = drawn.log ?? Promise.resolve([]);
@@ -3299,36 +3316,6 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       top += height;
     }
     return box;
-  });
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    how?: boolean | ScrollIntoViewOptions
-  ) {
-    const box = detailsBox();
-    if (box === null || !box.contains(this)) return;
-    const at = this.getBoundingClientRect();
-    const bottom = BOX_TOP + BOX_HEIGHT;
-    const block =
-      typeof how === "object" ? (how.block ?? "start") : how === false ? "end" : "start";
-    // `nearest` leaves an element wholly in the view, or over all of it, where it is; else it
-    // scrolls by the smaller of the two moves that line an edge of the element up with the same
-    // edge of the view: an element above the view no taller than it comes in by its top, and a
-    // taller one by its foot, and an element below the view the other way about.
-    const over = at.top < BOX_TOP;
-    const under = at.bottom > bottom;
-    const nearest =
-      over === under
-        ? 0
-        : over
-          ? Math.max(at.top - BOX_TOP, at.bottom - bottom)
-          : Math.min(at.bottom - bottom, at.top - BOX_TOP);
-    const by: Record<ScrollLogicalPosition, number> = {
-      center: at.top + at.height / 2 - (BOX_TOP + BOX_HEIGHT / 2),
-      end: at.bottom - bottom,
-      nearest,
-      start: at.top - BOX_TOP,
-    };
-    box.scrollTop += by[block];
   });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
@@ -3466,7 +3453,6 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
-      intoView.mockRestore();
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },

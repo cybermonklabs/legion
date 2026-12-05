@@ -19,7 +19,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read: a route a read-only credential may call. Wherever its writes
 	// run, on the request's own context or on the server's context in work the request starts or
-	// waits on, such a route writes nothing but these eight:
+	// waits on, such a route writes nothing but these nine:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -29,7 +29,9 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
-	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed.
+	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
+	//   - a search's record, the insert into search_records each search the search routes serve
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState), which no read-only credential may

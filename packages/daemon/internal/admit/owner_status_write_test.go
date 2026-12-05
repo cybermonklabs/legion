@@ -312,6 +312,25 @@ func rolesOf(rows []effect, op record.SuperviseOp) []claim.Role {
 	return roles
 }
 
+// sameRoles reports whether got and want hold the same roles, each as often, in any order. A walk
+// over every claim of an issue writes a row naming each stored claim, in token order, and then a
+// row by the role alone for each other role (workflow's claimTargets). So the order of its rows
+// follows which claims the record stores, and nothing depends on it: each row is a request of its
+// own, which the outbox runs on its own.
+func sameRoles(got, want []claim.Role) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// supervisedByRole is rows, each a supervise row, sorted by the role it names, for a comparison of
+// the rows of a walk over every claim in any order (sameRoles).
+func supervisedByRole(rows []effect) []effect {
+	return slices.SortedFunc(slices.Values(rows), func(a, b effect) int {
+		left, _ := a.payload.(record.SuperviseRequest)
+		right, _ := b.payload.(record.SuperviseRequest)
+		return strings.Compare(string(left.Role), string(right.Role))
+	})
+}
+
 // childNotices is every child-closed, child-status and status-reasserted notice of rows: what the
 // architects hear of a move of an issue, or of its set-back.
 func childNotices(rows []effect) []record.Notice {
@@ -347,7 +366,7 @@ func (r *ownerRig) assertLeft(key, status string) {
 	if status == record.DoneStatus {
 		op, other, kind, releases = "issue_close", "suspend", "child-closed", 0
 	}
-	if got := rolesOf(rows, op); !reflect.DeepEqual(got, claim.Roles) {
+	if got := rolesOf(rows, op); !sameRoles(got, claim.Roles) {
 		r.t.Fatalf("%s requests for %s after the move to %s = %v, want one for each role %v", op, key, status, got, claim.Roles)
 	}
 	if got := rolesOf(rows, other); len(got) != 0 {
@@ -575,16 +594,18 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 		t.Fatalf("the outbox after the done = %#v, want the backlog's rows %#v first", rows, first)
 	}
 	reason := ownerChild + " is done"
-	var want []effect
+	var closes []effect
 	for _, role := range claim.Roles {
-		want = append(want, effect{kind: record.OutboxKindSupervise, issue: ownerChild,
+		closes = append(closes, effect{kind: record.OutboxKindSupervise, issue: ownerChild,
 			payload: record.SuperviseRequest{Op: "issue_close", Tree: ownerRoot, Role: role, Generation: 1, Reason: reason}})
 	}
-	want = append(want,
-		effect{kind: record.OutboxKindIssueSuspend, issue: ownerChild, payload: record.IssueSuspend{Tree: ownerRoot, Generation: 1, TreeGeneration: 1}},
-		effect{kind: record.OutboxKindNotice, issue: ownerChild, payload: record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason}})
-	if added := rows[len(first):]; !reflect.DeepEqual(added, want) {
-		t.Fatalf("the rows the done added = %#v, want %#v", added, want)
+	after := []effect{
+		{kind: record.OutboxKindIssueSuspend, issue: ownerChild, payload: record.IssueSuspend{Tree: ownerRoot, Generation: 1, TreeGeneration: 1}},
+		{kind: record.OutboxKindNotice, issue: ownerChild, payload: record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason}}}
+	added := rows[len(first):]
+	if len(added) != len(closes)+len(after) || !reflect.DeepEqual(supervisedByRole(added[:len(closes)]), supervisedByRole(closes)) ||
+		!reflect.DeepEqual(added[len(closes):], after) {
+		t.Fatalf("the rows the done added = %#v, want the closes %#v in any order, then %#v", added, closes, after)
 	}
 	if check := rig.check(ownerChild); check != nil {
 		t.Fatalf("the production check of %s = %+v, want none: it has no merged pull request", ownerChild, check)
@@ -626,7 +647,7 @@ func (r *ownerRig) assertCheckOpened(key string, number int, added []effect) {
 	}
 	added = rowsFor(added, key)
 	want := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleTester })
-	if got := rolesOf(added, "issue_close"); !reflect.DeepEqual(got, want) {
+	if got := rolesOf(added, "issue_close"); !sameRoles(got, want) {
 		r.t.Fatalf("issue_close requests the done added for %s = %v, want one for each role but the tester, %v", key, got, want)
 	}
 	if got := rolesOf(added, "suspend"); len(got) != 0 {

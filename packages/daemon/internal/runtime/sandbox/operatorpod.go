@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -198,7 +199,10 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // providers Secret's key that holds the session database's URL (Store.DSNSecretKey, which the
 // postgres store alone has: under cloudsql-iam each pod signs in as itself, or as the service
 // account it impersonates, and mounts no session key at all), which the shim would export into Oh
-// My Pi's environment under the provider key's name. launchSecrets are the secrets every launch's
+// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod of
+// the deployment, Legion's six and each role of `roles` in any order: their own volumes and the
+// controller's, whose launchers a pod of the deployment can run, the operator's may not name.
+// launchSecrets are the secrets every launch's
 // spec carries, by name, and providersSecrets those of them the providers Secret carries, none of
 // which may be the session database's URL key. exchange is what the deployment's pods trade
 // (PodExchange): only where they carry the exchange identity are its variables (exchangeOwned),
@@ -210,9 +214,11 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // ExchangeAndBroker it gives the broker's own reason for the two keys: each role trades its pod's
 // identity for its own Dispatch token, so the providers Secret may hold no shared one. The shim
 // refuses the two keys at each start under DISPATCH_TOKEN_BROKER=1 as well
-// (shim.ReadProviderEnv), as the last check. configure runs it, and the daemon before its boot
-// and for `legion config check`.
-func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+// (shim.ReadProviderEnv), as the last check. A volume named as the slot volume of an agent a plan
+// can name beside its role's own, such as `state-implementer-2`, is taken here, and
+// PodVolumeWarnings warns of it. configure runs it, and the daemon before its boot and for
+// `legion config check`.
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -233,7 +239,7 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", dashboardShown(value))
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(carriesIdentity)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
@@ -303,6 +309,30 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		}
 	}
 	return nil
+}
+
+// PodVolumeWarnings are the warnings of the operator's pod volumes (runtime.kubernetes.pod.volumes)
+// named as a volume Legion gives the slot of an agent an issue's plan can name beside its role's
+// own (agentSlotVolumeForm): `<prefix>-<role>-<n>`, a numbered agent's name of a role of roles,
+// the role cut so that the name holds at most 32 bytes (claim.NumberedAgentName), such as
+// `state-implementer-2`. The slot of such an agent, which has the agent's name, would hold a volume
+// of that name beside the operator's, which Kubernetes refuses when it builds the pod, and no check
+// at the daemon's boot can see the plans that come later. An operator's configuration may already
+// hold such a name, so the daemon takes it with a warning. A name no agent can take, such as
+// `gh-cache` where no role is `cache`, gets no warning, and neither does a role's own slot volume,
+// which CheckPod refuses for each role a launcher runs. roles are the roles of an issue the
+// deployment defines, Legion's and its own.
+func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
+	var warnings []string
+	for i, volume := range pod.Volumes {
+		prefix, agent := agentSlotVolumeForm(volume.Name, roles)
+		if prefix == "" {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			i, volume.Name, prefix, prefix, agent))
+	}
+	return warnings
 }
 
 // tokenVariable stands for a provider_keys variable that holds a token's run (redact.TokenShaped) in

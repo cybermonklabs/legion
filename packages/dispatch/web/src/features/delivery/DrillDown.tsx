@@ -89,7 +89,6 @@ function PRDetail({
           )}
         </dd>
         <dt className={textMutedOnSurface}>Priority</dt>
-        {/* The words the list's Issue cell says, the source of an inherited one as text. */}
         <dd>{issuePriorityLabel(pr)}</dd>
         <dt className={textMutedOnSurface}>Components</dt>
         <dd>{componentText}</dd>

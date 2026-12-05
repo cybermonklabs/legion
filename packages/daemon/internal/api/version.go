@@ -4,15 +4,14 @@ package api
 // run roles in. Each issue pod records the contract of the daemon that made it
 // (`internal/runtime/sandbox`'s `contractAnnotation`, DaemonAPIVersion()), and the drift read gives
 // a pod recorded below the floor the floor kind (`runtime.DriftFloor`), which breaks, so the
-// daemon opens an update round over it at once, paced by `pod_update_max_open_rounds` and
-// `pod_update_rounds_per_minute`. A pod recorded above this daemon's own contract, after a pin
-// moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
-// below.
+// daemon opens an update round over it. The opening follows `pod_update_max_open_rounds` and
+// `pod_update_rounds_per_minute`, except when a reviewer waits on that pod. A project's pause
+// can still hold the opening. A pod recorded above this daemon's own contract, after a pin
+// moved back, gets no floor kind. The rule for raising the floor is below.
 //
 // It is the number this build gives the entry of the reviewer's own clone
 // (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
-// clone, so a reviewer starts only in a pod at or above that entry, and every pod below it takes
-// one paced round. No number is written here: the build numbers the entry (entryNumber).
+// clone, so a reviewer starts only in a pod at or above that entry.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
@@ -76,8 +75,8 @@ const DaemonAPIFirstFloor = 293
 // launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi
 // loading this daemon's plugin pair. It does so by naming its own entry in DaemonAPIFloor
 // (entryNumber of the entry's constant), never a number. A change that breaks a pod of a daemon
-// before the record raises the floor above the first floor. Every pod below the floor then takes
-// one paced round.
+// before the record raises the floor above the first floor. The resulting rounds follow the
+// opening rules above.
 //
 // 8: secrets broker enrollment -- AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR on an enrolled pod's worker
 // container, and the shim's hello2.

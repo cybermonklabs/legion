@@ -210,7 +210,13 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 // own cancel and the client ended the request: its line then reads 499 and one debug line stands
 // for it. Any other failure that reaches a request its client also ended - a dependency's answer
 // that landed with the close - keeps the status its handler writes, and no debug line.
+// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
+// line (a search's record) names the line's status: false before the mark, and after it exactly
+// what the line says; false too for a context no request made and one Detached masks.
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	if MarkedClosedByClient(context.Background()) {
+		t.Error("MarkedClosedByClient of a context no request made = true, want false")
+	}
 	for _, test := range []struct {
 		name   string
 		err    error
@@ -224,10 +230,12 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()
-			closed := false
+			closed, before, after, detached := false, false, false, false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				before = MarkedClosedByClient(r.Context())
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
+				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
 			want, debug := "status=502 ", 0
 			if test.closed {
@@ -235,6 +243,10 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			}
 			if closed != test.closed {
 				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			if before || after != test.closed || detached {
+				t.Errorf("MarkedClosedByClient before the mark, after it and on a detached context = %v, %v, %v, want false, %v, false",
+					before, after, detached, test.closed)
 			}
 			carries(t, line(t, logged), " "+want)
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
@@ -431,6 +443,64 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
+}
+
+// Caller answers whom the authentication layer noted on the request, as the line names them, so
+// a search's record names the caller its request's line does: the last noting wins and a noting
+// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
+// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
+// was noted on names.
+func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
+	type caller struct{ kind, id string }
+	read := func(ctx context.Context) caller {
+		kind, id := Caller(ctx)
+		return caller{kind, id}
+	}
+	anonymous := caller{KindAnonymous, ""}
+	if got := read(context.Background()); got != anonymous {
+		t.Errorf("Caller of a context no request made = %+v, want %+v", got, anonymous)
+	}
+	logged := capture(t)
+	var before, noted, detached caller
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before = read(r.Context())
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		Note(Detached(r.Context()), KindUser, "nobody@example.com")
+		noted = read(r.Context())
+		detached = read(Detached(r.Context()))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	if before != anonymous {
+		t.Errorf("Caller before the authentication layer noted anyone = %+v, want %+v", before, anonymous)
+	}
+	if want := (caller{KindSession, "session-0123456789abcdef"}); noted != want {
+		t.Errorf("Caller after the layer noted the shared token and then the session it named = %+v, want %+v", noted, want)
+	}
+	if detached != anonymous {
+		t.Errorf("Caller of the request's context Detached masks = %+v, want %+v", detached, anonymous)
+	}
+	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
+// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
+// beside the line (a search's record: its client and its caller id) keeps what the line names. A
+// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
+// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
+func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
+	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
+	if len(sent) != 300 {
+		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+	}
+	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
+		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+	}
+	logged := capture(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+	request.Header.Set("User-Agent", sent)
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSession, sent)
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
 }
 
 // A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live

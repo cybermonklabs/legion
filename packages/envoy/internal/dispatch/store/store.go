@@ -131,7 +131,6 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 // transaction (embedqueue's coverageSettings).
 var sessionSettings = map[string]string{"jit": "off"}
 
-// applySessionSettings sets sessionSettings on config, over any value its connection string gave.
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
 		config.RuntimeParams[name] = value

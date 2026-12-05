@@ -1,15 +1,11 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,45 +95,13 @@ func goroutineTrace(id uint64) string {
 const pastTheRun = 24 * time.Hour
 
 // runLeft is what is left of the test binary's run: the time until its deadline, or pastTheRun
-// when it runs with none (-timeout 0). A mark set past a product's allowance by runLeft is still
-// past it when the server reads it, however late in the run that is, and past it by no more than
-// the run itself, so the row still tests the allowance and not a day beyond it.
+// when it runs with none (-timeout 0). A row sets a product's lease or lapse to it (a request
+// key's lease, a message delivery claim's lapse) where the row needs that lease live whenever it
+// reads it, however late in the run that is, and past the run by no more than the run itself.
 func runLeft(t *testing.T) time.Duration {
 	t.Helper()
 	if deadline, ok := t.Deadline(); ok {
 		return time.Until(deadline)
 	}
 	return pastTheRun
-}
-
-// queuedWaiters is what releaseOnceQueued last read: the backends queued behind the held lock, and
-// the error that ended the reading, either a read's own or the shared wait's give-up.
-type queuedWaiters struct {
-	count int
-	err   error
-}
-
-// releaseOnceQueued runs release from a goroutine of its own once want backends queue behind the
-// lock holder's transaction owns (storetest.LockWaiters), and answers a channel that then receives
-// what it last read. It is for a row whose own goroutine is held until the calls it raced answer,
-// which they do only once the lock is released, so the wait cannot run on the test's goroutine.
-// That goroutine calls no t method, so it waits through the shared wait's form for a helper with
-// no t (testwait.InHelper): at that wait's give-up, the test binary's deadline less testwait's
-// margin, it releases with the count it last read, short of want, and the give-up's error, and the
-// row's goroutine fails by name.
-func releaseOnceQueued(t *testing.T, holder pgx.Tx, want int, release func()) <-chan queuedWaiters {
-	t.Helper()
-	queued := make(chan queuedWaiters, 1)
-	go func() {
-		defer release()
-		var last queuedWaiters
-		if err := testwait.InHelper("releaseOnceQueued", fmt.Sprintf("%d backends to queue behind the held lock", want), func() bool {
-			last.count, last.err = storetest.LockWaiters(context.Background(), holder)
-			return last.err != nil || last.count >= want
-		}); err != nil {
-			last.err = err
-		}
-		queued <- last
-	}()
-	return queued
 }

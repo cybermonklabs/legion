@@ -17,10 +17,6 @@ import (
 //go:embed dashboard-pages.json
 var dashboardPagesFile []byte
 
-// dashboardPagesShape is what the file holds: each tab of an issue whose page names the issue, by
-// the path segment that opens it and the segment of its dispatch:// reference; the path segments
-// under an issue that open a document by slug; and each page the dashboard draws each kind of
-// document on, with {key}, {project}, {session} and {slug} standing for its owner and its slug.
 type dashboardPagesShape struct {
 	Tabs []struct {
 		Page      string `json:"page"`
@@ -30,7 +26,6 @@ type dashboardPagesShape struct {
 	DocumentPages    map[string][]string `json:"document_pages"`
 }
 
-// dashboardPages is the file, decoded once.
 var dashboardPages = func() dashboardPagesShape {
 	var file dashboardPagesShape
 	if err := json.Unmarshal(dashboardPagesFile, &file); err != nil {

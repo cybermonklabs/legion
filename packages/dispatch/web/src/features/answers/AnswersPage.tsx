@@ -23,7 +23,7 @@ import { AskCard } from "../inbox/AskCard";
 import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { PostBody } from "../refs/PostBody";
+import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
@@ -110,6 +110,9 @@ function AnswerRow({
         <AskOwnerLink owner={row.owner} />
         {row.kind === "answer" && !row.current ? <LabelPill>Changed since</LabelPill> : null}
       </div>
+      {/* The question is Markdown its asker wrote, so it is formatted and then cut to two lines,
+          as the reply below is to three; the note the person answered with is drawn whole
+          (`MarkdownBody`). */}
       <MarkdownPreview
         className={`mt-1 text-sm font-medium ${textPrimaryOnCanvas}`}
         fullTitle
@@ -158,21 +161,21 @@ function AnswerRow({
         </div>
       ) : null}
       {row.kind === "reply" && row.reply !== undefined ? (
-        <p className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
-          {/* The reply's own edit, on its label: the row has no byline of the reply's. */}
-          <span className={`font-medium ${textMutedOnCanvas}`}>
+        <div className={`mt-2 flex items-baseline gap-1 text-sm ${textPrimaryOnCanvas}`}>
+          <span className={`shrink-0 font-medium ${textMutedOnCanvas}`}>
             Replied
             <EditedMark at={row.reply.edited_at} deleted={postDeletion(row.reply)} />:
           </span>{" "}
-          <PostBody
+          <PostPreview
+            className="min-w-0 flex-1"
             deleted={postDeletion(row.reply)}
+            lines={3}
             markdown={row.reply.body}
             source={source}
             surface="answers-reply"
             tree={row.reply.body_tree}
-            variant="inline"
           />
-        </p>
+        </div>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` is the ask's own item route: an issue ask's lands an anchored ask on

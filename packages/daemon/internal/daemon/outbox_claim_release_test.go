@@ -62,7 +62,7 @@ type claimReleaseDispatch struct {
 	statuses []string
 }
 
-func (d *claimReleaseDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *claimReleaseDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	shown := d.shown
@@ -91,6 +91,11 @@ func (d *claimReleaseDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, 
 	defer d.mu.Unlock()
 	d.statuses = append(d.statuses, status)
 	return dispatch.Issue{}, nil
+}
+
+// SetAcceptanceStatus is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 
 // releases is each key a DELETE was sent for, in order, and statusWrites each status written.

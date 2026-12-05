@@ -16,7 +16,6 @@ export interface LinkOut {
 
 export interface LinksOutCellProps {
   readonly links: readonly LinkOut[];
-  /** What the cell says where the row has no link at all. */
   readonly empty?: ReactNode;
 }
 

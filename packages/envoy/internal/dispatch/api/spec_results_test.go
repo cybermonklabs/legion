@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -369,7 +369,7 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
 		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
-	_, pemText := githubapptest.Key(t)
+	pemText := fixtureAppPEM(t)
 	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	serving.githubAPIBase = github.serve(t)
 	rig := newBrokerTokenRigOn(t, serving)
@@ -577,6 +577,83 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	}
 }
 
+// TestAResultDispatchsReadWroteIsReadWithItsRecorder: a result Dispatch's own read of a run wrote
+// (specresults.RecordRead) is answered by the read with that read as its recorder: its session,
+// the principal of the run's workflow and the run and attempt read. A token's result beside it
+// keeps its recorder exactly, with no read member, and a reader that knows only the session and
+// the principal reads both of every result.
+func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newSpecResultsRig(t)
+	token := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
+	workflow := ".github/workflows/ci-results.yaml"
+	read := specresults.RunRead{
+		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 8, Attempt: 1},
+		Project: specResultsProject, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: specResultsCommit,
+	}
+	row := specresults.Row{
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Run: oauthwire.Run{
+			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
+			Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
+			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
+		},
+		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+	}
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	written, alreadyRead, err := specresults.RecordRead(ctx, tx, read, []specresults.Row{row})
+	if err != nil || alreadyRead || len(written) != 1 {
+		t.Fatalf("the read = %d results, already read %v, %v: want its one result written", len(written), alreadyRead, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	byRead := model.SpecCheckRecorder{
+		Session: specresults.ReadSession, Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+		Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "8", Attempt: 1},
+	}
+	byToken := model.SpecCheckRecorder{
+		Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+		Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+	}
+	results := rig.read(t, specResultsCommit, probeCheck)
+	if len(results) != 2 || results[0].ID != written[0].ID || results[0].Attestation.Predicate.Recorder != byRead ||
+		results[1].ID != token.ID || results[1].Attestation.Predicate.Recorder != byToken {
+		t.Fatalf("the read answered %+v, want the read's result with recorder %+v, then the token's with %+v", results, byRead, byToken)
+	}
+	if tokens := storedRow(t, rig, token.ID); strings.Contains(tokens, `"read"`) {
+		t.Fatalf("the token's stored row names a read: %s", tokens)
+	}
+
+	response := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	type knownRecorder struct {
+		Session   string `json:"session"`
+		Principal string `json:"principal"`
+	}
+	known := decodeBody[struct {
+		Results []struct {
+			Attestation struct {
+				Predicate struct {
+					Recorder knownRecorder `json:"recorder"`
+				} `json:"predicate"`
+			} `json:"attestation"`
+		} `json:"results"`
+	}](t, response).Results
+	if len(known) != 2 || known[0].Attestation.Predicate.Recorder != (knownRecorder{byRead.Session, byRead.Principal}) ||
+		known[1].Attestation.Predicate.Recorder != (knownRecorder{byToken.Session, byToken.Principal}) {
+		t.Fatalf("a reader of the session and principal alone reads %+v, want each result's own two", known)
+	}
+}
+
 // TestAnotherCommitIsRefusedNamingBoth: a job writes a result only for the commit of its own
 // run, and the refusal names both commits.
 func TestAnotherCommitIsRefusedNamingBoth(t *testing.T) {
@@ -774,16 +851,6 @@ func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheSetBoundFitsTheChecksCache: notes.MaxSetSize is the bytes of the checks cache, which
-// keeps no entry larger than itself, so the judged files of a set within the bound are kept and
-// read once for each commit (notes.MaxSetSize's doc).
-func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
-	t.Parallel()
-	if notes.MaxSetSize != specChecksCacheBytes {
-		t.Fatalf("notes.MaxSetSize is %d and the checks cache holds %d bytes: change the two together", notes.MaxSetSize, specChecksCacheBytes)
-	}
-}
-
 // TestACheckOfAnotherJobIsRefused: the check names the job envoy-go, and the run's check run is
 // the job go-checks, which did not run that check.
 func TestACheckOfAnotherJobIsRefused(t *testing.T) {
@@ -946,13 +1013,13 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	}
 }
 
-// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: legOf reads the check run `build (linux) (x64)`
-// as the leg `linux) (x64` of the matrix job build, and the matrix job named `build (linux)` can
-// make that same name for its leg x64; a second matrix job named build can make `build (linux)`
-// for its own leg linux. Dispatch reads no matrix values, so in each case the name does not say
-// which job ran, and the check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying which
-// other matrix job can make the name. The control is the same name with build the one matrix job
-// that can make it: the leg writes build's check.
+// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: specresults' legOf reads the check run
+// `build (linux) (x64)` as the leg `linux) (x64` of the matrix job build, and the matrix job named
+// `build (linux)` can make that same name for its leg x64; a second matrix job named build can
+// make `build (linux)` for its own leg linux. Dispatch reads no matrix values, so in each case the
+// name does not say which job ran, and the check of the job build is refused 409
+// CHECK_NOT_THIS_JOBS, saying which other matrix job can make the name. The control is the same
+// name with build the one matrix job that can make it: the leg writes build's check.
 func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 	t.Parallel()
 	const at = " in " + specResultsWorkflowPath + " at " + specResultsCommit
@@ -1376,11 +1443,15 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: specResultsCheckRun,
 	}
 	for range 2 {
-		row := specCheckRow{
-			project: specResultsProject, check: probeCheck, procedureDigest: specCheckDigest(t, probeCheck),
-			job: "go-checks", run: run, verdict: "pass", session: "ci-results:" + specResultsRepository + "/" + workflow,
+		row := specresults.Row{
+			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
+			Job: "go-checks", Run: run, Verdict: "pass",
+			Recorder: model.SpecCheckRecorder{
+				Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+				Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+			},
 		}
-		stored, err := insertSpecCheckResult(ctx, tx, row)
+		stored, err := specresults.Insert(ctx, tx, row)
 		if err != nil {
 			t.Fatalf("insert in one transaction: %v", err)
 		}

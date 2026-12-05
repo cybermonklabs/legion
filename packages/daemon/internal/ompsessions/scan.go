@@ -17,12 +17,8 @@ import (
 // This reader uses only role.
 const roleClaimEntry = "envoy-role-claim"
 
-// headBytes is the maximum number of bytes that Titles and head-only DescribeFile
-// search for the title slot and header.
 const headBytes = 64 << 10
 
-// Description is what a session says about itself: its title, header and the Legion role it
-// claimed.
 type Description struct {
 	// Title and TitleSource are the title Oh My Pi shows (its title slot's, else the header's),
 	// empty when it has none.
@@ -51,8 +47,6 @@ func Describe(content []byte) Description {
 	return d
 }
 
-// DescribeFile reads the session file at path for its Description, a line at a time.
-// When withClaims is false, it reads at most headBytes and stops parsing after the header.
 func DescribeFile(path string, withClaims bool) (Description, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -70,8 +64,6 @@ func DescribeFile(path string, withClaims bool) (Description, error) {
 	return d, nil
 }
 
-// contentLines returns successive lines without their terminating newline.
-// It returns a final unterminated line before it returns io.EOF.
 func contentLines(content []byte) func() ([]byte, error) {
 	return func() ([]byte, error) {
 		if len(content) == 0 {
@@ -87,8 +79,6 @@ func contentLines(content []byte) func() ([]byte, error) {
 	}
 }
 
-// readerLines returns successive lines, including any terminating newline.
-// It returns a final unterminated line before it returns io.EOF.
 func readerLines(r io.Reader) func() ([]byte, error) {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	return func() ([]byte, error) {
@@ -100,7 +90,6 @@ func readerLines(r io.Reader) func() ([]byte, error) {
 	}
 }
 
-// describe fills d from read, stopping after the header when headOnly.
 func describe(d *Description, read func() ([]byte, error), headOnly bool) error {
 	first, sawHeader := true, false
 	var headerTitle, headerSource string
@@ -197,7 +186,6 @@ func parseTitleSlot(line []byte) (title, source string, ok bool) {
 	return *slot.Title, source, true
 }
 
-// Titled is a session of the table with its title and header.
 type Titled struct {
 	Path string
 	Description

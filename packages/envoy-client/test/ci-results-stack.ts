@@ -71,8 +71,8 @@ export const WORKFLOW = ".github/workflows/ci-results.yaml";
 const WORKFLOW_REF = "refs/heads/main";
 /** The workflow file at each commit {@link CIResultsStack.setFiles} sets: the jobs go-checks and
  *  lint, which the probe checks name, each with no matrix, so a check run named exactly the job
- *  is that job's (Dispatch reads the file to know which job makes a check run, spec_results.go
- *  `jobOfCheckRun`). */
+ *  is that job's (Dispatch reads the file to know which job makes a check run, `JobOfCheckRun` in
+ *  packages/envoy/internal/dispatch/specresults). */
 const WORKFLOW_FILE = `name: ci-results
 on: push
 jobs:
@@ -87,7 +87,7 @@ jobs:
 `;
 /** The refs the entry takes: every branch of two segments, such as `refs/heads/topic/one`. */
 const REF_PATTERN = "refs/heads/*/*";
-/** The person the entry acts for, which a result entry needs (`exchange.checkGrant`) and which no
+/** The person the entry acts for, which a result entry needs (`exchange.CheckGrant`) and which no
  *  stored result, no answer of Dispatch and no output of `dispatch result --project` names. */
 const PERSON = "ada@example.com";
 /** The audience a job asks its runner to mint its token for, which the broker requires. */

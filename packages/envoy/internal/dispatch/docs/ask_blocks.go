@@ -227,8 +227,8 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 
 // blockRepair is one attribute repair settlement made to the block of type blockType carrying
 // blockID in the tree it read, which set makes again on that block in the live document
-// (repairLive): a server-owned attribute of an ask, or the ci_check of a check that breaks a rule
-// (reconcileCICheckBlocks).
+// (repairLive): a server-owned attribute of an ask, or the ci_check or ci_repo of a check that
+// breaks a rule (reconcileCICheckBlocks).
 type blockRepair struct {
 	blockID   string
 	blockType string
@@ -262,8 +262,8 @@ func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifact
 }
 
 // repair runs set on node, the block carrying blockID in the tree settlement read (an ask, or a
-// check whose ci_check breaks a rule), and records it for repairLive, under node's block type,
-// when it changed the block.
+// check whose ci_check or ci_repo breaks a rule), and records it for repairLive, under node's
+// block type, when it changed the block.
 func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool) bool {
 	if !set(node) {
 		return false
@@ -362,8 +362,6 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 			return
 		}
 	}
-	// changes says whether each block repaired without its answer still changes from what
-	// settlement found.
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
 		answer.node.Attrs = maps.Clone(answer.found)
@@ -426,8 +424,8 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 
 // changedTree reports whether settlement changed the tree it reconciled. Every change
 // reconcileAskBlocks and reconcileCICheckBlocks make in place is recorded in repairs - by repair,
-// which the deletion of a broken ci_check goes through too, by repairAsk, and by the write of a
-// decided ask's wording - so changedTree is true whenever the tree was touched.
+// which the deletion of a broken ci_check or ci_repo goes through too, by repairAsk, and by the
+// write of a decided ask's wording - so changedTree is true whenever the tree was touched.
 func (r *settlementReconciliation) changedTree() bool {
 	return len(r.repairs) > 0
 }
@@ -950,10 +948,6 @@ type invalidAskBlock struct {
 	reason error
 }
 
-// validateEditedAskBlocks refuses an edit that leaves an ask unreadable - holding what settlement
-// cannot read, breaking its content rule, or past the bound its wording shares - when the edit
-// wrote or changed it. It reads an ask as settlement reads it (readAskBlockStrictly), so the
-// refusal is the reason settlement would have flagged the block with.
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
 	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
 }
@@ -1000,7 +994,6 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	return refusal
 }
 
-// askFingerprints is each ask in tree by its block id, as fingerprint gives it.
 func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
@@ -1042,8 +1035,6 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	return added
 }
 
-// readableAskBlockIDs is the block id of every ask block in tree the parser reads; none for a nil
-// tree.
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -1058,14 +1049,7 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-// addedAskBlocks is each readable ask block in after whose block id no readable ask block in
-// before carries, in after's document order, with its question: one an edit inserted, copied from
-// another document, retyped another block into, or repaired after a browser left it unreadable,
-// wherever it lands - a blockquote, a list item - as the parser reads it, so an opener quoted in
-// code adds none. One the edit moved, reworded or left alone keeps its id and is not among them. An
-// id two blocks repeat is named once, for the first.
 func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
-	// An id once named joins held, so a later block repeating it is not named again.
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {

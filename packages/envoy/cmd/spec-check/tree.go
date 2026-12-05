@@ -12,8 +12,9 @@ import (
 )
 
 // runTree is "spec-check tree --dir <dir> [--allow-empty] [--retired <file>]": it judges one
-// directory and answers 0 for a valid or empty tree, 1 for a refused one, and 2 for a directory or
-// a file it cannot read or arguments it does not take.
+// directory and answers 0 for a valid or empty tree, 1 for a refused one (including a required
+// model manifest that cannot be found or read), and 2 for unreadable spec files or retired ids,
+// a directory it cannot read or does not accept, or arguments it does not take.
 func runTree(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("tree", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
@@ -26,7 +27,7 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	var o specgraph.Options
+	o := specgraph.Options{ModelCode: &modelCode{dir: dir}}
 	if *retiredFlag != "" {
 		path, ok := absolute(stderr, *retiredFlag)
 		if !ok {

@@ -585,7 +585,6 @@ def build_flags(command: GoTest) -> list[str]:
 
 
 def resolve(command: GoTest) -> None:
-    """The import path of each package argument, with ./... expanded under the step's flags."""
     out = go(["go", "list", "-f", "{{.ImportPath}}", *build_flags(command), *command.packages],
              command.step.directory, f"{command.step.label}: go list of `{command.text}`")
     command.resolved = out.split()
@@ -594,8 +593,6 @@ def resolve(command: GoTest) -> None:
 
 
 def listing(command: GoTest, pattern: str) -> dict[str, list[str]]:
-    """The names each package of one command prints for one `go test -list` pattern, under the
-    command's own build flags."""
     out = go(["go", "test", "-count=1", "-list", pattern, *build_flags(command), *command.resolved],
              command.step.directory,
              f"{command.step.label}: go test -list {pattern} of `{command.text}`")

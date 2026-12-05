@@ -10,6 +10,14 @@
  * reads the module that holds its names.
  */
 
+// Tailwind scans literal classes. Keep their spacing steps tied to the width calculation.
+export const SHELL_MAIN_INSET_STEPS = 6;
+export const SHELL_RAIL_INSET_STEPS = 20;
+type InsetClass<Prefix extends string, Steps extends number> = `${Prefix}${Steps}`;
+export const shellMainInset: InsetClass<"p-", typeof SHELL_MAIN_INSET_STEPS> = "p-6";
+export const shellLeftRailInset: InsetClass<"xl:pl-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pl-20";
+export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pr-20";
+
 export const surfaceBg = "bg-white dark:bg-slate-900";
 export const surfaceMutedBg = "bg-slate-100 dark:bg-slate-800";
 /** An `animate-pulse` skeleton placeholder: `SURFACE_MUTED`'s shades reused directly (both
@@ -35,6 +43,13 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-slate-200 dark:border-slate-800";
 export const borderStrong = "border-slate-300 dark:border-slate-700";
 export const focusVisibleRing = "focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400";
+/** Decorative highlight for an agent pane that can receive a dragged row. */
+export const workspaceDropTarget = {
+  border: "border-sky-600 dark:border-sky-400",
+  ring: "ring-sky-600 dark:ring-sky-400",
+  resting: "bg-sky-500/5",
+  over: "bg-sky-500/20",
+};
 export const linkText = "text-sky-700 dark:text-sky-400";
 export const linkHoverText = "hover:text-sky-900 dark:hover:text-sky-300";
 export const dangerText = "text-rose-700 dark:text-rose-400";
@@ -94,6 +109,14 @@ export function inputClasses(recessed: boolean): string {
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
 export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+
+/** The full-size secondary button: the outline twin of `primaryButton`, which a dialog's Cancel
+ *  and a header's second action wear, with the same padding and text size as the filled button
+ *  beside it. It differs in two things: a 44 px tap target, which `primaryButton` sets no
+ *  minimum for, and a lighter label, `font-medium` to that button's `font-semibold`.
+ *  `secondaryButtonCompact` is the smaller one a dense strip wears. */
+export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+
 // The navigation rail's class strings: each a single Tailwind class, constant-dark, not a
 // light/dark pair. `classes.ts` says why and registers their contrast.
 export const railBg = "bg-slate-950";

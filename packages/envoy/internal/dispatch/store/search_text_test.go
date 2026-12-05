@@ -1,11 +1,10 @@
 package store
 
-//ci:reads packages/envoy/**/*.md TestSearchTextKeepsEveryLexeme walks packages/envoy (infra included, node_modules and out passed over) and opens each .md file, and no other
+//ci:reads packages/envoy/internal/dispatch/store/testdata/search-corpus/** TestSearchTextKeepsEveryLexeme reads each file of its fixed corpus
 
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,9 +72,15 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 
 // search_text changes no lexeme of ordinary text, and none of a pathological body it breaks: a
 // run split at an underscore gives the words the parser read between the underscores anyway.
-// The corpus is every markdown file of this module (packages/envoy), technical prose with
-// identifiers, paths and URLs; of 3,336 documents (the repository's and production's), none
-// changed its vector when the function was chosen.
+//
+// The corpus is a fixed copy of five Markdown files from packages/envoy at db272fbb. It is the
+// smallest set by total size that covers every PostgreSQL token type found in the module's 294
+// Markdown files under both C and C.UTF-8 ctype.
+//
+// The parser classifies characters by the database's ctype. A C database reads non-ASCII
+// punctuation such as — and … as letters, so only C yields hword and hword_part in this corpus.
+// The test requires the 21 token types both locales yield. Editing documentation elsewhere
+// changes no input of this test.
 func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -97,37 +102,48 @@ func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 			t.Errorf("%s: search_text changed the lexemes: lost %q, gained %q", name, lost, gained)
 		}
 	}
-	moduleRoot := filepath.Join("..", "..", "..")
-	files := 0
-	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() && (entry.Name() == "node_modules" || entry.Name() == "out") {
-			return filepath.SkipDir
-		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			return nil
-		}
+	corpus := filepath.Join("testdata", "search-corpus")
+	entries, err := os.ReadDir(corpus)
+	if err != nil {
+		t.Fatalf("read corpus directory: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("no files in %s", corpus)
+	}
+	bodies := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		path := filepath.Join(corpus, entry.Name())
 		body, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		files++
-		// A file read off disk is not text a caller wrote: every reader of a caller's markdown
-		// reads a U+0000 as U+FFFD before any parser sees it (pmdoc, nulAsReplacement), and what
-		// a document is stored as is the markdown the renderer wrote from that reading, so no
-		// text holding the character reaches this store. PostgreSQL takes no U+0000 in a text
-		// parameter at all, and the pmdoc corpus holds a document of them as the proof of that
-		// reading, so the walk reads it the way the readers do.
-		same(path, strings.ReplaceAll(string(body), "\x00", "\uFFFD"))
-		return nil
-	}); err != nil {
-		t.Fatalf("walk %s: %v", moduleRoot, err)
+		text := string(body)
+		same(path, text)
+		bodies = append(bodies, text)
 	}
-	if files < 10 {
-		t.Fatalf("found %d markdown files under %s, want the module's documentation", files, moduleRoot)
+
+	want := []string{
+		"asciihword", "asciiword", "blank", "email", "entity", "file", "float", "host",
+		"hword_asciipart", "hword_numpart", "int", "numhword",
+		"numword", "protocol", "sfloat", "tag", "uint", "url", "url_path", "version", "word",
 	}
+	var missing []string
+	if err := store.Pool.QueryRow(ctx, `
+		select array(
+			select unnest($2::text[])
+			except
+			select token.alias
+			from unnest($1::text[]) as corpus(body)
+			cross join lateral ts_debug('english', corpus.body) as token
+			order by 1
+		)
+	`, bodies, want).Scan(&missing); err != nil {
+		t.Fatalf("check corpus token types: %v", err)
+	}
+	if len(missing) != 0 {
+		t.Errorf("corpus is missing PostgreSQL token types: %q", missing)
+	}
+
 	// A pathological body the function breaks, small enough for the raw parse to finish; an empty
 	// text (a binary artifact version's, after its coalesce); and snake-case identifiers.
 	same("x_ run", strings.Repeat("x_", 5000))

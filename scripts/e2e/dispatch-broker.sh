@@ -37,11 +37,14 @@
 #     at the half life of the one before, and the proxy trades at most 1 + T / (L - 300) times,
 #     the count its exit line names; without DISPATCH_TOKEN_BROKER it exits 2 and runs nothing.
 #     It takes about nine minutes past the rig's start.
-# Each test writes its tables to TMPDIR and logs the file's path. go test's output reaches the
-# terminal and a file under TMPDIR whose path the script prints first. A go test that fails ends
-# the script with go test's status; one that exits 0 passes only when each test the mode selects
-# printed its own `--- PASS` line, which lib/go-tests-passed.sh reads, since a skipped test, and a
-# -run that matches no test, exit 0 too.
+#   - TestBrokerDaemonPublishesProjectController: the daemon publishes its registration with
+#     its broker token. Only the current controller's proven token can set P0. Replacements,
+#     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
+#     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+# When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
+# to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
+# lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
+# because a skip or a pattern that matches no test can also exit 0.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -87,12 +90,15 @@ fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 # The tests the mode selects, and go test's -run for them.
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   tests=(TestTheProxyServesAToolRunWithOneTradeForEachRenewal)
+fi
+if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
+  tests=(TestBrokerDaemonPublishesProjectController)
 fi
 run="^($(IFS='|'; echo "${tests[*]}"))\$"
 log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockWaitChildURL is the environment variable that makes
-// TestABuilderBehindAHeldTemplateLockGivesUpNamingIt the child it runs: the URL of the database the
-// child builds its template from, on the parent's own server.
 const lockWaitChildURL = "STORETEST_LOCK_WAIT_CHILD_URL"
 
 // lockWaitChildGuard is the child's -timeout (testwait.RunChild): a hang guard only, which a child

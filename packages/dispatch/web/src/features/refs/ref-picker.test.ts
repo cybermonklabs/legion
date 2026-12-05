@@ -5,14 +5,12 @@ import { draftReading, parsedLinkWords } from "./parsed-references";
 import { partyLink, partyMention } from "./party-mention";
 import {
   applyInsertion,
-  groupRows,
   insertionFor,
   insertionText,
-  kindOrder,
+  matchesPickerDoor,
   matchesQuery,
-  orderedRows,
-  REF_PICKER_HEADINGS,
   type RefPickerRow,
+  rankPickerRows,
   readTrigger,
 } from "./ref-picker";
 import { readTextReferences } from "./text-references";
@@ -25,7 +23,7 @@ function row(kind: RefPickerRow["kind"], label: string, reference: string): RefP
   return { detail: "", id: `${kind}-${label}`, kind, label, reference };
 }
 
-/** One set of rows, one of every kind the three doors rank differently. */
+/** One result from each of the picker's immediate and searched sources. */
 const rows: RefPickerRow[] = [
   row("issue", "Fix the thing", "dispatch://CORE-1"),
   row("document", "goals.md", "dispatch://CORE/artifact/goals-md"),
@@ -36,55 +34,26 @@ const rows: RefPickerRow[] = [
   row("person", "alice@example.com", "dispatch://person/alice@example.com"),
 ];
 
-test("the three doors rank one set of rows three ways, and each reaches every kind", () => {
-  const kindsOf = (door: "all" | "parties" | "issues") =>
-    groupRows(rows, door).map((group) => group.kind);
-
-  expect(kindsOf("all")).toEqual([
-    "document",
-    "issue",
-    "comment",
-    "component",
-    "agent",
-    "role",
-    "person",
-  ]);
-  expect(kindsOf("parties")).toEqual([
-    "person",
-    "agent",
-    "role",
-    "document",
-    "issue",
-    "comment",
-    "component",
-  ]);
-  expect(kindsOf("issues")).toEqual([
-    "issue",
-    "document",
-    "comment",
-    "component",
-    "agent",
-    "role",
-    "person",
-  ]);
-  // Every door reaches every kind: the three orders are the same set, and so is the kind list.
-  for (const door of ["all", "parties", "issues"] as const) {
-    expect([...kindOrder(door)].sort()).toEqual([...kindOrder("all")].sort());
-    expect(orderedRows(groupRows(rows, door))).toHaveLength(rows.length);
-  }
+test("the issue and mention triggers exclude other kinds", () => {
+  expect(
+    rows.filter((item) => matchesPickerDoor(item.kind, "issues")).map((item) => item.kind)
+  ).toEqual(["issue"]);
+  expect(
+    rows.filter((item) => matchesPickerDoor(item.kind, "parties")).map((item) => item.kind)
+  ).toEqual(["agent", "role", "person"]);
 });
 
-test("each group is headed by its kind's own name", () => {
-  expect(groupRows(rows, "parties").map((group) => group.heading)).toEqual([
-    "People",
-    "Agents",
-    "Roles",
-    "Documents",
-    "Issues",
-    "Comments",
-    "Components",
+test("a normalized exact name beats a prefix and a body match", () => {
+  const document = row("document", "release-notes.md", "dispatch://CORE/artifact/release-notes");
+  const component = row("component", "Release Notes", "dispatch://CORE/component/notes");
+  const longer = row("document", "release-notes-archive.md", "dispatch://CORE/artifact/archive");
+  const bodyHit = row("document", "week.md", "dispatch://CORE/artifact/week");
+  expect(rankPickerRows([bodyHit, longer, document, component], "release_notes")).toEqual([
+    document,
+    component,
+    longer,
+    bodyHit,
   ]);
-  expect(REF_PICKER_HEADINGS["ask-part"]).toBe("Ask parts");
 });
 
 test("a trigger opens only at a word boundary", () => {
@@ -125,10 +94,9 @@ test("a trigger opens only at a word boundary", () => {
   expect(readTrigger("note[[")).toBeUndefined();
 });
 
-test("a space typed after a trigger closes it, which leaves a heading a heading", () => {
+test("a space immediately after a trigger leaves a heading a heading", () => {
   expect(readTrigger("# ")).toBeUndefined();
   expect(readTrigger("# Heading")).toBeUndefined();
-  expect(readTrigger("@planner now")).toBeUndefined();
   // The latest trigger still standing is the one that is open.
   expect(readTrigger("# Heading with @pl")).toEqual({
     chars: "@",
@@ -137,6 +105,13 @@ test("a space typed after a trigger closes it, which leaves a heading a heading"
     query: "pl",
     start: 15,
   });
+});
+
+test("the trigger keeps spaces between words and stops at a new line", () => {
+  expect(readTrigger("@release coordinator")?.query).toBe("release coordinator");
+  expect(readTrigger("#ACME 83")?.query).toBe("ACME 83");
+  expect(readTrigger("[[release notes ")?.query).toBe("release notes ");
+  expect(readTrigger("[[release\nnotes")).toBeUndefined();
 });
 
 // A mention's words start with `@` right after a `[`, which is a word boundary: the picker must

@@ -191,8 +191,6 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {/* Dispatch's own words for the refusal are a value of the page. The page's line
-              stands where Dispatch gave none, as for a lost connection. */}
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (

@@ -35,6 +35,7 @@ import { remarkSoftBreakAsSpace } from "../src/dispatch-soft-breaks.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "../src/html-blocks.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "../src/nested-links.js";
+import { remarkRawHtmlAsText } from "../src/raw-html.js";
 import { remarkKeepAddressesWhole } from "../src/whole-addresses.js";
 
 /** The golden the Go suite writes: every probe it holds, and what the filter emitted for it. */
@@ -66,13 +67,16 @@ const LINKING: Record<string, true> = { link: true, image: true, html: true };
 
 /**
  * The plugins `src/lib-headless.ts`'s `buildParser` installs, in its order, up to the soft-break
- * policy. Two of them read HTML rather than links: `remarkStrictHtmlFlow` ends a block of HTML
- * where the browser editor's own grammar ends it, and `remarkHtmlBlockParagraphs` turns a block
- * of HTML into a paragraph holding the same text, which the schema has a node for. Both are in
- * the parse here, because a tag is one of the three things a reader can follow (`LINKING`) and
- * this file is the ground truth of what the app's parse makes of one. The two it installs after that policy (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`,
- * or `remarkReadOnlyDirectives`) shape typed blocks against a block schema and a ProseMirror
- * schema; they make no link, and they need an engine, so the parse here ends at the policy.
+ * policy. Three of them read HTML rather than links: `remarkStrictHtmlFlow` ends a block of HTML
+ * where the browser editor's own grammar ends it, `remarkRawHtmlAsText` is the body policy's step
+ * (`rawHtml: 'text'`, which drops HTML comments and leaves other raw HTML as text, and which a
+ * document's parse does not install), and `remarkHtmlBlockParagraphs` turns a block of HTML into
+ * a paragraph holding the same text, which the schema has a node for. All three are in the parse
+ * here, because a tag is one of the three things a reader can follow (`LINKING`) and this file is
+ * the ground truth of what the app's parse makes of a body. The two it installs after that policy
+ * (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`, or `remarkReadOnlyDirectives`) shape typed
+ * blocks against a block schema and a ProseMirror schema; they make no link, and they need an
+ * engine, so the parse here ends at the policy.
  *
  * The guard below compares these names, in this order, and not the options each plugin is
  * installed with. That is the whole of what can move this parse away from the app's: the chain
@@ -90,6 +94,7 @@ const APP_PARSE_PLUGINS = [
   "remarkStrictHtmlFlow",
   "remarkProofMarks",
   "remarkDispatchMarks",
+  "remarkRawHtmlAsText",
   "remarkHtmlBlockParagraphs",
   "remarkInlineLinks",
   "remarkHoistNestedLinks",
@@ -113,6 +118,7 @@ const answerParser = unified()
   .use(remarkStrictHtmlFlow)
   .use(remarkProofMarks)
   .use(remarkDispatchMarks)
+  .use(remarkRawHtmlAsText)
   .use(remarkHtmlBlockParagraphs)
   .use(remarkInlineLinks)
   .use(remarkHoistNestedLinks)
