@@ -1410,9 +1410,10 @@ type Deps struct {
 	// every task as it was queued.
 	DesignNews func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	// TaskText is what a phase worker's held task says of its task's text now: the task with the
-	// owner's part it ends with holding the text of the task's block as the plan in force gives it,
-	// re-read from the record at the moment the task is about to be sent, and the news it carries
-	// with the start's own text (record.DeliveryNews.Task) rewritten the same way. A later version of
+	// owner's part it ends with holding the text of the block of its own task, the plan task its
+	// start named (Delivery.PlanTask), as the plan in force gives it, re-read from the record at
+	// the moment the task is about to be sent, and the news it carries with the start's own text
+	// (record.DeliveryNews.Task) rewritten the same way. A later version of
 	// the plan can change the text of a running task while its task waits, or after a turn of it was
 	// cut off and taken back (interrupted), and the task sent again, a fresh session's first among
 	// them, carries the text the plan holds then. A task that holds no owner's part, or the text
@@ -2568,9 +2569,9 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 // TurnOutcomeAnswer is what one turn-outcome report's decision left, read under that decision's
 // own lock (HandleTurnOutcome): the claim's run of refused turns (Claim.RefusedRun), and whether
 // this report failed the claim, which only the report of a turn that ran no prompt of the
-// daemon's does, refused with a status that cannot clear or with the class of OpenAI's
-// cyber-policy refusal (RequestTurnOutcome.Code), whatever its status (unpromptedTurnEnded,
-// classifyProviderError).
+// daemon's does, refused with a status that cannot clear (unpromptedTurnEnded,
+// classifyProviderError). One with the class of OpenAI's cyber-policy refusal
+// (RequestTurnOutcome.Code) fails nothing, whatever its status.
 type TurnOutcomeAnswer struct {
 	RefusedRun int
 	Failed     bool

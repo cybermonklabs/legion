@@ -90,7 +90,6 @@ export function watchRecord(
   return () => unwatchFile(file, look)
 }
 
-/** Whether the marker `codexEndedFile` names is there. */
 export async function sessionEnded(file: string): Promise<boolean> {
   try {
     await readFile(file)
@@ -100,7 +99,6 @@ export async function sessionEnded(file: string): Promise<boolean> {
   }
 }
 
-/** Writes the record whole, through a temporary file renamed into place. */
 export async function writeCodexSessionRecord(
   file: string,
   value: CodexSessionRecord,
@@ -146,7 +144,6 @@ export function codexPluginDataDirectory(pluginRoot: string): string | undefined
   return join(plugins, "data", `${basename(plugin)}-${basename(marketplace)}`)
 }
 
-/** How many parents `codexProcessId` follows before it gives up. */
 const MAX_ANCESTORS = 16
 
 /**
@@ -275,8 +272,6 @@ const VALUE_OPTIONS = new Set([
   "--add-dir",
 ])
 
-/** The subcommand of a `codex` command line (its arguments after the binary): the first argument
- *  that is neither an option nor an option's value, or undefined when there is none. */
 export function codexSubcommand(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? ""

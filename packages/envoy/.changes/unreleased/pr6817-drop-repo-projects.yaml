@@ -9,6 +9,7 @@ body: |-
   - The key of a stored pull request head.
   - The repository that the results read asks GitHub about.
   - The check that a CI run's repository is its project's default repository, for a result a CI job writes and for Dispatch's read of a CI-results run.
+  - The repository that a check's `ci_repo` names, whose pull requests a check CI proves is read at.
   - The write of an issue's repository and of its links.
   - The write of a project's default repository.
   - The write of the delivery settings' repositories.
