@@ -33,17 +33,20 @@
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
+# The outputs that select no job, which no class counts (the header says why).
+def unclassed: IN("matched_filters", "requested_jobs", "refusal");
+
 def tested_outputs:
   ((.if // "") | tostring)
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters" and . != "requested_jobs" and . != "refusal"))
+  | map(select(unclassed | not))
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.
 def not_true_outputs:
   ((.if // "") | tostring)
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters" and . != "requested_jobs" and . != "refusal"));
+  | map(select(unclassed | not));
 
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)

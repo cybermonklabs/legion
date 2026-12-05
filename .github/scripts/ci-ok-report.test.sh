@@ -584,7 +584,7 @@ PY
 }
 
 echo "case: control, a copy of ci-ok-classes.jq whose tested outputs count requested_jobs fails that case"
-if copy=$(classes_copy counts-requested $'. != "requested_jobs" and . != "refusal"))\n  | unique;' $'. != "refusal"))\n  | unique;'); then
+if copy=$(classes_copy counts-requested $'map(select(unclassed | not))\n  | unique;' $'map(select(. == "requested_jobs" or (unclassed | not)))\n  | unique;'); then
   classes=$("$copy" "$work/request-classes.yaml")
   check "takes the job that runs on every change out of always_run" \
     "$(is "$(is "$(jq -c .always_run <<<"$classes")" "$request_always")" false)"
@@ -595,7 +595,7 @@ else
 fi
 
 echo "case: control, a copy of ci-ok-classes.jq that counts a test of refusal for not 'true' fails that case"
-if copy=$(classes_copy counts-refusal 'and . != "refusal"));' '));'); then
+if copy=$(classes_copy counts-refusal 'map(select(unclassed | not));' 'map(select(. == "refusal" or (unclassed | not)));'); then
   classes=$("$copy" "$work/request-classes.yaml")
   check "puts not-refused in no class" "$(is "$(jq -c '.unclassified | has("not-refused")' <<<"$classes")" true)"
 else

@@ -7,8 +7,8 @@
 # A flag is an output of changes whose expression opens with its own scope output's term,
 # `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads the schedule step:
 # `${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || `), and
-# reads its own filter, `steps.filter.outputs.<name>`. They are read off ci.yaml here, so no list of
-# outputs is written twice. It writes:
+# reads its own filter, `steps.filter.outputs.<name>`. They are read off ci.yaml by
+# `.github/scripts/ci-job-graph.jq#flags`, so no list of outputs is written twice. It writes:
 #   - a scheduled run, and a dispatch of exactly refs/heads/main (the ref step's IS_MAIN): every flag
 #     `true`, matched_filters=all and every_job=true. On main a request's inputs are not read, and a
 #     notice says so;
@@ -97,17 +97,8 @@ values() {
 }
 
 workflow=$(yq -o=json '.' .github/workflows/ci.yaml)
-# shellcheck disable=SC2016 # jq's own variables.
-reads='
-def flags: .jobs.changes.outputs // {} | to_entries | map(.key as $name | (.value | tostring) as $text
-  | select(($text | startswith("${{ steps.scope.outputs.\($name) && '\''true'\'' || ")
-      or startswith("${{ (steps.scope.outputs.\($name) || steps.schedule.outputs.every_job) && '\''true'\'' || "))
-    and ($text | test("steps\\.filter\\.outputs\\.\($name)(?![A-Za-z0-9_-])")))
-  | $name);
-def read_flags: [tostring | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string]
-  | map(select(IN($flags[]))) | unique;
-'
-flags=$(jq -c --argjson flags '[]' "$reads flags" <<<"$workflow")
+# The flags of changes, in the file's order.
+flags=$(jq -c -L "$script_dir" 'include "ci-job-graph"; {workflow: .} | flags' <<<"$workflow")
 
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && [ "$IS_MAIN" = true ]; then
   echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main" >&2
@@ -152,7 +143,7 @@ requested=$(graph -c --arg job "$JOB" '[$job] + prerequisites($job)')
 # The first member of the closure a request may not name, with the reason
 # `.github/scripts/ci-job-graph.jq#dispatch_reason` gives: read off its own `if:`, never off ci-ok's
 # classes.
-refused=$(graph -r --arg job "$JOB" '. as $graph | [[$job] + prerequisites($job) | .[] | . as $member
+refused=$(graph -r --argjson members "$requested" '. as $graph | [$members[] | . as $member
   | {job: $member, reason: (if $graph.workflow.jobs | has($member) then $graph | dispatch_reason($member) else "it is no job of ci.yaml" end)}
   | select(.reason)][0] // empty | "\(.job)\t\(.reason)"')
 if [ -n "$refused" ]; then
@@ -219,16 +210,14 @@ if [ -n "$PULL_REQUEST" ]; then
   [ "$sha" = "$GITHUB_SHA" ] || refuse "pull request #$PULL_REQUEST's head is $sha, not this run's commit $GITHUB_SHA"
 fi
 
-# The flags some job's `if:` tests, read off every job of ci.yaml, those CI_OK_EXEMPT names among
-# them.
-tested=$(jq -c --argjson flags "$flags" "$reads"'[.jobs[] | .if | read_flags] | add // [] | unique' <<<"$workflow")
-# The step gates: each flag a job reads by name outside its `if:`, in its `with:`, `env:` or steps,
-# whether or not some `if:` tests it too.
-gates=$(jq -c --argjson flags "$flags" "$reads"'[.jobs[] | del(.if) | read_flags] | add // [] | unique' <<<"$workflow")
-# The flags the `if:` of each job of the closure tests.
-own=$(jq -c --argjson flags "$flags" --argjson members "$requested" "$reads"'[.jobs[$members[]] | .if | read_flags] | add // [] | unique' <<<"$workflow")
-writes=$(jq -n -r --argjson flags "$flags" --argjson tested "$tested" --argjson gates "$gates" --argjson own "$own" \
-  '$own + $gates + ($flags - $tested) | unique | .[]')
+# The flags to write, read off every job of ci.yaml, those CI_OK_EXEMPT names among them: those the
+# `if:` of each job of the closure tests, every step gate
+# (`.github/scripts/ci-job-graph.jq#step_gates`), and every flag no job's `if:` tests.
+writes=$(graph -r --argjson flags "$flags" --argjson members "$requested" '
+  ([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested
+  | (step_gates($flags) | keys) as $gates
+  | ([.workflow.jobs[$members[]] | .if | read_flags($flags)] | add // [] | unique) as $own
+  | $own + $gates + ($flags - $tested) | unique | .[]')
 for flag in $writes; do
   put "$flag" true
 done

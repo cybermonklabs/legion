@@ -51,7 +51,9 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   When a check of the issue's Verification document names such a job — either in `ci_check` or in the check's Verification text alone — the implementer requests the job at the current head SHA with that check's own id.
   First check whether a pass already stands at that head:
   `gh api "repos/cybermonklabs/legion/commits/<sha>/check-runs?check_name=<job>%20%2F%20<job>"` (for `dispatch-browser`, use `dispatch-browser%20%2F%20merge` or the exact check name).
-  If no pass stands there, request the job once on the pull request's head branch:
+  Then check whether a request of that job at that head is still running, since its job has no check run until `changes` ends, and do not request again while one runs:
+  `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> ")))'` (the space after the job's id keeps `dispatch-browser` apart from `dispatch-browser-pr`).
+  If no pass stands there and no request of the job runs at that head, request the job once on the pull request's head branch:
   `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>` (for example `-f issue=ACME-1 -f check=c-suite`).
   The request runs that job, its `needs:` and its wait-in-place producers, with `changes` and `ci-ok (dispatch)`, and nothing else.
   A result at another SHA gives no pass, and a later push starts no run from that request.

@@ -123,10 +123,32 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the verdict and the file" "$(contains "$err" "--verdict no_such_filter=false names no filter of $filters\$")"
 
+# replace_once <name> <file> <text> <replacement> [<text> <replacement>]...: <file> with each <text>
+# replaced by its <replacement>, in order, for the copy function <name>. A <text> that the file does
+# not hold exactly once, after the pairs before it, and a replacement that is its own text fail,
+# naming <name>, the file and the text, since a case run over an unchanged copy would test the file
+# as it is.
+replace_once() {
+  python3 - "$@" <<'PY'
+import sys
+name, path, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+if not pairs or len(pairs) % 2:
+    sys.exit(f"{name}: {path}: give <text> <replacement> pairs, not {len(pairs)} argument(s)")
+body = open(path).read()
+for text, replacement in zip(pairs[::2], pairs[1::2]):
+    if body.count(text) != 1:
+        sys.exit(f"{name}: {path} holds {text!r} {body.count(text)} times, not once")
+    if replacement == text:
+        sys.exit(f"{name}: {path}: {text!r} is replaced by itself, which changes nothing")
+    body = body.replace(text, replacement)
+open(path, "w").write(body)
+PY
+}
+
 # copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
 # ci.yaml and ci-job-test.yaml under <dir>, the one named <file> with each <text> replaced by its
-# <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here changes a
-# workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
+# <replacement>, in order (replace_once); echoes the copy's ci.yaml. It is the one way a case here
+# changes a workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
 # replacement that is its own text, and a <file> that is neither workflow stop the harness, naming
 # the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
 copy_with() {
@@ -138,20 +160,7 @@ copy_with() {
     echo "copy_with: $file is no workflow under .github/workflows, so there is nothing to change" >&2
     return 1
   fi
-  python3 - "$dir/.github/workflows/$file" "$@" <<'PY' || return 1
-import sys
-path, pairs = sys.argv[1], sys.argv[2:]
-if not pairs or len(pairs) % 2:
-    sys.exit(f"copy_with: {path}: give <text> <replacement> pairs, not {len(pairs)} argument(s)")
-body = open(path).read()
-for text, replacement in zip(pairs[::2], pairs[1::2]):
-    if body.count(text) != 1:
-        sys.exit(f"copy_with: {path} holds {text!r} {body.count(text)} times, not once")
-    if replacement == text:
-        sys.exit(f"copy_with: {path}: {text!r} is replaced by itself, which changes nothing")
-    body = body.replace(text, replacement)
-open(path, "w").write(body)
-PY
+  replace_once copy_with "$dir/.github/workflows/$file" "$@" || return 1
   echo "$dir/.github/workflows/ci.yaml"
 }
 
@@ -844,28 +853,15 @@ read_records() {
 }
 # model_copy <dir> <text> <replacement>...: a copy of ci_router_outputs.py under <dir>/.github/scripts
 # with what it imports and the stand-in gh beside it, each <text> replaced by its <replacement> in
-# order; echoes the copy. A <text> that the model does not hold exactly once, and a replacement that
-# is its own text, stop the harness, naming the text, as copy_with does for a workflow.
+# order (replace_once); echoes the copy. A <text> that the model does not hold exactly once, and a
+# replacement that is its own text, stop the harness, naming the text, as copy_with does for a workflow.
 model_copy() {
   local dir=$1
   shift
   mkdir -p "$dir/.github/scripts/testdata"
   cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.jq" "$dir/.github/scripts/"
   cp -r "$script_dir/testdata/ci-scope" "$dir/.github/scripts/testdata/"
-  python3 - "$dir/.github/scripts/ci_router_outputs.py" "$@" <<'PY'
-import sys
-path, pairs = sys.argv[1], sys.argv[2:]
-if not pairs or len(pairs) % 2:
-    sys.exit(f"model_copy: {path}: give <text> <replacement> pairs, not {len(pairs)} argument(s)")
-body = open(path).read()
-for text, replacement in zip(pairs[::2], pairs[1::2]):
-    if body.count(text) != 1:
-        sys.exit(f"model_copy: {path} holds {text!r} {body.count(text)} times, not once")
-    if replacement == text:
-        sys.exit(f"model_copy: {path}: {text!r} is replaced by itself, which changes nothing")
-    body = body.replace(text, replacement)
-open(path, "w").write(body)
-PY
+  replace_once model_copy "$dir/.github/scripts/ci_router_outputs.py" "$@"
   echo "$dir/.github/scripts/ci_router_outputs.py"
 }
 self_model="$script_dir/ci_router_outputs.py"
@@ -1333,10 +1329,8 @@ check "  the race suite's line says its filter was widened" \
   "$(contains "$said" '^envoy-go-race: does not run on this head: its filter was widened to every path')"
 check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(lines_with ': does not run on this head: its paths matched')" "$((${#held[@]} - 1))")"
 
-# ============================================================================
-# Group 1: --run-name, --concurrency (Decision 17 + --job), schedule step,
-# requested_jobs empty where scope wrote none, and refusal causes.
-# ============================================================================
+# The run name, the concurrency of a request and of browser-image's build, the schedule step, and
+# the outputs of each cause of a refusal.
 fixtures="$script_dir/testdata/ci-scope"
 pr_head=c5688d89eabe6b1b133a0c78401f01656784650c
 pr_other=0951aead1a29e342d0fdade721ceaf64cdd9a35c
@@ -1347,12 +1341,6 @@ run_name_of() {
   out=$("$script_dir/ci_router_outputs.py" "$workflow" --run-name "$@") || rc=$?
   [ "$rc" -eq 0 ] && printf '%s' "$out" || echo "ERROR(exit $rc)"
 }
-concurrency_job_of() {
-  local workflow=$1 job=$2 out rc=0
-  shift 2
-  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --concurrency --job "$job" "$@") || rc=$?
-  [ "$rc" -eq 0 ] && { tr '\n' ' ' <<<"$out"; } || echo "ERROR(exit $rc) "
-}
 jobs_of() {
   local workflow=$1 out rc=0
   shift
@@ -1362,27 +1350,14 @@ jobs_of() {
 jobs_ci() { jobs_of "$ci" "$@"; }
 
 # scripts_model_copy <dir> <script_file> <text> <replacement>...: a copy of .github/scripts under
-# <dir>/.github/scripts with <script_file> mutated, echoing its ci_router_outputs.py so RunRoot
-# uses the mutated script.
+# <dir>/.github/scripts with <script_file> changed (replace_once), echoing its ci_router_outputs.py
+# so RunRoot uses the changed script.
 scripts_model_copy() {
   local dir=$1 file=$2
   shift 2
   mkdir -p "$dir/.github/scripts"
   cp -a "$script_dir/." "$dir/.github/scripts/"
-  python3 - "$dir/.github/scripts/$file" "$@" <<'PY'
-import sys
-path, pairs = sys.argv[1], sys.argv[2:]
-if not pairs or len(pairs) % 2:
-    sys.exit(f"scripts_model_copy: {path}: give <text> <replacement> pairs, not {len(pairs)} argument(s)")
-body = open(path).read()
-for text, replacement in zip(pairs[::2], pairs[1::2]):
-    if body.count(text) != 1:
-        sys.exit(f"scripts_model_copy: {path} holds {text!r} {body.count(text)} times, not once")
-    if replacement == text:
-        sys.exit(f"scripts_model_copy: {path}: {text!r} is replaced by itself, which changes nothing")
-    body = body.replace(text, replacement)
-open(path, "w").write(body)
-PY
+  replace_once scripts_model_copy "$dir/.github/scripts/$file" "$@"
   echo "$dir/.github/scripts/ci_router_outputs.py"
 }
 
@@ -1493,32 +1468,32 @@ print(" ".join(sorted(found)))
 PY
 )
 check "yq finds browser-image:build as the called job with a concurrency of its own" "$(is "$called_conc_jobs" "browser-image:build")"
-bg1=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000001 --input job=browser-image)
-bg2=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000002 --input job=browser-image)
-bg3=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000003 --input job=browser-image)
+bg1=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000001 --input job=browser-image)
+bg2=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000002 --input job=browser-image)
+bg3=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000003 --input job=browser-image)
 check "three accepted requests of browser-image at one SHA get three build groups" \
   "$(is "$(printf '%s\n%s\n%s\n' "$bg1" "$bg2" "$bg3" | sed -n 's/.*job\.build\.group=\([^ ]*\).*/\1/p' | sort -u | wc -l)" 3)"
 check "browser-image build keeps today's group on a pull request" \
-  "$(contains "$(concurrency_job_of "$ci" browser-image --event pull_request --sha "$old")" "job.build.group=browser-image-1 job.build.cancel-in-progress=true")"
+  "$(contains "$(concurrency_of "$ci" --job browser-image --event pull_request --sha "$old")" "job.build.group=browser-image-1 job.build.cancel-in-progress=true")"
 check "browser-image build keeps today's group on a merge group" \
-  "$(contains "$(concurrency_job_of "$ci" browser-image --event merge_group --sha "$old")" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
+  "$(contains "$(concurrency_of "$ci" --job browser-image --event merge_group --sha "$old")" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
 check "browser-image build keeps today's group on a scheduled run" \
-  "$(contains "$(concurrency_job_of "$ci" browser-image --event schedule --sha "$old" --run-id 49000000004)" "job.build.group=browser-image-schedule-49000000004 job.build.cancel-in-progress=false")"
+  "$(contains "$(concurrency_of "$ci" --job browser-image --event schedule --sha "$old" --run-id 49000000004)" "job.build.group=browser-image-schedule-49000000004 job.build.cancel-in-progress=false")"
 check "browser-image build keeps today's group on the bypass dispatch of main" \
-  "$(contains "$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000005)" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
+  "$(contains "$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000005)" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
 check "browser-image build keeps today's group on the release comparison" \
-  "$(contains "$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --sha "$old" --input two-builds-previous="$new")" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
-bm1=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000006 --input job=browser-image)
-bm2=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000007 --input job=browser-image)
-bmb=$(concurrency_job_of "$ci" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000008 --input migration-base="$new")
+  "$(contains "$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --sha "$old" --input two-builds-previous="$new")" "job.build.group=browser-image-$old job.build.cancel-in-progress=false")"
+bm1=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000006 --input job=browser-image)
+bm2=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000007 --input job=browser-image)
+bmb=$(concurrency_of "$ci" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000008 --input migration-base="$new")
 check "two dispatches of main naming job=browser-image and the bypass dispatch at one SHA have three build groups" \
   "$(is "$(printf '%s\n%s\n%s\n' "$bm1" "$bm2" "$bmb" | sed -n 's/.*job\.build\.group=\([^ ]*\).*/\1/p' | sort -u | wc -l)" 3)"
 check "  and the bypass keeps today's" "$(contains "$bmb" "job.build.group=browser-image-$old ")"
 if broken=$(copy_with "$work/browser-no-dispatch-job" ci.yaml \
   "      dispatch-job: \${{ github.event_name == 'workflow_dispatch' && inputs.job || '' }}"$'\n' ""); then
-  bb1=$(concurrency_job_of "$broken" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000011 --input job=browser-image)
-  bb2=$(concurrency_job_of "$broken" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000012 --input job=browser-image)
-  bb3=$(concurrency_job_of "$broken" browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000013 --input job=browser-image)
+  bb1=$(concurrency_of "$broken" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000011 --input job=browser-image)
+  bb2=$(concurrency_of "$broken" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000012 --input job=browser-image)
+  bb3=$(concurrency_of "$broken" --job browser-image --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 49000000013 --input job=browser-image)
   check "a copy whose browser-image passes no dispatch-job puts all three builds in one group" \
     "$(is "$(printf '%s\n%s\n%s\n' "$bb1" "$bb2" "$bb3" | sed -n 's/.*job\.build\.group=\([^ ]*\).*/\1/p' | sort -u | wc -l)" 1)"
 else
@@ -1527,8 +1502,8 @@ fi
 if broken=$(copy_with "$work/browser-requested-jobs" ci.yaml \
   "dispatch-job: \${{ github.event_name == 'workflow_dispatch' && inputs.job || '' }}" \
   "dispatch-job: \${{ needs.changes.outputs.requested_jobs }}"); then
-  br1=$(concurrency_job_of "$broken" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000021 --input job=browser-image)
-  brb=$(concurrency_job_of "$broken" browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000022 --input migration-base="$new")
+  br1=$(concurrency_of "$broken" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000021 --input job=browser-image)
+  brb=$(concurrency_of "$broken" --job browser-image --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 49000000022 --input migration-base="$new")
   check "a copy that passes requested_jobs puts a named dispatch of main in the bypass dispatch's build group" \
     "$(is "$(sed -n 's/.*job\.build\.group=\([^ ]*\).*/\1/p' <<<"$br1")" "$(sed -n 's/.*job\.build\.group=\([^ ]*\).*/\1/p' <<<"$brb")")"
 else
@@ -1576,15 +1551,15 @@ check_refusal_outputs "closed PR" "closed, not open" --ref refs/heads/legion/INF
   --input job=text-checks --input pull-request=7151 --input head-sha="$pr_head" --input issue=INFRA-7843 --input check=c-1
 check_refusal_outputs "failed pulls read" "failed" --ref refs/heads/legion/INFRA-7684 --sha "$pr_head" --pulls-fail --input job=text-checks
 
-# ============================================================================
-# Group 2: --jobs R1 & mode-table baselines (recorded on f3f6e061), R2
-# inventory over ci.yaml and the fixture copy, tool-fallback on both graphs,
-# fixture rows, hazard rows and negatives.
-# ============================================================================
+# The jobs each run starts: the events whose selection this change keeps, against their baselines,
+# a request of each job of ci.yaml and of the fixture copy, the fallbacks on both graphs, and the
+# hazards rule 29 refuses.
 
-# Baselines recorded on /legion/scratch/tmp/infra7843-impl.GvMFcX/base/.github/workflows/ci.yaml
-# (commit f3f6e061f920ef824361ed5f8a89dcd0a8d0f435) with filters-base.yaml and --verdicts true:
-#   python3 .github/scripts/ci_router_outputs.py <base>/ci.yaml --filters filters-base.yaml --verdicts true --jobs --event <event> [args]
+# The baselines are recorded from the repository alone: the model run with --jobs and --verdicts
+# true over ci.yaml as commit f3f6e061f920ef824361ed5f8a89dcd0a8d0f435 holds it
+# (`git show f3f6e061f920ef824361ed5f8a89dcd0a8d0f435:.github/workflows/ci.yaml`), with the filters
+# `.github/scripts/check-ci-filters.sh generate` writes at that commit:
+#   python3 .github/scripts/ci_router_outputs.py <that ci.yaml> --filters <those filters> --verdicts true --jobs --event <event> [args]
 base_pr_jobs="airlock-lean broker-client broker-multiprocess browser-image changelog-fragments changes ci-filters ci-images ci-ok claude-envoy conflicts-script contracts dispatch-browser-pr dispatch-references dispatch-ui docs envoy-client envoy-e2e-local envoy-go-build envoy-infra-build envoy-refill envoy-session-stall lint listener-server-change merge-window-image pi-envoy pi-legion-build pi-shared plugin-pack pr-title priority-conflicts private-names-port proof-sdk-offline sessions-script test-fixtures text-checks tool-fallback tool-fallback-arm tooling-checks typecheck worker-image "
 base_review_jobs="airlock-lean broker-client broker-multiprocess browser-image changes ci-filters ci-images ci-ok claude-envoy conflicts-script contracts daemon-go dispatch-browser dispatch-memory dispatch-multiprocess dispatch-two-builds dispatch-ui docs envoy-client envoy-e2e-local envoy-go envoy-go-build envoy-go-checks envoy-go-claim-model envoy-go-race envoy-go-race-api envoy-go-race-docs envoy-infra-build envoy-infra-go envoy-refill envoy-session-stall envoy-smoke lint listener-server-change merge-window-image pi-envoy pi-legion pi-legion-build pi-shared plugin-pack pr-title priority-conflicts private-names-port proof-sdk-offline sessions-script step-models-chain test test-fixtures text-checks tool-fallback tool-fallback-arm tooling-checks typecheck "
 base_mg_jobs="airlock-lean broker-client broker-multiprocess browser-image cancel-started changes ci-filters ci-images ci-ok claude-envoy conflicts-script contracts daemon-go dispatch-browser dispatch-memory dispatch-multiprocess dispatch-two-builds dispatch-ui docs envoy-client envoy-e2e-local envoy-go envoy-go-build envoy-go-checks envoy-go-claim-model envoy-go-race envoy-go-race-api envoy-go-race-docs envoy-infra-build envoy-infra-go envoy-refill envoy-session-stall envoy-smoke lint listener-server-change merge-window-image pi-envoy pi-legion pi-legion-build pi-shared plugin-pack pr-title priority-conflicts private-names private-names-port proof-sdk-offline sessions-script step-models-chain test test-fixtures text-checks tool-fallback tool-fallback-arm tooling-checks typecheck "
@@ -1621,7 +1596,7 @@ check "dispatch on refs/heads/Main with job=text-checks is a request" \
 check "dispatch on refs/tags/main with job=text-checks is a request" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/tags/main --input job=text-checks)" "changes ci-ok text-checks ")"
 
-# Independent R2 inventory: expected outcomes computed from this harness's own yq walk of `needs:`
+# The request inventory: expected outcomes computed from this harness's own yq walk of `needs:`
 # and the producers file, plus the hard-coded refused set below, never from ci-job-graph.jq.
 yq_inventory_plan() {
   python3 - "$1" "$2" <<'PY'
@@ -1696,7 +1671,7 @@ ci_refused_spec=(
   "pr-title=it starts on a workflow_dispatch, but its steps skip on one"
 )
 
-echo "case: R2 inventory over ci.yaml: every requestable job starts its closure alone, and each of the six is refused with its reason"
+echo "case: a request of each job of ci.yaml starts its closure alone, and each of the six jobs refused is refused with its reason"
 inv_res=$(run_jobs_inventory "$ci" "$repo/.github/wait-in-place-producers.yaml" "${ci_refused_spec[@]}")
 inv_count=${inv_res%%|*}
 inv_bad=${inv_res#*|}
@@ -1750,7 +1725,7 @@ else
   check "copy_with found priority-conflicts dispatch term" false
 fi
 
-# Build the router fixture copy (T1 step 3): adds exempt-report, own-report, flag-cancelled,
+# Build the router fixture copy: adds exempt-report, own-report, flag-cancelled,
 # pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml.
 router_fixture_copy() {
   local dir=$1
@@ -1845,7 +1820,7 @@ PY
   echo "$dir/.github/workflows/ci.yaml"
 }
 
-echo "case: R2 inventory and fixture rows over the fixture copy"
+echo "case: a request of each job of the fixture copy, and the fixture rows over it"
 if rfix=$(router_fixture_copy "$work/router-fixture"); then
   fix_res=$(run_jobs_inventory "$rfix" "$repo/.github/wait-in-place-producers.yaml" \
     "${ci_refused_spec[@]}" "pr-only=$no_dispatch_reason" "no-dispatch=$no_dispatch_reason")
@@ -1873,8 +1848,8 @@ if rfix=$(router_fixture_copy "$work/router-fixture"); then
   check "negative: selector excluding CI_OK_EXEMPT refuses exempt-report" \
     "$(is "$("$bad_exempt" "$rfix" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=exempt-report | sort | tr '\n' ' ')" "changes ci-ok ")"
   bad_selected=$(scripts_model_copy "$work/scope-uses-selected-by" ci-scope.sh \
-    'tested=$(jq -c --argjson flags "$flags" "$reads"'\''[.jobs[] | .if | read_flags] | add // [] | unique'\'' <<<"$workflow")' \
-    'tested=$(jq -c --argjson flags "$flags" "$reads"'\''(.env.CI_OK_EXEMPT // "[]" | fromjson) as $ex | [.jobs | to_entries[] | select((.key | IN($ex[])) | not) | .value.if | read_flags] | add // [] | unique'\'' <<<"$workflow")')
+    '([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested' \
+    '((.workflow.env.CI_OK_EXEMPT // "[]" | fromjson) as $ex | [.workflow.jobs | to_entries[] | select((.key | IN($ex[])) | not) | .value.if | read_flags($flags)] | add // [] | unique) as $tested')
   check "negative: selector reading flags off non-exempt jobs alone starts own-report on job=text-checks" \
     "$(is "$("$bad_selected" "$rfix" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=text-checks | sort | tr '\n' ' ')" "changes ci-ok own-report text-checks ")"
   no_term_fix="$work/exempt-no-term/.github/workflows/ci.yaml"
@@ -1977,10 +1952,8 @@ check "step-flag: a request of dispatch-two-builds writes dispatch_two_builds_go
 check "step-flag: a request of text-checks starts step-flag" \
   "$(contains "$(jobs_of "$hz_sf" --event workflow_dispatch --ref refs/heads/feature --input job=text-checks)" '\bstep-flag\b')"
 
-# ============================================================================
-# Group 3: Never-fails-open matrix (dispatch faults + non-dispatch fault
-# baselines recorded on f3f6e061 + fault negatives).
-# ============================================================================
+# A dispatch never fails open, at any fault point; every other event keeps its fail-open set; and
+# the controls that fail each of these.
 echo "case: a workflow_dispatch never fails open at any fault point, for any ref or mode"
 check_dispatch_faults() {
   local label=$1
@@ -2006,12 +1979,14 @@ check_dispatch_faults "release comparison" --ref refs/tags/legion-envoy-v1.2.3 -
 check "request on refs/heads/Main whose ref step failed starts zero work jobs" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/heads/Main --input job=text-checks --fail-step ref)" "changes ci-ok ")"
 
-# Fail-open baselines recorded on /legion/scratch/tmp/infra7843-impl.GvMFcX/base/.github/workflows/ci.yaml
-# (commit f3f6e061f920ef824361ed5f8a89dcd0a8d0f435) with filters-base.yaml and --verdicts true:
-#   python3 .github/scripts/ci_router_outputs.py <base>/ci.yaml --filters filters-base.yaml --verdicts true --jobs --event <event> <fault flags>
-# On base, the write before checkout was the scope step's (`--fail-step scope --kept-outputs none`
-# recorded the list for `--fail-step schedule --kept-outputs none` here, and `--fail-step scope`
-# recorded the list for a fault after the schedule step's write here).
+# The fail-open baselines are recorded from the repository alone, as the baselines above are: the
+# model run with --jobs and --verdicts true over ci.yaml as commit
+# f3f6e061f920ef824361ed5f8a89dcd0a8d0f435 holds it, with the filters
+# `.github/scripts/check-ci-filters.sh generate` writes at that commit:
+#   python3 .github/scripts/ci_router_outputs.py <that ci.yaml> --filters <those filters> --verdicts true --jobs --event <event> <fault flags>
+# At that commit, the write before checkout was the scope step's (`--fail-step scope --kept-outputs
+# none` recorded the list for `--fail-step schedule --kept-outputs none` here, and `--fail-step
+# scope` recorded the list for a fault after the schedule step's write here).
 base_pr_fault="changelog-fragments changes ci-ok daemon-go lint plugin-pack pr-title priority-conflicts private-names-port sessions-script step-models-chain test text-checks tooling-checks typecheck "
 base_pr_fault_fb="changelog-fragments changes ci-ok daemon-go lint plugin-pack pr-title priority-conflicts private-names-port sessions-script step-models-chain test text-checks tool-fallback tool-fallback-arm tooling-checks typecheck "
 base_review_fault="changes ci-ok daemon-go lint plugin-pack pr-title priority-conflicts private-names-port sessions-script step-models-chain test text-checks tooling-checks typecheck "
@@ -2093,11 +2068,8 @@ else
   check "copy_with found pr-title success guard" false
 fi
 
-# ============================================================================
-# Group 4: --steps for dispatch-two-builds and lint, and the --all-steps
-# step inventory over every requestable job with its preservation and
-# negative-control rows.
-# ============================================================================
+# The steps a request runs: dispatch-two-builds' and lint's, and every step and called job of each
+# job a request may name against a merge group's, with their preservation cases and controls.
 echo "case: --steps for dispatch-two-builds and lint under a request and the release comparison"
 steps_job() {
   local job=$1 out rc=0
@@ -2147,10 +2119,10 @@ PY
   [ -z "$out" ] || printf '%s\n' "$out"
 }
 
-echo "case: step inventory (--all-steps): every step and called job a merge group runs runs on a request, but lint's D11 exceptions"
-# The one literal exception list (D11): lint's pull-request and merge-group steps (lint is no
-# held-back suite, and every pull-request push runs them).
-lint_d11_exceptions=(
+echo "case: step inventory (--all-steps): every step and called job a merge group runs runs on a request, but lint's pull-request and merge-group steps"
+# The one literal exception list: lint's pull-request and merge-group steps (lint is no held-back
+# suite, and every pull-request push runs them).
+lint_exceptions=(
   "lint/Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
   "lint/Check every shell file the change adds or edits with ShellCheck at error severity"
   "lint/Build the quality report"
@@ -2168,7 +2140,7 @@ while IFS=$'\t' read -r jid closure; do
     [ -n "$item" ] || continue
     allowed=no
     if [ "$jid" = lint ]; then
-      for ex in "${lint_d11_exceptions[@]}"; do
+      for ex in "${lint_exceptions[@]}"; do
         [ "$item" != "$ex" ] || allowed=yes
       done
     fi
@@ -2176,7 +2148,7 @@ while IFS=$'\t' read -r jid closure; do
   done <<<"$diff_out"
 done < <(yq_inventory_plan "$ci" "$repo/.github/wait-in-place-producers.yaml")
 check "checked all $step_inv_count requestable jobs with --all-steps" "$(is "$((step_inv_count >= 50))" 1)"
-check "zero steps or called jobs missed outside lint's D11 exception list${step_inv_unexpected:+ ($step_inv_unexpected)}" \
+check "zero steps or called jobs missed outside lint's exception list${step_inv_unexpected:+ ($step_inv_unexpected)}" \
   "$(is "$step_inv_unexpected" "")"
 
 echo "case: --all-steps preservation and negative controls catch event, free-read, course, cancelled and step-gate skips"
@@ -2221,7 +2193,7 @@ else
 fi
 if neg=$(copy_with "$work/dtb-no-request-term" ci-job-dispatch-two-builds.yaml \
   " || inputs.request != ''" ""); then
-  check "negative (D11): dropping inputs.request != '' fails naming dispatch-two-builds-same" \
+  check "negative (request term): dropping inputs.request != '' fails naming dispatch-two-builds-same" \
     "$(contains "$(all_steps_diff "$self_model" "$neg" dispatch-two-builds)" 'dispatch-two-builds-same')"
 else
   check "copy_with found inputs.request term in ci-job-dispatch-two-builds.yaml" false

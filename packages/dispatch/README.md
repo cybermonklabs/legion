@@ -487,10 +487,13 @@ head):
 pr=<number>
 branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser%20%2F%20merge"
-gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
-  -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" \
-  -f issue="<KEY>" -f check="<check id>"
+passes="$(gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser%20%2F%20merge" \
+  --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+if [ "$passes" -eq 0 ]; then
+  gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
+    -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" \
+    -f issue="<KEY>" -f check="<check id>"
+fi
 # once that workflow_dispatch run passes at $head:
 run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch \
   --commit "$head" --status success --limit 10 --json databaseId,displayTitle \

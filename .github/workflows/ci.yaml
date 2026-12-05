@@ -273,8 +273,6 @@ jobs:
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
-          base: ${{ github.event_name == 'workflow_dispatch' && 'main' || '' }}
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
         if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
@@ -302,7 +300,8 @@ jobs:
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
 
-  # Runs on every run lint runs on, as lint does.
+  # Runs on every non-draft run, also when `changes` failed; on a dispatch only after `changes`
+  # succeeded, and on a request only when it names priority-conflicts.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes

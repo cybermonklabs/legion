@@ -199,6 +199,8 @@ FREE_READ = re.compile(
 INPUT_REF = re.compile(r"\binputs\.([A-Za-z0-9_-]+)", re.I)
 NAMES_CHANGES = re.compile(r"\bneeds\.changes\b", re.I)
 STATUS_FUNCTIONS = frozenset({"always", "cancelled", "success", "failure"})
+# The status functions on a course on which everything before passed; read only, never changed.
+PASSING = {"always": True, "cancelled": False, "success": True, "failure": False}
 REPOSITORY = "cybermonklabs/legion"
 REPOSITORY_OWNER = "cybermonklabs"
 
@@ -413,14 +415,14 @@ def has_status_function(expr):
     )
 
 
-def runs(holder, evaluator, where, implicit_success=False):
+def runs(holder, evaluator, where):
     """Whether a job or a step runs: its `if:` as GitHub reads one, the whole text or the
-    expression one `${{ }}` holds, and true (or implicit success() when `implicit_success` is true)
-    when it has none. When `implicit_success` is true and the `if:` holds no status function call,
+    expression one `${{ }}` holds, and true (or implicit success() when the evaluator has a status)
+    when it has none. When the evaluator has a status and the `if:` holds no status function call,
     GitHub's implicit `success()` is conjoined. The one reader of a condition here, for the changes
     job's steps, for top-level jobs under --jobs, and for a called workflow's jobs and steps alike.
     An `if:` with no text, or one that is not a string or a boolean, is refused, naming where it is."""
-    need_success = implicit_success and evaluator.status is not None
+    need_success = evaluator.status is not None
     if "if" not in holder:
         return evaluator.status["success"] if need_success else True
     value = holder["if"]
@@ -626,7 +628,7 @@ def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=Non
         step_status = {"always": True, "cancelled": False, "success": not job_failed, "failure": job_failed}
         evaluator = Evaluator(at_start, step_status)
         step_id = step.get("id")
-        ran = runs(step, evaluator, f"step {step_id or index + 1} of the changes job", implicit_success=True)
+        ran = runs(step, evaluator, f"step {step_id or index + 1} of the changes job")
         started.append((step, at_start, ran))
         is_fail = index == fail_index
         if is_fail and not ran:
@@ -702,8 +704,7 @@ def called_workflow_and_inputs(workflow, document, job_id, outputs, context, res
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
     called_path = Path(workflow).resolve().parent.parent.parent / str(caller["uses"])[2:]
     called = load_yaml(called_path)
-    caller_context = dict(context, needs={"changes": {"result": result, "outputs": outputs}})
-    evaluator = Evaluator(caller_context)
+    evaluator = Evaluator(dict(context, needs={"changes": {"result": result, "outputs": outputs}}))
     called_triggers = called.get("on", called.get(True)) or {}
     called_declared = ((called_triggers.get("workflow_call") if isinstance(called_triggers, dict) else None) or {}).get("inputs") or {}
     passed, from_changes = {}, set()
@@ -717,19 +718,18 @@ def called_workflow_and_inputs(workflow, document, job_id, outputs, context, res
         passed[str(name)] = text_of(evaluator.evaluate(expression)) if expression is not None else text_of(value)
         if NAMES_CHANGES.search(str(value)):
             from_changes.add(str(name))
-    return called_path, called, passed, from_changes, caller_context
+    return called_path, called, passed, from_changes
 
 
 def steps_of(workflow, document, job_id, outputs, context, result):
-    called_path, called, passed, from_changes, _ = called_workflow_and_inputs(
+    called_path, called, passed, from_changes = called_workflow_and_inputs(
         workflow, document, job_id, outputs, context, result)
-    called_status = {"always": True, "cancelled": False, "success": True, "failure": False}
-    evaluator = Evaluator(dict(context, inputs=passed), called_status)
+    evaluator = Evaluator(dict(context, inputs=passed), PASSING)
     from_changes_lower = {name.lower() for name in from_changes}
     out = []
     for called_id, job in (called.get("jobs") or {}).items():
         job = job or {}
-        job_ran = runs(job, evaluator, f"job {called_id} of {called_path.name}", implicit_success=True)
+        job_ran = runs(job, evaluator, f"job {called_id} of {called_path.name}")
         job_condition = str(job.get("if", ""))
         if {name.lower() for name in INPUT_REF.findall(job_condition)} & from_changes_lower:
             out.append((f"job {called_id}", job_ran))
@@ -744,11 +744,11 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             if not {name.lower() for name in INPUT_REF.findall(condition)} & from_changes_lower:
                 continue
             name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
-            out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}", implicit_success=True)))
+            out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
 def called_concurrencies(workflow, document, job_id, outputs, context, result):
     """Evaluate the job-level `concurrency:` of each job in the workflow that `job_id` calls."""
-    _, called, passed, _, _ = called_workflow_and_inputs(workflow, document, job_id, outputs, context, result)
+    _, called, passed, _ = called_workflow_and_inputs(workflow, document, job_id, outputs, context, result)
     evaluator = Evaluator(dict(context, inputs=passed))
     out = []
     for called_id, job in (called.get("jobs") or {}).items():
@@ -766,6 +766,13 @@ def called_concurrencies(workflow, document, job_id, outputs, context, result):
             raise Refused(f"job {called_id} has concurrency: {conc!r}, which is neither a string nor a mapping")
         out.append((called_id, group, cip))
     return out
+
+
+def print_concurrency(document, evaluator):
+    """Print the workflow's own `concurrency:` group and cancel-in-progress, as the run evaluates them."""
+    concurrency = document.get("concurrency") or {}
+    print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
+    print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
 
 
 def has_embedded_expression(value):
@@ -838,6 +845,13 @@ def free_reads_and_values(expr):
     toks = tokens(expr)
     order = []
     compared = {}
+
+    def note(read, literal):
+        """The literal token `literal`, among the values the free read `read` is compared with."""
+        lit = token_literal(literal)
+        if lit is not None and lit not in compared[read[1].lower()]:
+            compared[read[1].lower()].append(lit)
+
     for index, (kind, value) in enumerate(toks):
         if kind == "name" and FREE_READ.fullmatch(value):
             if index + 1 < len(toks) and toks[index + 1] == ("op", "("):
@@ -850,13 +864,9 @@ def free_reads_and_values(expr):
         if kind == "op" and value in ("==", "!=") and 0 < index < len(toks) - 1:
             left, right = toks[index - 1], toks[index + 1]
             if left[0] == "name" and FREE_READ.fullmatch(left[1]):
-                lit = token_literal(right)
-                if lit is not None and lit not in compared[left[1].lower()]:
-                    compared[left[1].lower()].append(lit)
+                note(left, right)
             elif right[0] == "name" and FREE_READ.fullmatch(right[1]):
-                lit = token_literal(left)
-                if lit is not None and lit not in compared[right[1].lower()]:
-                    compared[right[1].lower()].append(lit)
+                note(right, left)
         elif (kind == "name" and value.lower() == "contains"
               and index + 5 < len(toks)
               and toks[index + 1] == ("op", "(")
@@ -864,13 +874,9 @@ def free_reads_and_values(expr):
               and toks[index + 5] == ("op", ")")):
             arg1, arg2 = toks[index + 2], toks[index + 4]
             if arg1[0] == "name" and FREE_READ.fullmatch(arg1[1]):
-                lit = token_literal(arg2)
-                if lit is not None and lit not in compared[arg1[1].lower()]:
-                    compared[arg1[1].lower()].append(lit)
+                note(arg1, arg2)
             elif arg2[0] == "name" and FREE_READ.fullmatch(arg2[1]):
-                lit = token_literal(arg1)
-                if lit is not None and lit not in compared[arg2[1].lower()]:
-                    compared[arg2[1].lower()].append(lit)
+                note(arg2, arg1)
     specs = []
     for key in order:
         cands = [""]
@@ -888,7 +894,7 @@ def free_reads_and_values(expr):
 
 
 ALL_STEPS_COURSES = (
-    ("pass", {"always": True, "cancelled": False, "success": True, "failure": False}),
+    ("pass", PASSING),
     ("fail", {"always": True, "cancelled": False, "success": False, "failure": True}),
     ("cancel", {"always": True, "cancelled": True, "success": False, "failure": False}),
 )
@@ -913,14 +919,8 @@ def eval_all_courses(holder, base_ctx, matrix_dict, where):
             for key, val in zip(keys, combo):
                 parts_label.append(f"{key}={val}")
                 segs = key.split(".")
-                if segs[0] == "steps":
-                    entry = ctx["steps"].setdefault(segs[1], {"outputs": {}})
-                    if segs[2] == "outputs":
-                        entry["outputs"][segs[3]] = val
-                    else:
-                        entry[segs[2]] = val
-                elif segs[0] == "needs":
-                    entry = ctx["needs"].setdefault(segs[1], {"outputs": {}})
+                if segs[0] in ("steps", "needs"):
+                    entry = ctx[segs[0]].setdefault(segs[1], {"outputs": {}})
                     if segs[2] == "outputs":
                         entry["outputs"][segs[3]] = val
                     else:
@@ -930,7 +930,7 @@ def eval_all_courses(holder, base_ctx, matrix_dict, where):
                 elif segs[0] == "job":
                     ctx["job"][segs[1]] = val
             ev = Evaluator(ctx, course_status, modelled=MODELLED_ALL_STEPS)
-            ran = runs(holder, ev, where, implicit_success=True)
+            ran = runs(holder, ev, where)
             rows.append((",".join(parts_label), ran))
     return rows
 
@@ -943,7 +943,7 @@ def all_steps_of(workflow, document, job_id, outputs, context, result):
         raise Refused(f"job {job_id} is no job of {workflow}")
     uses = caller.get("uses")
     if uses is not None:
-        called_path, called, passed, _, _ = called_workflow_and_inputs(
+        called_path, called, passed, _ = called_workflow_and_inputs(
             workflow, document, job_id, outputs, context, result)
         eval_context = dict(context, inputs=passed)
         targets = [(cid, cjob or {}, eval_context, called_path.name, False)
@@ -1047,7 +1047,7 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
             "failure": any(results[anc] == "failure" for anc in closures[job_id]),
         }
         evaluator = Evaluator(dict(context, needs=needs_ctx), job_status)
-        if runs(job, evaluator, f"job {job_id}", implicit_success=True):
+        if runs(job, evaluator, f"job {job_id}"):
             results[job_id] = "success"
             started.append(job_id)
         else:
@@ -1138,7 +1138,8 @@ def main():
     changes_result = "failure" if args.fail_step else (args.changes_result or "success")
     needs_filters = not ((args.concurrency and not args.job) or args.run_name)
     if not args.event or (needs_filters and not args.filters):
-        parser.error("--event and --filters are required unless --held-back is given")
+        parser.error("--event is required, and --filters too unless --held-back, --run-name or --concurrency "
+                     "without --job is given")
     filter_outputs = {}
     if args.filters:
         filters = load_yaml(args.filters)
@@ -1207,16 +1208,13 @@ def main():
         }
         evaluator = Evaluator(context)
         if args.concurrency and not args.job:
-            concurrency = document.get("concurrency") or {}
-            print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
-            print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
+            print_concurrency(document, evaluator)
             return 0
         if args.run_name:
             run_name = document.get("run-name")
             print(text_of(interpolate(run_name, evaluator)) if run_name is not None else "")
             return 0
-        changes_status = {"always": True, "cancelled": False, "success": True, "failure": False}
-        changes_ran = runs(changes, Evaluator(context, changes_status), "job changes", implicit_success=True) if args.jobs else True
+        changes_ran = runs(changes, Evaluator(context, PASSING), "job changes") if args.jobs else True
         if args.no_outputs or not changes_ran:
             started = []
         else:
@@ -1256,9 +1254,7 @@ def main():
                 return 2
     if args.concurrency and args.job:
         try:
-            concurrency = document.get("concurrency") or {}
-            print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
-            print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
+            print_concurrency(document, evaluator)
             for called_id, group, cip in called_concurrencies(
                     args.workflow, document, args.job, values, context, changes_result):
                 print(f"job.{called_id}.group={group}")

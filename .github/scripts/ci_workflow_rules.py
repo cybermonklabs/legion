@@ -48,7 +48,6 @@ report rule here are of modules Python has finished loading by then.
 
 import json
 import re
-import subprocess
 from collections import defaultdict
 from functools import cache
 from pathlib import Path
@@ -60,13 +59,9 @@ from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
     EXPRESSION,
-    FILTER_STEP_ID,
     GATE_REF,
     REPO,
     REQUEST_OUTPUTS,
-    SCHEDULE_OUTPUT,
-    SCHEDULE_STEP_ID,
-    SCOPE_STEP_ID,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -75,7 +70,6 @@ from ci_filter_coverage import (
     clean_dir,
     conditions,
     error,
-    flag_term,
     go_lines,
     job_up_to,
     load_repository_yaml,
@@ -1688,23 +1682,25 @@ def check_wait_producers(documents: dict, problems: list) -> None:
 # ------------------------------------------------- which jobs a dispatch starts (rule 29)
 # A job that a request may name starts on a successful request of it and on no other dispatch, and
 # every other job is skipped on every dispatch (the architect's Decision 16 of dispatch://INFRA-7843).
-# Which jobs a request may name, and each request's closure, are read by running
-# .github/scripts/ci-job-graph.jq, the program the scope step's selector runs, over ci.yaml and the
-# producers file, so the rule and the selector read one program. Each such job, one CI_OK_EXEMPT
-# names included, is held to a closed list of top-level conjuncts of its `if:`, split as that
-# program splits a condition (`${{ }}` off, at the top-level `||`, then at the top-level `&&`,
-# each part's enclosing parentheses off), and compared with spaces collapsed.
+# Which jobs a request may name, each request's closure, the flags of the changes job and its step
+# gates are read by running .github/scripts/ci-job-graph.jq, the program the scope step's selector
+# runs, over ci.yaml and the producers file, so the rule and the selector read one program. Each
+# such job, one CI_OK_EXEMPT names included, is held to a closed list of top-level conjuncts of its
+# `if:`, split as that program splits a condition (its conjuncts function: `${{ }}` off, at the
+# top-level `||`, then at the top-level `&&`, each part's enclosing parentheses off), and compared
+# with spaces collapsed.
 JOB_GRAPH = ".github/scripts/ci-job-graph.jq"
 GRAPH_PROGRAM = """include "ci-job-graph";
 . as $graph
 | ($graph.workflow.jobs // {} | keys) as $ids
+| ($graph | flags) as $flags
 | {reasons: (reduce $ids[] as $id ({}; .[$id] = ($graph | dispatch_reason($id)))),
-   by_name: [$ids[] as $id | select(({workflow: {jobs: {}}} | dispatch_reason($id)) != null) | $id],
+   by_name: [$ids[] | select(named_reason(.) != null)],
    closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | prerequisites($id)))),
    needs_closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | .producers = {} | prerequisites($id)))),
-   conjuncts: (reduce $ids[] as $id ({}; .[$id] = ($graph.workflow.jobs[$id].if // "" | tostring | _unwrap
-     | (_split_top("||") | length > 1) as $or
-     | {or: $or, parts: (if $or then [.] else _split_top("&&") | map(_unwrap) end)})))}"""
+   conjuncts: (reduce $ids[] as $id ({}; .[$id] = ($graph | conjuncts($id)))),
+   flags: $flags,
+   gates: ($graph | step_gates($flags))}"""
 # The conjuncts of the list that are one text each, by kind: a status function, which needs a
 # dispatch term beside it; the draft term; the rerun term (check_rerun_guard's RERUN_GUARD); and
 # the bare dispatch term, which needs changes to succeed on a dispatch.
@@ -1717,18 +1713,16 @@ FIXED_FORMS = {
     DISPATCH_TERM[1:-1]: "bare",
 }
 # A positive test of an output, bare (an own flag's, or a shared flag's) or inside today's
-# fail-open term (an own flag's alone), and the dispatch term with a job's id.
+# fail-open term (an own flag's alone); ID_TERM, below id_term, is the dispatch term with a job's id.
 FLAG_TEST = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+) == 'true'")
 FAIL_OPEN_TEST = re.compile(r"needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.([A-Za-z0-9_-]+) == "
                             r"'true'")
-ID_TERM = re.compile(r"github\.event_name != 'workflow_dispatch' \|\| needs\.changes\.result == 'success' && "
-                     r"\(!needs\.changes\.outputs\.requested_jobs \|\| "
-                     r"contains\(needs\.changes\.outputs\.requested_jobs, '\"([A-Za-z0-9_-]+)\"'\)\)")
 # Every status function but a bare success(), each of which turns off GitHub's implicit success()
 # over a job's needs.
 STATUS_FUNCTION = re.compile(r"!?\s*\b(?:always|cancelled|failure)\s*\(\s*\)", re.I)
 # What the release comparison (two-builds-previous and no job) writes, as ci-scope.sh writes it,
-# and the work jobs it starts, those of run 47314027746 that this rule holds, which R2 keeps.
+# and the work jobs it starts, those of run 47314027746 that this rule holds, which R2
+# (dispatch://INFRA-7843/spec) keeps.
 RELEASE_FLAGS = ("dispatch_two_builds", "dispatch_two_builds_go")
 RELEASE_JOBS = ("lint", "priority-conflicts", "dispatch-two-builds")
 
@@ -1741,6 +1735,9 @@ def id_term(job_id: str) -> str:
             f"'\"{job_id}\"')))")
 
 
+# The dispatch term with an id, its id the one group: id_term's text, so what the rule accepts is
+# what LIST_SHOWN tells the author.
+ID_TERM = re.compile(re.escape(id_term("JOBID")[1:-1]).replace("JOBID", "([A-Za-z0-9_-]+)"))
 LIST_SHOWN = (f"rule 29's list holds, at the top level of the `if:` of a job a request may name, exactly one start "
               f"gate, its own flag `needs.changes.outputs.<own> == 'true'` (an output of changes no other such job "
               f"tests, in the flag shape of rule 19), bare or inside `(needs.changes.result != 'success' || "
@@ -1749,56 +1746,6 @@ LIST_SHOWN = (f"rule 29's list holds, at the top level of the `if:` of a job a r
               f"`!github.event.pull_request.draft`, `{RERUN_GUARD[0]}`, the bare dispatch term `{DISPATCH_TERM}`, and "
               f"`needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too, beside the dispatch "
               f"term with its own id")
-
-
-class GraphUnreadable(Exception):
-    """jq could not run ci-job-graph.jq over the workflow; the message is jq's own."""
-
-
-def job_graph(document: dict, producers: dict) -> dict:
-    """What GRAPH_PROGRAM reads of the workflow with ci-job-graph.jq, the program read from the
-    tree checked, as the scope step reads it: each job's reason or null, the jobs it refuses by
-    name, each job's closure and its closure over `needs:` alone, and each job's top-level
-    conjuncts, `{or, parts}`: a condition with a top-level `||` is `or` true and its one part the
-    whole condition, its `${{ }}` and enclosing parentheses off."""
-    try:
-        done = subprocess.run(["jq", "-c", "-L", str(REPO / Path(JOB_GRAPH).parent), GRAPH_PROGRAM],
-                              input=json.dumps({"workflow": document, "producers": producers}, default=str),
-                              capture_output=True, text=True, check=False)
-    except OSError as exc:
-        raise GraphUnreadable(f"jq could not be started: {exc}") from exc
-    if done.returncode != 0:
-        raise GraphUnreadable(done.stderr.strip() or f"jq exited {done.returncode}")
-    return json.loads(done.stdout)
-
-
-def flag_outputs(jobs: dict) -> set:
-    """The flags of the changes job, as ci-scope.sh reads them: each output whose expression opens
-    with its own scope output's term (tool_fallback's, the one that also reads the schedule step)
-    and reads its own filter."""
-    found = set()
-    for name, value in (((jobs.get("changes") or {}).get("outputs")) or {}).items():
-        text = str(value)
-        opens = (flag_term(name), f"${{{{ (steps.{SCOPE_STEP_ID}.outputs.{name} || "
-                                  f"steps.{SCHEDULE_STEP_ID}.outputs.{SCHEDULE_OUTPUT}) && 'true' || ")
-        if text.startswith(opens) and re.search(rf"steps\.{FILTER_STEP_ID}\.outputs\.{re.escape(name)}(?![A-Za-z0-9_-])",
-                                                text):
-            found.add(name)
-    return found
-
-
-def step_gates(jobs: dict, flags: set) -> dict:
-    """{a step gate: the jobs that read it}: each flag a job of the file reads by name outside its
-    `if:`, in its `with:`, `env:` or steps, whether or not some `if:` tests it too. An accepted
-    request writes every step gate true (ci-scope.sh), so a job gated on one would start on a
-    request of any job."""
-    readers: dict = defaultdict(set)
-    for job_id, job in jobs.items():
-        rest = {key: value for key, value in job.items() if key != "if"} if isinstance(job, dict) else {}
-        for name in GATE_REF.findall(json.dumps(rest, default=str)):
-            if name in flags:
-                readers[name].add(job_id)
-    return readers
 
 
 def needs_of(job) -> list:
@@ -1813,9 +1760,9 @@ def check_request_conditions(document: dict, problems: list) -> None:
     The jobs a request may name are every job of ci.yaml that
     `.github/scripts/ci-job-graph.jq#dispatch_reason` refuses neither itself nor any member of its
     closure. Each is held to LIST_SHOWN: a top-level `||` is refused, and so is any other conjunct,
-    naming it; a test of an output that is no flag (flag_outputs), or of a step gate (step_gates),
-    own or shared, naming the job that reads the gate; a shared flag's test without the dispatch
-    term with the job's own id; no start gate, or a second; a status function without a dispatch
+    naming it; a test of an output that is no flag (ci-job-graph.jq's flags), or of a step gate (its
+    step_gates), own or shared, naming the job that reads the gate; a shared flag's test without the
+    dispatch term with the job's own id; no start gate, or a second; a status function without a dispatch
     term; the fail-open term without the bare one; the dispatch term with an id on a job that does
     not need changes; and a job whose one gate is that term and whose `if:` holds a status function
     beside a need but changes, which would start on the release comparison beside that skipped
@@ -1826,7 +1773,7 @@ def check_request_conditions(document: dict, problems: list) -> None:
 
     A job that dispatch_reason does not refuse and whose closure holds a job it refuses is not
     reached by the list, and must be skipped on every dispatch: it must reach a job that
-    dispatch_reason refuses by its `if:` (not by name: by_name) through `needs:` alone, since the
+    dispatch_reason refuses by its `if:` (not by name: named_reason) through `needs:` alone, since the
     producers file is no `needs:` edge, and where its `if:` holds a status function but a bare
     success(), which turns GitHub's implicit success() off, it must hold `needs.<id>.result !=
     'skipped'` for a job <id> of its `needs:` on that path. A closure holding a job refused by name
@@ -1838,9 +1785,18 @@ def check_request_conditions(document: dict, problems: list) -> None:
         return
     jobs = document.get("jobs") if isinstance(document.get("jobs"), dict) else {}
     producers, _ = read_producers()
+    # Imported here, not at the top, as ci_filter_coverage's check_ci_ok imports it: only a run of
+    # rule 29 or rule 7 needs the jq runner.
+    import ci_ok_classes
+
+    # What GRAPH_PROGRAM reads of the workflow with ci-job-graph.jq, the program read from the tree
+    # checked, as the scope step reads it: each job's reason or null, the jobs refused by name,
+    # each job's closure and its closure over `needs:` alone, each job's top-level conjuncts
+    # (`{or, parts}`), the flags of the changes job and {each step gate: the jobs that read it}.
     try:
-        graph = job_graph(document, producers or {})
-    except GraphUnreadable as refusal:
+        graph = ci_ok_classes.run_jq(["-L", str(REPO / Path(JOB_GRAPH).parent), GRAPH_PROGRAM],
+                                     {"workflow": document, "producers": producers or {}})
+    except ci_ok_classes.Unreadable as refusal:
         problems.append(error(JOB_GRAPH, f"rule 29 runs {JOB_GRAPH} over {WORKFLOW}, and jq cannot: "
                                          f"{' '.join(str(refusal).split())}"))
         return
@@ -1850,8 +1806,7 @@ def check_request_conditions(document: dict, problems: list) -> None:
         return [m for m in members if m not in jobs or reasons.get(m)]
 
     held = {j for j in jobs if not reasons.get(j) and not refused_in(graph["closures"].get(j, []))}
-    flags = flag_outputs(jobs)
-    gates = step_gates(jobs, flags)
+    flags, gates = set(graph["flags"]), graph["gates"]
     testers: dict = defaultdict(set)
     for j in held:
         for name in GATE_REF.findall(str((jobs[j] or {}).get("if", ""))):
@@ -1959,7 +1914,8 @@ def check_request_conditions(document: dict, problems: list) -> None:
                                             f"two-builds-previous and no job, on which the scope step writes "
                                             f"{' and '.join(RELEASE_FLAGS)} alone and requested_jobs is empty: the "
                                             f"jobs that may start there are {', '.join(RELEASE_JOBS)}, the work jobs "
-                                            f"of run 47314027746, which R2 keeps, so rule 29 refuses {j} there"))
+                                            f"of run 47314027746, which R2 (dispatch://INFRA-7843/spec) keeps, so "
+                                            f"rule 29 refuses {j} there"))
 
     for j in sorted(jobs):
         if j in held or reasons.get(j):

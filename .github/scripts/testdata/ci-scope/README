@@ -117,11 +117,15 @@ shape the stand-in prints `pulls-page-two.json` in.
 
 ## Fixture jobs
 
-`fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-router-outputs.test.sh` and
-`ci-scope.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with `exempt-report` named
-in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to its `changes` job in the flag
-shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`).
-Each holds one rule of which jobs a request may name, read off each job's own `if:` and `needs:`:
+`fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-scope.test.sh` and rule 29's
+cases in `check-ci-filters.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with
+`exempt-report` named in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to its
+`changes` job in the flag shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`).
+`ci-ok.test.sh` reads `exempt-report`'s `needs:` from it. `ci-router-outputs.test.sh` reads none of
+it: it builds its own fixture copy (`router_fixture_copy`), whose jobs of the same names hold other
+conditions (its `exempt-report` starts by the dispatch term with its own id, and its `pr-report` and
+`after-no-dispatch` hold `!cancelled()` and a skip guard on their need). Each job of the file holds
+one rule of which jobs a request may name, read off each job's own `if:` and `needs:`:
 
 - `exempt-report`: a job `CI_OK_EXEMPT` names, which needs `dispatch-browser`, a job a request may
   name, and starts on an output of its own with the dispatch term. A request of it is accepted and

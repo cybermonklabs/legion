@@ -364,6 +364,23 @@ done
 # dispatch-two-builds' dispatch_two_builds_go), written here.
 gates='dispatch_two_builds_go go_notices'
 declare -A edges_of=() tests_of=() flags_cache=() jobs_cache=()
+# edges_of_workflow <workflow> <producers>: each `needs:` edge of the workflow's jobs and each
+# producer the producers file names (none when <producers> is empty), "<job> <need>" a line, then
+# `end`.
+edges_of_workflow() {
+  yq -o=json '.jobs' "$1" | jq -r 'to_entries[] | .key as $job
+    | (.value.needs // [] | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
+  if [ -n "$2" ]; then
+    yq -o=json '.' "$2" | jq -r '(. // {}) | to_entries[] | .key as $job
+      | (.value | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
+  fi
+  echo end
+}
+# tests_of_workflow <workflow>: {each job: the outputs of changes its `if:` names, sorted} as JSON.
+tests_of_workflow() {
+  yq -o=json '.jobs' "$1" | jq -c 'map_values([.if // "" | tostring
+    | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)'
+}
 # prepare <workflow> <producers>: fills the caches above outside any subshell, so inventory does not
 # re-parse the workflow on every job.
 prepare() {
@@ -371,19 +388,10 @@ prepare() {
   if [ -z "${flags_cache[$workflow]:-}" ]; then
     flags_cache[$workflow]=$(flags_of "$workflow")
     jobs_cache[$workflow]=$(yq '.jobs | keys | .[]' "$workflow" | tr '\n' ' ')
-    tests_of[$workflow]=$(yq -o=json '.jobs' "$workflow" | jq -c 'map_values([.if // "" | tostring
-      | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)')
+    tests_of[$workflow]=$(tests_of_workflow "$workflow")
   fi
   if [ -z "${edges_of[$key]:-}" ]; then
-    edges_of[$key]=$({
-      yq -o=json '.jobs' "$workflow" | jq -r 'to_entries[] | .key as $job
-        | (.value.needs // [] | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-      if [ -n "$producers" ]; then
-        yq -o=json '.' "$producers" | jq -r '(. // {}) | to_entries[] | .key as $job
-          | (.value | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-      fi
-      echo end
-    })
+    edges_of[$key]=$(edges_of_workflow "$workflow" "$producers")
   fi
 }
 # closure_of <workflow> <producers> <job>: the job, its `needs:` but changes and its producers in
@@ -392,15 +400,7 @@ prepare() {
 closure_of() {
   local key="$1|$2" job from to
   if [ -z "${edges_of[$key]:-}" ]; then
-    edges_of[$key]=$({
-      yq -o=json '.jobs' "$1" | jq -r 'to_entries[] | .key as $job
-        | (.value.needs // [] | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-      if [ -n "$2" ]; then
-        yq -o=json '.' "$2" | jq -r '(. // {}) | to_entries[] | .key as $job
-          | (.value | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-      fi
-      echo end
-    })
+    edges_of[$key]=$(edges_of_workflow "$1" "$2")
   fi
   local -A seen=(["$3"]=1)
   local queue=("$3")
@@ -422,8 +422,7 @@ tests() {
   local workflow=$1
   shift
   if [ -z "${tests_of[$workflow]:-}" ]; then
-    tests_of[$workflow]=$(yq -o=json '.jobs' "$workflow" | jq -c 'map_values([.if // "" | tostring
-      | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)')
+    tests_of[$workflow]=$(tests_of_workflow "$workflow")
   fi
   jq -r --args '. as $tests | [$ARGS.positional[] | $tests[.][]?] | unique | .[]' "$@" <<<"${tests_of[$workflow]}" | sort -u | tr '\n' ' '
 }
@@ -757,17 +756,19 @@ QUIET=yes
 copy=$(scripts_with "$work/graph-no-producers" ci-job-graph.jq '_needs($member)[], _producers($member)[]' '_needs($member)[]')
 check "a ci-job-graph.jq that ignores the producers file starts tool-fallback without ci-images on the copy with no needs edge" \
   "$(is "$(SCRIPTS=$copy fallback tool-fallback "$no_needs" "$work/fallback-producers.yaml")" false)"
-copy=$(scripts_with "$work/graph-no-whole" ci-job-graph.jq $'($condition | _event_test)\n        or ((' '((')
+copy=$(scripts_with "$work/graph-no-whole" ci-job-graph.jq $'($condition | _event_test)\n          or (conjuncts' '(conjuncts')
 check "a ci-job-graph.jq that reads no whole-condition event test accepts private-names" \
   "$(SCRIPTS=$copy request private-names && is "$(out refusal)" "")"
 copy=$(scripts_with "$work/scope-classes" ci-scope.sh \
-  'refused=$(graph -r --arg job "$JOB"' 'refused=$(graph -r --argjson classes "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml)" --arg job "$JOB"' \
+  'refused=$(graph -r --argjson members "$requested"' 'refused=$(graph -r --argjson classes "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml)" --argjson members "$requested"' \
   '$graph | dispatch_reason($member)' '(if $classes.selected_by[$member] != null or any($classes.always_run[]; . == $member) then $graph | dispatch_reason($member) else "the classes of ci-ok leave it out" end)')
 check "a selector that takes the requestable set from ci-ok's classes refuses exempt-report" \
   "$(is "$(SCRIPTS=$copy exempt_report_accepted)" false)"
 copy=$(scripts_with "$work/scope-selected-by" ci-scope.sh \
-  "tested=\$(jq -c --argjson flags \"\$flags\" \"\$reads\"'[.jobs[] | .if | read_flags] | add // [] | unique' <<<\"\$workflow\")" \
-  "tested=\$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml | jq -c '[.selected_by[]] | unique')")
+  'writes=$(graph -r --argjson flags "$flags"' \
+  'writes=$(graph -r --argjson selected "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml)" --argjson flags "$flags"' \
+  '([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested' \
+  '([$selected.selected_by[]] | unique) as $tested')
 check "a selector that reads job flags from selected_by turns exempt_report on for a request of text-checks" \
   "$(is "$(SCRIPTS=$copy text_checks_in_fixture)" false)"
 copy=$(scripts_with "$work/scope-no-gates" ci-scope.sh \

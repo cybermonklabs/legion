@@ -588,9 +588,9 @@ check "passes" "$(is "$status" 0)"
 ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a request of exempt-report, which is outside NEEDS, passes when changes and dispatch-browser succeeded"
-# exempt-report is a fixture job (testdata/ci-scope/fixture-jobs.yaml) that the router harness's
-# copy of ci.yaml names in CI_OK_EXEMPT, so that copy's ci-ok job does not need it, and it needs
-# dispatch-browser, which ci-ok needs.
+# exempt-report is a fixture job (testdata/ci-scope/fixture-jobs.yaml) that the copies of ci.yaml
+# ci-scope.test.sh and rule 29's cases build name in CI_OK_EXEMPT, so such a copy's ci-ok job does
+# not need it, and it needs dispatch-browser, which ci-ok needs.
 check "the fixture job needs dispatch-browser" \
   "$(is "$(yq -o=json '.["exempt-report"].needs' "$script_dir/testdata/ci-scope/fixture-jobs.yaml" | jq -c .)" '["changes","dispatch-browser"]')"
 check "and ci-ok needs dispatch-browser, and not exempt-report" \

@@ -8640,10 +8640,10 @@ request_rules "$root"
 check "passes" "$(is "$status" 0)"
 check "  and refuses nothing" "$(is "$out" "")"
 
-# The copy the router's harnesses build (testdata/ci-scope/fixture-jobs.yaml, exempt-report in
-# CI_OK_EXEMPT and its output in the flag shape), and references-report, the condition
-# dispatch://INFRA-7837 agreed for its report on dispatch-references: !cancelled() beside a skip
-# guard on its caller, a job the list does not reach.
+# The fixture copy ci-scope.test.sh builds (testdata/ci-scope/fixture-jobs.yaml, exempt-report in
+# CI_OK_EXEMPT and its output in the flag shape; ci-router-outputs.test.sh builds its own), and
+# references-report, the condition dispatch://INFRA-7837 agreed for its report on
+# dispatch-references: !cancelled() beside a skip guard on its caller, a job the list does not reach.
 references_report=$(job_block references-report "[changes, dispatch-references]" \
   "\${{ !cancelled() && needs.dispatch-references.result != 'skipped' && $rerun }}")
 echo "case: rule 29 passes the fixture copy, whose jobs the list does not reach each reach their refused job through needs:"

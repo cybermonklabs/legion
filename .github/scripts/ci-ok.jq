@@ -20,6 +20,10 @@
 # ci-ok.sh can name it apart from the jobs that ran: its paths chose it and it did not run at this
 # head, and a request of it runs it there.
 
+# `and_list` is a list of names written as a sentence names them: "a", "a and b", "a, b and c". It
+# is read by ci-ok.sh's request line and its pass line.
+def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end;
+
 # `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:

@@ -185,7 +185,6 @@ include "ci-ok";
 | ($parsed | type == "array" and all(.[]; type == "string") and (length > 0 or $refusal != "")) as $requested_valid
 | (if $requested_valid then $parsed else [] end) as $requested
 | def selection($job): selection($job; $map; $out; $pr; $event);
-  def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end;
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -315,6 +314,6 @@ if [ -n "$pass_line" ]; then
   echo "$pass_line"
   exit 0
 fi
-always_run_text=$(jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end' <<<"$ALWAYS_RUN")
+always_run_text=$(jq -L "$script_dir" -r 'include "ci-ok"; and_list' <<<"$ALWAYS_RUN")
 echo "$always_run_text succeeded, every job changes selected succeeded, and every other job succeeded or was skipped"
 [ "${#not_run[@]}" -eq 0 ] || printf '%s\n' "${not_run[@]}"

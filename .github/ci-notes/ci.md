@@ -33,7 +33,7 @@ reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters
 output naming a filter no gate declares. On pull_request
 dorny/paths-filter reads the file list from the API, a rename read as the delete of the old name
 and the add of the new one; on a merge group it diffs base_sha..head_sha with git. A dispatched run
-computes the file too: a dispatch of a branch diffs its commit with its merge base with main
+computes the file too and diffs nothing: no dispatch runs the filter step
 (.github/ci-notes/ci.md#what-the-filter-step-diffs-on-a-dispatched-run), and a run that selects
 every job filters nothing.
 
@@ -1682,11 +1682,11 @@ Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scr
 | `pull_request_review` call of `large-pr-lanes.yaml` | held-back suites selected by paths at the approved head |
 | `schedule` | every job a merge group can run, at `main`'s tip |
 | `workflow_dispatch`, exactly `refs/heads/main`, `migration-base` (or `job=...`, ignored with notice) | every job (`pr-title (dispatch)`, `lint`, `priority-conflicts`, every output-gated job admitting a dispatch, `ci-ok`) |
-| `workflow_dispatch`, `refs/heads/main`, `two-builds-previous` | `scope` exits 1; no work job; `ci-ok (dispatch)` fails |
+| `workflow_dispatch`, `refs/heads/main`, `two-builds-previous` | `scope` exits 1; no work job; `ci-ok` fails |
 | `workflow_dispatch`, tag or branch off `main`, `two-builds-previous`, no `job` | `changes`, `lint`, `priority-conflicts`, `pr-title (dispatch)`, `dispatch-two-builds` (not `dispatch-two-builds-same`), `ci-ok (dispatch)` |
 | `workflow_dispatch`, branch or tag off `main` (including `refs/heads/Main` or `refs/tags/main`), accepted request `job=<id>` | `changes`, `<id>` and its `needs:` and wait-in-place producers (with `dispatch-two-builds-same` when `job=dispatch-two-builds`), `ci-ok (dispatch)` |
 | `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, missing or mismatched PR/SHA/issue/check, unreadable pulls) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
-| `workflow_dispatch`, any ref/inputs, `changes` does not succeed (any step failed before or after `scope`, or `changes` published no outputs) | zero work jobs; `ci-ok (dispatch)` fails |
+| `workflow_dispatch`, any ref/inputs, `changes` does not succeed (any step failed before or after `scope`, or `changes` published no outputs) | zero work jobs; `ci-ok` (on exactly main once the ref step wrote) or `ci-ok (dispatch)` fails |
 | non-dispatch (`pull_request`, `merge_group`, `pull_request_review`, `schedule`), `changes` fails at any fault point | the fail-open set for that event and fault point (plus both fallbacks where `tool_fallback` was written before the fault, including a scheduled run after `schedule`) |
 
 ## A dispatch that names a previous build runs the two-build job alone
@@ -1744,6 +1744,7 @@ merge commit the run checked out, which is main as GitHub merged the branch into
 release-comparison `workflow_dispatch` (where neither `every_job` nor `requested_jobs` is set),
 its merge base with main
 (#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table). The step "Find the
+commit this run's change is measured against" finds the last two with
 .github/scripts/edited-migrations-base.sh, which picks the base of envoy-go-build's migration
 check by the same rule.
 
@@ -2285,8 +2286,13 @@ at the current head SHA:
 1. First check whether a pass already stands at that head:
    `gh api "repos/cybermonklabs/legion/commits/<sha>/check-runs?check_name=<job>%20%2F%20<job>"`
    (use the job's exact check-run name, such as `dispatch-browser%20%2F%20merge`).
-2. If no pass stands there, request the job on the pull request's head branch, naming the pull
-   request number, the exact head SHA, the Dispatch issue key and the check's own id:
+2. Then check whether a request of that job at that head is still running: its job has no check
+   run until `changes` ends, so step 1 finds none in the meantime. Do not request again while one
+   runs (the space after the job's id keeps `dispatch-browser` apart from `dispatch-browser-pr`):
+   `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> ")))'`
+3. If no pass stands there and no request of the job runs at that head, request the job on the
+   pull request's head branch, naming the pull request number, the exact head SHA, the Dispatch
+   issue key and the check's own id:
    `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
 
 A request on a branch whose `ci.yaml` does not declare `job` (a branch predating this change) is
@@ -2693,14 +2699,11 @@ passed ran all its steps. A run that held nothing back writes no summary and no 
 ## What the filter step diffs on a dispatched run
 
 The filter step runs only when none of `every_job`, `two_builds_alone` or `requested_jobs` is set
-(.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table), so on
-every `workflow_dispatch` today (a dispatch of `main`, the release comparison, an accepted request
-or a refusal) the step is skipped and `ci-scope.sh` selects directly. Its `base: main` and
-`ref: <the run's commit>` inputs remain for `dorny/paths-filter` so any dispatch that ever reaches
-the step would diff `main...<commit>` against `refs/remotes/origin/main` rather than a moving
-branch name. On a pull request, an approval call and a merge group both inputs are empty, which
-`dorny/paths-filter` reads as unset: a pull request's files come from the API and a merge group's
-from its own `base_sha..head_sha`, and a non-empty `base` would override the merge group's.
+(.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table), so no
+`workflow_dispatch` (a dispatch of `main`, the release comparison, an accepted request or a
+refusal) runs it: the step is skipped and `ci-scope.sh` selects directly. The step is handed no
+`base` and no `ref`, so on a pull request and an approval call its files come from the API, and on
+a merge group from the group's own `base_sha..head_sha`, which a `base` would override.
 
 ## Why the lint job holds each of its scopes
 
@@ -4358,7 +4361,8 @@ Rule 29 of `.github/scripts/check-ci-filters.sh` (`.github/scripts/ci_workflow_r
 holds every job of `ci.yaml` to the request invariant: a job a request may name starts on a
 successful request of it and on no other dispatch, and every other job is skipped on every dispatch.
 It runs `.github/scripts/ci-job-graph.jq` itself over `ci.yaml` and
-`.github/wait-in-place-producers.yaml`, so the rule and the selector read one program.
+`.github/wait-in-place-producers.yaml`, for which jobs a request may name, each closure, each job's
+top-level conjuncts, the flags and the step gates, so the rule and the selector read one program.
 
 For every job that a request may name (every job of `ci.yaml` except `changes`, `ci-ok`,
 `cancel-started`, `pr-title`, jobs whose `if:` admits no `workflow_dispatch`, and jobs whose

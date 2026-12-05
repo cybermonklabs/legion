@@ -1,5 +1,6 @@
-  # Jobs that ci-router-outputs.test.sh and ci-scope.test.sh add to a copy of ci.yaml, never to
-  # ci.yaml itself, before the ci-ok job; the README beside this file says what each one proves.
+  # Jobs that ci-scope.test.sh and rule 29's cases in check-ci-filters.test.sh add to a copy of
+  # ci.yaml, never to ci.yaml itself, before the ci-ok job; ci-router-outputs.test.sh builds its own.
+  # The README beside this file says what each one proves.
   exempt-report:
     needs: [changes, dispatch-browser]
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && needs.changes.outputs.exempt_report == 'true' }}

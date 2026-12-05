@@ -12,7 +12,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No `lane:` label runs a slow suite on a pull request, and a `workflow_dispatch` run off `main` accepts one job id in `job` (`every-job` is removed).
   Request a held-back slow suite on a pull request only when a check names it, when a test only that suite runs is the change's proof, when the change fixes that suite's failure that took the pull request out of the queue, or before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**` (request each suite that `changes`' log says the run held back).
   First check whether a pass already stands at that head (`gh api "repos/cybermonklabs/legion/commits/<sha>/check-runs?check_name=<job>%20%2F%20<job>"`).
-  If not, request the job at the exact head with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
+  Then check whether a request of that job at that head is still running, since its job has no check run until `changes` ends (`gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> ")))'`), and do not request again while one runs.
+  If no pass stands and no request runs, request the job at the exact head with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
   A request on a branch whose `ci.yaml` does not declare `job` is refused by GitHub with no run, so merge `main` first.
   For a whole-tree reading of every job, read the daily scheduled run on `main`.
   `.github/ci-notes/ci.md` gives the full request rules.
