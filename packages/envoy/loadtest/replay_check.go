@@ -63,7 +63,7 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 // "Before and after across commits"), whose database may hold none of the version form's columns
 // and none of its functions, so each statement of this package that reads a version's text or its
 // size is written for the form read here (versions.Form.TextOf, SizeOf, DocumentSizeOf): on such a
-// database it is the statement this package ran before the form existed.
+// database it reads the markdown and size columns alone.
 func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
 	return versions.ReadFormIn(ctx, q, "public")
 }

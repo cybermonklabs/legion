@@ -2747,7 +2747,7 @@ func (v latestVersionRow) stored() versions.Stored {
 // the accessor (versions.Newest). A queued version carries the renderer version its row stores,
 // nil where its write stored no render stamp (queueVersionInsert), so it reads as that row will
 // once written. A document's latest version holds document text: one that stores a file is an
-// error, as it was while this read scanned the row's markdown itself.
+// error.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {

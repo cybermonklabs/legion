@@ -1,8 +1,7 @@
-// stored_formats_test.go holds the stored-format test of INFRA-7476 (plan S3, "The stored formats
-// and their fixtures", and task T4; check ca-format): each format a stored document version holds,
-// one fixture for each, captured from the release that wrote it (testdata/stored-formats/README.md),
-// is admitted and reads back as at the base commit, and a version that declares a newer schema
-// version is admitted by that declaration before any parse.
+// stored_formats_test.go holds the stored-format test: each format a stored document version
+// holds, one fixture for each, captured from the release that wrote it
+// (testdata/stored-formats/README.md), is admitted and reads back as at the base commit, and a
+// version that declares a newer schema version is admitted by that declaration before any parse.
 //
 // The test reaches each read only through a seam the base commit has - a route and a database
 // write - so the same file runs at the base, which records the answers each fixture is held to
@@ -44,8 +43,8 @@ var updateStoredFormats = flag.Bool("update-stored-formats", false,
 // storedFormatsDir is where the fixtures are, from this package's directory.
 var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
-// storedFormatFixtures are the fixtures of plan S3's table, one for each stored format, oldest
-// first: f01 is markdown stored as sent, before pmdoc, and f16 the previous release's format.
+// storedFormatFixtures are the fixtures, one for each stored format, oldest first: f01 is markdown
+// stored as sent, before pmdoc, and f16 the previous release's format.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
@@ -206,8 +205,8 @@ type storedFormatDocument struct {
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	// The column of migration M1 that a declaration stands in: at the head the statement changes
-	// nothing, and at the base it adds the column, which no reader there reads.
+	// The column a declaration stands in: at the head the statement changes nothing, and at the
+	// base it adds the column, which no reader there reads.
 	addSchemaVersionColumn(t, database)
 	createReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
@@ -411,11 +410,10 @@ func (p *storedFormatPlaces) place(value any) any {
 // stableStoredFormatAnswers is answers as answers.json holds them: each decoded as JSON, and each
 // id and time the server makes written as a placeholder (storedFormatPlaces).
 //
-// No member is left out as one the base makes again on each read. The plan names the tokens of a
-// version's blocks as such members (artifact_version_blocks_test.go, blocksBesideTheirTokens), but
-// a block's token hashes its content and not its id or its server-owned attributes (docs'
-// nodeToken), and two runs at the base and one at the head gave each fixture's blocks the same
-// tokens, so the comparison holds them too.
+// No member is left out as one the base makes again on each read. The tokens of a version's
+// blocks, which artifact_version_blocks_test.go leaves out (blocksBesideTheirTokens), are not such
+// members: a block's token hashes its content and not its id or its server-owned attributes (docs'
+// nodeToken), so the comparison holds them too.
 func stableStoredFormatAnswers(t *testing.T, answers map[string]storedFormatAnswer) map[string]any {
 	t.Helper()
 	places := &storedFormatPlaces{ids: map[string]string{}, times: map[string]string{}}

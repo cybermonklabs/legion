@@ -19,13 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The background passes' test of INFRA-7476's admission by the stored schema version (plan S3,
-// "Admission", and task T4): each pass that parses a stored version admits it by the schema version
-// it declares before the parse, and answers a version that declares one this build does not read
-// as it answers an element this build does not know. The test reaches each pass through the
-// package's API that the base commit has and writes each declaration by SQL, adding the
-// schema_version column where the database lacks it (addDeclaredColumn), so it compiles at the
-// base and fails there, where the declaration is read by nothing.
+// The background passes' test of the admission by the stored schema version: each pass that
+// parses a stored version admits it by the schema version it declares before the parse, and
+// answers a version that declares one this build does not read as it answers an element this
+// build does not know. The test reaches each pass through the package's API and writes each
+// declaration by SQL, adding the schema_version column where the database lacks it
+// (addDeclaredColumn).
 
 // backgroundVariant is one row of what a stored version holds and declares: known elements alone,
 // or beside an element this build does not know (UnknownElementForTest), and the schema version
@@ -55,8 +54,8 @@ func backgroundVariants() []backgroundVariant {
 // unknownBlock is a typed block this build's manifest does not know, as a newer build writes one.
 const unknownBlock = "\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
-// addDeclaredColumn adds migration M1's schema_version column where the database lacks it: at the
-// head it is there, and at the base it is added with no constraint, which no writer names.
+// addDeclaredColumn adds the schema_version column, with no constraint, where the database lacks
+// it. Where the migrations have run the column is there, so the statement changes nothing.
 func addDeclaredColumn(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -103,12 +102,11 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 	return newest
 }
 
-// TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent walks each pass of plan S3's
-// branches that parses a stored version with each variant of what the version holds and declares
-// (backgroundVariants). A version that declares the schema version after this build's and holds
-// known elements alone gets the outcome of unknown content: the block index's window pass (B13)
-// leaves the document owed and logs, where the base wrote windows of no block and cleared its
-// mark; a settlement whose carry reads it (B8) writes no version and leaves the document owed;
+// TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent walks each pass that parses a
+// stored version with each variant of what the version holds and declares (backgroundVariants). A
+// version that declares the schema version after this build's and holds known elements alone gets
+// the outcome of unknown content: the block index's window pass (B13) leaves the document owed and
+// logs; a settlement whose carry reads it (B8) writes no version and leaves the document owed;
 // the reopen's follow, which the ask repair runs after a reopen (B11), refuses it as newer
 // content, writing nothing; the edit notices (B19) send the notice of two versions that differ in
 // server-owned attributes alone, with its raw diff, since such a version is not judged; and the

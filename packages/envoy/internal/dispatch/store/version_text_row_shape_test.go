@@ -11,17 +11,13 @@ import (
 
 // Every invalid delta or schema-version shape on artifact_versions is refused with SQLSTATE
 // 23514 (check_violation), while a valid delta row, a valid whole row and a valid file row are
-// taken (INFRA-7476, plan S1.1 and S7 T2).
-//
-// At the base commit, before migration M1, the test adds the six nullable columns with no
-// constraint so each invalid write succeeds and the test fails on its assertions.
+// taken.
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
 
-	// No-op at the head where M1 added these columns; at the base commit it lets the invalid
-	// shapes below run against an unconstrained table so the test fails on its assertions.
+	// No-op where the migrations have added these columns.
 	if _, err := s.Pool.Exec(ctx, `
 		alter table artifact_versions
 		  add column if not exists text_form smallint,

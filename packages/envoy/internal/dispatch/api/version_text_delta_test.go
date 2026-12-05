@@ -1,16 +1,13 @@
-// version_text_delta_test.go holds the delta read tests of INFRA-7476 (plan S1.2 and task T2, the
-// check ca-delta-reads): a version stored whole and then turned into a delta reads as its whole
-// row through the SQL accessor and through every route that returns version text, a corrupt delta
-// is an error that gives no text, and turning a row into a delta keeps its stored search vector.
+// version_text_delta_test.go holds the delta read tests: a version stored whole and then turned
+// into a delta reads as its whole row through the SQL accessor and through every route that
+// returns version text, a corrupt delta is an error that gives no text, and turning a row into a
+// delta keeps its stored search vector.
 //
-// Each test reaches the code only through seams the base commit has, an HTTP route or a database
-// read or write, so it compiles at the base and fails there on its assertions (plan S7): it writes
-// its own deltas (deltaOf, deltaRow) rather than calling the versions package, and it adds M1's
-// columns itself (addVersionFormColumns), which changes nothing at the head and at the base lets
-// the base's own readers meet a delta row. Every version is written whole through the server and
-// then turned into a delta by an UPDATE through the migrated triggers. The first assertion of each
-// test reads a delta row through GET /api/v1/artifacts/{id}/versions/{n}, which the base serves as
-// a file version or with no text.
+// Each test reaches the code only through an HTTP route or a database read or write: it writes
+// its own deltas (deltaOf, deltaRow) rather than calling the versions package, and it adds the
+// version form's columns itself (addVersionFormColumns). Every version is written whole through
+// the server and then turned into a delta by an UPDATE through the migrated triggers. The first
+// assertion of each test reads a delta row through GET /api/v1/artifacts/{id}/versions/{n}.
 package api
 
 import (
@@ -45,9 +42,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// addVersionFormColumns adds each column of migration M1 that the database lacks. At the head M1
-// has added all six, so the statement changes nothing; at the base it adds them with no
-// constraint, so the base's readers meet the delta rows the tests write and fail on what they read.
+// addVersionFormColumns adds each column of the version form that the database lacks, with no
+// constraint. Where the migrations have run all six are there, so the statement changes nothing.
 func addVersionFormColumns(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -62,10 +58,10 @@ func addVersionFormColumns(t *testing.T, database *store.Store) {
 	}
 }
 
-// deltaOf is the delta of plan S1.2 that builds text from base: the bytes text shares with base at
-// its start and at its end as copies of base's bytes ([offset, length], in bytes), and the bytes
-// between as one insert (a JSON string). Each copy ends on a character boundary of both texts, so
-// the insert is whole UTF-8. Equal texts are one copy; an empty text is no operation at all.
+// deltaOf is the delta that builds text from base: the bytes text shares with base at its start
+// and at its end as copies of base's bytes ([offset, length], in bytes), and the bytes between as
+// one insert (a JSON string). Each copy ends on a character boundary of both texts, so the insert
+// is whole UTF-8. Equal texts are one copy; an empty text is no operation at all.
 func deltaOf(base, text string) []byte {
 	prefix := 0
 	for prefix < len(base) && prefix < len(text) && base[prefix] == text[prefix] {
@@ -99,9 +95,9 @@ func deltaOf(base, text string) []byte {
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
 }
 
-// deltaRow turns version number of artifactID into a delta row of plan S1.1's shape: text_form 2,
-// delta, delta_base number + 1, text_sha256 and text_length, with markdown and content null. It
-// writes what it is given, so a test can store a corrupt delta; turnIntoDeltas writes valid ones.
+// deltaRow turns version number of artifactID into a delta row: text_form 2, delta, delta_base
+// number + 1, text_sha256 and text_length, with markdown and content null. It writes what it is
+// given, so a test can store a corrupt delta; turnIntoDeltas writes valid ones.
 func deltaRow(t *testing.T, database *store.Store, artifactID string, number int, delta, sum []byte, length int) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
@@ -129,8 +125,8 @@ type wholeRow struct {
 	created time.Time
 }
 
-// wholeRows reads every version row of artifactID, by number, as the base reads a row: markdown
-// for its text.
+// wholeRows reads every version row of artifactID, by number, as a whole row: markdown for its
+// text.
 func wholeRows(t *testing.T, database *store.Store, artifactID string) []wholeRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -152,7 +148,7 @@ func wholeRows(t *testing.T, database *store.Store, artifactID string) []wholeRo
 }
 
 // turnIntoDeltas turns each of numbers of artifactID into the delta that builds its whole text
-// from the text of the version after it, by plan S1.2's chain rule: the version after each is a
+// from the text of the version after it, by the chain rule: the version after each is a
 // document version, the newest version stays whole, and no chain holds more than 15 deltas. It
 // reads every text before it writes, so the order of the writes does not matter.
 func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numbers ...int) {
@@ -182,9 +178,9 @@ func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numb
 	}
 }
 
-// deltaRig is a server on a database of its own that holds M1's columns, with the test hooks in,
-// so settle can quiesce its documents (POST /api/v1/artifacts/_test/quiesce), and the keyword
-// table's reach margin of the as-of searches (asOfReachMargin).
+// deltaRig is a server on a database of its own that holds the version form's columns, with the
+// test hooks in, so settle can quiesce its documents (POST /api/v1/artifacts/_test/quiesce), and
+// the keyword table's reach margin of the as-of searches (asOfReachMargin).
 type deltaRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -481,11 +477,11 @@ type deltaRead struct {
 }
 
 // reads is every read the delta test makes: each artifact's own reads, each version of each
-// artifact through every route that reads a version by number, with the variants plan S6 names,
-// and the issue's, the project's, the agent's, the references', the searches' and the related
-// terms' reads. Each read whose route answers as_of is read again at the cut, where a version made
-// after the cut answers 404; each route that does not answer as_of is read once with as_of, which
-// it refuses 400 before and after the change alike.
+// artifact through every route that reads a version by number, and the issue's, the project's,
+// the agent's, the references', the searches' and the related terms' reads. Each read whose route
+// answers as_of is read again at the cut, where a version made after the cut answers 404; each
+// route that does not answer as_of is read once with as_of, which it refuses 400 before and after
+// the change alike.
 func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -607,7 +603,7 @@ func (w *deltaWorld) read(t *testing.T, rig *deltaRig, read deltaRead) asOfAnswe
 	return rig.get(t, target, read.trees)
 }
 
-// deltaVolatile is a member of a route's answers that the base makes again on each read, so two
+// deltaVolatile is a member of a route's answers that a server makes again on each read, so two
 // reads of one state differ in it: left out of the comparison, with the reason.
 type deltaVolatile struct {
 	route  string
@@ -758,26 +754,26 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 
 // TestADeltaRowReadsAsItsWholeRow: each version of the world (seedDeltaWorld) is written whole
 // through the routes, read through every read of the walk (deltaWorld.reads), then turned into a
-// delta by an UPDATE through the migrated triggers, by plan S1.2's chain rule, and read again. The
+// delta by an UPDATE through the migrated triggers, by the chain rule, and read again. The
 // rows are chains of 0, 1 and 15 deltas, an empty text, a multibyte text whose copies fall beside
 // multibyte characters, a text equal to the version after it (one copy), a second artifact with
 // the same version numbers between the rows, a document an older renderer wrote, a former file
 // version of a document artifact and a real file.
 //
 // First, every delta row is read through GET /api/v1/artifacts/{id}/versions/{n}, which must
-// answer its whole text: the base serves a delta row as a file version or with no text. Then the
-// SQL accessor (artifact_version_text, after its presence) gives each row the whole row's text,
-// size, single-version hash (artifact_version_text_sha256) and stored search vector, and the
-// document_search rows do not change. Then every route of versionTextRoutes that returns version
-// text is walked: each read of it, at the present and, where the route answers as_of, at the cut,
-// which falls strictly inside the chain (its version 7 is a delta built through versions 8 to 16,
-// which hold a word version 7 does not), answers as it answered while every row was whole: status,
-// headers and body, but for the members deltaVolatileMembers names with their reasons. So the
-// text, the size, the single-version sha256, the list sha256 (absent for a document), the as-of
-// search hits, ranks and snippets and the related terms are each the whole row's. The going items'
-// text (plan S6 R14), read through goingItemText as going_items_test.go reads it, gives each
-// document's newest version and the issue's embedding text as before the change. Last, an approval
-// made after the change pins the hash of the whole text, as bob's approval made before it did.
+// answer its whole text. Then the SQL accessor (artifact_version_text, after its presence) gives
+// each row the whole row's text, size, single-version hash (artifact_version_text_sha256) and
+// stored search vector, and the document_search rows do not change. Then every route of
+// versionTextRoutes that returns version text is walked: each read of it, at the present and,
+// where the route answers as_of, at the cut, which falls strictly inside the chain (its version 7
+// is a delta built through versions 8 to 16, which hold a word version 7 does not), answers as it
+// answered while every row was whole: status, headers and body, but for the members
+// deltaVolatileMembers names with their reasons. So the text, the size, the single-version sha256,
+// the list sha256 (absent for a document), the as-of search hits, ranks and snippets and the
+// related terms are each the whole row's. The going items'
+// text, read through goingItemText as going_items_test.go reads it, gives each document's newest
+// version and the issue's embedding text as before the change. Last, an approval made after the
+// change pins the hash of the whole text, as bob's approval made before it did.
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)

@@ -6674,7 +6674,7 @@ Each item below names a path with its method and identity, then its purpose.
   The two document counters are declared as the process starts, so each reads 0 from the start rather than appearing at its first count, and the increase over a window that holds a restart counts each process's first replacement and first repair.
   `envoy_dispatch_search_record_failures_total`, with no label, counts the search records that could not be stored, each of whose searches answered as it would have; each also logs one WARN line naming the record's id and its source (`api.storeSearchRecord`), and never its words, caller or client ([Search](#search)).
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
-  Managed Prometheus scrapes it (INFRA-7295).
+  Managed Prometheus scrapes it.
 
 - `/api/v1/artifacts/_test/quiesce` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 

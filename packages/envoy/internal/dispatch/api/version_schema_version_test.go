@@ -1,12 +1,9 @@
-// version_schema_version_test.go holds the writers' test of INFRA-7476's stored schema version
-// (plan S3, "Writers", and task T4): each insert of a document version records
-// pmdoc.DocumentSince of the tree whose rendering it stores, by this build's manifest, and a file
-// version records none.
+// version_schema_version_test.go holds the writers' test of the stored schema version: each insert
+// of a document version records pmdoc.DocumentSince of the tree whose rendering it stores, by this
+// build's manifest, and a file version records none.
 //
-// The test reaches each writer only through a seam the base commit has, a route or the browser
-// editor's socket, and reads the record by SQL, so it compiles at the base and fails there on its
-// assertions (plan S7): it adds the column itself (addSchemaVersionColumn), which changes nothing
-// at the head and at the base leaves every writer's record null.
+// The test reaches each writer only through a route or the browser editor's socket and reads the
+// record by SQL, and it adds the column itself (addSchemaVersionColumn).
 package api
 
 import (
@@ -40,9 +37,8 @@ const (
 	schemaVersionMerges     = "Intro paragraph.\n\n:::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
 )
 
-// addSchemaVersionColumn adds migration M1's schema_version column where the database lacks it.
-// At the head M1 has added it, so the statement changes nothing; at the base it adds it with no
-// constraint, and each writer, naming its own columns, leaves it null.
+// addSchemaVersionColumn adds the schema_version column, with no constraint, where the database
+// lacks it. Where the migrations have run the column is there, so the statement changes nothing.
 func addSchemaVersionColumn(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(),
@@ -99,7 +95,7 @@ func recordedText(recorded *int) string {
 }
 
 // TestAStoredVersionRecordsTheSchemaVersionThatReadsIt holds each writer of a version to the
-// record of plan S3: each document version records pmdoc.DocumentSince of the tree it stores the
+// record: each document version records pmdoc.DocumentSince of the tree it stores the
 // rendering of, never the manifest's own version, and a file version records none. Each row is a
 // writer reached through the route or the surface it serves, and writes a version whose record
 // differs from the one its document's version before it holds, so a writer that copied an earlier

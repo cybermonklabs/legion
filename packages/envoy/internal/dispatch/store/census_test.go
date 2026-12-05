@@ -981,10 +981,10 @@ func TestCensusAdmitsTheShippedRenderStampMigrationAboveTheLimit(t *testing.T) {
 	}
 }
 
-// M1 (20261203203220) adds six nullable columns with no default and a NOT VALID check constraint
-// to artifact_versions, and M2 (20261203203221) creates and replaces SQL functions alone. Both
-// change only the catalog and read no stored row, so the pre-deploy census exempts them even when
-// artifact_versions is above TableLimit (INFRA-7476, plan S1.1, S1.3, S7 T2).
+// Migration 20261203203220 adds six nullable columns with no default and a NOT VALID check
+// constraint to artifact_versions, and 20261203203221 creates and replaces SQL functions alone.
+// Both change only the catalog and read no stored row, so the pre-deploy census exempts them even
+// when artifact_versions is above TableLimit.
 func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

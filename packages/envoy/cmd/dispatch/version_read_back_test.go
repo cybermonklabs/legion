@@ -2,10 +2,10 @@ package main
 
 // The comparison the two-build version tests (twobuild_versions_test.go, `go test -tags
 // twobuild`) hold each answer to: the manifest of what the previous build answered to each read of
-// a route that returns version text (dispatch://INFRA-7476, plan S6), and how a later answer of
-// the same read differs from it. This file carries no build constraint, so the untagged run holds
-// the comparison to its control (TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute)
-// with no build of the previous release.
+// a route that returns version text, and how a later answer of the same read differs from it. This
+// file carries no build constraint, so the untagged run holds the comparison to its control
+// (TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute) with no build of
+// the previous release.
 
 import (
 	"bytes"
@@ -51,7 +51,7 @@ type versionAnswer struct {
 	body   []byte
 }
 
-// unreadMember is a member of a route's JSON answers that the base makes again on each read, so two
+// unreadMember is a member of a route's JSON answers that a server makes again on each read, so two
 // reads of one state differ in it: the comparison leaves it out, with the reason. path names it
 // from the answer's top level.
 type unreadMember struct {

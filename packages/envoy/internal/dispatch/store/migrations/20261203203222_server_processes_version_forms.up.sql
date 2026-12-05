@@ -1,5 +1,5 @@
 -- 20261203203222_server_processes_version_forms.up.sql
--- INFRA-7476: highest artifact_versions.text_form each registered server process reads, so a
+-- Highest artifact_versions.text_form each registered server process reads, so a
 -- future delta-writing pass knows when every live process in the fleet reads delta rows.
 --
 -- version_forms 2 is a build that reads delta rows (processes.VersionForms). 0, the default, is a

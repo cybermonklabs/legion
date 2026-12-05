@@ -447,8 +447,8 @@ func Match(ctx context.Context, q Querier, artifactID, text string) (matched, ne
 // columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1
 // to $n (Args). Insert adds the two columns only this package names, the version's text
 // (markdown) and the schema version that reads it (schema_version), as the two parameters after
-// the caller's, so a caller's statement is the one it wrote before this package existed with one
-// more column.
+// the caller's, $n+1 and $n+2: the statement is the caller's insert with those two columns after
+// its own.
 type InsertParams struct {
 	// With is the `with` clause the statement opens with, "" for none.
 	With string

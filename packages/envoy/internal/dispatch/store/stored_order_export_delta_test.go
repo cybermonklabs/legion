@@ -20,10 +20,10 @@ import (
 
 // TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor drives stored_order_export in
 // loadtest/cluster/cluster.sh against a migrated Dispatch database holding a delta version
-// (text_form = 2, markdown IS NULL), a whole version, and a file version (INFRA-7476, R1/R2).
+// (text_form = 2, markdown IS NULL), a whole version, and a file version.
 //
-// R1 requires every reader of version text in Go and SQL under packages/envoy, the load test
-// included, to go through the accessor. A query that reads artifact_versions.markdown with
+// Every reader of version text in Go and SQL under packages/envoy, the load test included, goes
+// through the accessor. A query that reads artifact_versions.markdown with
 // `markdown is not null` silently returns no row for a delta version and leaves version-<n>.md out
 // of the stored-order mismatch evidence with no error.
 func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) {

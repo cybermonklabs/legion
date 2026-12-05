@@ -1088,7 +1088,7 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 
 // Registration and re-admission (both after a lapsed heartbeat and after a prune) write
 // VersionForms (2) into server_processes.version_forms, while a row written by an earlier build
-// that omits the column reads the default 0 (INFRA-7476, plan S1.4, S7 T2).
+// that omits the column reads the default 0.
 func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.

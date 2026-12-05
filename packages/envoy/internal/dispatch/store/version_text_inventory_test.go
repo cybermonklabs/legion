@@ -1,7 +1,7 @@
-// The inventory of every reader and writer of a version's text (INFRA-7476, plan S5): a scan of the
-// envoy module's Go source for SQL that names a text column of artifact_versions outside the
-// accessor package, internal/dispatch/versions, and a read of the database's catalog for each SQL
-// function and trigger that reads one.
+// The inventory of every reader and writer of a version's text: a scan of the envoy module's Go
+// source for SQL that names a text column of artifact_versions outside the accessor package,
+// internal/dispatch/versions, and a read of the database's catalog for each SQL function and
+// trigger that reads one.
 
 package store
 
@@ -25,8 +25,8 @@ import (
 )
 
 // versionTextColumns are the columns of artifact_versions that hold or describe a version's text:
-// markdown and search, as at the base, and the columns migration M1 adds (plan S1.1). Only the
-// accessor package names them.
+// markdown and search, and the columns migration 20261203203220_artifact_versions_text_form adds.
+// Only the accessor package names them.
 var versionTextColumns = map[string]bool{
 	"markdown": true, "search": true, "text_form": true, "delta": true, "delta_base": true,
 	"text_sha256": true, "text_length": true, "schema_version": true,
@@ -1686,8 +1686,7 @@ func (a *versionTextSQL) readColumns() {
 // rule, has the body of its pin; and each trigger is pinned. So a new read added to any of them,
 // or a new object that reads, fails the test.
 
-// versionTextAccessorFunctions are the accessor's SQL functions (plan S1.3), each by the md5 of its
-// prosrc at the head.
+// versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
 	"artifact_version_text":           "b8870f6b9fa352bce7307a79ac925226",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
@@ -1697,7 +1696,7 @@ var versionTextAccessorFunctions = map[string]string{
 }
 
 // versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
-// by the md5 of its prosrc, with the reason it stays (plan S5, "SQL objects").
+// by the md5 of its prosrc, with the reason it stays.
 var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"issue_embedding_spec": {
 		md5:    "5621ca9febdbb132063030088a349ff0",

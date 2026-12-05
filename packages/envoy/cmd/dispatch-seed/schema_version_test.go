@@ -10,15 +10,14 @@ import (
 )
 
 // TestTheSeedRecordsTheSchemaVersionOfEachVersion holds the seed's version rows to the record
-// every writer of a document version keeps (INFRA-7476, plan S3 and decision D3): each records
-// the schema version that reads its text, pmdoc.DocumentSince of its markdown read back
-// (pmdoc.ParseRendering), and never the manifest's own version. The seed writes its versions by
-// COPY (writeDocument), through no server writer, so no test of those writers holds its rows: a
-// data set whose versions recorded nothing, or another number, is not one the server writes.
+// every writer of a document version keeps: each records the schema version that reads its text,
+// pmdoc.DocumentSince of its markdown read back (pmdoc.ParseRendering), and never the manifest's
+// own version. The seed writes its versions by COPY (writeDocument), through no server writer, so
+// no test of those writers holds its rows: a data set whose versions recorded nothing, or another
+// number, is not one the server writes.
 //
 // The test reads the record by SQL and adds the column where the database lacks it, which
-// changes nothing on this release's schema; on a schema with no such column the seed names its
-// own columns and leaves the record null, and the test fails there.
+// changes nothing on this release's schema.
 func TestTheSeedRecordsTheSchemaVersionOfEachVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

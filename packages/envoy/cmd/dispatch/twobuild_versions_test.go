@@ -1,11 +1,11 @@
 //go:build twobuild
 
-// The stored-version half of the two-build suite (dispatch://INFRA-7476, plan S6 and S7 T5). Every
-// version the previous build wrote on a database it alone migrated reads back through this build,
-// once this build's migrations have run, as the previous build answered it before they ran; and
-// each build reads every version the other writes as its writer reads it, the CLI of each build
-// among the readers. twobuild_harness_test.go holds the harness both tests start their builds
-// with, and version_read_back_test.go the comparison they hold each answer to, with its control.
+// The stored-version half of the two-build suite. Every version the previous build wrote on a
+// database it alone migrated reads back through this build, once this build's migrations have
+// run, as the previous build answered it before they ran; and each build reads every version the
+// other writes as its writer reads it, the CLI of each build among the readers.
+// twobuild_harness_test.go holds the harness both tests start their builds with, and
+// version_read_back_test.go the comparison they hold each answer to, with its control.
 
 package main
 
@@ -359,12 +359,11 @@ func (d *servedDocument) downloadRead(number int) versionRead {
 		target: "/api/v1/artifacts/" + d.id + "/versions/" + n + "?download=true"}
 }
 
-// reads is every read of the routes that return version text (plan S6) that names the document:
-// R3, its reads with their version lists; R4, its text now; R6, its changes from its first version
-// to its last; R12, its events, a named version's diff among them; and of each version, R1, the
-// JSON, the raw bytes, the blocks and the display trees by id and under its owner's slug, and R2,
-// the /api/v2 version with and without its blocks. A file has no text, changes or events of a
-// document.
+// reads is every read of the routes that return version text that names the document: its reads
+// with their version lists; its text now; its changes from its first version to its last; its
+// events, a named version's diff among them; and of each version, the JSON, the raw bytes, the
+// blocks and the display trees by id and under its owner's slug, and the /api/v2 version with and
+// without its blocks. A file has no text, changes or events of a document.
 func (d *servedDocument) reads() []versionRead {
 	var reads []versionRead
 	add := func(subject, route, target string, trees bool) {
@@ -458,7 +457,7 @@ type previousWorld struct {
 }
 
 // servedApproval is an approval of version number of a document: its content hash as the previous
-// build stored it (artifact_reviews.content_sha256, plan S6 R13).
+// build stored it (artifact_reviews.content_sha256).
 type servedApproval struct {
 	document *servedDocument
 	number   int
@@ -641,7 +640,7 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 // recordManifest reads every read through p until two readings in a row answer alike, and answers
 // the last: the previous build's answers once what its writes left running has finished. A read
 // whose answer changes on every reading never settles, and the wait gives up naming it: a member
-// the base makes again on each read belongs in unreadMembers or unreadHeaders, with its reason.
+// a server makes again on each read belongs in unreadMembers or unreadHeaders, with its reason.
 func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
@@ -669,8 +668,8 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // must hold answers, versions and approvals, or the comparison would hold nothing.
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
-// its boot started has run, every answer of this build equals the manifest, but for the members the
-// base makes again on each read (unreadMembers, unreadHeaders); so does every answer of the
+// its boot started has run, every answer of this build equals the manifest, but for the members a
+// server makes again on each read (unreadMembers, unreadHeaders); so does every answer of the
 // previous build, which still serves beside it; each version keeps its id and raw SHA-256 and each
 // approval its content hash; no row holds a delta, and none the previous build wrote before the
 // record holds a schema version. A difference names the build, the version or list, the route and
@@ -900,7 +899,7 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // next version, an edit, a named version, and a settlement through the document socket its own page
 // opens; the test records which build wrote each version. The other build reads each document and
 // each version through the routes that return version text (servedDocument.reads), and each answer
-// equals the writer's own answer to the same read, but for the members the base makes again on
+// equals the writer's own answer to the same read, but for the members a server makes again on
 // each read; and each version it reads holds what its writer wrote. No row holds a delta
 // (text_form and delta are null). Each version this build wrote records pmdoc.DocumentSince of its
 // text as its schema version; each the previous build wrote records none, unless the previous

@@ -1,14 +1,11 @@
-// version_schema_admission_test.go holds the routes' test of INFRA-7476's admission by the stored
-// schema version (plan S3, "Admission" and "The branches that parse a stored version", and task
-// T4): a version that declares a schema version this build does not read is refused by that
+// version_schema_admission_test.go holds the routes' test of the admission by the stored schema
+// version: a version that declares a schema version this build does not read is refused by that
 // declaration before any parse, and each branch that parses a stored version then answers it as
 // the branch answers an element this build does not know.
 //
-// The test reaches each branch only through a seam the base commit has - a route, the browser
-// editor's socket, a database write - so it compiles at the base and fails there on its
-// assertions (plan S7): it adds the schema_version column itself (addSchemaVersionColumn) and
-// writes each declaration by SQL, which the base's readers never read, so the base parses a
-// declared newer version of known elements as the known content it holds.
+// The test reaches each branch only through a route, the browser editor's socket or a database
+// write: it adds the schema_version column itself (addSchemaVersionColumn) and writes each
+// declaration by SQL.
 package api
 
 import (
@@ -51,10 +48,10 @@ type declaredVariant struct {
 }
 
 // declaredVariants is the five rows every branch is walked with: known elements declaring
-// nothing, the base's own case; known elements declaring this build's schema version, which the
-// admission passes; known elements declaring the version after it, which only the admission
-// refuses, since the parse reads them; and an element this build does not know declaring nothing
-// and declaring this build's version, which the parse refuses either way.
+// nothing; known elements declaring this build's schema version, which the admission passes;
+// known elements declaring the version after it, which only the admission refuses, since the
+// parse reads them; and an element this build does not know declaring nothing and declaring this
+// build's version, which the parse refuses either way.
 func declaredVariants() []declaredVariant {
 	reads := pmdoc.SchemaVersion()
 	return []declaredVariant{
@@ -143,22 +140,22 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 }
 
 // TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse walks each route row of the branches
-// that parse a stored version (plan S3, B1 to B24) with each variant of what the version holds and
-// declares (declaredVariants). A version that declares the schema version after this build's and
-// holds known elements alone gets the outcome of unknown content: 409 DOC_NEWER_CONTENT from the
-// reads at a cut and the changes route (B1 to B5), a write that carries an approval (B8), the
-// reopen's follow (B10, B11), the text routes over a history that does not load (B12) and the
-// rebuilds (B17, B18); and the base's answer for unknown content from the branches that read past
-// it: a pinned tree drawn without footnote labels (B6), a keep not carried across a renderer
-// change (B7), an approval not restored (B9), a new version written from the live tree (B14, B15),
-// and the spec-form reads' unreadable finding and unread records (B21 to B23). Each of those
+// that parse a stored version with each variant of what the version holds and declares
+// (declaredVariants). A version that declares the schema version after this build's and holds
+// known elements alone gets the outcome of unknown content: 409 DOC_NEWER_CONTENT from the reads
+// at a cut and the changes route (B1 to B5), a write that carries an approval (B8), the reopen's
+// follow (B10, B11), the text routes over a history that does not load (B12) and the rebuilds
+// (B17, B18); and the answer for unknown content from the branches that read past it: a pinned
+// tree drawn without footnote labels (B6), a keep not carried across a renderer change (B7), an
+// approval not restored (B9), a new version written from the live tree (B14, B15), and the
+// spec-form reads' unreadable finding and unread records (B21 to B23). Each of those
 // differs from what the same known elements get declaring nothing or this build's version, which
 // each row asserts too, so a row fails where the admission is taken out. An unknown element gets
 // the same outcomes by its parse, declared or not. The raw download, the version JSON without
 // blocks and the text at a cut of a version holding no ask block parse nothing, and give every
 // variant its stored bytes. The background passes (B8's settlement, B11's repair, B13, B19, B20)
-// are docs' TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and B24 is the
-// sizing census's TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
+// are docs' TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and the sizing
+// census's replay is TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
 func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -330,7 +327,7 @@ func declaredDecisionKeeps(t *testing.T) {
 // and the agent changed its paragraph at version 2 (approveThenChange). Each later write that
 // changes the paragraph again reads version 1 for the carry cases (docs' approvedVersion): the
 // edit route and the upload write their versions where it reads, and refuse 409 where it holds
-// what this build cannot read, as at the base.
+// what this build cannot read.
 func declaredApprovedCarry(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -390,7 +387,7 @@ func declaredRestoredApproval(t *testing.T) {
 // closed, which the reopen follows (docs' FollowClosedIssueVersions). Over an approval request
 // waiting on the person at version 1 the keep-turn rule parses version 2 (B10); over alice's
 // approval of version 1 the carry parses it (B11). The reopen refuses 409 where version 2 holds
-// what this build cannot read, as at the base, and is taken otherwise.
+// what this build cannot read, and is taken otherwise.
 func declaredReopenFollow(t *testing.T) {
 	for _, branch := range []struct {
 		name   string
@@ -449,8 +446,7 @@ func halfDonePrune(t *testing.T, database *store.Store, artifactID string) {
 // that version from the room's state; the room is then left behind the stored head by a half-done
 // prune (halfDonePrune), so the read loads the stored history, which does not decode
 // (invalidLoadOnceStore). A version holding known elements is served from its stored text; one
-// this build cannot read is 409 DOC_NEWER_CONTENT, where the base answered an unknown element
-// DOCUMENT_UNLOADABLE.
+// this build cannot read is 409 DOC_NEWER_CONTENT.
 func declaredStoredText(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -542,8 +538,7 @@ func declaredSettlement(t *testing.T) {
 // declaredRebuild walks B17 and B18, the rebuild of a document whose stored history does not load:
 // from its latest version, which the rebuild parses (B17), and from supplied markdown, which reads
 // that version back as the tree before the write (B18). Both refuse 409 where the version holds
-// what this build cannot read; the base refused it from the latest version and ignored it under
-// supplied markdown.
+// what this build cannot read.
 //
 // B16, the supplied-markdown rebuild's test of whether the latest version holds its rendering
 // (latestVersionRow.holds), meets no version a newer build wrote: B17 refuses such a version before
