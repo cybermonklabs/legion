@@ -14,6 +14,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,6 +58,16 @@ func newGhRelayCache() *ghRelayCache {
 		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound}
 }
 
+// bodyBound reserves metadata and its length before subtracting from the complete answer bound.
+// A negative result means even an empty body cannot be cached.
+func (c *ghRelayCache) bodyBound(metadataSize int) int64 {
+	if metadataSize < 0 || metadataSize > ghCacheMetadataBound ||
+		c.answerBound < 4 || int64(metadataSize) > c.answerBound-4 {
+		return -1
+	}
+	return c.answerBound - 4 - int64(metadataSize)
+}
+
 type ghCacheAnswer struct {
 	Status  int
 	Header  http.Header
@@ -69,15 +80,15 @@ func ghCacheEncodeAnswer(answer ghCacheAnswer) ([]byte, error) {
 	size := 0
 	for _, header := range []http.Header{answer.Header, answer.Trailer} {
 		for name, values := range header {
-			size += len(name) + 8
-			if size > ghCacheMetadataBound {
+			if len(name) > ghCacheMetadataBound-8-size {
 				return nil, nil
 			}
+			size += len(name) + 8
 			for _, value := range values {
-				size += len(value) + 4
-				if size > ghCacheMetadataBound {
+				if len(value) > ghCacheMetadataBound-4-size {
 					return nil, nil
 				}
+				size += len(value) + 4
 			}
 		}
 	}
@@ -221,11 +232,12 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		r.failed(c.remove(r.ctx, r.name, info))
 		return nil
 	}
-	if info.Size() < ghCacheHeaderSize+ghCacheTagSize+4 ||
-		info.Size() > ghCacheHeaderSize+c.answerBound+ghCacheTagSize {
+	size := info.Size()
+	if size < ghCacheHeaderSize+ghCacheTagSize+4 || size > math.MaxInt ||
+		size-ghCacheHeaderSize-ghCacheTagSize > c.answerBound {
 		return bad(errGhCachePrivate)
 	}
-	data := make([]byte, int(info.Size()))
+	data := make([]byte, int(size))
 	if _, err := io.ReadFull(file, data); err != nil {
 		return bad(err)
 	}
@@ -240,9 +252,12 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	if c.now().Sub(time.Unix(stored, 0)) >= ghCacheLifetime {
 		return bad(nil)
 	}
-	metadataSize := int(binary.BigEndian.Uint32(plain[len(plain)-4:]))
-	bodySize := len(plain) - 4 - metadataSize
-	if metadataSize > ghCacheMetadataBound || bodySize < 0 || int64(len(plain)) > c.answerBound {
+	metadataSize := binary.BigEndian.Uint32(plain[len(plain)-4:])
+	if metadataSize > ghCacheMetadataBound {
+		return bad(errGhCachePrivate)
+	}
+	bodySize := len(plain) - 4 - int(metadataSize)
+	if bodySize < 0 || int64(len(plain)) > c.answerBound {
 		return bad(errGhCachePrivate)
 	}
 	var answer ghCacheAnswer
@@ -288,7 +303,7 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	if metadata == nil {
 		return response, nil
 	}
-	bodyBound := r.cache.answerBound - int64(len(metadata)) - 4
+	bodyBound := r.cache.bodyBound(len(metadata))
 	if bodyBound < 0 || response.ContentLength > bodyBound {
 		return response, nil
 	}
@@ -296,8 +311,14 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	if capacity < 0 {
 		capacity = min(32<<10, bodyBound)
 	}
+	// Metadata is bounded above, and the body capacity must leave room for all framing
+	// before converting the untrusted Content-Length to the native allocation size.
+	overhead := ghCacheHeaderSize + len(metadata) + 4 + ghCacheTagSize
+	if capacity > int64(math.MaxInt-overhead) {
+		return response, nil
+	}
 	return response, &ghCacheCapture{read: r, answer: answer, metadata: metadata,
-		data: make([]byte, ghCacheHeaderSize, ghCacheHeaderSize+int(capacity)+len(metadata)+4+ghCacheTagSize)}
+		data: make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
 }
 
 // ghCacheCapture receives bytes only as they stream to gh. The raw body is followed by binary
@@ -312,25 +333,42 @@ type ghCacheCapture struct {
 
 func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	if s.data != nil {
-		if int64(len(s.data)-ghCacheHeaderSize)+int64(len(data))+int64(len(s.metadata))+4 > s.read.cache.answerBound {
+		bodyBound := s.read.cache.bodyBound(len(s.metadata))
+		bodySize := int64(len(s.data) - ghCacheHeaderSize)
+		if bodySize < 0 || bodySize > bodyBound || int64(len(data)) > bodyBound-bodySize || !s.grow(len(data)) {
 			s.data = nil
 		} else {
-			s.grow(len(data))
 			s.data = append(s.data, data...)
 		}
 	}
 	return len(data), nil
 }
 
-func (s *ghCacheCapture) grow(extra int) {
-	if len(s.data)+extra <= cap(s.data) {
-		return
+// grow checks its own bound before adding sizes or doubling capacity. Failure abandons only
+// the cache capture; callers must not append after it returns false.
+func (s *ghCacheCapture) grow(extra int) bool {
+	bound := min(s.read.cache.answerBound, int64(math.MaxInt-ghCacheHeaderSize-ghCacheTagSize))
+	if bound < 0 {
+		s.data = nil
+		return false
 	}
-	capacity := min(max(2*cap(s.data), len(s.data)+extra),
-		ghCacheHeaderSize+int(s.read.cache.answerBound)+ghCacheTagSize)
+	limit := int(bound) + ghCacheHeaderSize + ghCacheTagSize
+	if extra < 0 || len(s.data) > limit || extra > limit-len(s.data) {
+		s.data = nil
+		return false
+	}
+	required := len(s.data) + extra
+	if required <= cap(s.data) {
+		return true
+	}
+	capacity := limit
+	if cap(s.data) <= limit/2 {
+		capacity = max(2*cap(s.data), required)
+	}
 	data := make([]byte, len(s.data), capacity)
 	copy(data, s.data)
 	s.data = data
+	return true
 }
 
 func (s *ghCacheCapture) store() {
@@ -350,11 +388,12 @@ func (s *ghCacheCapture) store() {
 			return
 		}
 	}
-	if int64(len(s.data)-ghCacheHeaderSize)+int64(len(s.metadata))+4 > s.read.cache.answerBound {
+	bodyBound := s.read.cache.bodyBound(len(s.metadata))
+	bodySize := int64(len(s.data) - ghCacheHeaderSize)
+	if bodySize < 0 || bodySize > bodyBound || !s.grow(len(s.metadata)+4+ghCacheTagSize) {
 		s.data = nil
 		return
 	}
-	s.grow(len(s.metadata) + 4 + ghCacheTagSize)
 	s.data = append(s.data, s.metadata...)
 	s.data = binary.BigEndian.AppendUint32(s.data, uint32(len(s.metadata)))
 	s.data[0] = 1
