@@ -216,6 +216,10 @@ func TestGitHubConditionalCallerValidators(t *testing.T) {
 			// A caller's validator also bypasses an existing entry, without changing it.
 			r.answerWith(conditionalAnswer(http.StatusNotModified, http.Header{"Etag": {`"not-ours"`}}, ""))
 			answer, body := conditionalGet(t, r, client, "/caller/200", http.Header{field: {own}})
+			seen := r.requests()
+			if got := seen[len(seen)-1].Header.Get(field); got != own {
+				t.Fatalf("warm-cache own validator = %q, want %q", got, own)
+			}
 			if answer.StatusCode != 304 || body != "" {
 				t.Fatalf("caller got a cached body: %d %q", answer.StatusCode, body)
 			}
@@ -407,6 +411,12 @@ func TestGitHubConditionalStorePolicy(t *testing.T) {
 			answer, got := conditionalGet(t, r, client, path, row.request)
 			if answer.StatusCode != row.status || got != body {
 				t.Fatalf("upstream answer changed: %d, body length %d", answer.StatusCode, len(got))
+			}
+			r.proxy.githubCache.mu.Lock()
+			count := r.proxy.githubCache.lru.Len()
+			r.proxy.githubCache.mu.Unlock()
+			if count != 0 {
+				t.Fatalf("nonstorable answer retained %d cache entries", count)
 			}
 			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"next"`}}, "next"))
 			conditionalGet(t, r, client, path, nil)

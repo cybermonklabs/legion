@@ -2909,8 +2909,10 @@ When in-flight allocations alone fill the budget, the response streams without b
 An entry expires 60 minutes after storage, even if later requests revalidate it.
 Expiry follows storage order, independently of the access order used for eviction.
 Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at most 2 MiB can be stored.
-Answers with `Set-Cookie`, `Vary: *`, or a credential in their headers or body are not stored.
+Answers with `Set-Cookie` or `Vary: *` are not stored.
+Answers whose headers or as-received body bytes contain the current request's credential bytes are also not stored.
 For gzip, the proxy checks both the received bytes and the decoded bytes for the current request's credentials.
+The proxy does not decode application encodings such as base64 to search for credentials.
 A `304` that changes the body's encoding requires the same inspection before the cache keeps the updated headers.
 Decoded gzip content must also be at most 2 MiB.
 Decode failures, unsupported encodings, and multiple content encodings prevent storage.
