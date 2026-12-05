@@ -72,9 +72,7 @@ export function documentFrame(
 }
 
 /** The text read's required fields, with the token and state of the named document fixture. */
-export function documentText(
-  name: "document_start" | "document" = "document_start"
-): ArtifactText {
+export function documentText(name: "document_start" | "document" = "document_start"): ArtifactText {
   const state = frame(name) as unknown as LiveDocumentStart;
   return {
     markdown:

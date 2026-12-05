@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIVE_DOCUMENT_REFUSAL_CODES } from "@legion/contracts";
+import { type DocumentLiveView, LIVE_DOCUMENT_REFUSAL_CODES } from "@legion/contracts";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
@@ -1137,7 +1137,10 @@ test("--reconnect-spread-ms is the window the first attempt's wait is drawn from
   }
 });
 
-const documentView = subscribeDocument.view;
+const documentView: DocumentLiveView = {
+  artifact_id: subscribeDocument.view.artifact_id,
+  kind: "document",
+};
 const documentTarget = `/api/v1/artifacts/${documentView.artifact_id}/text`;
 type DocumentTextState = Parameters<typeof documentText>[0];
 
@@ -1254,11 +1257,7 @@ for (const { name, before, after } of [
       const dispatch = documentDispatch({ after, before });
       const run = await runProbeToEnd([...documentArgs(dispatch), "--compare"]);
       expect(run.code, `${name}: ${run.stderr}`).toBe(1);
-      expect(dispatch.order).toEqual([
-        "read before start",
-        "document_start",
-        "read after start",
-      ]);
+      expect(dispatch.order).toEqual(["read before start", "document_start", "read after start"]);
       expect(dispatch.textReads.map((read) => read.path)).toEqual([documentTarget, documentTarget]);
       expect(run.stdout + run.stderr).not.toContain(TOKEN);
     },
