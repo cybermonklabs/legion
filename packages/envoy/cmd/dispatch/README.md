@@ -5822,6 +5822,17 @@ It is written at INFO when the request ends, through the process's own logger:
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
 ```
 
+Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
+After the relay result and any withdrawal write attempt, Dispatch reads the listener registry and logs the result in separate work that the HTTP response does not wait for.
+The listener client's call window bounds the lookup.
+The line names the target session, caller kind, person, acting session, registered plugin and version, turn, outcome, and withdrawal counts (`withdrawn_recorded`, `withdrawn_skipped`).
+`elapsed_ms` ends when the relay answers or the HTTP wait ends, before database writes or the registry lookup.
+The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
+It carries no message body.
+While serving, Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
+It has the same correlation fields and withdrawal counts.
+Its `elapsed_ms` ends when Dispatch accepts the late answer.
+
 Each item below names a field of the line, then what it holds.
 
 - `method`
@@ -6286,6 +6297,35 @@ It makes the merge itself, so do not merge first: it refuses a tree that is mid-
 Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
+
+**Stopping an agent turn.**
+`POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
+They require a session UUID and `{turn_id}` from the live view.
+Dispatch sends a request for that turn on the session's core NATS control subject.
+Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
+A Stop that Dispatch has already admitted keeps its five-second reply window during graceful shutdown.
+Stop and replay do not wait for the NATS connection lock or reply subscription cleanup past their own deadlines.
+
+`200` echoes `turn_id` and the session's outcome.
+`stopped` always includes `withdrawn`, even when empty.
+The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
+Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
+Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+Dispatch commits these writes before replying `200`, including during graceful shutdown.
+The receipt reaches the browser feed but is not sent to Envoy.
+A previously marked attempt still appears in the answer but receives no new write.
+
+`nothing_to_stop` changes nothing.
+`cannot_stop` includes the session's reason.
+No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
+A timeout warns that the turn may still stop.
+Dispatch cannot recall a publish already in progress.
+While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
+Dispatch skips late collection if shutdown is already in progress.
+Shutdown cancels the late wait, any late withdrawal write and the registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
+Dispatch gives the withdrawal write its own deadline and logs late replies separately from the HTTP result.
+An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.

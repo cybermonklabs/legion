@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 
+import stop from "../fixtures/agent-stream-stop.json";
 import {
   completedShellOutput,
+  isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamInterrupt,
+  parseAgentStreamInterruptAnswer,
   shellCommandReportOutput,
 } from "./agent-stream";
 
@@ -86,3 +90,22 @@ test("a spawn failure with multiline details is not a completed report", () => {
     expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
   }
 });
+
+// The Go readers use the same rows, including values at and just past the wire limits.
+for (const { name, valid, value } of stop.turnFrames) {
+  test(`turn frame: ${name}`, () => {
+    expect(isAgentStreamTurnFrame(value)).toBe(valid);
+  });
+}
+
+for (const { name, valid, value } of stop.interrupts) {
+  test(`interrupt: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterrupt(value)).toEqual(valid ? value : null);
+  });
+}
+
+for (const { name, valid, value } of stop.interruptAnswers) {
+  test(`interrupt answer: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
+  });
+}

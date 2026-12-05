@@ -17,10 +17,11 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 
 import type { Message } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
-import { AgentThread } from "./AgentThread";
+import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -276,9 +277,13 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
+    const sourceMarks =
+      source.author.kind === "user" && withdrawnFromSession(source.deliveries, sessionId)
+        ? { ...marks, withdrawnBody: source.body }
+        : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
-      timeline.push({ ...message, metadata: dispatchMetadata(marks) });
+      timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;
     }
     local.set(
@@ -286,7 +291,7 @@ function mergeTranscript(
       sendRow(
         slot,
         message,
-        { ...marks, dispatchTurn: dispatchId(source.id), turn: undefined },
+        { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
         source.created_at,
         message.stream
       )
@@ -495,8 +500,10 @@ export function AgentRuntimeThread({
   replayCount,
   replayedIds,
   resetKey,
+  sendAgain,
   sendDisabled,
   sessionId,
+  stop,
   stored,
   storedPending,
   streamStatus,
@@ -530,9 +537,11 @@ export function AgentRuntimeThread({
   replayCount: number;
   replayedIds: ReadonlySet<string>;
   resetKey: string;
+  sendAgain: SendAgainControl;
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
+  stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
   storedPending: boolean;
@@ -541,9 +550,13 @@ export function AgentRuntimeThread({
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
+  const { messages: streamedMessages, results } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
-  const stream = useMemo(() => toThreadMessages(conversation), [conversation]);
-  const turns = useMemo(() => dispatchTurns(conversation), [conversation]);
+  const stream = useMemo(
+    () => toThreadMessages({ messages: streamedMessages, results }),
+    [results, streamedMessages]
+  );
+  const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -682,8 +695,10 @@ export function AgentRuntimeThread({
         placeholder={placeholder}
         replayCount={replayCount}
         resetKey={resetKey}
+        sendAgain={sendAgain}
         sends={sends}
         sessionId={sessionId}
+        stop={stop}
         storedPending={storedPending}
       />
     </AssistantRuntimeProvider>

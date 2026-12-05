@@ -26,7 +26,8 @@ export interface DispatchAuthor {
  * Dispatch message, which the same message carries as `dispatch:<id>` when only the stored copy
  * is shown. `deleted` and `edited` are the marks a stored issue message carries once its author
  * corrected it: a deleted message's text is cleared, so the turn draws the deleted line in its
- * place.
+ * place. `withdrawnBody` is Dispatch's stored text for a withdrawn message and is what Send
+ * again sends, even if the streamed turn also shows a shell report or a picture.
  */
 export interface DispatchMarks {
   readonly author?: DispatchAuthor;
@@ -39,6 +40,7 @@ export interface DispatchMarks {
   readonly heldSendRowKey?: string;
   readonly model?: string;
   readonly turn?: string;
+  readonly withdrawnBody?: string;
 }
 
 /** The `metadata` a stored message is handed to assistant-ui with. */
@@ -84,6 +86,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
+    withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
   };
 }
 

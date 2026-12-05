@@ -36,9 +36,12 @@ export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
+/** How long Dispatch waits for a stop answer. */
+export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
+
 /**
- * Caps the publisher applies before a frame leaves the session. NATS refuses a payload over
- * 1 MiB, and a tool that reads a large file would otherwise re-send it on every snapshot.
+ * Caps for the live stream and its stop protocol. NATS refuses a payload over 1 MiB, and
+ * a tool that reads a large file would otherwise re-send it on every snapshot.
  */
 export const AGENT_STREAM_LIMITS = {
   /** Assistant or user prose, and reasoning, per part. */
@@ -55,6 +58,12 @@ export const AGENT_STREAM_LIMITS = {
   commands: 500,
   commandNameChars: 100,
   commandDescriptionChars: 200,
+  /** The opaque id of a turn, in Unicode code points. */
+  turnIdChars: 200,
+  /** The session's reason it cannot stop a turn, in Unicode code points. */
+  stopReasonChars: 200,
+  /** Dispatch message ids in a stopped answer. */
+  withdrawnMessages: 100,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -127,10 +136,10 @@ export function isTypableCommandName(name: string): boolean {
 }
 
 /**
- * The model and thinking level the session runs now, as its own `/model` and `/effort` report them
- * (INFRA-195): the whole state each time it changes, kept in every replay just before the
- * `commands` frame. A person switches either by sending `/model <provider/id>` or `/effort <level>`,
- * which the session runs as typed input; this frame only shows the result.
+ * The model and thinking level the session runs now, as its own `/model` and `/effort` report them:
+ * the whole state each time it changes, kept in every replay after any `turn` frame and before
+ * the context slot and `commands`. A person switches by sending `/model <provider/id>`
+ * or `/effort <level>`, which the session runs as typed input. This frame only shows the result.
  */
 export interface AgentStreamSettingsReported {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -169,6 +178,24 @@ export interface AgentStreamSettingsUnreported {
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
 /**
+ * The latest turn state for this session. The session sends it at start, at each turn's start and
+ * end, and when its stop ability changes. The frame opens the replay's tail, before settings,
+ * context and commands. Read the state with the highest `seq`.
+ */
+export type AgentStreamTurnFrame = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "turn";
+  readonly seq: number;
+} & (
+  | { readonly running: true; readonly turnId: string }
+  | { readonly running: false; readonly turnId?: never }
+) &
+  (
+    | { readonly stoppable: true; readonly reason?: never }
+    | { readonly stoppable: false; readonly reason: string }
+  );
+
+/**
  * One frame. `seq` is the session's own monotonic counter, monotonic across the session's
  * processes too: a session relaunched with `--resume` numbers its frames above every frame the
  * earlier process sent, so a page held open across the relaunch keeps applying them. The publisher
@@ -190,6 +217,7 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly result: AgentStreamToolResult;
     }
+  | AgentStreamTurnFrame
   | AgentStreamSettings
   /**
    * The slash commands the session takes from Dispatch, the whole list each time it changes, and
@@ -266,6 +294,101 @@ export type AgentStreamFrame =
 export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
+}
+
+/** A stop request on the control subject. It needs a reply subject and does not arm a viewer. */
+export type AgentStreamInterrupt = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "interrupt";
+  readonly turnId: string;
+};
+
+/** A stop answer on the request's reply subject. It does not repeat the turn id. */
+export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
+  | { readonly outcome: "stopped"; readonly withdrawn: string[]; readonly reason?: never }
+  | { readonly outcome: "nothing_to_stop"; readonly withdrawn?: never; readonly reason?: never }
+  | { readonly outcome: "cannot_stop"; readonly withdrawn?: never; readonly reason: string }
+);
+
+function isWireObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Count code points, as Go counts runes. An ordinary ASCII value needs no scan.
+function isBoundedStopText(value: unknown, limit: number): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length <= limit) return true;
+  if (value.length > limit * 2) return false;
+  let chars = 0;
+  for (const _ of value) {
+    chars += 1;
+    if (chars > limit) return false;
+  }
+  return true;
+}
+
+export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "turn" ||
+    typeof value["seq"] !== "number" ||
+    !Number.isSafeInteger(value["seq"]) ||
+    value["seq"] < 1 ||
+    typeof value["running"] !== "boolean" ||
+    typeof value["stoppable"] !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    (value["running"]
+      ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+      : !("turnId" in value)) &&
+    (value["stoppable"]
+      ? !("reason" in value)
+      : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
+  );
+}
+
+export function parseAgentStreamInterrupt(value: unknown): AgentStreamInterrupt | null {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["type"] !== "interrupt" ||
+    !isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+  ) {
+    return null;
+  }
+  return value as AgentStreamInterrupt;
+}
+
+function isWithdrawnMessageList(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > AGENT_STREAM_LIMITS.withdrawnMessages) return false;
+  for (const id of value) {
+    if (typeof id !== "string") return false;
+  }
+  return true;
+}
+
+function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
+  switch (value["outcome"]) {
+    case "stopped":
+      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
+    case "nothing_to_stop":
+      return !("withdrawn" in value) && !("reason" in value);
+    case "cannot_stop":
+      return (
+        !("withdrawn" in value) &&
+        isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
+      );
+    default:
+      return false;
+  }
+}
+
+export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInterruptAnswer | null {
+  return isInterruptAnswer(value) ? value : null;
 }
 
 /**
