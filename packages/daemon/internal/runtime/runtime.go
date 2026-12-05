@@ -529,7 +529,8 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
 // agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
 // on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
-// each naming what it answers.
+// each naming what it answers. Each asks it of the role JudgedRole answers, so a role the issue's
+// plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
 	l := PodLack{Role: lacks(role)}
 	if claim.Role(slot) != role {
@@ -568,6 +569,29 @@ type PlanSlotsDrift interface {
 // nothing. A runtime with no pods (tmux) does not implement it.
 type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch whose claim runs in slot on a
+// step of role: the slot itself where the issue's plan defines role (planned) and the claim runs in
+// a slot of another name (OtherSlot), since a role of a plan has no launcher, Secret or volume of
+// its own in a pod and acts in the slot it runs in, so no pod is built with a slot named for it and
+// no drift gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's
+// outbox start (roleWaitsForItsPod), each reader of internal/daemon's pod-update walk, and the
+// Sandbox runtime's launch into a kept pod (SpawnSpec.PlanRole).
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && OtherSlot(slot, role) {
+		return claim.Role(slot)
+	}
+	return role
+}
+
+// OtherSlot says whether a claim that runs in slot on a step of role runs in a slot of another name
+// than role: a keyed agent's in the slot of another role, or a second agent's of one role
+// (`implementer-2`). A claim named for its role, whose slot is its role or none, does not. Each
+// reader that judges a wait by the plan's roles asks it (JudgedRole, and internal/daemon's outbox
+// start and pod-update walk), and reads the plan only where it holds.
+func OtherSlot(slot claim.Agent, role claim.Role) bool {
+	return slot != "" && claim.Role(slot) != role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -967,18 +991,22 @@ func (k Known) Validate() error {
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
-// neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
-// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
-// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
-// head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
-// model the harness runs, the `model` the settings give a role of the deployment
-// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code.
+// neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
+// the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead is the commit a
+// reviewer's launch is given to review, the head of the issue's pull request the daemon records
+// (internal/daemon's specs reads it): a pod's reviewer is told it as workspace.ReviewHeadEnv, and
+// its role-init refuses to start it where its own clone cannot stand there
+// (workspace.ProvisionReviewClone); "" for every other role and for a reviewer whose issue the
+// daemon records no head for. The tmux runtime ignores it: the daemon makes a tmux reviewer's
+// clone itself, at that head, before the launch. It is the head of this launch alone: a reviewer
+// whose record's head has moved since is started again, on its session, by a launch that reads the
+// head again (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the
+// settings give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan
+// of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model
+// named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines,
+// which the plan's definition decides even where the deployment defines a role of that name: such
+// a launch takes none of the settings the deployment keys by the role's name, so a runtime names
+// none of the overlays `role_config_files` names for it.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1002,6 +1030,7 @@ type SpawnSpec struct {
 	Backend           Backend
 	ReviewHead        string
 	Model             string
+	PlanRole          bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1026,6 +1055,17 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// OwnConfigFiles is the overlays `role_config_files` names for the launch's role (byRole, a
+// runtime's copy of that setting): none for a role the plan in force of Issue defines (PlanRole),
+// which takes none of the settings the deployment keys by its name. Each runtime takes a launch's
+// own entries of PI_CONFIG_FILES from it.
+func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
+	if s.PlanRole {
+		return nil
+	}
+	return byRole[s.Role]
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

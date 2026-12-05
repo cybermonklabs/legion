@@ -72,19 +72,20 @@ func deploymentRoles(t *testing.T) []config.Role {
 	}
 }
 
-// An issue the release before this one left at testing goes on under this release. The store holds
-// every migration of the release before, every one below this release's deployment_roles, applied
-// by hand (storeOfTheEarlierRelease), and the record of one issue at testing, written with plain SQL
-// in the columns of the release before: its task a at step 2 of the owner's plan `implementer
-// tester reviewer`, the implementer's step done and the tester's claim a launch the earlier daemon
-// began (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them,
-// and the whole daemon boots on it. The tester's pass moves the task to step 3 at reviewing, the
-// issue goes on to its merge, its retro rates the plan 4 with its reason, and the read of its steps
-// names the retro with that rating and that reason. The merge moves the issue to verifying, and
-// the read of its checks the merge queues closes it, since its close waits for nothing; the test
-// waits for done there, since the way back, the transaction in the header of the deployment_roles
-// migration as an operator copies it out, writes the phase check of the release before, which
-// holds no verifying. The way back then succeeds on that store with the daemon stopped.
+// An issue that the release before a deployment could define a role left at testing goes on under
+// this release. The store holds every migration below this release's deployment_roles, applied by
+// hand (storeBelow), and the record of one issue at testing, written with plain SQL in that
+// release's columns: its task a at step 2 of the owner's plan `implementer tester reviewer`, the
+// implementer's step done and the tester's claim a launch the earlier daemon began
+// (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them, and the
+// whole daemon boots on it. The tester's pass moves the task to step 3 at reviewing, the issue goes
+// on to its merge, its retro rates the plan 4 with its reason, and the read of its steps names the
+// retro with that rating and that reason. The merge moves the issue to verifying, and the read of
+// its checks the merge queues closes it, since its close waits for nothing; the test waits for done
+// there, since the way back of the deployment's roles, the transaction in the header of the
+// deployment_roles migration as an operator copies it out, writes the phase check of the release
+// before, which holds no verifying. The way back then succeeds on that store with the daemon
+// stopped.
 //
 // The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
 // Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
@@ -93,7 +94,7 @@ func deploymentRoles(t *testing.T) []config.Role {
 // walk fails waiting for reviewing.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
-	r := newEarlierReleaseRig(t)
+	r := newEarlierReleaseRig(t, deploymentRolesMigration)
 	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
@@ -211,25 +212,25 @@ func deref[T any](p *T) any {
 }
 
 // deploymentRolesMigration ends the name of this release's migration of the deployment's roles,
-// the first one of the release. It is found by its name rather than its number, so the store of the
-// release before is the same whatever number a later merge gives it.
+// the first one of the release. It is found by its name rather than its number, so the store of
+// the release before is the same whatever number a later merge gives it.
 const deploymentRolesMigration = "_deployment_roles.up.sql"
 
-// earlierReleaseRig is the walk's rig on the store the release before this one leaves, with its one
-// issue at testing, and the version of the migration whose way back the test runs.
+// earlierReleaseRig is the walk's rig on the store an earlier release leaves, with its one issue at
+// testing, and the version of the migration the store stops below, whose way back a test can run.
 type earlierReleaseRig struct {
 	*stepRecordsRig
 	migrationVersion int
 }
 
-// newEarlierReleaseRig is the store the release before leaves (storeOfTheEarlierRelease), seeded with
-// one issue at testing (seedEarlierReleaseIssue), migrated to this release's schema, with the daemon
-// booted on it at the real Dispatch of this package's tests and the issue's architect and tester
-// resumed in the sessions the earlier daemon recorded.
-func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
+// newEarlierReleaseRig is the store an earlier release leaves, every migration below the one whose
+// name ends below (storeBelow), seeded with one issue at testing (seedEarlierReleaseIssue), migrated to
+// this release's schema, with the daemon booted on it at the real Dispatch of this package's tests
+// and the issue's architect and tester resumed in the sessions the earlier daemon recorded.
+func newEarlierReleaseRig(t *testing.T, below string) *earlierReleaseRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn, version := storeOfTheEarlierRelease(t)
+	st, dsn, version := storeBelow(t, below)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
@@ -248,7 +249,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Earlier release"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	const title = "An issue of the release before goes on"
 	created, spec := r.approvedIssue(title)
@@ -259,7 +260,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	r.github.open("legion/"+r.key, r.number)
 	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)
 	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
+		t.Fatalf("migrate the store the earlier release left to this release's schema: %v", err)
 	}
 	r.boot()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {
@@ -268,16 +269,17 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	return r
 }
 
-// storeOfTheEarlierRelease is a database of this test's own carrying every embedded migration whose
-// version is below this release's first (deploymentRolesMigration), applied by hand in version
-// order (applyMigrationsByHand): the schema the release before leaves. It answers the store, its URL
-// and the version of this release's first migration.
-func storeOfTheEarlierRelease(t *testing.T) (*store.Store, string, int) {
+// storeBelow is a database of this test's own carrying every embedded migration whose version
+// is below the one whose name ends below, applied by hand in version order (applyMigrationsByHand):
+// with deploymentRolesMigration, the schema of the release before a deployment could define a role;
+// with planRolesMigration (plan_roles_test.go), the schema of the release before a plan could
+// define one. It answers the store, its URL and the version of the migration whose name ends below.
+func storeBelow(t *testing.T, below string) (*store.Store, string, int) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_earlier_release")
 	st, err := store.Open(context.Background(), dsn)
 	if err != nil {
-		t.Fatalf("open the store the release before leaves: %v", err)
+		t.Fatalf("open the store the earlier release leaves: %v", err)
 	}
 	t.Cleanup(st.Close)
 	all, err := migrations.All()
@@ -286,12 +288,12 @@ func storeOfTheEarlierRelease(t *testing.T) (*store.Store, string, int) {
 	}
 	first := 0
 	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, deploymentRolesMigration) {
+		if strings.HasSuffix(migration.Name, below) {
 			first = migration.Version
 		}
 	}
 	if first == 0 {
-		t.Fatalf("no embedded migration ends %s, the first one of this release", deploymentRolesMigration)
+		t.Fatalf("no embedded migration ends %s", below)
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
@@ -325,7 +327,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
 		if _, err := r.st.Pool().Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("write %s in the columns of the release before: %v", what, err)
+			t.Fatalf("write %s in the earlier release's columns: %v", what, err)
 		}
 	}
 	key := r.key
@@ -353,7 +355,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 		now() - interval '2 hours', 'a', 1)`, key, implementer, stepRecordsHead, "implement-record-"+key)
 	// The tester's entry carries the resume task the earlier daemon stored for it, in the shape the
 	// workflow composes a resume of testing (workflow's Engine.ResumeTask): the engine reads this
-	// release's columns, which the store the release before left does not hold yet, so the text is
+	// release's columns, which the store the earlier release left does not hold yet, so the text is
 	// written here.
 	testerTask := fmt.Sprintf("Continue %s. Issue: %s. Phase: %s. Working copy: branch %s. Resume the existing phase work.",
 		title, key, phase.Testing, claim.IssueBranch(key))

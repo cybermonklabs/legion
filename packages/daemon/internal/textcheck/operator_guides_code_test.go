@@ -123,10 +123,10 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				{
 					path: routeReadme,
 					want: []string{
-						"An older model can leave all three once no role and no fallback chain names it.",
+						"An older model can leave all three once no role, no plan and no fallback chain names it.",
 						"A resumed session does not need it, since each launch names its model with `--model`.",
 					},
-					gone: []string{"a resumed session restores its own model"},
+					gone: []string{"a resumed session restores its own model", "once no role and no fallback chain names it"},
 				},
 				{
 					path: kubernetes,

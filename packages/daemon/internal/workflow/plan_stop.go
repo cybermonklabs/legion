@@ -103,13 +103,13 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
 // step_stop): the role that works the step the task stands at while a task-stopped hold holds the
 // issue (record.Store.StoppedStep, read in tx on s, since a stopped task's step is no running
-// step), at step the role of the deployment that runs it, and no role for an issue held for any
-// other reason or not held, for a stop at no act, and for a stop at accepting, whose architect is
-// the owner itself and runs no process of Legion's for the step. That role starts again only when
-// its task does: a later version of the plan that starts the task again, or a person's todo on a
-// stopped root, clears the hold in the same write that queues the role's start
-// (startAtFirstStep), and every other start of that role while the hold stands finishes without
-// acting where every start of a role is run (the daemon outbox's start).
+// step), at step the role of the deployment or of the issue's plan that runs it, and no role for
+// an issue held for any other reason or not held, for a stop at no act, and for a stop at
+// accepting, whose architect is the owner itself and runs no process of Legion's for the step.
+// That role starts again only when its task does: a later version of the plan that starts the
+// task again, or a person's todo on a stopped root, clears the hold in the same write that queues
+// the role's start (startAtFirstStep), and every other start of that role while the hold stands
+// finishes without acting where every start of a role is run (the daemon outbox's start).
 func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
 	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
 	if err != nil || !ok || stopped.Role == claim.RoleArchitect {

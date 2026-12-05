@@ -423,31 +423,26 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 }
 
 // agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
-// stepOf finds for it).
+// Walk.stepAt finds for it).
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	step, planned := stepOf(w, place)
+	step, planned := w.stepAt(place)
 	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 }
 
-// stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
-// at the place of a step (record.StepAt), and for the retro the task's last step of the type
-// implementation, which runs it, as the read of an issue's running steps finds it
-// (pods.RunningColumn). A run with no plan rows holds none.
-func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
+// implementationAgent is the role of the agent that does the implementation work of w's task where
+// its issue stands in at: the role of the step Walk.implementationPlace names from the place of at
+// (placeIn, none where the walk holds no place for at). Each caller addresses it as the worker of
+// that role's step (addressRoles), as every role message is, so the agent is the same whatever its
+// role is called - the implementer of a run with no plan rows, or a role the deployment or the
+// plan defines of the type implementation - and a role whose step no task holds is never told. ok
+// is false for a task with no step of that type.
+func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	if !ok {
+		return "", false
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		return record.StepAt(w.Steps, place)
-	case record.PlaceRetro:
-		for i := len(w.Steps) - 1; i >= 0; i-- {
-			if w.Steps[i].Type == plan.TypeImplementation {
-				return w.Steps[i], true
-			}
-		}
-	}
-	return record.PlanStep{}, false
+	return claim.Role(w.Steps[step.Position-1].Role), true
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what

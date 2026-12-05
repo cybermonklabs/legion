@@ -170,8 +170,8 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			if (err != nil) != tc.holding || pods.behind(tc.c) != tc.holding || pods.waitsFor(podUpdateIssue, "pod-a") != tc.holding {
 				t.Fatalf("waits = %v, behind %v, waitsFor %v; want each holding: %v", err, pods.behind(tc.c), pods.waitsFor(podUpdateIssue, "pod-a"), tc.holding)
 			}
-			if taken := staleForTheLane(tc.c, nil, pods.behind); taken == tc.holding {
-				t.Fatalf("the stale-plugin lane takes the claim: %v, want %v", taken, !tc.holding)
+			if taken, err := staleForTheLane(context.Background(), tc.c, nil, pods.behind); err != nil || taken == tc.holding {
+				t.Fatalf("the stale-plugin lane takes the claim: %v, %v; want %v and no error", taken, err, !tc.holding)
 			}
 			if !tc.holding {
 				return
@@ -226,7 +226,7 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
+		message: hold.Message(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}), attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
 	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)

@@ -58,8 +58,10 @@ An issue may name any `owner/name`, and the account that installs a role's GitHu
 Each role's gh bundle of its GitHub App holds at most one token for each owner that App is installed on,
 and a worker in an issue pod sees only the owners both role Apps are installed on (below).
 Each token is minted on that owner's installation with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer, the merger and each
-role of `roles` whose `github_app` is `implement`, the review App's review set for every other role.
+installation is granted: the implement App's write set for the implementer, the merger, each
+role of `roles` whose `github_app` is `implement` where the issue's plan defines no role of its
+name, and each role of the issue's plan of the type implementation, the review App's review set
+for every other role.
 The bundle holds one directory per owner the App is installed on, one more per owner a configured
 rename moved a repository away from while the project serves the name it moved to, and one for the
 issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
@@ -129,13 +131,13 @@ admission to close. The architect:
 1. claims the issue in Dispatch, so no other session works it alongside Legion;
 2. extends your issue's spec in place, writing each open question as a decision block for you to
    answer;
-3. asks you to approve the spec (the [design gate](#the-design-gate));
-4. decides how many pull requests deliver the work best, files any child issues that takes, and releases them with their dependencies;
+3. decides how many pull requests deliver the work best, and files any child issues that takes;
+4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back. After the merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to retro without one.
 
-The architect writes no code. A child issue runs the steps its own plan names, as its root does,
-with a pull request of its own, inside the same tree.
+The architect writes no code. A child issue runs the steps its own plan names, or the default
+steps, as its root does, with a pull request of its own, inside the same tree.
 
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.
@@ -232,11 +234,17 @@ own required checks.
 The table is the line of the **default steps**. Each architect of a tree, the root's or a
 sub-architect's, is an owner of each issue that stands in that tree now, and can give an issue a
 **plan** that picks which of these steps it runs and in what order: one task whose steps are
-some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
+some of `planner implementer tester reviewer acceptance:owner` and of the roles the plan defines
+itself, in the order the owner names them,
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
-where `acceptance:owner` is the architect's own acceptance in `accepting`. It writes
-the plan as the issue's `plan.md` document, with one `plan_task` block such as
+and after each step of a role of the plan of the type implementation,
+since Legion's retro is done by the implementer,
+where `acceptance:owner` is the architect's own acceptance in `accepting`.
+The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
+Dispatch writes such a block from its block schema version 15 on and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
+A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for any other.
+The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its

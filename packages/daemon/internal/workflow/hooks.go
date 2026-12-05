@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -79,9 +80,15 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. A firing that reaches none of the roles it names, which only a task of a plan of several
-// with no step of any of them meets, writes nothing: no role was prompted, so there is no firing
-// to record.
+// issue. A firing that reaches none of the roles it names - a task of a plan of several with no
+// step of any of them, or a hook that names only roles the plan in force of the issue defines -
+// writes nothing: no role was prompted, so there is no firing to record.
+//
+// A hook names roles of the deployment. A role the plan in force of the issue defines is the
+// plan's role, even where the deployment defines a role of that name (plan.Overrides, of the one
+// rule every reader of a role asks), and it takes none of the settings the deployment keys by that
+// name, a hook's prompt among them, so the firing passes it over on that issue: s's walk holds the
+// roles of that plan (Walk.planRole). Legion's names are no plan's.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -105,7 +112,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !hookReaches(s, role) {
+		if !hookReaches(s, role) || plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
 			continue
 		}
 		prompted = append(prompted, string(role))

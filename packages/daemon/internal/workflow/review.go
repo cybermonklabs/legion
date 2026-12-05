@@ -196,13 +196,13 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 //
 // The decision is R0's (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge), read on the
 // base's rules for its required checks, which the confirming read carries
-// (intake.PullRequestMergeability.Rules). A reason to act asks the implementer, or in merging the
-// merger, to merge the base forward, and the issue keeps its phase (mergeForward, R1); no reason
-// leaves the conflict recorded and logged with the checks the base requires and those green on
-// the head, and the task's steps go on at that head. A CONFLICTING read of a head the
-// record already holds conflicting decides again in the same way, since the phase the issue has
-// reached since can need what the phase before did not, and mergeForward asks nothing twice for
-// one head.
+// (intake.PullRequestMergeability.Rules). A reason to act asks the agent of the task's
+// implementation step, or in merging the merger, to merge the base forward, and the issue keeps
+// its phase (mergeForward, R1); no reason leaves the conflict recorded and logged with the checks
+// the base requires and those green on the head, and the task's steps go on at that head. A
+// CONFLICTING read of a head the record already holds conflicting decides again in the same way,
+// since the phase the issue has reached since can need what the phase before did not, and
+// mergeForward asks nothing twice for one head.
 //
 // GitHub's own merge state for the head rides along on the same fact: it is what says whether
 // GitHub would merge this head now, which the tri-state mergeability cannot, and it is what an
@@ -678,21 +678,24 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
 // reaches the task whose branch the pull request is on, read on the copy of the issue for that
-// task (settlementReach), and no step of another task:
+// task (settlementReachOn), and no step of another task:
 // every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
 // no one task on that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
-// (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and
-// the architect that owns the issue (owningArchitect) - each on its own role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
-// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it. A role named twice, the implementer holding the step, is
-// told once, and a task where no step works names no worker of a step (addressRoles). told is what
-// the settlement standing for the head said before this one (settledView), so a second settlement
-// of the same head that leaves the same conclusions tells nobody again, and so does a settlement
-// that stands for no head. Linger holds a member of a closed tree where it stood
-// (record.TreeLingers): every role of the tree is suspended there, so
+// (record.Store.StoppedStep of record.StandsAt), the agent of the step of the pull request's task
+// that does its implementation work where the task stands (implementationAgent, on the task's
+// walk, pullRequestScopeIn: the implementer of today's steps, or a role of the type implementation
+// under another name), whose code the checks ran on, and the architect that owns the issue
+// (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
+// a role holder with a message. In merging the agent of the implementation step is not told: the
+// merge and what breaks it are the merger's to decide, and the merger asks the implementer when it
+// needs it. A role named twice, the implementer holding the step, is told once, and a task where
+// no step works names no worker of a step (addressRoles). told is what the settlement standing for
+// the head said before this one (settledView), so a second settlement of the same head that leaves
+// the same conclusions tells nobody again, and so does a settlement that stands for no head.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
+// tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -740,6 +743,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
+//
+// The plan of the issue's run is read at most once, where the first reader of it needs it: the
+// reach of a pull request on a task's branch (settlementReachOn), else the scope of the agent of
+// the implementation step outside merging (pullRequestScopeIn). The reads between the two write
+// nothing.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
@@ -750,9 +758,15 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || recorded == nil {
 		return err
 	}
-	issue, task, err := e.settlementReach(ctx, tx, *recorded, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
-		return err
+	var stored *record.StoredPlan
+	if pr.Task != "" {
+		if stored, err = e.store.Plan(ctx, tx, recorded.Key, recorded.Generation); err != nil {
+			return err
+		}
+	}
+	issue, task := settlementReachOn(*recorded, stored, *pr)
+	if issue.Phase == phase.AwaitingChildren {
+		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
@@ -781,7 +795,18 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		roles = append(roles, stopped.Role)
 	}
 	if !record.StandsIn(issue, phase.Merging) {
-		roles = append(roles, claim.RoleImplementer)
+		if pr.Task == "" {
+			if stored, err = e.store.Plan(ctx, tx, recorded.Key, recorded.Generation); err != nil {
+				return err
+			}
+		}
+		s, err := pullRequestScopeIn(*recorded, stored, *pr)
+		if err != nil {
+			return err
+		}
+		if role, named := implementationAgent(s.walk, record.StandsAt(s.issue)); named {
+			roles = append(roles, role)
+		}
 	}
 	for _, role := range roles {
 		if role == claim.RoleArchitect {
@@ -1645,7 +1670,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 			if classify.ReviewedConflictingHead(&row, pr) {
-				if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+				if _, owed := record.OwedMergeForward(*pr, issue, issue.Phase); owed {
 					return false, nil
 				}
 			}

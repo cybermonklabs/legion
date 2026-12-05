@@ -24,7 +24,7 @@ func reopensAt(head string, d time.Duration) intake.PullRequestOpened {
 func wantOwed(t *testing.T, pool *pgxpool.Pool, when string, want claim.Role) {
 	t.Helper()
 	issue := storedIssue(t, pool, "LEGION-208")
-	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), record.StandsAt(issue))
+	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), issue, record.StandsAt(issue))
 	if owed != (want != "") || (owed && ask.Asked() != want) {
 		t.Fatalf("%s the recorded merge forward is %+v (owed %t), want it owed to %q", when, ask, owed, want)
 	}

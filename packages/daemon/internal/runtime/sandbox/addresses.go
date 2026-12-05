@@ -660,10 +660,10 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	apps, err := podAppRoles(r.deploymentApps, podKindFor(role).roles(r.issueRoles))
+	apps, err := podAppRoles(r.roleApps.Deployed, podKindFor(role).roles(r.issueRoles))
 	if err != nil {
 		// No pod reaches this: a kind's roles are Legion's and the keys of the runtime's
-		// deploymentApps (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
+		// roleApps.Deployed (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
 		// would be the daemon's own and not the pod's, read alike for every pod of the kind, so it
 		// moves no pod.
 		return movedAddress{}, "", false
@@ -720,13 +720,13 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 // podAppRoles are the GitHub Apps a pod whose roles are roles holds a bundle of under a deployment
 // that defines the roles of deployed, each named once (appauth.AppRoleFor over deployed): both of
 // them for an issue pod, whose roles run as one or the other, and the review App alone for the
-// project controller's. It is what the record of the directories a mint found GitHub refuses is
-// read for (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's
-// error.
+// project controller's. A role of an issue's plan adds no App to its pod: it acts as one of the
+// two. It is what the record of the directories a mint found GitHub refuses is read for
+// (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's error.
 func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
 	for _, role := range roles {
-		app, err := appauth.AppRoleFor(role, deployed)
+		app, err := appauth.AppRoleFor(role, deployed, appauth.Planned{})
 		if err != nil {
 			return nil, err
 		}

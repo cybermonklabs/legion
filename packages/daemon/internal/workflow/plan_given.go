@@ -360,7 +360,8 @@ type writtenVersion struct {
 // each other task it changes takes the steps its block now names, and each task it removes is
 // deleted. Each step is named before the write from every plan_steps row of the issue
 // (record.NameAgents), so a step keeps the name its place had; while no plan names a key but the
-// owner's, each step is named for its role. It answers what it read of the version before.
+// owner's, each step is named for its role. The roles the version defines replace the roles of the
+// version before (roleRows). It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
@@ -387,6 +388,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		return writtenVersion{}, err
+	}
+	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
@@ -578,10 +582,10 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 }
 
 // heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
-// compared with (plan.ChangedTasks): each task's block, with the parent it names
-// (record.PlanTask.ParentRef) and the steps it names. Those are its stored steps, but for a block
-// that named none (record.PlanTask.StepsByDefault), whose stored steps are the default steps it
-// runs, which a block naming them would differ from.
+// compared with (plan.ChangedTasks, plan.RunningChange): each task's block, with the parent it
+// names (record.PlanTask.ParentRef) and the steps it names, and each role it defines. Those are its
+// stored steps, but for a block that named none (record.PlanTask.StepsByDefault), whose stored
+// steps are the default steps it runs, which a block naming them would differ from.
 func heldPlan(stored *record.StoredPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {
@@ -592,6 +596,7 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 		}
 		held.Tasks = append(held.Tasks, block)
 	}
+	held.Roles = record.PlanRoles(stored.Roles)
 	return held
 }
 
@@ -601,11 +606,12 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 // to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
-// (Config.DefaultSteps), each with the type its role has in d, the engine's deployment
-// (planSteps).
+// (Config.DefaultSteps), each with the type its role has among the roles of d, the engine's
+// deployment, and of the version (plan.RolesOf, planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
+	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
@@ -616,7 +622,19 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(d, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
+}
+
+// roleRows is the rows of the roles fact's version defines (plan_roles), one for each role block,
+// each of the version's issue, generation and number, which a launch of the role reads its prompt
+// and its model from.
+func roleRows(fact intake.PlanGiven) []record.PlanRole {
+	roles := make([]record.PlanRole, len(fact.Plan.Roles))
+	for i, role := range fact.Plan.Roles {
+		roles[i] = record.PlanRole{Issue: fact.Issue, Generation: fact.Generation, Role: role.Name, PlanVersion: fact.Plan.Version,
+			Type: role.Type, Model: role.Model, Prompt: role.Prompt}
+	}
+	return roles
 }

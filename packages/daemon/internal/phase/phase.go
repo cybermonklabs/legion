@@ -34,9 +34,9 @@ const (
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	// Step is a step of a role the deployment defines: none of Legion's own roles works it, and
-	// the role that does is the one the issue's plan names for the step it stands at, so RoleFor
-	// names none.
+	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
+	// roles works it, and the role that does is the one the issue's plan names for the step it
+	// stands at, so RoleFor names none.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
 	Retro     Phase = "retro"
@@ -200,7 +200,8 @@ func buildMovePairSet() map[string]bool {
 // `handoff_complete` reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
 // role the workflow starts on the phase (RoleFor, whose tests tie the two). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all; and step, whose role the deployment defines, writes none either.
+// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none
+// either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {
 	case Planning:
@@ -260,12 +261,12 @@ func RoleFor(p Phase) claim.Role {
 // implementer, which works two, implementing while the issue stands before retro and retro once
 // it stands past it: in merging, which the line places after the retro, and in verifying, where a
 // merged issue's close waits, which stands outside the line but after every phase of it. Every
-// other role a claim can be on (claim.IsDeploymentRole), a role the deployment defines, works step
-// alone, so step is the phase it has left wherever the issue stands. The grammar alone decides that
-// answer, so a name of it that no claim is on, such as `acceptance`, gets it too. A completion that
-// arrives after the issue moved on without its role is of this phase (Of). The architect works
-// admitted and accepting, signs accepting off and completes nothing, so it leaves no phase here,
-// and neither does a name that is no role.
+// other role a claim can be on (claim.IsDeploymentRole), a role the deployment or the issue's plan
+// defines, works step alone, so step is the phase it has left wherever the issue stands. The
+// grammar alone decides that answer, so a name of it that no claim is on, such as `acceptance`,
+// gets it too. A completion that arrives after the issue moved on without its role is of this
+// phase (Of). The architect works admitted and accepting, signs accepting off and completes
+// nothing, so it leaves no phase here, and neither does a name that is no role.
 func LeftBy(role claim.Role, at Phase) Phase {
 	switch role {
 	case claim.RolePlanner:
