@@ -1760,6 +1760,12 @@ func searchPlacedQueryMeaningBody(keywordLegs, exclude string, placement searchP
 // artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
+//
+// The ask arm reads each window's ask by its key in a probe of the same kind, as the joined
+// comment arm reads its comment (searchMeaningCommentArmJoined): with a plain join the planner can
+// read the asks first, filter them over their left joins to an estimate of a few rows, and then
+// compare every window with each ask. Its `limit 1` changes no answer either, since id is the key
+// of asks.
 func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int, kinds searchKinds) string {
 	issue := `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
@@ -1796,7 +1802,7 @@ func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = ` + windowItemUUID + `
+    join lateral (select window_ask.* from asks window_ask where window_ask.id = ` + windowItemUUID + ` limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -2063,14 +2069,17 @@ const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 // searchMeaningCommentArmJoined uses the comment's owner to check its project and
 // filters before the candidate limit. This keeps windows whose project label has
 // not been filled, and prevents windows outside the requested project, status,
-// author, date range, or visibility from consuming the candidate budget.
+// author, date range, or visibility from consuming the candidate budget. It reads each
+// window's comment by its key in a lateral probe, as the ask arm reads its ask
+// (searchMeaningArms), so no plan reads the comments first and compares every window with
+// each of them; the probe's `limit 1` changes no answer, since id is the key of comments.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + `
+    join lateral (select window_comment.* from comments window_comment where window_comment.id = ` + windowItemUUID + ` limit 1) c on true
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
