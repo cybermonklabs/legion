@@ -17162,6 +17162,48 @@ console.log(JSON.stringify(args));
         });
       }
 
+      test("tells Dispatch the outcome of a receipt-aware command that ran and printed nothing", async () => {
+        // An extension command, pi-envoy's own `/whoami` among them, runs through `sendUserInput`
+        // and answers `{ handled: "command" }` with no output: no tagged message is written and
+        // `typedInputReply` has no text. The accepted attempt still needs a stored reply or a
+        // written receipt, or Dispatch keeps it pending while the session lives and reports it
+        // not delivered once the session is gone, although the command ran.
+        const slug = "slash-command-no-output-receipt";
+        const body = "/whoami";
+        const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+        let receipts = 0;
+        const { agent, delivered, fixture, heartbeat, replies } = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: async () => ({ handled: "command" }),
+          dispatch: async (url, init) => {
+            if (url.searchParams.get("write_receipt") !== "written") return undefined;
+            receipts++;
+            return Response.json(
+              {
+                ...storedAttempt(1, "steer"),
+                body,
+                write_receipt: "written",
+                written_at: "2026-12-05T00:00:00Z",
+              },
+              {
+                headers: {
+                  "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                },
+              }
+            );
+          },
+        });
+        agent.push(directDispatchEnvelope("steer", slug, { body }));
+        await delivered(1);
+        await until(
+          "Pi to record the command's completion",
+          () => commandReceipts(fixture.entries, "ses_delivery").get(key)?.state === "answered"
+        );
+        await settle();
+        await heartbeat();
+        expect(replies.length + receipts).toBeGreaterThan(0);
+      });
+
       for (const [name, result] of [
         ["no-output", { handled: "prompt" }],
         ["replied", { handled: "terminal-only" }],
