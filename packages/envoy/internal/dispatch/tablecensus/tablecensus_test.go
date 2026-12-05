@@ -447,27 +447,44 @@ func readTables(t *testing.T, database *store.Store) map[string]reading {
 }
 
 // recordSlack is how much more pg_database_size may read after a pass than the pass's total line
-// says: four 8 KiB pages. The pass reads the total before duty records the day, and the record
-// upserts two rows of duty_passes, which on the first day extends its heap by a page and gives
-// its primary key its first leaf page; the later days' updates of the same two rows fit in those
-// pages. Nothing else writes to the database between the two reads.
+// says for the record of the day: four 8 KiB pages. The pass reads the total before duty records
+// the day, and the record upserts two rows of duty_passes, which on the first day extends its heap
+// by a page and gives its primary key its first leaf page; the later days' updates of the same two
+// rows fit in those pages. The test writes nothing else to the database between the two reads, but
+// an ANALYZE, which autovacuum runs in the test's database on its own schedule, may grow
+// pg_statistic between them, so requireTheTables allows, beside recordSlack, what pg_statistic
+// grew by from the pass's line of it to the test's reading of the tables, which it takes after
+// its read of pg_database_size.
 const recordSlack = 4 * 8192
 
 // requireTheTables fails t unless s, the set of day, holds a line for each table pg_class lists in
 // every schema and no other, each line carrying the sizes and rows the test reads of its table
 // after the pass, and a total line whose tables counts the table lines and whose total is
-// pg_database_size within recordSlack. Two tables are not held to the test's values, and each is
-// logged with its reason: duty_passes, and a shared catalog.
+// pg_database_size within recordSlack and what pg_statistic grew by after its line. duty_passes,
+// pg_statistic and the shared catalogs are not held to the test's values, and each is logged with
+// its reason.
 func requireTheTables(t *testing.T, day string, s set, database *store.Store) {
 	t.Helper()
+	var name string
+	var total int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select current_database(), pg_database_size(current_database())`).Scan(&name, &total); err != nil {
+		t.Fatalf("read the database's total: %v", err)
+	}
 	want := readTables(t, database)
 	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(want)))
+	var statisticGrew int64
 	for _, line := range s.tables {
 		table := tableName(line)
 		read := want[table]
 		switch {
 		case table == "public.duty_passes":
 			t.Logf("%s: %s is not compared with the test's reading: it is the lease's own record of the day, which duty writes after the pass's reads",
+				day, table)
+			continue
+		case table == "pg_catalog.pg_statistic":
+			statisticGrew = max(0, read.total-number(t, line, "total_bytes"))
+			t.Logf("%s: %s is not compared with the test's reading: an ANALYZE, which autovacuum runs in the test's database on its own schedule, writes it between the census's read and the test's",
 				day, table)
 			continue
 		case read.shared:
@@ -483,21 +500,16 @@ func requireTheTables(t *testing.T, day string, s set, database *store.Store) {
 			t.Errorf("%s: the line of %s reads %+v, and the test reads %+v of it after the pass", day, table, got, read.sizes)
 		}
 	}
-	var name string
-	var total int64
-	if err := database.Pool.QueryRow(context.Background(),
-		`select current_database(), pg_database_size(current_database())`).Scan(&name, &total); err != nil {
-		t.Fatalf("read the database's total: %v", err)
-	}
 	if got := text(s.total, "database"); got != name {
 		t.Errorf("%s: the total line names the database %q, want %q", day, got, name)
 	}
 	if got := number(t, s.total, "tables"); got != int64(len(s.tables)) {
 		t.Errorf("%s: the total line counts %d tables, and its pass wrote %d table lines", day, got, len(s.tables))
 	}
-	if grew := total - number(t, s.total, "total_bytes"); grew < 0 || grew > recordSlack {
-		t.Errorf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, want at most %d bytes more (the record of the day)",
-			day, number(t, s.total, "total_bytes"), total, recordSlack)
+	slack := recordSlack + statisticGrew
+	if grew := total - number(t, s.total, "total_bytes"); grew < 0 || grew > slack {
+		t.Errorf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, want at most %d bytes more (%d for the record of the day, and the %d bytes pg_statistic grew by from the pass's line of it to the test's reading of it)",
+			day, number(t, s.total, "total_bytes"), total, slack, recordSlack, statisticGrew)
 	}
 }
 
@@ -532,6 +544,8 @@ func addTable(t *testing.T, database *store.Store) {
 // Two envoy-dispatch processes run the census loop on one database and one clock, and between
 // them log one whole set of lines each UTC day: a line for each table pg_class lists, in every
 // schema, carrying what the size functions and pg_stat_all_tables read of it, and a total line.
+// The test compares each line with its own reading after the pass, save those requireTheTables
+// leaves out.
 // The other hours of a day log nothing, nor does a third process started later the same day. A
 // table added during a day is in the next day's set. A pass whose list read fails leaves its day
 // unserved, and the next tick, an hour on, logs the day's set. A pass whose loop's context ends
@@ -796,10 +810,13 @@ func requireTheListedRows(t *testing.T, line map[string]any, table string, want 
 // census_locked's ACCESS EXCLUSIVE lock, the census's line for it names the lock timeout and comes
 // within two seconds of the line before it, every other table gets its sized line, and an insert
 // into another table made meanwhile does not wait. The pass writes no row of any table but its
-// lease's record. A table dropped after the list read gets a line saying it is gone, in a pass of
-// its own, since a drop writes catalog rows. Each of the two failed lines carries its error in
-// place of the four byte counts, and keeps the live_rows and dead_rows the list read counted,
-// which the seed makes more than 0, so a line that carries 0 for them does not pass.
+// lease's record; the test does not compare the row writes of pg_statistic, which an ANALYZE,
+// which autovacuum runs in the test's database on its own schedule, writes between the test's
+// readings before and after the pass. A table dropped after the list read gets a line saying it
+// is gone, in a pass of its own, since a drop writes catalog rows. Each of the two failed lines
+// carries its error in place of the four byte counts, and keeps the live_rows and dead_rows the
+// list read counted, which the seed makes more than 0, so a line that carries 0 for them does not
+// pass.
 //
 // Controls: no-lock-timeout sets the census's lock_timeout to 0, so the census waits on
 // census_locked past the two seconds, and the test fails naming the table. A second control is an
@@ -920,6 +937,9 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 			t.Logf("%s's row writes are not compared: it is the lease's record of the day", table)
 		case table == "public.census_written":
 			t.Logf("%s's row writes are not compared: the test inserted into it while the census ran", table)
+		case table == "pg_catalog.pg_statistic":
+			t.Logf("%s's row writes are not compared: an ANALYZE, which autovacuum runs in the test's database on its own schedule, writes it between the test's readings before and after the pass",
+				table)
 		case now.shared:
 			t.Logf("%s's row writes are not compared: it is a shared catalog (pg_class.relisshared), which other databases on the same server write when tests create and drop databases",
 				table)
