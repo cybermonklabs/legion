@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // proberOptions are testOptions without anything only supervision reads: no provisioning token
@@ -177,13 +179,8 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 				t.Fatalf("the Sandbox %s in flight is gone or replaced after the other probe ran", inFlightName)
 			}
 			g.with(func() { g.held = nil })
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("the probe held in flight = %v, want a pass", err)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the probe held in flight never finished")
+			if err := testwait.Receive(t, "the probe held in flight to finish", done); err != nil {
+				t.Fatalf("the probe held in flight = %v, want a pass", err)
 			}
 
 			for _, sandbox := range []string{probeSandboxName, proberName} {

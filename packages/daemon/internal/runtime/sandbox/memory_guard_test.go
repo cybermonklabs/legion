@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rigLauncherHello is the hello role's launcher of this release on the pod of sandbox name sends,
@@ -444,16 +445,11 @@ func sendFrame(t *testing.T, w *shimwire.Writer, frame shimwire.Frame) {
 	}
 }
 
-// nextMemoryKillCall is the receiver's next call, failing the test if none comes.
+// nextMemoryKillCall is the receiver's next call, failing the test if none comes by the test
+// binary's deadline (testwait.Receive).
 func nextMemoryKillCall(t *testing.T, calls <-chan memoryKillCall) memoryKillCall {
 	t.Helper()
-	select {
-	case call := <-calls:
-		return call
-	case <-time.After(5 * time.Second):
-		t.Fatal("the receiver was never called with the report")
-		return memoryKillCall{}
-	}
+	return testwait.Receive(t, "the receiver to be called with the report", calls)
 }
 
 // A valid kill report reaches the daemon's receiver with the session's own issue, role and pod,
@@ -514,12 +510,7 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 
 	report := memoryKillReport(1)
 	sendFrame(t, w, report)
-	var call controllerMemoryKillCall
-	select {
-	case call = <-controllerCalls:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the controller's receiver was never called with the report")
-	}
+	call := testwait.Receive(t, "the controller's receiver to be called with the report", controllerCalls)
 	if call != (controllerMemoryKillCall{token: controllerToken, podUID: "pod-c", report: report, bounded: true}) {
 		t.Fatalf("the controller's receiver was called with %+v, want the session's %s and pod-c, the report %+v, and a bounded context", call, controllerToken, report)
 	}

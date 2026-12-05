@@ -2056,26 +2056,20 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-// withLaggingSandboxInformer delays every watch event the Sandbox informer receives, as a store
-// that has not caught up with an API write: the pod informer, undelayed, then runs ahead of it.
-func withLaggingSandboxInformer(delay time.Duration) rigOption {
-	return func(g *rig, _ *Options) {
-		g.dyn.PrependWatchReactor("sandboxes", func(a k8stesting.Action) (bool, watch.Interface, error) {
-			upstream, err := sandboxTrackerWatch(g, a)
-			if err != nil {
-				return true, nil, err
-			}
-			events := make(chan watch.Event)
-			go func() {
-				defer close(events)
-				for ev := range upstream.ResultChan() {
-					time.Sleep(delay)
-					events <- ev
-				}
-			}()
-			return true, watch.NewProxyWatcher(events), nil
-		})
-	}
+// withHeldSandboxInformer passes every watch event the Sandbox informer receives until hold is
+// closed, then holds the first event after that and every one behind it until release is closed
+// (withHeldSandboxEvents), as a store that has not caught up with the API's writes: the pod
+// informer, unheld, runs ahead of it meanwhile. A test whose store is held from its first event
+// passes hold closed.
+func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
+	return withHeldSandboxEvents(release, func(watch.Event) bool {
+		select {
+		case <-hold:
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 // breakableFeeds is what withBreakableFeeds keeps of the informers' feeds: the watches it served,

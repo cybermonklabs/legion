@@ -30,10 +30,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -2311,15 +2313,19 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
 	says := "cannot be checked: the Service store may be stale"
 
-	start := time.Now()
-	_, err := g.r.Spawn(g.ctx, spec)
-	// Remove the two-second bound and the launch waits on the stale Service store to the test
-	// deadline, then refuses with the same message: this row passes vacuously after about 210 s. The
-	// guard fails it by name instead; one minute is far above the single bounded wait and far below
-	// the deadline.
-	if elapsed := time.Since(start); elapsed > time.Minute {
-		t.Fatalf("Spawn took %s, want it bounded by the two-second boot timeout", elapsed)
+	// The launch's waits run on the rig's fake clock, moved one recheck at a time (stepTo). Remove
+	// the two-second bound and the launch, which would still refuse with the same message in the
+	// end, waits on the stale Service store past a minute of that clock: the guard fails it by name;
+	// one minute is far above the single bounded wait.
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	result := spawnAsync(g, spec)
+	ended := func() bool { return len(result) > 0 }
+	g.stepTo(fc, rigNow.Add(time.Minute), ended)
+	if !ended() {
+		t.Fatalf("Spawn took %s of the rig's fake clock and still waits, want it bounded by the two-second boot timeout", fc.Now().Sub(rigNow))
 	}
+	err := testwait.Receive(t, "the launch", result).err
 	if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) {
 		t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, says)
 	}
