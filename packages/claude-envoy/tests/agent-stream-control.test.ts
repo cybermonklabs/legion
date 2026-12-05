@@ -31,7 +31,13 @@ import { waitForTranscript } from "../src/legion-claim"
 import { trackPaneCards } from "../src/legion-inbox"
 import type { ModLink } from "../src/mod-link"
 import { SessionIdentity } from "../src/session-identity"
-import { FakeNats, heldNotifier, useScratchState, waitFor } from "./channel-session-harness"
+import {
+  FakeNats,
+  heldNotifier,
+  openDelivery,
+  useScratchState,
+  waitFor,
+} from "./channel-session-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
@@ -235,17 +241,20 @@ function paneDeliveries() {
     send(eventId: string, words: string) {
       const subject = `notifications.agent.${SESSION}`
       return writeCard(() =>
-        delivery.enqueue({
-          subject,
-          raw: JSON.stringify({
-            event_id: eventId,
-            issued_at: 1_760_000_000_000,
-            payload_summary: words,
-            source: "agent",
-            source_session: "sample-sender",
-            topic: subject,
-          }),
-        }),
+        delivery.enqueue(
+          {
+            subject,
+            raw: JSON.stringify({
+              event_id: eventId,
+              issued_at: 1_760_000_000_000,
+              payload_summary: words,
+              source: "agent",
+              source_session: "sample-sender",
+              topic: subject,
+            }),
+          },
+          openDelivery,
+        ),
       )
     },
     notice(content: string) {
