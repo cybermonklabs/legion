@@ -676,4 +676,42 @@ describe("reads kinds", () => {
     ).toBe(true);
     expect(symbols.some((s) => s.includes("setTimeout") && s.includes("ownQuery"))).toBe(true);
   });
+
+  test("timer-read lists no timer whose callback starts a write of the client, as a retry of a POST", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `
+          import { retryOpenedHit, pollAgents } from "./features/timers";
+          export const x = [retryOpenedHit, pollAgents];
+        `,
+        "web/src/api/client.ts": `
+          class DispatchApiClient {
+            private read(path: string) { return Promise.resolve(path); }
+            private post(path: string, input: unknown) { return Promise.resolve([path, input]); }
+            listAgents() { return this.read("/api/v1/agents"); }
+            reportOpenedHit(id: string) {
+              return this.post("/api/v1/search-records/{id}/opened-hits", { id });
+            }
+          }
+          export const api = new DispatchApiClient();
+        `,
+        "web/src/features/timers.ts": `
+          import { api } from "../api/client";
+          export function retryOpenedHit(id: string) {
+            return window.setTimeout(() => void api.reportOpenedHit(id), 5_000);
+          }
+          export function pollAgents() {
+            return window.setInterval(() => void api.listAgents(), 61_000);
+          }
+        `,
+      },
+    });
+
+    const result = runCensus(tree, "reads");
+    const symbols = result.hits["timer-read"].map((h) => h.symbol);
+    // The read on a timer is listed; the POST a timer retries is a write, no read on a timer.
+    expect(symbols.some((s) => s.includes("/api/v1/agents"))).toBe(true);
+    expect(symbols.filter((s) => s.includes("opened-hits"))).toEqual([]);
+    expect(result.counts["timer-read"]).toBe(1);
+  });
 });
