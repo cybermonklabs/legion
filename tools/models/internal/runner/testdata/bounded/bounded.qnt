@@ -34,4 +34,8 @@ module bounded {
   val someStart = false
   val someEmptyStart = false
   val noThreeFromNothing = noThree
+  // Fault observations: noThree again, under a name of its own, sampled beside it; and, from
+  // inductiveInit, a hold that the start already breaks, a baseline that does not pass.
+  val noThreeSampled = noThree
+  val noOne = x != 1
 }

@@ -77,9 +77,20 @@ func boundedFaults() []any {
 	}
 }
 
+// boundedExhaustive is the exhaustive stage of every bounded fixture depth. Each run of this small
+// counter ends in seconds; bounds of 300s keep the deep budget, which counts every run of the
+// fixture at its bound, inside the 350-minute limit.
+var boundedExhaustive = map[string]any{"workers": 1, "heap": "1G", "timeout": "300s"}
+
 // boundedRoot writes a repository that holds the bounded fixture as its one model, with these
 // properties and faults, and the files the command reads to install and name the pinned tools.
 func boundedRoot(t *testing.T, properties, faults []any) string {
+	return boundedRootAt(t, properties, faults, map[string]any{
+		"ci": map[string]any{"limit": "5m", "exhaustive": boundedExhaustive}, "deep": map[string]any{"exhaustive": boundedExhaustive}})
+}
+
+// boundedRootAt is boundedRoot with depths of its own.
+func boundedRootAt(t *testing.T, properties, faults []any, depths map[string]any) string {
 	t.Helper()
 	repo, err := manifest.Root(".")
 	if err != nil {
@@ -102,17 +113,13 @@ func boundedRoot(t *testing.T, properties, faults []any) string {
 	for _, name := range []string{"tools/go.mod", ".github/ci-tools.yaml", ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh"} {
 		copyFile(filepath.Join(repo, name), filepath.Join(root, name))
 	}
-	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
+	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults_ci.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
 		copyFile(filepath.Join(boundedDir, name), filepath.Join(root, "tests/models/bounded", name))
 	}
-	// Each run of this small counter ends in seconds; bounds of 300s keep the deep budget, which
-	// counts every run of the fixture at its bound, inside the 350-minute limit.
-	exhaustive := map[string]any{"workers": 1, "heap": "1G", "timeout": "300s"}
 	model := map[string]any{
 		"id": "bounded", "kind": "quint", "protocol": "A counter that the bounded checks run.", "owner": "INFRA-6540",
 		"dir": "tests/models/bounded", "code": []any{}, "quint": map[string]any{"main": "bounded.qnt", "module": "bounded", "tests": []any{}},
-		"properties": properties, "faults": faults, "inputs": []any{},
-		"depths": map[string]any{"ci": map[string]any{"limit": "5m", "exhaustive": exhaustive}, "deep": map[string]any{"exhaustive": exhaustive}},
+		"properties": properties, "faults": faults, "inputs": []any{}, "depths": depths,
 	}
 	data, err := json.Marshal(map[string]any{"schema": 1, "models": []any{model}})
 	if err != nil {
@@ -151,13 +158,25 @@ func boundedRequire(t *testing.T) {
 // Every manifest the Java-gated bounded tests write validates, budget included, so a build Job
 // never finds the fixture refused before its checks run. It needs no Java.
 func TestBoundedFixtureManifestsValidate(t *testing.T) {
-	observe := []any{map[string]any{"property": "noThree", "stage": "exhaustive", "co_violation": "a step of 3 reaches 3 from init"},
-		map[string]any{"property": "neverThree", "stage": "exhaustive"}, map[string]any{"property": "noThreeStaying", "stage": "exhaustive"}}
-	observed := map[string]any{"name": "three-step", "patch": "tests/models/bounded/faults/three-step.patch", "violates": "noThreeCounting", "checks": observe}
-	for name, faults := range map[string][]any{"every check": boundedFaults(), "a fault's observations": {observed}} {
+	named := boundedNamed()
+	observing := []any{named["noThreeCounting"], named["noThree"], named["noThreeStaying"], named["neverThree"]}
+	for name, spec := range map[string]boundedSpec{
+		"every check":           {properties: boundedProperties(), faults: boundedFaults()},
+		"init translations":     {properties: []any{named["neverThree"], named["noThreeFromAnyStart"]}},
+		"step translations":     {properties: []any{named["neverThreeStaying"], named["noThreeFromAnyStart"]}},
+		"Apalache then TLC":     {properties: []any{named["noThreeInOneStep"], named["noThreeFromAnyStart"]}},
+		"interrupted Apalache":  {properties: []any{named["noThreeCounting"]}},
+		"an unlisted violation": {properties: observing, faults: []any{boundedFault("three-step", "three-step", "noThreeCounting", boundedCheck("noThree", "exhaustive", ""))}},
+		"listed violations": {properties: observing, faults: []any{boundedFault("three-step", "three-step", "noThreeCounting",
+			boundedCheck("noThree", "exhaustive", "a step of 3 reaches 3 from init"), boundedCheck("noThreeStaying", "exhaustive", "staying could move"),
+			boundedCheck("neverThree", "exhaustive", ""))}},
+		"observation controls":  observationControls(),
+		"fault module witness":  faultModuleObservation(),
+		"simulated primary hit": simulatedHitObservation(),
+	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := execute(boundedRoot(t, boundedProperties(), faults), []string{"validate"}, &stdout, &stderr); code != 0 {
+			if code := execute(spec.root(t), []string{"validate"}, &stdout, &stderr); code != 0 {
 				t.Fatalf("validate exit %d: %s%s", code, stdout.String(), stderr.String())
 			}
 		})
@@ -317,6 +336,163 @@ func TestBoundedFaultObservationsThroughTheCommand(t *testing.T) {
 			}
 			if r, ok := observed["noThreeStaying"]; ok && !strings.Contains(r.bounds, " init=inductiveInit step=stay") {
 				t.Errorf("noThreeStaying's observation lost its selectors: %s", r.bounds)
+			}
+		})
+	}
+}
+
+// boundedSpec is a manifest of the bounded fixture that a Java-gated test runs: its properties,
+// faults and depths.
+type boundedSpec struct {
+	properties, faults []any
+	depths             map[string]any
+}
+
+func (b boundedSpec) root(t *testing.T) string {
+	t.Helper()
+	if b.faults == nil {
+		b.faults = []any{} // As the tests that plant no fault write it.
+	}
+	if b.depths == nil {
+		return boundedRoot(t, b.properties, b.faults)
+	}
+	return boundedRootAt(t, b.properties, b.faults, b.depths)
+}
+
+func boundedNamed() map[string]any {
+	named := map[string]any{}
+	for _, p := range boundedProperties() {
+		named[p.(map[string]any)["name"].(string)] = p
+	}
+	named["noOne"] = map[string]any{"name": "noOne", "kind": "hold", "stage": "exhaustive", "quint": map[string]any{"init": "inductiveInit"}}
+	named["noThreeSampled"] = map[string]any{"name": "noThreeSampled", "kind": "hold"}
+	return named
+}
+
+func boundedFault(name, patch, violates string, checks ...any) map[string]any {
+	return map[string]any{"name": name, "patch": "tests/models/bounded/faults/" + patch + ".patch", "violates": violates, "checks": checks}
+}
+
+func boundedCheck(property, stage, reason string) map[string]any {
+	c := map[string]any{"property": property, "stage": stage}
+	if reason != "" {
+		c["co_violation"] = reason
+	}
+	return c
+}
+
+// observationControls are faults of noThreeCounting whose observations decide nothing or show a
+// disabled step is no counterexample: one in a source that does not parse, one with no time to
+// run, one of noOne, whose unpatched check does not pass, and a permitted noThreeFromZero, whose
+// step from inductiveInit is disabled outside 0.
+func observationControls() boundedSpec {
+	named := boundedNamed()
+	late := boundedFault("three-step-late", "three-step", "noThreeCounting", boundedCheck("noThree", "exhaustive", ""))
+	late["timeout"] = "1ms"
+	return boundedSpec{
+		properties: []any{named["noThreeCounting"], named["noThree"], named["noOne"], named["noThreeFromZero"]},
+		faults: []any{
+			boundedFault("malformed", "malformed", "noThreeCounting", boundedCheck("noThree", "exhaustive", "")),
+			late,
+			boundedFault("broken-baseline", "three-step", "noThreeCounting", boundedCheck("noOne", "exhaustive", "")),
+			boundedFault("disabled-part", "three-step", "noThreeCounting", boundedCheck("noThreeFromZero", "exhaustive", "the patch might reach fromZero's start")),
+		},
+	}
+}
+
+// faultModuleObservation is a ci depth whose fault module decides three-step's primary detection,
+// and an observation of noThreeSampled, which the step of 3 breaks, sampled in the patched tree.
+func faultModuleObservation() boundedSpec {
+	named := boundedNamed()
+	return boundedSpec{
+		properties: []any{named["noThree"], named["noThreeSampled"]},
+		faults:     []any{boundedFault("three-step", "three-step", "noThree", boundedCheck("noThreeSampled", "simulate", ""))},
+		depths: map[string]any{
+			"ci": map[string]any{"limit": "5m", "simulate": map[string]any{"seed": "0x51a7", "samples": 100, "steps": 4},
+				"faults": map[string]any{"main": "faults_ci.qnt", "module": "faults_ci"}},
+			"deep": map[string]any{"simulate": map[string]any{"samples": 100, "steps": 4}, "exhaustive": boundedExhaustive},
+		},
+	}
+}
+
+// simulatedHitObservation is three-step judged by the simulator alone, with an exhaustive
+// observation of neverThree, which the step of 3 breaks.
+func simulatedHitObservation() boundedSpec {
+	named := boundedNamed()
+	fault := boundedFault("three-step", "three-step", "noThree", boundedCheck("neverThree", "exhaustive", ""))
+	fault["stage"] = "simulate"
+	simulate := map[string]any{"samples": 100, "steps": 4}
+	return boundedSpec{
+		properties: []any{named["noThree"], named["neverThree"]},
+		faults:     []any{fault},
+		depths: map[string]any{
+			"ci":   map[string]any{"limit": "5m", "simulate": map[string]any{"seed": "0x51a7", "samples": 100, "steps": 4}, "exhaustive": boundedExhaustive},
+			"deep": map[string]any{"simulate": simulate, "exhaustive": boundedExhaustive},
+		},
+	}
+}
+
+// observedRows are the rows of each fault's observations, by fault and observed property.
+func observedRows(rows []boundedResult, primaries ...string) map[string]boundedResult {
+	got := map[string]boundedResult{}
+	for _, r := range rows {
+		if r.fault != "" && !slices.Contains(primaries, r.property) {
+			got[r.fault+" "+r.property] = r
+		}
+	}
+	return got
+}
+
+// Observations through the real command that decide nothing never pass: a source that does not
+// parse, a bound with no time to run and a property whose unpatched check fails each give no
+// result; and a step disabled outside its start is no counterexample, so the permitted
+// noThreeFromZero stays clean and says so.
+func TestBoundedObservationsThatDecideNothingDoNotPass(t *testing.T) {
+	boundedRequire(t)
+	code, rows, _ := boundedRun(t, observationControls().root(t), "--jobs", "1", "--stage", "exhaustive")
+	if code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	got := observedRows(rows, "noThreeCounting")
+	want := map[string]string{
+		"malformed noThree":             "NORESULT ",
+		"three-step-late noThree":       "NORESULT timed out after 0.001s",
+		"broken-baseline noOne":         "NORESULT unpatched noOne did not pass in exhaustive",
+		"disabled-part noThreeFromZero": "PASS co-violation not observed: no violation of noThreeFromZero found",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d observation rows, want %d: %+v", len(got), len(want), rows)
+	}
+	for key, w := range want {
+		if r := got[key]; !strings.HasPrefix(r.status+" "+r.detail, w) {
+			t.Errorf("%s: %s %s, want %q", key, r.status, r.detail, w)
+		}
+	}
+}
+
+// Neither a fault module's witness nor the simulator's early hit decides a fault's observation: the
+// observation still runs in the patched tree, and its unlisted violation fails the run.
+func TestBoundedPrimaryHitsDoNotBypassAnObservation(t *testing.T) {
+	boundedRequire(t)
+	for name, tc := range map[string]struct {
+		spec              boundedSpec
+		primary, observed string
+	}{
+		"fault module witness": {faultModuleObservation(), "PASS caught: observed caught_three_step", "three-step noThreeSampled"},
+		"simulated hit":        {simulatedHitObservation(), "PASS caught: noThree was violated", "three-step neverThree"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, rows, _ := boundedRun(t, tc.spec.root(t), "--jobs", "1")
+			if code != 1 {
+				t.Errorf("exit %d, want 1", code)
+			}
+			primary := slices.IndexFunc(rows, func(r boundedResult) bool { return r.fault == "three-step" && r.property == "noThree" })
+			if primary < 0 || !strings.HasPrefix(rows[primary].status+" "+rows[primary].detail, tc.primary) {
+				t.Fatalf("no primary row %q: %+v", tc.primary, rows)
+			}
+			got := observedRows(rows, "noThree")
+			if r, ok := got[tc.observed]; len(got) != 1 || !ok || !strings.HasPrefix(r.status+" "+r.detail, "FAIL unlisted violation: ") {
+				t.Fatalf("observation rows %+v, want %s to fail as an unlisted violation", got, tc.observed)
 			}
 		})
 	}

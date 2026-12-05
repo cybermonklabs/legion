@@ -327,6 +327,16 @@ func (v validator) depths(value any, facts modelFacts) error {
 				if (p.temporal || p.kind == "witness") && f.stage != "simulate" {
 					requiredBy = append(requiredBy, fmt.Sprintf("faults[%d].violates", j))
 				}
+				// The fault's observations run wherever the fault runs, each in the stage it names.
+				for k, c := range f.checks {
+					at := fmt.Sprintf("faults[%d].checks[%d]", j, k)
+					if !slices.ContainsFunc(facts.props, func(o property) bool { return o.name == c.Property && o.routing().ChecksAt(name) }) {
+						return v.error(at+".property", fmt.Sprintf("fault %s runs at %s, which does not check %s", f.name, name, c.Property))
+					}
+					if !d.has(c.Stage) {
+						return v.error(at+".stage", fmt.Sprintf("fault %s's observation of %s runs at %s, which has no %s bounds", f.name, c.Property, name, c.Stage))
+					}
+				}
 			}
 		}
 		if !d.has("exhaustive") && len(requiredBy) > 0 {
