@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads .github/ci-tools.yaml TestPinnedJJKeepsWhatEverySideOfAMergeCarries runs the pinned jj through fixturegit.PinnedJJ, which reads the .github/ci-tools.yaml pins
+
 import (
 	"fmt"
 	"log/slog"

@@ -1,5 +1,7 @@
 package fixtureenv_test
 
+//ci:reads packages/daemon/**/*_test.go TestEveryGuardingPackagesTestMainGuardsItsProcess's packagesGuardingOutsideTheList walks the module root (moduleRoot), passing over testdata, vendor and dot directories, and parses every _test.go file under packages/daemon for a TestMain that calls fixtureenv.MustGuard
+
 import (
 	"fmt"
 	"go/ast"

@@ -1,5 +1,7 @@
 package daemon
 
+//ci:builds packages/envoy ./cmd/listener idleRigListener builds the real listener with testbuild.EnvoyBinary(t, "./cmd/listener") and runs it for the rig
+
 import (
 	"bytes"
 	"context"

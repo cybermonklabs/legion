@@ -1,5 +1,7 @@
 package blockers
 
+//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json capturedIssueEvent, which TestAReadingLeavesTheValuesItDoesNotCarry calls, reads the captured Dispatch issue.updated event from ../intake/testdata/dispatch/issue-updated.json
+
 import (
 	"context"
 	"encoding/json"

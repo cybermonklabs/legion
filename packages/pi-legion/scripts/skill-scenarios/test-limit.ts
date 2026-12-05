@@ -142,6 +142,21 @@ export const VCS_COMMAND: Wait = { part: "a git or jj command", boundMs: 60_000 
 export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
 
 /**
+ * One run of visible-world.ts whose walk of a bubblewrap view of the machine's whole /usr is cold:
+ * the machine's first walk of those names, which its kernel does not yet cache. On a GitHub
+ * ubuntu-24.04 runner that /usr holds 765,648 names. Timed alone before the test step, a cold walk
+ * took 89.7 s and the same walk warm 2.1 s (run 46805705820, job 143203484147). Inside the test
+ * step, beside its other files' workers, the first walk of a view row took 189.2 s (job
+ * 144511298847, run 47174581662), 63.7 s (144577395284, run 47193775527), 58.6 s (144635360812,
+ * run 47211235454) and 122.9 s (144807652220, run 47258844835), and it ran past 360 s in job
+ * 144830743865 (run 47268768654). Four times the slowest that finished, 756.8 s, makes 760 s, as
+ * RIG_STEP is four times the slowest step that finished. CI's pi-legion job walks the same view
+ * once in its bubblewrap step, before the test step, so the rows there walk a warm /usr; this
+ * bound is for a run on a host whose /usr is cold.
+ */
+export const COLD_VIEW_WALK: Wait = { part: "a cold walk of a view of /usr", boundMs: 760_000 };
+
+/**
  * One run of label-checkouts.sh: a clone of the fixture repository for the head and one for each
  * label, each with a `bun install`. Its slowest row, of four clones, took 19.4 s at a load of 372.
  */

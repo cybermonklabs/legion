@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/contracts/fixtures/daemon-api/released-contracts.json TestReleasedContractsGolden reads it (path from apifixture.Path)
+
 import (
 	"encoding/json"
 	"os"

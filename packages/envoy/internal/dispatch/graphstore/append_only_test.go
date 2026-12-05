@@ -1,5 +1,7 @@
 package graphstore
 
+//ci:reads packages/**/*.go !**/*_test.go !**/testdata/** TestNoStatementDeletesANodeOrATuple walks packages/ under the repo root (goWorkRoot), skipping node_modules, testdata and vendor, and parses every non-test .go file
+
 import (
 	"cmp"
 	"fmt"

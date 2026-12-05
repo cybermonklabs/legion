@@ -71,7 +71,9 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 }
 
 // Main runs the tests, waits for their clone drops, then drops the initial schema. A failed
-// drop makes a passing run fail instead of leaving a database behind silently.
+// drop makes a passing run fail instead of leaving a database behind silently, and prints a line
+// that starts with `TestMain check failed: `, which keeps a merge group's retry
+// (.github/scripts/go-test.sh) from rerunning a failed test alone.
 //
 // migrate builds the initial schema. It runs once, lazily at the first Clone, and never when no
 // test clones. It gets a URL of the new database that carries the test DSN's pool bounds, and it
@@ -92,6 +94,9 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 			code = 1
 		}
 	}
+	if len(s.dropFails) > 0 {
+		fmt.Fprintf(os.Stderr, "TestMain check failed: testdb: %d of the tests' clone drops failed\n", len(s.dropFails))
+	}
 	if s.template == "" {
 		return code
 	}
@@ -99,6 +104,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	defer cancel()
 	if err := Drop(ctx, s.admin, s.template); err != nil {
 		fmt.Fprintf(os.Stderr, "testdb: drop the template database %s: %v\n", s.template, err)
+		fmt.Fprintln(os.Stderr, "TestMain check failed: testdb: the template database's drop failed")
 		if code == 0 {
 			code = 1
 		}

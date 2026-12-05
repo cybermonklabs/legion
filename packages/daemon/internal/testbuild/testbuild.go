@@ -59,6 +59,8 @@ func EnvoyBinary(t testing.TB, command string) string {
 
 // Main runs a package's tests and removes the directory their binaries were built into, answering
 // run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
+// A removal that fails prints a line that starts with `TestMain check failed: `, which keeps a
+// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:
@@ -75,6 +77,7 @@ func Main(run func() int) int {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintf(os.Stderr, "testbuild: remove the build directory %s: %v\n", dir, err)
+		fmt.Fprintln(os.Stderr, "TestMain check failed: testbuild: the tests' build directory was not removed")
 		if code == 0 {
 			code = 1
 		}

@@ -1,5 +1,7 @@
 package textcheck
 
+//ci:reads packages/daemon/internal/daemon/*.go !**/*_test.go TestNoTransactionOrStatementBypassesTheBoundary plants its overlay files in internal/daemon under ../.. (moduleDir) and type-checks that package with every package go list -deps ./cmd/legion lists
+
 import (
 	"errors"
 	"fmt"

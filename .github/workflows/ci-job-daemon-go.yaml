@@ -165,8 +165,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Every go test of the legs runs under .github/scripts/go-test.sh, forced-order.sh's too.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -244,13 +247,13 @@ jobs:
       # cannot come to name different tests.
       #
       # It skips internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting too, which the step
-      # "Test the session client under left settings" below runs by name with -v: ci_job_reads.py's
+      # "Test the session client under left settings" below runs by name: ci_job_reads.py's
       # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
       # this one -skip, sorted.
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
@@ -268,20 +271,21 @@ jobs:
       # under each setting another client can leave on a server connection, on a PostgreSQL 16
       # server directly and through a PgBouncer in front of it, which the test starts itself with
       # docker from the two images the pull steps above pulled, so the step needs none of the job's
-      # services. It is a step of its own for its job log: gotestsum's standard-quiet format keeps
-      # passing tests' output in the events file but not in the log. The verbose step prints
-      # `left-setting summary …`, which counts each server's cases and the client's logged
-      # statements, without printing every test of every package the plain step runs.
-      # The plain step skips the test by name, and
-      # .github/scripts/ci_job_reads.py builds both steps' texts from its SESSION_CLIENT_LEFT_TESTS,
-      # so the skip and the run cannot come to name different tests. It runs in leg 2 alone, the
-      # leg .github/go-legs.yaml lists internal/ompsessions in, so its build is the test build that
-      # leg's plain step compiled, and ci_job_reads.py refuses the list when that file moves the
-      # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
-      # job's timeout-minutes counts it.
+      # services. It is a step of its own for its log: the test's last log line, `left-setting
+      # summary …`, which counts each server's cases and the client's logged statements, is a line
+      # .github/scripts/go-test.sh's standard-verbose format prints for a passing test without -v,
+      # since gotestsum's go test -json runs the test binary verbose already (the step carries no
+      # -v, which go-test.sh refuses), and in a step of its own that line stands in this step's log
+      # rather than among the lines of every test of every package the plain step runs. The plain
+      # step skips the test by name, and .github/scripts/ci_job_reads.py builds both steps' texts
+      # from its SESSION_CLIENT_LEFT_TESTS, so the skip and the run cannot come to name different
+      # tests. It runs in leg 2 alone, the leg .github/go-legs.yaml lists internal/ompsessions in,
+      # so its build is the test build that leg's plain step compiled, and ci_job_reads.py refuses
+      # the list when that file moves the package out of leg 2. The 10-minute -timeout is Go's own
+      # default written out, so that the job's timeout-minutes counts it.
       - name: Test the session client under left settings
         if: matrix.leg == 2
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/session-client-left-settings.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
         working-directory: packages/daemon
 
       # The shape gate of internal/api again, stamped with HEAD's contract entries in main's merge
@@ -294,8 +298,9 @@ jobs:
       # checkout is one commit deep, and the order needs HEAD's history back to main's
       # first-parent line and main's own, so the first step fetches both, with no blob (the script
       # reads commits and trees alone), and hands the stamp to the second as its output. The second
-      # is one go test line, which go-test-step-expansion.py's step reader reads: that reader
-      # refuses a step whose $(…) call is not of go-tagged-tests.sh, and its test, which the
+      # is one go test line, which the step reader go-test-step-expansion.py reads a step with
+      # (go_test_steps.py) reads: that reader refuses a step whose $(…) call is neither
+      # go-tagged-tests.sh's nor a go list lister, and its test, which the
       # merge queue's test job runs, reads every go test step. The plain step compiled this test
       # binary already, so the gate's run is the link and the two tests, which took 2 s past the
       # fetch on 2026-11-24; the 1-minute -timeout is its share of the job's timeout-minutes, and
@@ -313,7 +318,7 @@ jobs:
 
       - name: Test the shape gate in main's merge order
         if: matrix.leg == 3
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/shape-gate-merge-order.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
         working-directory: packages/daemon
 
       # What the race step's packages hold that the race build cannot run, run plain by name, one
@@ -327,7 +332,7 @@ jobs:
       - name: Test what the race build cannot run
         if: matrix.leg == 2
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-launcher.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
         working-directory: packages/daemon
 
       # The daemon's forced-order tests (packages/envoy/scripts/forced-order.sh -C packages/daemon):
@@ -375,12 +380,12 @@ jobs:
           job-status: ${{ job.status }}
 
   # The race step's legs, each over its share of .github/go-legs.yaml's daemon-go-race packages,
-  # beside the plain legs. Three of them run a group of internal/daemon's tests each, from
+  # beside the plain legs. Four of them run a group of internal/daemon's tests each, from
   # .github/go-legs/packages/daemon/internal/daemon.yaml, which go_legs.py prints as the leg's
   # own -run before the package: that package alone took 616 s on this runner where the four
   # other packages took 290 s together, and its tests wait rather than compute (the step's CPU
   # was 60.4% busy of four cores), so its legs are more test slots and not more cores.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-four-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's), and with what only internal/launcher's tests read: the user-namespace
@@ -393,7 +398,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4]
+        leg: [1, 2, 3, 4, 5]
     # A step's worst case is its largest measured green duration plus its own -timeout, as
     # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
@@ -448,8 +453,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The race step's go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -614,7 +622,7 @@ jobs:
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections

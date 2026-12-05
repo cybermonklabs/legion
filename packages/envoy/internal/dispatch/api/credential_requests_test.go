@@ -4,6 +4,8 @@
 // contract_test.go is what proves a real broker's handlers round-trip through these same routes.
 package api
 
+//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json TestACredentialRouteRelaysTheBrokersRetryAfter reads it through unreadablekeysettest.Read
+
 import (
 	"bytes"
 	"encoding/json"

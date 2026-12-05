@@ -1,5 +1,7 @@
 package backends_test
 
+//ci:reads packages/envoy/**/*.go !**/*_test.go !packages/envoy/infra/** loadListing (sharedListing) runs go list ./... in the module root for TestEachStoreStaysInItsPackage and TestNoBinaryLinksATestSupportPackage, which go/build opens every non-test .go file of each package to read its imports
+
 import (
 	"fmt"
 	"go/ast"

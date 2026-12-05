@@ -1,5 +1,7 @@
 package gcp_test
 
+//ci:reads packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json TestAStoreCredentialsFileThatRepeatsAKeyIsRefused os.ReadFile (../../../cipherclient/testdata) of the gcloud credential fixture
+
 import (
 	"context"
 	"crypto/ecdsa"

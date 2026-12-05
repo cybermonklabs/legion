@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: nine cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: ten cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
-# interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# refusal. A stand-in that fails earlier must fail each refusal case. The summary case, run again
+# in a merge group, and the interleaved cases use a temporary Go module.
+# Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
+# Its fixtures fail on purpose and each case reads one attempt: no run here takes the merge-group retry.
+export GO_TEST_RETRY=off
 
 # The stand-in: a line forced-order.sh prints when go mod download fails, and its exit status.
 early="$out/early-failure.sh"
@@ -88,7 +91,7 @@ GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./f
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
 fixture="$out/summary-module"
-mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
+mkdir -p "$fixture/mixed" "$fixture/pass" "$out/local"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
 cat >"$fixture/mixed/summary_test.go" <<'EOF'
 package mixed
@@ -106,26 +109,36 @@ func TestForcedOrderFails(t *testing.T) {
 func TestForcedOrderSkips(t *testing.T) { t.Skip("a fixture skip") }
 EOF
 printf 'package pass\n\nimport "testing"\n\nfunc TestForcedOrderPasses(t *testing.T) {}\n' >"$fixture/pass/summary_test.go"
-status=0
-RUNNER_TEMP="$out/summary-runner" GOWORK=off "$here/forced-order.sh" -C "$fixture" ./mixed \
-  >"$out/summary.log" 2>&1 || status=$?
-sed 's/\x1b\[[0-9;]*m//g' "$out/summary.log" >"$out/summary.no-color.log"
-events=("$out/summary-runner/go-test-events"/forced-order-*.jsonl)
-if [ "$status" -eq 1 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
-  jq -es 'map(select(.Test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action) == ["pass", "fail", "skip"]' "${events[0]}" >/dev/null &&
-  [ "$(grep -cxF $'ok\tfixture-output' "$out/summary.log")" -eq 1 ] &&
-  grep -q '^--- PASS: TestForcedOrderPasses ' "$out/summary.log" &&
-  grep -q '^--- FAIL: TestForcedOrderFails ' "$out/summary.log" &&
-  grep -q '^--- SKIP: TestForcedOrderSkips ' "$out/summary.log" &&
-  ! grep -qE '^(DONE |=== (Skipped|Failed|(SKIP|FAIL):))' "$out/summary.no-color.log" &&
-  grep -q '^FAIL[[:space:]]\+example.com/summary/mixed' "$out/summary.log" &&
-  ! grep -qF 'no TestForcedOrder test ran in:' "$out/summary.log"; then
-  echo "PASS summary: Go's verbose verdict and one events file, with no appended summary"
-else
-  echo "FAIL summary: exit $status"
-  cat "$out/summary.log"
-  failed=$((failed + 1))
-fi
+# summary <case> <event>: forced-order.sh over ./mixed on a GITHUB_EVENT_NAME of <event>, with a
+# runner directory of the case's own: Go's verbose verdict and one events file of one attempt.
+summary() {
+  local name=$1 event=$2 status=0 events
+  mkdir -p "$out/$name-runner"
+  GITHUB_EVENT_NAME=$event RUNNER_TEMP="$out/$name-runner" GOWORK=off "$here/forced-order.sh" -C "$fixture" ./mixed \
+    >"$out/$name.log" 2>&1 || status=$?
+  sed 's/\x1b\[[0-9;]*m//g' "$out/$name.log" >"$out/$name.no-color.log"
+  events=("$out/$name-runner/go-test-events"/forced-order-*.jsonl)
+  if [ "$status" -eq 1 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
+    jq -es 'map(select(.Test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action) == ["pass", "fail", "skip"]' "${events[0]}" >/dev/null &&
+    [ "$(grep -cxF $'ok\tfixture-output' "$out/$name.log")" -eq 1 ] &&
+    grep -q '^--- PASS: TestForcedOrderPasses ' "$out/$name.log" &&
+    grep -q '^--- FAIL: TestForcedOrderFails ' "$out/$name.log" &&
+    grep -q '^--- SKIP: TestForcedOrderSkips ' "$out/$name.log" &&
+    ! grep -qE '^(DONE |=== (Skipped|Failed|(SKIP|FAIL):))' "$out/$name.no-color.log" &&
+    grep -q '^FAIL[[:space:]]\+example.com/summary/mixed' "$out/$name.log" &&
+    ! grep -qF 'no TestForcedOrder test ran in:' "$out/$name.log" &&
+    grep -qF "go-test.sh: the retry is off (GITHUB_EVENT_NAME=$event, GO_TEST_RETRY=off)" "$out/$name.log"; then
+    echo "PASS $name: Go's verbose verdict and one events file of one attempt, with no appended summary"
+  else
+    echo "FAIL $name: exit $status"
+    cat "$out/$name.log"
+    failed=$((failed + 1))
+  fi
+}
+summary summary "${GITHUB_EVENT_NAME:-}"
+# A merge group retries a failed test unless GO_TEST_RETRY is off, and would run the planted
+# failure twice.
+summary summary-merge-group merge_group
 
 # Both packages' PASS lines can arrive before either package's ok line. A single count
 # reset at the first ok would wrongly report the second package as having skipped all tests.
@@ -232,5 +245,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 9"
+echo "forced-order.test.sh: $failed failed of 10"
 [ "$failed" -eq 0 ]

@@ -1,5 +1,7 @@
 package workspace
 
+//ci:reads packages/daemon/docker/git TestTheImagesGitWrapperCarriesTheReviewersRule and TestReviewerGitReadsNoRepositoryConfiguration ../../docker/git
+
 import (
 	"context"
 	"fmt"
