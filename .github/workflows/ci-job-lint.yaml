@@ -162,15 +162,21 @@ jobs:
         run: .github/scripts/check-readers-place.sh
 
       # Only on a pull request and a merge group, the two events that have a base to compare
-      # with: this job also runs on the bypass check's dispatched run at main's tip, where the
-      # change has already merged. The condition tests `github.event_name` and no output of the
-      # `changes` job: the step runs on every run of this job, whatever the first job answered.
+      # with, and on a dispatch that selects as a pull request, whose base the changes job found
+      # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
+      # the bypass check's dispatched run at main's tip, where the change has already merged. The
+      # condition reads the event and the changes job's pull_request output alone, never its
+      # selection: the step runs on every such run of this job, whatever the first job answered.
       # The check fetches its base from origin with git, one commit deep and
       # without blobs; the checkout keeps no credentials, so that fetch is anonymous, and the
       # step needs no token.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        run: .github/scripts/check-daemon-api-contract.sh
+        if: github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'
+        env:
+          DAEMON_API_CONTRACT_BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || '' }}
+        run: |
+          [ -z "$DAEMON_API_CONTRACT_BASE" ] || git fetch --no-tags --depth=1 --filter=blob:none origin "$DAEMON_API_CONTRACT_BASE"
+          .github/scripts/check-daemon-api-contract.sh
 
       - name: Check the release workflows keep credentials out of jobs that run dependency code
         run: .github/scripts/check-release-credentials.sh
@@ -363,9 +369,9 @@ jobs:
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || fromJSON(inputs.ci-ok-changes).outputs.base }}
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
@@ -382,7 +388,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: go -C tools/quality/cmd/quality build .
 
@@ -394,7 +400,11 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
+          # The commit the changes job measured this run against: on a pull request the first
+          # parent of its merge commit, the report's own default, and on a dispatch that selects as
+          # a pull request, whose head is no merge commit, the base that dispatch names.
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: tools/quality/cmd/quality/quality report ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
 
       - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true

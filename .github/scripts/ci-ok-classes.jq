@@ -5,10 +5,12 @@
 # Its input is ci.yaml as JSON (`yq -o=json`, or a loaded document dumped as JSON); its output one
 # object:
 #   selected_by        each job, but those CI_OK_EXEMPT names, whose `if:` tests exactly one output
-#                      of `changes`, for 'true', mapped to that output: ci-ok.sh holds the job to
-#                      success when the output is 'true' (ci-ok.jq);
-#   pull_request_only  those of them whose `if:` also holds `github.event_name == 'pull_request'`:
-#                      selected only on a pull_request run;
+#                      of `changes` for 'true', apart from pull_request, mapped to that output:
+#                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
+#   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
+#                      'true'`: selected only on a run that selects as a pull request, which a
+#                      pull_request run does and a dispatch naming as-pull-request-labels does too
+#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
 #   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
 #                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
 #                      holds it to success on every run;
@@ -29,9 +31,15 @@
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
+# The term that admits a job only where the run selects as a pull request. It names the changes
+# output pull_request, which says how the run selects and selects no job, so it is no output a job
+# is selected by.
+def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][Rr][Uu][Ee]'";
+
 def tested_outputs:
   ((.if // "") | tostring)
-  | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
+  | ([match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
+     - [match(pull_request_term; "g") | "pull_request"])
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.
@@ -43,7 +51,7 @@ exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
    | {job: .key, outputs: (.value | tested_outputs),
       classed: ((.value | tested_outputs | length) <= 1 and (.value | not_true_outputs | length) == 0),
-      pull_request: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'pull_request'"))}]
+      pull_request: ((.value.if // "") | tostring | test(pull_request_term))}]
 | {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
    pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
    always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],

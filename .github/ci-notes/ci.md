@@ -26,7 +26,8 @@ its patterns.
 
 The `changes` job runs `bazel/bazel-select.sh` in order:
 
-- `event-fields`: extracts the event fields the selector reads and uploads them as `event-fields`.
+- `event-fields`: extracts the event fields the selector reads, says whether the run selects as a
+  pull request (#a-dispatch-that-selects-as-a-pull-request), and uploads them as `event-fields`.
 - `plan`: chooses the run's mode before any Bazel step starts:
   - `two-builds`: `TWO_BUILDS_ALONE` is set (`workflow_dispatch` naming `two-builds-previous`):
     runs `dispatch-two-builds` alone, whole, with no Bazel step.
@@ -468,6 +469,7 @@ The `every-job` input (default off) makes a dispatched run select every job whol
 of `refs/heads/main` or a scheduled run does. Do not start `ci.yaml` by hand on a branch to get
 held-back suites before approval: add the `lane:<output>` label of the suite needed, and let the
 merge queue run every other reached suite on the tree that lands.
+A dispatch that names `as-pull-request-labels` selects as a pull request of the branch instead (#a-dispatch-that-selects-as-a-pull-request).
 
 The changes job's step "Read whether this run selects every job" decides the scope, and writes
 `every_job=true` on a `workflow_dispatch` run whose ref step read exactly `refs/heads/main`, whose
@@ -497,6 +499,46 @@ The base step stays off a dispatch of main, where `edited-migrations-base.sh` ex
 a `migration-base`, and comes before `plan` so `steps.base.outputs.sha` is already written.
 `ci-router-outputs.test.sh` holds the base handed to `plan` on each event, and the
 `migration-base` handed to the base step.
+
+## A dispatch that selects as a pull request
+
+`gh workflow run ci.yaml --ref <branch> -f as-pull-request-labels='["lane:envoy_go"]'` runs that branch as a pull request of it carrying those labels would run.
+It is for measuring what a pull request selects on a scratch branch that no pull request has: the run's jobs, their times and their cost are what that pull request's run would have.
+The value is a JSON array of label names: `[]` is a pull request with no label, and an empty value, the default, leaves the dispatch selecting as any dispatch of a branch does (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+
+One step reads the input: the changes job's step "Keep the event fields this job reads, and whether this run selects as a pull request" (`id: event`), which runs `bazel/bazel-select.sh event-fields`.
+It records `selects_as_pull_request` in the artifact `event-fields`: true on a `pull_request` event and on such a dispatch, whose `pull_request` field then holds the labels with no number and no base, and false on every other event, an approval's `pull_request_review` among them.
+It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate reads those and nothing else.
+The label terms of the slow suites' outputs and `dispatch_browser_pr` read `steps.event.outputs`, and every job after `changes` reads the job's output `pull_request`, as `needs.changes.outputs.pull_request`, or through `ci-ok-changes` in a called workflow.
+No expression of ci.yaml or of a workflow it calls tests `github.event_name == 'pull_request'` or reads the event's labels, but the base step's `if:` and the concurrency keys.
+Such a dispatch finds its base as any dispatch does (the commit `migration-base` names, else the merge base with main), and a dispatch of a branch has a concurrency group of its own, keyed on its ref.
+
+So such a dispatch does what that pull request's run does:
+
+- it holds back each slow suite whose `lane:<output>` label the list does not carry (#how-a-slow-suite-is-held-back-on-a-pull-request);
+
+- it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, `worker-image`, which pushes the head's `sha-` tag and attests nothing, and `changelog-fragments`, which reads the fragments added since the base the changes job found;
+
+- it runs lint's pull-request steps against that base (the daemon API contract check, the ShellCheck of the changed shell files and the quality report), and daemon-go's pull-request fuzz and property counts;
+
+- `ci-ok` judges it as a pull request, since the verdict step's `EVENT` is `pull_request` where `changes` says so, though it reports as `ci-ok (dispatch)` (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+
+Three things a pull request's run does need the pull request itself, so such a dispatch does them as any dispatch does.
+`pr-title` reads the pull request's title, body, commits, comments and reviews, so it runs as `pr-title (dispatch)` with its checks skipped.
+`priority-conflicts` reads the pull request's number, so its script says a dispatch lands nothing, and passes.
+The step that posts the `quality-report` check reads the pull request's head repository, so it is skipped, while the report itself runs and is kept in the job summary and the artifact.
+
+The limit: the input only holds slow suites back and adds the jobs only a pull request runs.
+It never starts a slow suite its labels do not start, and a dispatch with it never runs a slow suite the same dispatch without it would not, since each label term only narrows the tool's answer, which the input does not move (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+So it opens no new way to start a held-back suite by hand.
+The event step refuses the input beside `every-job` or `two-builds-previous`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does: the run then fails in its first job.
+It refuses a value that is no JSON array of label names too.
+
+`.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects as before.
+Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
+It also holds the refusals, the three jobs' starts, and that no other gate reads the event's pull request or labels.
+`bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
+`.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -618,8 +660,8 @@ push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub
 
 ci-ok judges each job by one of three classes, and no list beside the jobs names them: each
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
-name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
-only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
+name is selected by the one output of `changes` its `if:` tests for 'true', only where the run
+selects as a pull request when its `if:` also holds `needs.changes.outputs.pull_request == 'true'` (#a-dispatch-that-selects-as-a-pull-request); a job whose `if:` tests no
 output runs on every change. A test that an output is not 'true' counts as a test of that output:
 it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
 would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT. The list of matched
@@ -670,6 +712,7 @@ a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
+It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
@@ -1109,6 +1152,7 @@ A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
 request and reopen it. Take it off once the run it was added for passes.
+A dispatch that selects as a pull request reads its labels from `as-pull-request-labels` instead (#a-dispatch-that-selects-as-a-pull-request).
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
@@ -1210,7 +1254,7 @@ Two workflows make it:
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
-    of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
+    of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
     selector's verdict (its unit in `bazel_units`), as on a merge group. ci-router-outputs.test.sh holds a review run's
     outputs equal to a merge group's for the same selection. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
@@ -1345,7 +1389,7 @@ and so reads the same files.
 ## The selector's own verdict for every output, before the label term
 
 `bazel_units` is the selector's own answer before the label terms
-(`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<output>'))`)
+(`(!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:<output>'))`)
 rewrite the outputs the slow suites run behind. On a pull request without that label each of those
 is `false` whether Bazel reached its targets or not, so a reader of the boolean outputs alone
 cannot tell "Bazel did not reach it" from "the label is absent"; with `bazel_units` beside them
@@ -1461,6 +1505,7 @@ base's configuration files. A tool runs only when the change touches a file of a
 The job summary holds the table and the findings, the artifact `quality-report` holds
 report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
 head.
+On a dispatch that selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), whose head is no merge commit, the report reads the base the changes job found, and no check is posted, since that step reads the pull request's head.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every non-draft
@@ -2881,7 +2926,7 @@ whatever their `if:`
 says the same): its workflow-level block
 (the build's packages: write, and the actions: read and checks: write of its ci-ok-report
 step) and its `attest` job's id-token and attestations: write. A pull request run still skips
-`attest` (its `if:` requires `github.event_name != 'pull_request'`), and, passing no
+`attest` (its `if:` requires that `ci-ok-changes` does not say the run selects as a pull request), and, passing no
 `attest_digest`, leaves it empty, so the build job runs.
 
 ## Why the browser image's build runs on a merge group too

@@ -41,7 +41,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report reads on a pull request (.github/actions/ci-ok-report); empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), whose pull_request output says the call selects as a pull request, where the build's ci-ok report runs (.github/actions/ci-ok-report) and attest does not; empty for every other caller
         type: string
         required: false
         default: ""
@@ -353,7 +353,9 @@ jobs:
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
-      # ci.yaml's pull_request call only, and inert there. The router asks the job of every
+      # ci.yaml's call on a run that selects as a pull request only (its changes job's
+      # pull_request output, which a real pull request and a dispatch naming
+      # as-pull-request-labels both set), and inert there. The router asks the job of every
       # workflow it calls to end with the report step, and check-workflow-files.sh (rule 16) holds it there:
       # the step exists so that a merge-group run this job's result decides gets its failing
       # ci-ok at once rather than at the end of the run. ci.yaml's worker-image job runs on a
@@ -367,14 +369,14 @@ jobs:
       # is checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always() && github.event_name == 'pull_request'
+      - if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always() && github.event_name == 'pull_request'
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
         uses: ./.github/actions/ci-ok-report
         with:
           job: worker-image
@@ -388,8 +390,10 @@ jobs:
   # the run's OIDC token, which no workflow edit can change, so the `gh attestation verify` command
   # docs/kubernetes.md gives ("Pin by digest, never by tag") accepts a digest only when a run of this
   # repository's main attested it. Consumers name this file in that command, so moving the
-  # attestation to another workflow breaks every one of them. A pull request run skips this job (the
-  # comment above `permissions:` covers one that edits the `if:` out). This statement is GitHub's,
+  # attestation to another workflow breaks every one of them. A run that selects as a pull request
+  # skips this job: a real pull request, and a dispatch of ci.yaml naming as-pull-request-labels,
+  # whose sha- tag is a scratch branch's (the comment above `permissions:` covers a pull request
+  # that edits the `if:` out). This statement is GitHub's,
   # separate from the BuildKit provenance the build job keeps off (provenance: false and the
   # comments above).
   #
@@ -408,7 +412,7 @@ jobs:
   # worker_image_attest, from needs.worker_image.outputs.image) and that value wins here.
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request != 'true' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

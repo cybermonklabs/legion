@@ -556,7 +556,8 @@ harness_test(
 )
 
 # Job test: "Test ci-ok's verdict". A case reads every workflow of this repository, and the cases
-# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh.
+# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
+# evaluates the verdict step's EVENT with ci_router_outputs.py's evaluator.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -565,6 +566,8 @@ harness_test(
         "ci-ok.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
@@ -937,10 +940,13 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: "Test the router outputs' label terms". It evaluates ci.yaml's outputs, and the steps
-# of the two workflows whose steps a gate of changes holds (lint's notices, the two-build Go step),
-# over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
-# ci-ok-classes.sh beside them, on copies of those three files where a case changes one.
+# Job test: "Test the router outputs' label terms". It evaluates ci.yaml's outputs, running the
+# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
+# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
+# worker-image's report and dispatch-browser's reference rows) and ci.yaml's own jobs, over the
+# select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and ci-ok-classes.sh
+# beside them, on copies of those files where a case changes one. One case reads every workflow
+# ci.yaml calls, for any gate that reads the event's pull request.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
@@ -952,11 +958,8 @@ harness_test(
         "ci_router_outputs.py",
         "lane-verdicts.py",
         "test-lib.sh",
-        "//:.github/workflows/ci-job-daemon-go.yaml",
-        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-text-checks.yaml",
-        "//:.github/workflows/ci.yaml",
+        "//:github_workflows",
+        "//bazel:bazel-select.sh",
     ],
 )
 

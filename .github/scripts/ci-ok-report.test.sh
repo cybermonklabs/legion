@@ -111,8 +111,9 @@ GH
 chmod +x "$work/bin/gh"
 
 # The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
-# envoy-client and docs by an output of changes each, worker-image by its output on a pull
-# request only, changes and lint on every run, and ci-ok outside the accounting.
+# envoy-client and docs by an output of changes each, worker-image by its output on a run that
+# selects as a pull request only (changes' pull_request output), changes and lint on every run, and
+# ci-ok outside the accounting.
 cat > "$work/ci.yaml" <<'YAML'
 env:
   CI_OK_EXEMPT: '["ci-ok"]'
@@ -126,7 +127,7 @@ jobs:
   envoy-client:
     if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
   worker-image:
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.worker_image == 'true'
   docs:
     if: needs.changes.outputs.docs == 'true'
   ci-ok:

@@ -497,14 +497,14 @@ RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1'
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
 MERGE_GROUP_ONLY = re.compile(r"github\.event_name\s*==\s*'merge_group'")
-PULL_REQUEST_ONLY = re.compile(r"github\.event_name\s*==\s*'pull_request'")
 ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
 
 
 def check_rerun_guard(document: dict, problems: list) -> None:
-    """Each job of ci.yaml but the REQUIRED_CHECKS ones and those that run only on pull requests
-    must hold, in its own `if:`, the term that skips it on a re-run attempt of a merge-group run:
-    the disjunction RERUN_GUARD names, or, for a merge-group-only job, `github.run_attempt == '1'`.
+    """Each job of ci.yaml but the REQUIRED_CHECKS ones must hold, in its own `if:`, the term that
+    skips it on a re-run attempt of a merge-group run: the disjunction RERUN_GUARD names, or, for a
+    merge-group-only job, `github.run_attempt == '1'`. A job that runs only where the run selects as
+    a pull request holds it too, though no merge group selects so: the term costs nothing there.
     A job named for a required check must hold neither, for the reason above: its skip is a passing
     required check. Read off the if: text, as check_push_conditions is: the same test written
     another way is the review's to catch.
@@ -522,8 +522,6 @@ def check_rerun_guard(document: dict, problems: list) -> None:
                                                 f"merge-group run: a skipped job's check run is a passing required check, so that "
                                                 f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
                                                 f"the attempt in a step of the job instead"))
-            continue
-        if PULL_REQUEST_ONLY.fullmatch(condition.strip()):
             continue
         if found.search(condition):
             continue
@@ -2067,7 +2065,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                            if job_id in called_job_owners(callers, name)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (docs-site.yaml's input, worker-image.yaml's event). Its `job:` is the
+            # condition (docs-site.yaml's input, worker-image.yaml's reading of whether the call
+            # selects as a pull request). Its `job:` is the
             # caller's id, written out or read from an input this caller passes it, which is how
             # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
             passed = job.get("with") or {}

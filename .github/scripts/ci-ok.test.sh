@@ -19,7 +19,8 @@
 # reached, and to naming such a job as not run at this head, with its own lane label, in its log
 # and its job summary, only where the pull request held it back. One case hands it a `changes`
 # that wrote selector_failed=true, which fails the run on that output alone, and one a `changes`
-# that wrote it false.
+# that wrote it false. One case evaluates the EVENT ci.yaml's verdict step hands the script and
+# holds a dispatch naming as-pull-request-labels to the verdict a pull request gets.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -669,6 +670,49 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
 done
+
+echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
+# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
+# step hands ci-ok.sh, evaluated as the runner evaluates it (ci_router_outputs.py's evaluator) over
+# the event and what changes wrote: pull_request where the changes job's pull_request output says
+# the run selects as one, the event's own name otherwise.
+event_of() { # event_of <event> <changes outputs>
+  python3 - "$script_dir" "$1" "$2" <<'PY'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import yaml
+from ci_router_outputs import Evaluator, expression_of, text_of
+steps = yaml.safe_load(open(f"{sys.argv[1]}/../workflows/ci.yaml"))["jobs"]["ci-ok"]["steps"]
+event = next(step for step in steps if step.get("id") == "verdict")["env"]["EVENT"]
+context = {"github": {"event_name": sys.argv[2]},
+           "needs": {"changes": {"result": "success", "outputs": json.loads(sys.argv[3])}}}
+print(text_of(Evaluator(context).evaluate(expression_of(event))))
+PY
+}
+check "a dispatch whose changes says it selects as a pull request is handed pull_request" \
+  "$(is "$(event_of workflow_dispatch '{"pull_request": "true"}')" pull_request)"
+check "a dispatch that does not is handed its own event" "$(is "$(event_of workflow_dispatch '{"pull_request": ""}')" workflow_dispatch)"
+check "a pull request whose changes wrote nothing is still handed pull_request" "$(is "$(event_of pull_request '{}')" pull_request)"
+check "a merge group is handed merge_group" "$(is "$(event_of merge_group '{"pull_request": ""}')" merge_group)"
+as_pr_selects=$(jq -c '. + {pull_request: "true"}' <<<"$gated_selects")
+as_pr_needs=$(needs success "$as_pr_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)
+run_ci_ok "$as_pr_needs" "$(event_of workflow_dispatch "$as_pr_selects")"
+dispatched_out=$out dispatched_status=$status
+run_ci_ok "$as_pr_needs" pull_request
+check "it passes as the pull request does" "$(is "$dispatched_status/$status" 0/0)"
+check "  with the pull request's verdict, line for line" "$(is "$dispatched_out" "$out")"
+check "  which names docs as held back on a pull request and not run at this head" \
+  "$(contains "$dispatched_out" "^$not_run_docs\$")"
+check "  and reads worker-image, which only a pull request runs, as selected" \
+  "$(contains "$dispatched_out" '^worker-image: success (selected: needs.changes.outputs.worker_image is true on a pull_request)$')"
+plain_selects=$(jq -c '. + {pull_request: ""}' <<<"$gated_selects")
+run_ci_ok "$(needs success "$plain_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" \
+  "$(event_of workflow_dispatch "$plain_selects")"
+check "the same dispatch without the input names no job held back" "$(is "$(contains "$out" 'not run at this head')" false)"
+real_classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
+check "ci.yaml's jobs that only a pull request runs are the two ci-ok reads as such" \
+  "$(is "$(jq -c '.pull_request_only | sort' <<<"$real_classes")" '["dispatch-browser-pr","worker-image"]')"
 
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not

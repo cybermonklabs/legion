@@ -28,6 +28,15 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
+      as-pull-request-labels:
+        description: >-
+          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
+          branch with those labels would, to measure a pull request's selection on a scratch
+          branch. It only holds slow suites back and adds the jobs only a pull request runs.
+          Empty selects as any dispatch of a branch does.
+        type: string
+        required: false
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -72,15 +81,15 @@ jobs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      test: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:test')) && steps.select.outputs.test || 'false' }}
+      test: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && steps.select.outputs.test || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
       # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
-      daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:daemon_go_tests')) && steps.select.outputs.daemon_go_tests || 'false' }}
+      daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:daemon_go_tests')) && steps.select.outputs.daemon_go_tests || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-plugin-pack-has-an-output-of-its-own
       plugin_pack: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.plugin_pack }}
       # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
-      step_models_chain: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:step_models_chain')) && steps.select.outputs.step_models_chain || 'false' }}
+      step_models_chain: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:step_models_chain')) && steps.select.outputs.step_models_chain || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-private-name-port-harness-has-an-output-of-its-own
       private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.private_names_port }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
@@ -99,35 +108,35 @@ jobs:
       envoy_client: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_client }}
       pi_shared: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_shared }}
       pi_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_envoy }}
-      pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
+      pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       pi_legion_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_legion_build }}
       # The dashboard's and the proof editor's fast checks: no label term, only the
       # every-job one above, so they come back on every push.
       dispatch_ui: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_ui }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
+      dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && steps.select.outputs.dispatch_browser_pr || 'false' }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && steps.select.outputs.dispatch_browser_pr || 'false' }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
+      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
       # why: .github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
       envoy_go_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_build }}
-      envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
-      envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
+      envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
+      envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
       # The checks whose subject is text, in a job with no database: no label term, only
       # the every-job one above, since it is one of the cheapest jobs of the file.
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
-      envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
-      envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
-      envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
-      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
-      dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
-      dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
+      envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
+      envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
+      envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
+      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
+      dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
+      dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
+      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.listener_server_change }}
@@ -135,7 +144,7 @@ jobs:
       # The Lean model's own job, which is minutes rather than tens of them: no label term,
       # so it comes back on every push that selects it, as the two suites above do.
       airlock_lean: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.airlock_lean }}
-      envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.select.outputs.envoy_smoke || 'false' }}
+      envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_smoke')) && steps.select.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_session_stall }}
       envoy_refill: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_refill }}
@@ -152,6 +161,11 @@ jobs:
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
+      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
+      pull_request: ${{ steps.event.outputs.pull_request }}
+      # The commit the base step found, which a dispatch that selects as a pull request hands the
+      # pull request's steps in place of the base its event would carry.
+      base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
@@ -203,8 +217,12 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The fields of the event the answer reads, kept as the artifact event-fields.
-      - name: Keep the event fields this job reads
+      # The fields of the event the answer reads, kept as the artifact event-fields, and whether
+      # this run selects as a pull request and with which labels: the outputs pull_request and
+      # labels, which the label terms above and every pull-request gate after this job read.
+      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
+      - name: Keep the event fields this job reads, and whether this run selects as a pull request
+        id: event
         timeout-minutes: 1
         run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
       # How this run answers: two-builds, every-job, no-workspace, bazel-version, workflow or
@@ -283,7 +301,8 @@ jobs:
         timeout-minutes: 1
         env:
           EVERY_JOB: ${{ steps.scope.outputs.every_job }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS: ${{ steps.event.outputs.labels }}
+          PULL_REQUEST: ${{ steps.event.outputs.pull_request }}
           SELECT: ${{ toJSON(steps.select.outputs) }}
           ANSWER_FILE: ${{ runner.temp }}/bazel-select/answer.json
         run: .github/scripts/lane-verdicts.py
@@ -636,7 +655,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
   dispatch-browser-pr:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions:
       contents: read
@@ -941,7 +960,7 @@ jobs:
   # sha- tag only. Main's image builds are release.yaml's call of the same workflow.
   worker-image:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
@@ -1047,9 +1066,13 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
+  # A draft runs it too, though `changes` is skipped there; on any other run it starts where
+  # `changes` says the run selects as a pull request
+  # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && (github.event.pull_request.draft || needs.changes.outputs.pull_request == 'true') && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     continue-on-error: true
@@ -1061,6 +1084,10 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
+        # A dispatch that names migration-base checks the fragments added since that commit, the
+        # base its changes job measured it against: the script reads the input from this variable.
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
@@ -1192,7 +1219,9 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
+          # A run that selects as a pull request is judged as one: `changes` says so, and a real
+          # pull request whose `changes` wrote nothing is still read off its event.
+          EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}

@@ -37,6 +37,17 @@
 # plan step wrote. What the select step answers on each of those runs is
 # bazel/bazel-select.test.sh's, which runs that step's script.
 #
+# A dispatch of a branch naming as-pull-request-labels selects as a pull request with those labels
+# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), through the changes job's
+# event step, which these cases run (it runs bazel/bazel-select.sh event-fields over the payload
+# the evaluator writes): ["lane:envoy_go"] runs envoy-go's lane alone of the slow suites, [] holds
+# them all back, an empty input selects as before, and no label list makes the dispatch run a slow
+# suite the plain dispatch would not, change any other output, or start any job but the three only
+# a pull request runs, each of which starts as on that pull request (with dispatch-browser-pr's
+# reference rows, worker-image's build without its attestation and lint's pull-request steps). The
+# input is refused where no pull request selects so, and no gate of ci.yaml or a workflow it calls
+# reads the event's pull request or labels but through the changes job.
+#
 # It also holds the two step gates, go_notices and dispatch_two_builds_go, through the steps of
 # the called workflows they gate (--steps), the fail-open term of daemon-go's and text-checks'
 # sub-jobs, which run, on every leg, when `changes` did not succeed (--jobs and --steps), and the
@@ -228,8 +239,8 @@ PY
 
 echo "case: an output that carries a full-ci term again stays in the set and fails the full-ci case"
 broken=$(copy_with "$work/full-ci-back" ci.yaml \
-  "contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')" \
-  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')")
+  "contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')" \
+  "contains(fromJSON(steps.event.outputs.labels), 'full-ci') || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "full-ci leaves every one of them off but envoy_go_race_api" \
@@ -501,10 +512,10 @@ left=$(unset PYTHONDONTWRITEBYTECODE
 check "a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exits 0 and leaves no __pycache__ beside it" \
   "$(is "$left" "exit 0, no __pycache__")"
 
-echo "case: an output whose event term is broken stays in the set and fails the merge-group case"
+echo "case: an output whose pull-request term is broken stays in the set and fails the merge-group case"
 broken=$(copy_with "$work/no-event" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))" \
-  "(github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))")
+  "(!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race'))" \
+  "(steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "a merge group leaves exactly envoy_go_race off" \
@@ -512,7 +523,7 @@ check "a merge group leaves exactly envoy_go_race off" \
 
 echo "case: an output that reads the labels through the whole pull request is refused, never missed"
 broken=$(copy_with "$work/whole-pr" ci.yaml \
-  "contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')" \
+  "contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_smoke')" \
   "contains(toJSON(github.event.pull_request), 'lane:envoy_smoke')")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 set +e
@@ -525,14 +536,15 @@ check "names envoy_smoke and the read" \
 
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
-# every output but bazel_units and selector_failed, the select step's own machinery, and
-# ref_is_main.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main)=' || true; }
+# every output but bazel_units and selector_failed, the select step's own machinery, ref_is_main,
+# and pull_request and base, which say how the run selects and against what.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
-# How many outputs select a job, read from the file itself, so a case that reads fewer fails.
-n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 3)' "$ci")
+# How many outputs select a job, read from the file itself, so a case that reads fewer fails: every
+# output but the five selecting() leaves out.
+n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 5)' "$ci")
 # The outputs the select step answers, one per line, read from the file's expressions.
 mapfile -t names < <(python3 -c '
 import re, sys, yaml
@@ -955,17 +967,36 @@ steps_of() {
 }
 # running <steps text>: the steps that run, one per line.
 running() { sed -n 's/=true$//p' <<<"$1"; }
+# notices_of <steps text>: the lines of the steps go_notices gates, those whose if: reads
+# inputs.go_notices. The lint job's other steps that read what the changes job hands it, through
+# ci-ok-changes, are the pull-request steps, which the dispatch-as-a-pull-request case holds.
+mapfile -t notice_steps < <(python3 -c '
+import sys, yaml
+for job in (yaml.safe_load(open(sys.argv[1]))["jobs"] or {}).values():
+    for step in (job or {}).get("steps") or []:
+        if "inputs.go_notices" in str(step.get("if", "")):
+            print(str(step.get("name") or step.get("id") or step.get("run") or step.get("uses") or "").strip())
+' "$repo/.github/workflows/ci-job-lint.yaml")
+notices_of() {
+  local line name
+  while IFS= read -r line; do
+    for name in "${notice_steps[@]}"; do
+      if [ "${line%=*}" = "$name" ]; then echo "$line"; fi
+    done
+  done <<<"$1"
+}
 echo "case: the two step gates run their steps on the tool's answer for the unit each names"
 # go_notices gates the notices steps of the lint job (.github/workflows/ci-job-lint.yaml), and
 # dispatch_two_builds_go the Go step of the two-build job; each is the select step's answer for
 # the unit named after it (bazel/bazel-select.sh), held to the steps it gates here.
-notices=$(steps_of "$ci" lint --event merge_group --verdicts false --verdict go_notices=true)
+notices=$(notices_of "$(steps_of "$ci" lint --event merge_group --verdicts false --verdict go_notices=true)")
 check "go_notices true: the lint job's notices steps run" "$(is "$(running "$notices" | grep -c . || true)" "$(grep -c . <<<"$notices")")"
 check "  and there are some to run" "$(is "$([ "$(grep -c . <<<"$notices")" -gt 0 ] && echo yes)" yes)"
+check "  all ${#notice_steps[@]} of them" "$(is "$(grep -c . <<<"$notices")" "${#notice_steps[@]}")"
 check "go_notices false: none of them runs" \
-  "$(is "$(running "$(steps_of "$ci" lint --event merge_group --verdicts false)")" "")"
+  "$(is "$(running "$(notices_of "$(steps_of "$ci" lint --event merge_group --verdicts false)")")" "")"
 check "a scheduled run runs them whatever the tool answers" \
-  "$(is "$(running "$(steps_of "$ci" lint --event schedule --verdicts false)" | grep -c . || true)" "$(grep -c . <<<"$notices")")"
+  "$(is "$(running "$(notices_of "$(steps_of "$ci" lint --event schedule --verdicts false)")" | grep -c . || true)" "$(grep -c . <<<"$notices")")"
 two=$(steps_of "$ci" dispatch-two-builds --event merge_group --verdicts false --verdict dispatch_two_builds=true --verdict dispatch_two_builds_go=true)
 check "dispatch_two_builds_go true: the two-build job's Go test step runs" \
   "$(is "$(running "$two" | grep -c '^Two-build tests of the Dispatch server$' || true)" 1)"
@@ -1051,8 +1082,8 @@ answer_half() {
 review_differs() {
   local workflow=$1
   shift
-  { diff <(outputs_of "$workflow" --event pull_request_review "$@") \
-    <(outputs_of "$workflow" --event merge_group "$@") || true; } | sed -n 's/^< //p' | tr '\n' ' '
+  { diff <(selecting "$(outputs_of "$workflow" --event pull_request_review "$@")") \
+    <(selecting "$(outputs_of "$workflow" --event merge_group "$@")") || true; } | sed -n 's/^< //p' | tr '\n' ' '
 }
 
 echo "case: an approval's run selects, value for value, what a merge group selects"
@@ -1077,11 +1108,190 @@ check "full-ci on the pull request turns on no suite the tool did not reach" \
 
 echo "case: an output whose event term admits only the merge group fails the approval case"
 broken=$(copy_with "$work/merge-group-only" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
-  "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
+  "(!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion'))" \
+  "(github.event_name == 'merge_group' || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "a merge group still turns it on" "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, and the fail-open jobs' sub-jobs run on every leg when changes did not succeed"
+# .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: a dispatch of a branch that
+# names as-pull-request-labels selects as a pull request of that branch with those labels, which
+# only holds slow suites back and adds the jobs only a pull request runs.
+# as_pr_args <labels JSON>: the arguments of a dispatch of a branch naming those labels.
+as_pr_args() { printf '%s\n' --event workflow_dispatch --ref refs/heads/feature --input "as-pull-request-labels=$1"; }
+# pr_args <labels JSON>: the arguments of a pull request carrying those labels.
+pr_args() { printf '%s\n' --event pull_request; jq -r '.[] | "--label", .' <<<"$1"; }
+plain_args=(--event workflow_dispatch --ref refs/heads/feature)
+
+echo "case: a dispatch naming [\"lane:envoy_go\"] runs envoy-go's lane and holds every other slow lane back"
+mapfile -t args < <(as_pr_args '["lane:envoy_go"]')
+got=$(outputs "${args[@]}")
+check "envoy_go is on" "$(is "$(value "$got" envoy_go)" true)"
+check "  and no other slow suite" "$(is "$(not_value "$ci" false "${args[@]}" | tr '\n' ' ')" "envoy_go ")"
+check "  and it says it selects as a pull request" "$(is "$(value "$got" pull_request)" true)"
+mapfile -t pr < <(pr_args '["lane:envoy_go"]')
+check "  selecting, output for output, what a pull request with that label selects" \
+  "$(is "$(selecting "$got")" "$(selecting "$(outputs "${pr[@]}")")")"
+
+echo "case: a dispatch naming [] holds every slow lane back"
+mapfile -t args < <(as_pr_args '[]')
+got=$(outputs "${args[@]}")
+check "none of the ${#held[@]} is on" "$(is "$(not_value "$ci" false "${args[@]}" | tr '\n' ' ')" "")"
+check "  selecting, output for output, what an unlabelled pull request selects" \
+  "$(is "$(selecting "$got")" "$(selecting "$baseline")")"
+
+echo "case: a dispatch without the input selects as before"
+plain=$(outputs "${plain_args[@]}")
+check "every slow suite the tool reached is on" "$(is "$(not_value "$ci" true "${plain_args[@]}" | tr '\n' ' ')" "")"
+check "  and it does not select as a pull request" "$(is "$(value "$plain" pull_request)" "")"
+for blank in "" "  "; do
+  check "an input of '$blank' selects what the dispatch without it does" \
+    "$(is "$(outputs "${plain_args[@]}" --input "as-pull-request-labels=$blank")" "$plain")"
+done
+
+echo "case: no label list makes a dispatch run a slow suite the same dispatch without it would not"
+# R5: the input holds suites back and adds the jobs only a pull request runs, and nothing else.
+# limit_breaches <workflow> <mode>...: for each answer (true, false, or half0 and half1, every
+# other output true) and each label list, a line for each breach: `widened` a slow suite on under
+# the input that is off without it, `others` an output but the slow suites, the pull-request
+# subset's and pull_request that reads otherwise than without it, `extra` a job it starts that the
+# plain dispatch does not and that is none of the three only a pull request runs, and `unlike` a
+# selection that is not what a pull request with those labels selects.
+all_lanes=$(printf 'lane:%s\n' "${held[@]}" | jq -R . | jq -sc .)
+pull_request_jobs='changelog-fragments dispatch-browser-pr worker-image '
+limit_breaches() {
+  local workflow=$1 mode list name got plain plain_jobs added
+  local -a answer_args args pr
+  shift
+  for mode in "$@"; do
+    case $mode in
+      true | false) answer_args=(--verdicts "$mode") ;;
+      half0) mapfile -t answer_args < <(answer_half 0 | tr ' ' '\n') ;;
+      half1) mapfile -t answer_args < <(answer_half 1 | tr ' ' '\n') ;;
+    esac
+    plain=$(outputs_of "$workflow" "${plain_args[@]}" "${answer_args[@]}")
+    plain_jobs=$("$script_dir/ci_router_outputs.py" "$workflow" "${plain_args[@]}" "${answer_args[@]}" --ci-jobs)
+    for list in '[]' '["lane:envoy_go"]' '["full-ci"]' '["LANE:ENVOY_GO_RACE","lane:test"]' "$all_lanes" \
+      '["lane:dispatch_browser","lane:dispatch_browser_pr","large-pr","lane:no_such_output"]' '["lane:envoy_smoke"]'; do
+      mapfile -t args < <(as_pr_args "$list")
+      mapfile -t pr < <(pr_args "$list")
+      got=$(outputs_of "$workflow" "${args[@]}" "${answer_args[@]}")
+      for name in "${held[@]}"; do
+        if [ "$(value "$got" "$name")" = true ] && [ "$(value "$plain" "$name")" != true ]; then
+          echo "widened $mode $list: $name"
+        fi
+      done
+      [ "$(others_equal "$got" "$plain" "${held[@]}" dispatch_browser_pr pull_request)" = true ] || echo "others $mode $list"
+      added=$(comm -23 <("$script_dir/ci_router_outputs.py" "$workflow" "${args[@]}" "${answer_args[@]}" --ci-jobs | sed -n 's/=true$//p' | sort) \
+        <(sed -n 's/=true$//p' <<<"$plain_jobs" | sort) | tr '\n' ' ')
+      [ -z "$(comm -23 <(tr ' ' '\n' <<<"$added" | grep . | sort) <(tr ' ' '\n' <<<"$pull_request_jobs" | grep . | sort))" ] ||
+        echo "extra $mode $list: $added"
+      [ "$(selecting "$got")" = "$(selecting "$(outputs_of "$workflow" "${pr[@]}" "${answer_args[@]}")")" ] || echo "unlike $mode $list"
+    done
+  done
+}
+breaches=$(limit_breaches "$ci" true false half0 half1)
+check "no slow suite is on under a label list where the plain dispatch leaves it off" \
+  "$(is "$(grep '^widened' <<<"$breaches" || true)" "")"
+check "  every other output but the pull-request subset's reads as on the plain dispatch" \
+  "$(is "$(grep '^others' <<<"$breaches" || true)" "")"
+check "  the jobs it adds are among the three only a pull request runs" "$(is "$(grep '^extra' <<<"$breaches" || true)" "")"
+check "  and it selects what a pull request with those labels selects" "$(is "$(grep '^unlike' <<<"$breaches" || true)" "")"
+broken=$(copy_with "$work/label-starts" ci.yaml \
+  "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' ||" \
+  "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_smoke') && 'true' ||")
+check "a label term that starts its suite where the tool reached nothing fails it, naming that suite alone" \
+  "$(is "$(limit_breaches "$broken" false | sed -n 's/^widened .*: //p' | sort -u)" envoy_smoke)"
+
+echo "case: the jobs only a pull request runs start on such a dispatch exactly as on that pull request"
+# changelog-fragments, worker-image and dispatch-browser-pr, whose shard legs run the reference
+# rows (dispatch-references) where the answer lists them.
+units='bazel_units={"dispatch-browser-pr": {"shard": [1, 2], "references": [1, 2]}}'
+for list in '[]' '["lane:dispatch_browser"]' '["lane:envoy_go"]'; do
+  mapfile -t args < <(as_pr_args "$list")
+  mapfile -t pr < <(pr_args "$list")
+  for mode in true false; do
+    check "$list, answer $mode: every job of ci.yaml starts as on the pull request" \
+      "$(is "$(outputs "${args[@]}" --verdicts "$mode" --ci-jobs)" "$(outputs "${pr[@]}" --verdicts "$mode" --ci-jobs)")"
+  done
+done
+mapfile -t args < <(as_pr_args '[]')
+jobs=$(outputs "${args[@]}" --ci-jobs)
+for job in changelog-fragments worker-image dispatch-browser-pr; do
+  check "$job starts on the dispatch naming []" "$(is "$(value "$jobs" "$job")" true)"
+  check "  and not on the same dispatch without it" "$(is "$(value "$(outputs "${plain_args[@]}" --ci-jobs)" "$job")" false)"
+done
+refs=$(steps_of "$ci" dispatch-browser-pr "${args[@]}" --verdict "$units")
+check "dispatch-browser-pr's legs run the reference rows the answer lists" \
+  "$(is "$(running "$refs" | grep -c '^Browser-test the reference rows' || true)" 1)"
+check "  as on the pull request" \
+  "$(is "$refs" "$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdict "$units")")"
+check "worker-image builds and attests nothing, as on the pull request" \
+  "$(is "$(jobs_of "$ci" worker-image "${args[@]}" | tr '\n' ' ')" "build=true attest=false ")"
+check "  and its report steps run as on the pull request" \
+  "$(is "$(steps_of "$ci" worker-image "${args[@]}")" "$(steps_of "$ci" worker-image --event pull_request)")"
+check "lint runs the pull request's steps" \
+  "$(is "$(steps_of "$ci" lint "${args[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
+check "  which the plain dispatch does not" \
+  "$(is "$(running "$(steps_of "$ci" lint "${plain_args[@]}")" | grep -c -e '^Build the quality report$' -e '^Check the daemon API contract' -e '^Check every shell file' || true)" 0)"
+
+echo "case: the statement step says what decided each slow suite on such a dispatch"
+statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
+check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
+check "  and envoy-go's says the labels run it" \
+  "$(contains "$said" '^envoy-go: runs on this head: the tool reached its targets, and the pull request this run selects as carries lane:envoy_go$')"
+
+echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
+for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \
+  "--ref refs/heads/feature --input two-builds-previous=$old"; do
+  status=0
+  # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+  err=$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch $refused --input 'as-pull-request-labels=[]' 2>&1 >/dev/null) || status=$?
+  check "$refused: exits 2" "$(is "$status" 2)"
+  check "  naming the input" "$(contains "$err" 'step event exited 1: ::error::bazel/bazel-select.sh event-fields: as-pull-request-labels ')"
+done
+for bad in 'lane:envoy_go' '[1]' '{"lane:envoy_go": true}' '"lane:envoy_go"'; do
+  status=0
+  err=$("$script_dir/ci_router_outputs.py" "$ci" "${plain_args[@]}" --input "as-pull-request-labels=$bad" 2>&1 >/dev/null) || status=$?
+  check "$bad: exits 2" "$(is "$status" 2)"
+  check "  saying it is no JSON array of label names" "$(contains "$err" 'which is no JSON array of label names')"
+done
+
+echo "case: no gate of ci.yaml or a workflow it calls reads the event's pull request or labels but through the changes job"
+# Every gate reads whether the run selects as a pull request from the changes job's event step
+# (its outputs, or the job's pull_request output), so the input reaches each one. Left out:
+# concurrency, keyed on the pull request's number, which a dispatch has not got, and which a
+# dispatch of a branch keys on its ref instead.
+reads=$(python3 - "$repo" <<'PY'
+import re, sys, yaml
+from pathlib import Path
+root = Path(sys.argv[1])
+read = re.compile(r"github\.event_name\s*[!=]=\s*'pull_request'|github\.event\.pull_request\.labels", re.I)
+found, seen, todo = [], set(), [".github/workflows/ci.yaml"]
+def walk(node, where):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key != "concurrency":
+                walk(value, f"{where}.{key}")
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            named = value.get("id") or value.get("name") if isinstance(value, dict) else None
+            walk(value, f"{where}[{named or index}]")
+    elif isinstance(node, str) and read.search(node):
+        found.append(where)
+while todo:
+    path = todo.pop()
+    if path in seen:
+        continue
+    seen.add(path)
+    jobs = yaml.safe_load((root / path).read_text()).get("jobs") or {}
+    walk(jobs, f"{path}:jobs")
+    todo += [str(job["uses"])[2:] for job in jobs.values() if str((job or {}).get("uses", "")).startswith("./")]
+print(" ".join(sorted(found)))
+PY
+)
+check "the one left is the base step's, which finds a dispatch's base as any dispatch's" \
+  "$(is "$reads" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
+
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, and the fail-open jobs' sub-jobs run on every leg when changes did not succeed"

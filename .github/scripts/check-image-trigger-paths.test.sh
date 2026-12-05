@@ -2663,6 +2663,44 @@ check "  checks pull_request through the call's gate" "$(contains "$out" 'agains
 check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
 check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
 
+echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
+# .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: ci.yaml's worker-image job runs
+# where the run selects as a pull request, which the event step (bazel/bazel-select.sh
+# event-fields) says; the other run that selects so is a dispatch, on which no coverage is owed.
+pull_request_output() { # pull_request_output <root> <the output's expression>
+  python3 - "$1/.github/workflows/ci.yaml" "$2" <<'PY'
+import sys
+path, expression = sys.argv[1:3]
+text = open(path).read()
+for old, new in (
+    ("      worker_image: ${{ steps.filter.outputs.worker_image }}\n",
+     "      worker_image: ${{ steps.filter.outputs.worker_image }}\n      pull_request: " + expression + "\n"),
+    ("      - id: filter\n",
+     "      - id: event\n        run: bazel/bazel-select.sh event-fields > event-fields.json\n      - id: filter\n"),
+    ("if: github.event_name == 'pull_request' && needs", "if: needs.changes.outputs.pull_request == 'true' && needs"),
+):
+    if text.count(old) != 1:
+        sys.exit(f"pull_request_output: {path} holds {old!r} {text.count(old)} times, not once")
+    text = text.replace(old, new)
+open(path, "w").write(text)
+PY
+}
+root=$(fixture router-pull-request-output)
+ci_router "$root"
+pull_request_output "$root" '${{ steps.event.outputs.pull_request }}'
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  checks pull_request through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image)')"
+check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
+check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
+root=$(fixture router-pull-request-other)
+ci_router "$root"
+pull_request_output "$root" '${{ steps.filter.outputs.pull_request }}'
+run_check "$root"
+check "a pull_request output that is not the event step's is refused" "$(is "$status" 1)"
+check "  naming the output and the step it must be" \
+  "$(contains "$out" 'tests needs.changes.outputs.pull_request, which is not the pull_request output of a step that runs bazel/bazel-select.sh event-fields')"
+
 root=$(fixture router-no-ready-for-review)
 ci_router "$root"
 sed -i 's|types: \[opened, reopened, synchronize, ready_for_review\]|types: [opened, reopened, synchronize]|' \

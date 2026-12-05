@@ -4,8 +4,9 @@
 # `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
 # and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
 # SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY and $event is `github.event_name`. A job is selected when its output is 'true'
-# and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
+# PULL_REQUEST_ONLY and $event is the event the run is judged as (ci.yaml's verdict step hands
+# `pull_request` on a run that selects as a pull request). A job is selected when its output is
+# 'true' and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
 # reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
 #
 # `$out.bazel_units` is the tool's own answer, before the label terms: each job whose units

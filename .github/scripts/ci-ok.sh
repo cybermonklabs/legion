@@ -60,12 +60,15 @@
 #                      which targets the change reaches: it then starts every job whole, so
 #                      every other rule here passes, and this verdict fails the run on that
 #                      output alone.
-#   EVENT              `github.event_name`.
+#   EVENT              the event the run is judged as: `pull_request` where the changes job's
+#                      pull_request output says the run selects as a pull request (a dispatch
+#                      naming as-pull-request-labels does too), else `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
 #                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
-#   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also admits only
-#                      pull_request: one is selected only when EVENT is pull_request too.
+#   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also holds
+#                      `needs.changes.outputs.pull_request == 'true'`: one is selected only when
+#                      EVENT is pull_request too.
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs. (A job an event must hold back
 #                      otherwise needs no list: `changes` sets its output false there, as it does
 #                      for the slow suites on a pull request without the job's own

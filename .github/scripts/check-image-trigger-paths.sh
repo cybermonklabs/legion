@@ -150,6 +150,12 @@
 # `github.event_name != '<event>'` conjunct excludes that one, so coverage is owed only on the
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
+# A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
+# output is the changes job's statement that the run selects as a pull request, which only a
+# `pull_request` event and a `workflow_dispatch` naming as-pull-request-labels make
+# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), so of the events coverage is
+# owed on it admits `pull_request` alone. It is read so only where that output is exactly the
+# `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
@@ -372,6 +378,13 @@ DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
+# The event term that reads the changes job's pull_request output (the GATES paragraph above):
+# true on a run that selects as a pull request. Read so only where the output is EVENT_OUTPUT's.
+PULL_REQUEST_TERM = re.compile(r"needs\.([\w-]+)\.outputs\.pull_request\s*==\s*'true'", re.I)
+# The verb of SELECTOR_SCRIPT that reads the event rather than the change, and the one shape of the
+# changes job's pull_request output PULL_REQUEST_TERM is read through.
+EVENT_VERB = "event-fields"
+EVENT_OUTPUT = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.pull_request\s*\}\}")
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
@@ -1028,7 +1041,9 @@ def gate_outputs(
     `github.run_attempt == '1'`, and a CALL_MODE comparison on an input `modes` admits; or an
     event term — `github.event_name == '<event>'` tests joined by `||`, which admits only those
     events, or one `github.event_name != '<event>'`, which excludes that event, and which,
-    ||-joined with such neutral terms, excludes none of them; or it is refused, quoting
+    ||-joined with such neutral terms, excludes none of them, or the conjunct
+    `needs.<job>.outputs.pull_request == 'true'` (PULL_REQUEST_TERM), which admits `pull_request`
+    alone; or it is refused, quoting
     the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
     in the filters clause the draft term only widens. gating_filters admits that skip only
     under triggers that list `ready_for_review`; the comment above NEUTRAL says why. `modes`
@@ -1052,6 +1067,12 @@ def gate_outputs(
             kept.append(part)
         else:
             taken.append(entry)
+    # The pull-request term admits the pull_request event alone (the header says why);
+    # gating_filters holds the output it names to the event step's.
+    pull_request = [part for part in kept if PULL_REQUEST_TERM.fullmatch(part.strip())]
+    if pull_request:
+        admitted &= {"pull_request"}
+    kept = [part for part in kept if part not in pull_request]
     clauses = [part for part in kept if NEEDS_OUTPUT.search(part)]
     for part in kept:
         if part in clauses:
@@ -1155,6 +1176,16 @@ def gating_filters(
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return [], set(PATH_EVENTS)
+    for part in split_top(unwrap(condition), "&&") if condition.strip() else []:
+        term = PULL_REQUEST_TERM.fullmatch(unwrap(part).strip())
+        if term and not pull_request_output(document, term.group(1)):
+            problems.append(
+                f"::error::{describe} builds or calls an image, and its if: tests "
+                f"needs.{term.group(1)}.outputs.pull_request, which is not the pull_request output "
+                f"of a step that runs {SELECTOR_SCRIPT} {EVENT_VERB}, so this check cannot read it as "
+                f"the run's event; hand the job that output, or test github.event_name"
+            )
+            return [], set(PATH_EVENTS)
     for entry in taken:
         gate_matches.setdefault(entry, set()).add(describe)
         gate_excusals.append(f"{workflow}: {describe} if: `{entry[2]}`")
@@ -1266,8 +1297,22 @@ def widening(disjunct: str) -> bool:
 
 def selector_step(step) -> bool:
     """True for a step of ci.yaml's changes job that is its Bazel answer for the jobs it gates: one
-    that runs SELECTOR_SCRIPT."""
-    return isinstance(step, dict) and SELECTOR_SCRIPT in str(step.get("run", ""))
+    that runs SELECTOR_SCRIPT, but for its EVENT_VERB, which reads the event and answers nothing of
+    the change."""
+    run = str(step.get("run", "")) if isinstance(step, dict) else ""
+    return SELECTOR_SCRIPT in run and f"{SELECTOR_SCRIPT} {EVENT_VERB}" not in run
+
+
+def pull_request_output(document: dict, needed: str) -> bool:
+    """True when job <needed>'s pull_request output is EVENT_OUTPUT's shape, naming a step of that
+    job that runs SELECTOR_SCRIPT's EVENT_VERB: the one output PULL_REQUEST_TERM is read through."""
+    upstream = (document.get("jobs") or {}).get(needed) or {}
+    found = EVENT_OUTPUT.fullmatch(str((upstream.get("outputs") or {}).get("pull_request", "")).strip())
+    return bool(found) and any(
+        isinstance(step, dict) and str(step.get("id")) == found.group(1)
+        and f"{SELECTOR_SCRIPT} {EVENT_VERB}" in str(step.get("run", ""))
+        for step in upstream.get("steps") or []
+    )
 
 
 def selector_steps(job: dict) -> list[dict]:

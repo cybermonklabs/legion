@@ -16,9 +16,19 @@
 #   event-fields
 #       Prints, as one JSON object, the fields of the event this script and its harness read
 #       (the artifact event-fields): event_name, ref and sha, the merge group's base_sha and
-#       head_sha, the pull request's number, draft, base sha and label names, and the
-#       workflow_dispatch inputs. It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and
-#       $GITHUB_SHA, as Actions sets them; the first job uploads the object as event-fields.
+#       head_sha, the pull request's number, draft, base sha and label names, the
+#       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
+#       event and on a dispatch whose as-pull-request-labels input names labels, and false on
+#       every other event: such a dispatch selects as a pull request with those labels
+#       (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), and its pull_request
+#       field holds them, with no number and no base. This verb is the one reader of that input.
+#       It refuses an input that is no JSON array of label names, and one given beside every-job
+#       or two-builds-previous, on main, or on a ref that is no branch: each of those selects
+#       every job or the two-build job alone, which no pull request does. Where $GITHUB_OUTPUT is
+#       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
+#       that does not select as a pull request) there: the outputs every gate of ci.yaml reads.
+#       It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and $GITHUB_SHA, as Actions
+#       sets them; the first job uploads the object as event-fields.
 #
 #   plan
 #       Decides, before any Bazel step, how the run answers, and writes `mode`, `query`, `base`
@@ -115,15 +125,44 @@ verb=${1:-}
 case "$verb" in
   event-fields)
     : "${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH names the event payload}"
-    jq -c --arg event "${GITHUB_EVENT_NAME:?}" --arg ref "${GITHUB_REF:-}" --arg sha "${GITHUB_SHA:-}" '{
-      event_name: $event,
-      ref: $ref,
-      sha: $sha,
-      merge_group: (if .merge_group then {base_sha: .merge_group.base_sha, head_sha: .merge_group.head_sha} else null end),
-      pull_request: (if .pull_request then {number: .pull_request.number, draft: .pull_request.draft,
-        base_sha: .pull_request.base.sha, labels: [.pull_request.labels[]?.name]} else null end),
-      inputs: (.inputs // null)
-    }' "$GITHUB_EVENT_PATH"
+    if ! fields=$(jq -c --arg event "${GITHUB_EVENT_NAME:?}" --arg ref "${GITHUB_REF:-}" --arg sha "${GITHUB_SHA:-}" '
+      def refused($why): error("as-pull-request-labels \($why)");
+      (.inputs // {}) as $inputs
+      | ($inputs["as-pull-request-labels"] // "" | tostring) as $given
+      | (if $event != "workflow_dispatch" or ($given | test("^\\s*$")) then null
+         else ($given | try fromjson catch null) as $labels
+         | if ($labels | type) != "array" or any($labels[]; type != "string") then
+             refused("is \($given | tojson), which is no JSON array of label names")
+           elif ($inputs["every-job"] | tostring) == "true" then
+             refused("and every-job are given together: a pull request never selects every job")
+           elif ($inputs["two-builds-previous"] // "" | tostring) != "" then
+             refused("and two-builds-previous are given together: a pull request never runs the two-build job alone")
+           elif $ref == "refs/heads/main" then
+             refused("is given on a dispatch of main, which selects every job: dispatch a branch")
+           elif ($ref | startswith("refs/heads/") | not) then
+             refused("is given on \($ref), which is no branch and so selects every job: dispatch a branch")
+           else $labels end
+         end) as $dispatched
+      | {
+          event_name: $event,
+          ref: $ref,
+          sha: $sha,
+          merge_group: (if .merge_group then {base_sha: .merge_group.base_sha, head_sha: .merge_group.head_sha} else null end),
+          pull_request: (if .pull_request then {number: .pull_request.number, draft: .pull_request.draft,
+              base_sha: .pull_request.base.sha, labels: [.pull_request.labels[]?.name]}
+            elif $dispatched then {number: null, draft: false, base_sha: null, labels: $dispatched}
+            else null end),
+          selects_as_pull_request: ($event == "pull_request" or $dispatched != null),
+          inputs: (.inputs // null)
+        }' "$GITHUB_EVENT_PATH" 2>&1); then
+      echo "::error::bazel/bazel-select.sh event-fields: $(sed -E 's/^jq: error \(at [^)]*\): //' <<<"$fields")" >&2
+      exit 1
+    fi
+    printf '%s\n' "$fields"
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+      jq -r 'if .selects_as_pull_request then "pull_request=true", "labels=\(.pull_request.labels | tojson)"
+        else "pull_request=", "labels=[]" end' <<<"$fields" >> "$GITHUB_OUTPUT"
+    fi
     exit 0
     ;;
   plan | answer | leg | units) ;;

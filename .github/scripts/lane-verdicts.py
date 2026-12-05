@@ -26,7 +26,9 @@ SELECT is the answer step's outputs and its ANSWER_FILE the file that step write
 line to the output it is about.
 
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
-every_job; LABELS, `toJSON(github.event.pull_request.labels.*.name)`; SELECT,
+every_job; PULL_REQUEST and LABELS, the event step's pull_request and labels outputs, whether this
+run selects as a pull request and with which labels (bazel/bazel-select.sh event-fields, which reads
+a pull request's labels or a dispatch's as-pull-request-labels); SELECT,
 `toJSON(steps.select.outputs)`; ANSWER_FILE, the answer step's answer.json. The job each output
 selects is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
 
@@ -76,33 +78,36 @@ def reached_text(jobs, whole):
     return "the tool reached its targets"
 
 
-def line(job, name, runs, event, every_job, reached, why, carried):
+def line(job, name, runs, event, pull_request, every_job, reached, why, carried):
     """The line for one suite, and whether it is an error: what the output decided, with the fact
-    that decided it."""
+    that decided it. `pull_request` says whether the run selects as a pull request, which a
+    dispatch naming as-pull-request-labels does too."""
+    what = "the pull request" if event == "pull_request" else "the pull request this run selects as"
     if runs:
         if every_job:
             return f"{job}: runs, since this run selects every job", False
         if not reached:
             return f"::error::{job}: output {name} is true and the tool reached none of its targets", True
-        if event != "pull_request":
+        if not pull_request:
             return f"{job}: runs on this {event} run: {why}", False
         if not carried:
-            return f"::error::{job}: output {name} is true on this pull request, which carries no label that runs it", True
-        return f"{job}: runs on this head: {why}, and the pull request carries {' and '.join(carried)}", False
+            return f"::error::{job}: output {name} is true on this run, and {what} carries no label that runs it", True
+        return f"{job}: runs on this head: {why}, and {what} carries {' and '.join(carried)}", False
     if every_job:
         return f"::error::{job}: this run selects every job and output {name} is false", True
     if not reached:
         return f"{job}: not selected: the tool reached none of its targets", False
-    if event != "pull_request" or carried:
-        held = f" and the pull request carries {' and '.join(carried)}" if carried else ""
+    if not pull_request or carried:
+        held = f" and {what} carries {' and '.join(carried)}" if carried else ""
         return f"::error::{job}: {why}{held}, and output {name} is false on this {event} run", True
-    return (f"{job}: does not run on this head: {why}, and the pull request does not carry lane:{name}, so "
+    return (f"{job}: does not run on this head: {why}, and {what} does not carry lane:{name}, so "
             f"changes holds it back; the merge queue runs the suites bazel-diff reaches from its own "
             f"base, which may be fewer than this head's selection"), False
 
 
 def main():
     event = os.environ.get("GITHUB_EVENT_NAME", "")
+    pull_request = os.environ.get("PULL_REQUEST", "") == "true"
     labels = [str(label) for label in read_json("LABELS", [])]
     select_outputs = read_json("SELECT", {})
     every_job = os.environ.get("EVERY_JOB", "") == "true"
@@ -123,9 +128,9 @@ def main():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
     context = {
-        "github": {"event_name": event,
-                   "event": {"pull_request": {"labels": [{"name": label} for label in labels]}}},
+        "github": {"event_name": event},
         "steps": {"scope": {"outputs": {"every_job": "true" if every_job else ""}},
+                  "event": {"outputs": {"pull_request": "true" if pull_request else "", "labels": json.dumps(labels)}},
                   "select": {"outputs": select_outputs}},
     }
     decided = {}
@@ -146,7 +151,7 @@ def main():
         jobs = jobs_of.get(name, [name])
         carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
         reached = select_outputs.get(name) == "true"
-        text, error = line(", ".join(jobs), name, runs, event, every_job, reached, reached_text(jobs, whole), carried)
+        text, error = line(", ".join(jobs), name, runs, event, pull_request, every_job, reached, reached_text(jobs, whole), carried)
         print(text)
         errors += error
     return 1 if errors else 0

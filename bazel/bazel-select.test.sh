@@ -6,7 +6,9 @@
 # from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
 # .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel writes them, a
 # base commit and a head commit. The event is a payload the
-# script's own event-fields verb reads. bazel-diff's answer is
+# script's own event-fields verb reads, which also says whether the run selects as a pull request
+# (a dispatch naming as-pull-request-labels does; .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
+# bazel-diff's answer is
 # bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
@@ -120,7 +122,7 @@ jobs:
   changes:
     runs-on: ubuntu-24.04-arm
     outputs:
-      daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:daemon_go_tests')) && steps.select.outputs.daemon_go_tests || 'false' }}
+      daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:daemon_go_tests')) && steps.select.outputs.daemon_go_tests || 'false' }}
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
       pi_shared: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_shared }}
       envoy_go_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_build }}
@@ -174,7 +176,7 @@ jobs:
     uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
   worker-image:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
   preview:
     needs: changes
@@ -337,8 +339,8 @@ payload() {
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
 # run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE,
 # OUTCOMES and STUB_FAIL may be given as env words. Sets `out` (both verbs' output), `outputs`
-# (the answer's name=value lines), `status`, `queries` (how many Bazel calls the stand-in logged)
-# and `reached` (the bazel-reached directory).
+# (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
+# many Bazel calls the stand-in logged) and `reached` (the bazel-reached directory).
 run_select() {
   local root=$1 event=$2 json=$3 fixture=$4
   shift 4
@@ -355,7 +357,7 @@ run_select() {
   out=$(
     cd "$root" &&
       export GITHUB_EVENT_PATH="$run/event.json" GITHUB_EVENT_NAME="$event" GITHUB_REF=refs/heads/x GITHUB_SHA="$(git rev-parse head)" &&
-      "$select_script" event-fields > "$run/event-fields.json" &&
+      GITHUB_OUTPUT="$run/event.out" "$select_script" event-fields > "$run/event-fields.json" &&
       env "$@" EVENT_FIELDS="$run/event-fields.json" BASE="$(git rev-parse base)" HEAD="$(git rev-parse head)" \
         BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
         BAZEL_SELECT_DIR="$run/select" BAZEL_REACHED_DIR="$run/reached" BAZEL_AFFECTED_DIR="$run/affected" \
@@ -368,6 +370,7 @@ run_select() {
   status=$?
   set -e
   outputs=$(cat "$run/answer.out" 2>/dev/null || true)
+  event_out=$(cat "$run/event.out" 2>/dev/null || true)
   plan_out=$(cat "$run/plan.out" 2>/dev/null || true)
   queries=$(wc -l < "$run/queries.log")
   reached="$run/reached"
@@ -494,6 +497,56 @@ run_select "$root" workflow_dispatch '{"inputs": {"every-job": "false", "migrati
 check "exits 0" "$(is "$status" 0)"
 check "ci.yaml changed, so every job, whole" "$(is "$(plan_value mode)/$(units)" "workflow/$WHOLE_UNITS")"
 check "the event fields keep the dispatch's inputs" "$(is "$(jq -r '.inputs["every-job"]' "$root.run/event-fields.json")" false)"
+
+echo "case: workflow_dispatch naming as-pull-request-labels: the fields record a pull request with those labels, and plan and answer take a pull request's rules"
+root=$(repo dispatch-as-pr)
+change "$root" .github/workflows/release.yaml
+run_select "$root" workflow_dispatch '{"inputs": {"as-pull-request-labels": "[\"lane:envoy_go\"]", "every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' release-yaml
+check "exits 0" "$(is "$status" 0)"
+check "the fields record it as a pull request with those labels, with no number and no base" \
+  "$(is "$(jq -c '[.event_name, .selects_as_pull_request, .pull_request]' "$root.run/event-fields.json")" \
+    '["workflow_dispatch",true,{"number":null,"draft":false,"base_sha":null,"labels":["lane:envoy_go"]}]')"
+check "the verb writes pull_request and the labels, which ci.yaml's gates read" \
+  "$(is "$event_out" $'pull_request=true\nlabels=["lane:envoy_go"]')"
+check "plans the query: release.yaml is no workflow ci.yaml calls, by a pull request's workflow rule" "$(is "$(plan_value mode)" query)"
+dispatched=$outputs dispatched_whole=$(jq -c .whole "$root.run/select/answer.json")
+run_select "$root" pull_request "$PULL_REQUEST" release-yaml
+check "and answers, output for output, as a pull request of the same change" "$(is "$dispatched" "$outputs")"
+check "  running whole what that pull request runs whole" "$(is "$dispatched_whole" "$(jq -c .whole "$root.run/select/answer.json")")"
+check "that pull request's fields select as one too, with its own labels" \
+  "$(is "$(jq -c '[.selects_as_pull_request, .pull_request.labels]' "$root.run/event-fields.json")/$event_out" $'[true,[]]/pull_request=true\nlabels=[]')"
+
+echo "case: workflow_dispatch with an empty as-pull-request-labels, a merge group and an approval's run select as no pull request"
+root=$(repo dispatch-plain)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+for row in "workflow_dispatch|{\"inputs\": {\"as-pull-request-labels\": \"\", \"every-job\": \"false\"}}" \
+  "workflow_dispatch|{\"inputs\": {\"every-job\": \"false\"}}" "merge_group|$MERGE_GROUP" \
+  "pull_request_review|{\"review\": {\"state\": \"approved\"}, \"pull_request\": {\"number\": 7, \"draft\": false, \"base\": {\"sha\": \"BASE\"}, \"labels\": [{\"name\": \"lane:envoy_go\"}]}}"; do
+  run_select "$root" "${row%%|*}" "${row#*|}" go-leaf
+  check "${row%%|*} ${row#*|}: exits 0" "$(is "$status" 0)"
+  check "  the fields select as no pull request" "$(is "$(jq -c .selects_as_pull_request "$root.run/event-fields.json")" false)"
+  check "  and the verb writes no pull_request and no labels" "$(is "$event_out" $'pull_request=\nlabels=[]')"
+done
+
+echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
+for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|and every-job are given together" \
+  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|and two-builds-previous are given together" \
+  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|is given on a dispatch of main" \
+  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|is given on refs/tags/v1, which is no branch" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|is \"lane:envoy_go\", which is no JSON array of label names" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|which is no JSON array of label names"; do
+  IFS='|' read -r ref inputs said <<<"$row"
+  printf '{"inputs": %s}\n' "$inputs" > "$work/refused.json"
+  : > "$work/refused.out"
+  set +e
+  err=$(GITHUB_EVENT_PATH="$work/refused.json" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=abc \
+    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >/dev/null)
+  status=$?
+  set -e
+  check "$ref $inputs: exits 1" "$(is "$status" 1)"
+  check "  with one ::error:: saying why" "$(contains "$err" "^::error::bazel/bazel-select.sh event-fields: as-pull-request-labels .*$said")"
+  check "  and writes no output" "$(is "$(cat "$work/refused.out")" "")"
+done
 
 echo "case: workflow_dispatch of main, or with every-job: every job, every target, no Bazel"
 root=$(repo dispatch-main)
