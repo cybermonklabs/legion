@@ -34,8 +34,8 @@ export interface DraftStore<D = string> {
    *  calls it after each test, since the store outlives any one render. */
   reset(): void;
   /** Writes the key's draft - the draft, or an updater, which reads the draft as it is now - and
-   *  tells every field holding that key; an empty draft (`""`, or a record with no text) forgets
-   *  it. A draft that says what the key already holds is no write, whatever else it carries. */
+   *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.
+   *  A draft that says what the key already holds is no write. */
   set(key: string, next: SetStateAction<D>): void;
   /** Who is signed in now: `login`, or no one (`undefined`: the session lapsed). A draft is the
    *  person's who typed it, and the store outlives the shell, which another person signed in
@@ -106,9 +106,9 @@ const TEXT_DRAFTS: DraftKind<string> = {
 const ENTRY_PREFIX = "dispatch.draft:";
 
 /** The names of the app's draft stores: the composers' drafts and the ones each keeps by
- *  address (`unsent-drafts.ts`), and the asks' answers and replies (`answer-drafts.ts`,
- *  `reply-drafts.ts`). */
-const STORE_NAMES = ["unsent", "away", "answer", "reply"] as const;
+ *  address (`unsent-drafts.ts`), the asks' answers and replies (`answer-drafts.ts`,
+ *  `reply-drafts.ts`), and the live views' drafts (`live-views.ts`). */
+const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
@@ -133,10 +133,13 @@ const keptDraftShape = shape.record({
 export const DRAFT_KEPT_UNITS = 65_536;
 
 /**
- * The most text one store keeps for a reload across all its drafts, in the same units. The four
- * stores at this bound hold about 2 MB, which leaves room for the held sends inside the 5 MB a
- * tab's storage holds in the major browsers. A draft that would take the store past it stays in
- * the page, the page says it is not kept, and it is kept as soon as there is room again.
+ * The most text one store keeps for a reload across all its drafts, in the same units. A draft
+ * that would take the store past it stays in the page. The page says it is not kept, and the
+ * store keeps it as soon as there is room again.
+ *
+ * Five stores can keep 262,144 UTF-16 code units each, about 2.5 MiB of draft text in total.
+ * With a 5 MiB `sessionStorage` budget, storage metadata and held writes (`write-storage.ts`)
+ * share the remaining space. This does not reserve space for held writes.
  */
 export const STORE_KEPT_UNITS = 262_144;
 
@@ -192,11 +195,10 @@ function dropUnknownStores(storage: Storage): void {
  * `name`, one of `STORE_NAMES`, as well (`ENTRY_PREFIX`), so it outlives a reload of the page
  * too, within the bounds above.
  *
- * Each of the app's draft stores is one of these - the two the composers' unsent drafts keep for
- * each query client (`unsent-drafts.ts`) and the answer drafts (`answer-drafts.ts`) - or the reply
- * drafts, records kept by their own `DraftKind` (`reply-drafts.ts`), and all of them are
- * `draftStore`, so a fix to the subscription, the listener cleanup, the updater, the sign-in, the
- * sign-out or the keeping reaches every one.
+ * The unsent, away and answer stores use this text store (`unsent-drafts.ts`, `answer-drafts.ts`).
+ * The reply and live view stores use their own `DraftKind` (`reply-drafts.ts`, `live-views.ts`).
+ * `draftStoresSignedIn` and `draftStoresSignedOut` notify the unsent, away, answer and reply stores.
+ * `liveViewsSignedIn` and `liveViewsSignedOut` manage the live view store (`live-views.ts`).
  * `storage` is the tab's own unless a test names another; undefined, as where the browser gives
  * the page none, it keeps nothing for a reload and says so.
  */
@@ -233,11 +235,18 @@ export function draftStore<D>(
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
 
-  /** The text the tab keeps for the key's draft, `""` for none. */
-  const keptText = (draft: D): string => (kind.isEmpty(draft) ? "" : kind.kept(draft));
-
   const tell = (key: string): void => {
     for (const listener of listeners.get(key) ?? []) listener();
+  };
+
+  const subscribe = (key: string, listener: () => void): (() => void) => {
+    const keyListeners = listeners.get(key) ?? new Set<() => void>();
+    listeners.set(key, keyListeners);
+    keyListeners.add(listener);
+    return () => {
+      keyListeners.delete(listener);
+      if (keyListeners.size === 0) listeners.delete(key);
+    };
   };
 
   /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
@@ -280,16 +289,16 @@ export function draftStore<D>(
   const keep = (key: string, draft: D): void => {
     if (owner === undefined) return;
     const before = keptUnits.get(key) ?? 0;
-    const text = keptText(draft);
-    const reason = text === "" ? undefined : write(key, draft, text);
-    if (text === "" || reason !== undefined) unkeep(key);
+    const empty = kind.isEmpty(draft);
+    const reason = empty ? undefined : write(key, draft, kind.kept(draft));
+    if (empty || reason !== undefined) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
     if ((keptUnits.get(key) ?? 0) >= before) return;
     for (const other of [...waiting]) {
       const waited = read(other);
-      if (other === key || write(other, waited, keptText(waited)) !== undefined) continue;
+      if (other === key || write(other, waited, kind.kept(waited)) !== undefined) continue;
       waiting.delete(other);
       noteNotKept(`${prefix}${other}`, undefined);
     }
@@ -343,19 +352,8 @@ export function draftStore<D>(
   };
 
   function useDraft(key: string): [D, Dispatch<SetStateAction<D>>] {
-    const subscribe = useCallback(
-      (listener: () => void) => {
-        const keyListeners = listeners.get(key) ?? new Set<() => void>();
-        listeners.set(key, keyListeners);
-        keyListeners.add(listener);
-        return () => {
-          keyListeners.delete(listener);
-          if (keyListeners.size === 0) listeners.delete(key);
-        };
-      },
-      [key]
-    );
-    const draft = useSyncExternalStore(subscribe, () => read(key));
+    const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
+    const draft = useSyncExternalStore(subscribeToKey, () => read(key));
     const setDraft = useCallback((next: SetStateAction<D>) => set(key, next), [key]);
     return [draft, setDraft];
   }
