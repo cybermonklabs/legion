@@ -1559,8 +1559,14 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 // document's cap, of a batch's rows or of a range's keys, for the next ticks. On such a machine a
 // transaction can also pass its deadline before the stage the row signals at, and roll back
 // unsignalled; the copy then retries it at half the cap, a document past the cap in sub-batches,
-// so the row ticks until a transaction of the copy has signalled. The copy then runs to its end
-// with the write's version in the document.
+// so the row ticks until a transaction of the copy has signalled. A third row, a copy batch past
+// its deadline first, takes that branch on every machine: its hook pauses the document's first
+// copy batch, once it holds the lock and before it writes, past the idle bound and within its Go
+// deadline (pastTheIdleBound), so the server ends the batch's session and the copy rolls the
+// batch back and halves the document's cap itself. The row requires the batch rolled back and the
+// cap below copyBatchRows right after that tick, and the signal at a sub-batch of the retry, the
+// document's rows being past the halved cap. The copy then runs to its end with the write's
+// version in the document.
 func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 	// Not parallel: it times a write and a read against the copy's lock, which the package's
 	// parallel tests would load.
@@ -1572,9 +1578,13 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 		// full that cap before any did.
 		capOf func(c *blockTextsCopy, document string) int
 		full  int
+		// missFirst pauses the document's first copy batch past the idle bound once it holds the
+		// lock, so it rolls back on the missed bound before the stage the row signals at.
+		missFirst bool
 	}{
-		{"a copy batch", []string{copyStepCopy, copyStepSubBatch}, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows},
-		{"a verification range", []string{copyStepVerify}, copyStageLocked, (*blockTextsCopy).keysOf, verifyBatchKeys},
+		{"a copy batch", []string{copyStepCopy, copyStepSubBatch}, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows, false},
+		{"a verification range", []string{copyStepVerify}, copyStageLocked, (*blockTextsCopy).keysOf, verifyBatchKeys, false},
+		{"a copy batch past its deadline first", []string{copyStepCopy, copyStepSubBatch}, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -1591,11 +1601,21 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 				verifyAgain(t, database)
 			}
 			calls := newBoundedCalls(t, database, document.ID, items)
-			ended := ""
-			hook := func(_ context.Context, event copyEvent) error {
+			ended, signalled := "", ""
+			// first is how the first copy batch ended where the row paused it.
+			paused, first := false, ""
+			hook := func(ctx context.Context, event copyEvent) error {
 				switch {
 				case event.Artifact != document.ID || !slices.Contains(row.steps, event.Step):
+				case row.missFirst && !paused && event.Step == copyStepCopy && event.Stage == copyStageLocked:
+					paused = true
+					return pastTheIdleBound(ctx)
+				case paused && first == "" && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
+					first = event.Stage
 				case event.Stage == row.stage:
+					if calls.wrote == nil {
+						signalled = event.Step
+					}
 					calls.signal(t, event.Tx)
 				case calls.wrote != nil && ended == "" && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
 					ended = event.Stage
@@ -1607,10 +1627,26 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 			} else {
 				service.blockTextsCopy.duringCopyBatch = hook
 			}
+			if row.missFirst {
+				copied := loop.tick(t)
+				halved := row.capOf(&service.blockTextsCopy, document.ID)
+				t.Logf("the first copy batch, paused %s once it held the lock, ended %q; its tick rolled back %d of the copy's transactions and left the document's cap at %d",
+					copyIdlePause, first, copied.RolledBack, halved)
+				if first != copyStageRolledBack {
+					t.Fatalf("the first copy batch, paused %s past the idle bound once it held the lock, ended %q, want it rolled back", copyIdlePause, first)
+				}
+				if halved >= row.full {
+					t.Errorf("right after the tick of the rolled-back first batch the document's cap is %d, want it halved below %d", halved, row.full)
+				}
+			}
 			for range copyTicksBound {
 				if loop.tick(t); calls.wrote != nil {
 					break
 				}
+			}
+			t.Logf("a transaction of the copy signalled at its %q step", signalled)
+			if row.missFirst && signalled != copyStepSubBatch {
+				t.Errorf("after the rolled-back first batch the copy signalled at its %q step, want a %s at the halved cap", signalled, copyStepSubBatch)
 			}
 			capped := row.capOf(&service.blockTextsCopy, document.ID)
 			calls.requireWithinTheBound(t)
@@ -1622,6 +1658,19 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 			requireConsistent(t, database)
 		})
 	}
+}
+
+// copyIdlePause is past the idle bound by 100 ms and short of copyBatchDeadline by 200 ms.
+// pastTheIdleBound sleeps it in a batch's hook, and answers an error where the sleep passed the
+// batch's Go deadline, after which the batch would tell nothing of the idle bound.
+const copyIdlePause = copyIdleBound + 100*time.Millisecond
+
+func pastTheIdleBound(ctx context.Context) error {
+	time.Sleep(copyIdlePause)
+	if ctx.Err() != nil {
+		return fmt.Errorf("the pause of %s passed the batch's Go deadline", copyIdlePause)
+	}
+	return nil
 }
 
 // A copy batch that pauses from a test hook (duringCopyBatch), once it holds the document's owner
@@ -1649,17 +1698,6 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 	// Not parallel: it times a write against the copy's bounds, which the package's parallel
 	// tests would load.
 	const pause = 2 * time.Second
-	// idlePause is past the idle bound by 100 ms and short of copyBatchDeadline by 200 ms.
-	// pastTheIdleBound sleeps it in a batch's hook, and answers an error where the sleep passed the
-	// batch's Go deadline, after which the row would tell nothing of the idle bound.
-	const idlePause = copyIdleBound + 100*time.Millisecond
-	pastTheIdleBound := func(ctx context.Context) error {
-		time.Sleep(idlePause)
-		if ctx.Err() != nil {
-			return fmt.Errorf("the pause of %s passed the batch's Go deadline", idlePause)
-		}
-		return nil
-	}
 	for _, row := range []struct {
 		name string
 		// pause holds the batch, from its hook, as tx, and answers the hook's error, which ended

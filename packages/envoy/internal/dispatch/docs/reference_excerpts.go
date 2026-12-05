@@ -36,22 +36,27 @@ import (
 // Under the block-text rule (refs.HoldTexts) the index writes each text to document_block_spans as
 // well as to document_block_texts, and a same-version re-index reads the version's rows first.
 // TestTheInRequestBlockIndexKeepsItsBudget times the index of a list at the bound against the same
-// index in main's shape, five runs of each, on three paths. Its medians on the pod, over six runs
-// of the test, put the rule at 0.94 to 1.08 times main's for a new version that changes one item,
-// 1.02 to 1.18 for one that rewrites every item, and 1.09 to 1.30 for a same-version re-index: at
-// worst 46 µs × 1.30, about 60 µs a block.
+// index in main's shape on three paths, the two back to back in each of 21 runs, and judges the
+// ratio of each shape's mean over its faster half of the runs. With no load, in two runs of the
+// test on the pod, that ratio put the rule at 1.00 to 1.01 times main's for a new version that
+// changes one item, 1.06 to 1.08 for one that rewrites every item, and 1.17 to 1.23 for a
+// same-version re-index: at worst 46 µs × 1.23, about 57 µs a block. Beside three busy loops the
+// re-index reached 1.44 in one run of five (the test's own comment says why).
 //
 // The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
 // inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
-// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 59.8 µs
-// a block is 1,672 blocks, and the bound is 1,600 of them. A document of 1,600 blocks is indexed by
-// its own write and pays that there; one of 1,601 pays nothing in the request, and its blocks
-// reach the index out of it, through the block-index reconciliation,
-// which indexes every document owed one and runs every BlockIndexReconcileInterval, 30 s
-// (RunBlockIndexReconciliation, block_index.go). The settlement the write queues indexes them
-// only where it writes a version of its own, which it does only where the document changed after
-// that write (contentChangedSinceVersion, mutation.go), so an upload nothing follows is the
-// reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
+// a document that stays inline is never what carries its write past the bound. The bound was set
+// from the test's earlier figure, a worst of 1.30 times main's, the ratio of the medians of five
+// runs of each shape over six runs of the test: 100 ms ÷ (46 µs × 1.30), 59.8 µs a block, is 1,672
+// blocks, where 100 ms ÷ (46 µs × 1.23), 56.6 µs, is 1,767, and the bound is 1,600 of them. A
+// document of 1,600 blocks is indexed by its own write and pays that there; one of 1,601 pays
+// nothing in the request, and its blocks reach the index out of it, through the block-index
+// reconciliation, which indexes every document owed one and runs every
+// BlockIndexReconcileInterval, 30 s (RunBlockIndexReconciliation, block_index.go). The settlement
+// the write queues indexes them only where it writes a version of its own, which it does only
+// where the document changed after that write (contentChangedSinceVersion, mutation.go), so an
+// upload nothing follows is the reconciliation's. The 8,000-item list pays nothing instead of
+// 347 ms.
 const deferBlockIndexBlocks = 1600
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
