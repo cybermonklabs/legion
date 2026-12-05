@@ -44,7 +44,7 @@ import { expectActivePreset, pickPreset } from "./issue-page-i";
 import { MEASURED_TITLE } from "./issue-page-p";
 import { expectThreadsDrawn } from "./issue-page-threads";
 import { sql } from "./psql";
-import { expandedState, settledState } from "./settled";
+import { expandedState, settledState, settledValue } from "./settled";
 import { type ApiRequests, expectLoadSettled } from "./traffic";
 
 /** The address that opens an issue's spec with its editor: the spec's own address,
@@ -790,12 +790,10 @@ export function scrollersOutsideAuthorText(page: Page): Promise<string[]> {
   );
 }
 
-/** Every row of the tree that holds none of those three, which is the set c-reflow walks with
- *  `assertWhole`. Both facts of each row are read in one pass over the page, but each row is
- *  answered as a locator by its index (`nodeRows(page).nth`), which is found again each time it is
- *  read: a row drawn after the pass moves every index after it. */
-export async function rowsWithoutAuthorScrollers(page: Page): Promise<Locator[]> {
-  const walked = await page.evaluate(
+/** Indices of `nodeRows(page)` that hold none of `AUTHOR_SCROLLERS` and are drawn, read in one
+ *  pass so a caller can check every matching row in one `evaluateAll` (`assertEachFitsItsBox`). */
+export function rowIndicesWithoutAuthorScrollers(page: Page): Promise<number[]> {
+  return page.evaluate(
     ({ scrollers, selectors }) =>
       [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)].flatMap(
         (row, index) =>
@@ -805,6 +803,14 @@ export async function rowsWithoutAuthorScrollers(page: Page): Promise<Locator[]>
       ),
     { scrollers: AUTHOR_SCROLLERS, selectors: SELECTORS }
   );
+}
+
+/** Every row of the tree that holds none of those three, which is the set c-reflow walks with
+ *  `assertWhole`. Both facts of each row are read in one pass over the page, but each row is
+ *  answered as a locator by its index (`nodeRows(page).nth`), which is found again each time it is
+ *  read: a row drawn after the pass moves every index after it. */
+export async function rowsWithoutAuthorScrollers(page: Page): Promise<Locator[]> {
+  const walked = await rowIndicesWithoutAuthorScrollers(page);
   return walked.map((index) => nodeRows(page).nth(index));
 }
 
@@ -1537,6 +1543,89 @@ export async function openPageState(page: Page, key: string, state: PageState): 
       return;
     }
   }
+}
+
+/**
+ * Waits for `page` to settle after a viewport resize (rule 3): two frames (`nextFrames`), then
+ * two equal readings in a row (JSON-equal) from `read`, bounded by Playwright's expect timeout
+ * (`settledValue`), failing with a message naming the resized width if they never agree. Answers
+ * the settled reading.
+ */
+export async function settleAfterResize<Value>(
+  page: Page,
+  read: () => Promise<Value>
+): Promise<Value> {
+  await nextFrames(page);
+  const width = page.viewportSize()?.width;
+  const at = width === undefined ? "the resized width" : `${width} px`;
+  return await settledValue(`the page never settled at ${at}`, read);
+}
+
+/**
+ * Groups `entries` by state in the list's order of states, pairing each state with its remaining
+ * widths in the list's order of widths after `projectWidth` (the width the project takes its one
+ * cold load at, rule 3).
+ */
+export function statesByProjectWidth(
+  entries: readonly StateAtWidth[],
+  projectWidth: number
+): readonly { readonly otherWidths: readonly number[]; readonly state: PageState }[] {
+  const byState = new Map<PageState, number[]>();
+  for (const { state, width } of entries) {
+    const widths = byState.get(state);
+    if (widths === undefined) byState.set(state, [width]);
+    else widths.push(width);
+  }
+  return [...byState.entries()].map(([state, widths]) => {
+    if (!widths.includes(projectWidth)) {
+      throw new Error(
+        `${stateName(state)} has no reading at the project's width (${projectWidth} px)`
+      );
+    }
+    return {
+      otherWidths: widths.filter((width) => width !== projectWidth),
+      state,
+    };
+  });
+}
+
+/**
+ * Reaches `outline-sheet`'s form at `width` px after a resize from an already-loaded issue page
+ * (rule 3, no load): from 1024 px up, Conversation (no view on) with the Contents pane drawn;
+ * below 1024 px, the Spec view with the Outline sheet opened by its control. `onSpec` says
+ * whether the page is already on the Spec view (from an earlier `< 1024` px width), so picking
+ * Spec does not toggle it off; answers whether the page is on the Spec view after the move.
+ */
+export async function openOutlineSheetAtWidth(
+  page: Page,
+  width: number,
+  onSpec: boolean
+): Promise<boolean> {
+  if (width >= 1024) {
+    await expect(outlineControl(page)).toHaveCount(0);
+    if (onSpec) {
+      await nextFrames(page);
+      await pickPreset(page, PRESET_NAMES.conversation);
+      await expectActivePreset(page, PRESET_NAMES.conversation);
+      await expect.poll(async () => await nodeRows(page).count()).toBeGreaterThan(0);
+    }
+    await expect(contentsPane(page), "the Contents pane is not drawn").toBeVisible();
+    return false;
+  }
+  await expect(outlineControl(page), "the Outline control is not drawn").toBeVisible();
+  if (!onSpec) {
+    await nextFrames(page);
+    await pickPreset(page, PRESET_NAMES.spec);
+    await expectActivePreset(page, PRESET_NAMES.spec);
+    await expect
+      .poll(async () => await nodeRows(page).count(), {
+        message: `the ${PRESET_NAMES.spec} view draws no row`,
+      })
+      .toBeGreaterThan(0);
+  }
+  await outlineControl(page).click();
+  await expect(outlineSheet(page), "the Outline control opens no sheet").toBeVisible();
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------

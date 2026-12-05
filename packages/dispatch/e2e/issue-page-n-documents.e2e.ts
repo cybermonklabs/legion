@@ -187,20 +187,24 @@ import {
   openedEditor,
   openFilterBox,
   openIssueActions,
+  openOutlineSheetAtWidth,
   openPageState,
   openVersionControl,
   PART_ADDRESSES,
+  type PageState,
   putNewestRun,
   REFLOW_STATES,
   type RowTool,
+  rowIndicesWithoutAuthorScrollers,
   rowSelector,
-  rowsWithoutAuthorScrollers,
   SHORT_ID,
   scrollersOutsideAuthorText,
   seedLongCounts,
+  settleAfterResize,
   showMoreControl,
   specAddress,
   stateName,
+  statesByProjectWidth,
   twinComment,
   undividedTexts,
   uploadInDocuments,
@@ -254,7 +258,13 @@ import {
   type Page,
 } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
-import { assertFitsItsBox, assertPageFits, assertWhole, assertWholeAcross } from "./unclipped";
+import {
+  assertEachFitsItsBox,
+  assertFitsItsBox,
+  assertPageFits,
+  assertWhole,
+  assertWholeAcross,
+} from "./unclipped";
 import { asUser } from "./users";
 
 /** e2e/test.ts's `test`, whose own context - the `page` a row takes - has the new page turned on
@@ -2137,21 +2147,17 @@ async function seedWordStates(): Promise<WholeIssueSeed> {
 // two comments a short `?mark=` names, and the issue's address of a comment written short that
 // two comments share, with the same list in the outline's place, at 1440 px and at 390 px.
 test("the page draws no internal word and no helper text @phone", async ({ browser }) => {
-  // The check reads the page's chrome in INV-2's twenty-two word states and in the body of every
-  // row the seeded issue draws with every branch open - 59 of them - each reading read against
-  // seven patterns and the declared list. One `expect` per reading was 70,000 calls at about
-  // 4 ms each - 281 s of assertion beside 20 s of page work - so each state gathers every
-  // offender it finds and names them in one assertion, which reads the same strength and says
-  // more: a state that draws three internal words names all three rather than the first.
-  // Measured in the issue pod, alone, over every state but the document's two loads: 28.5 s on
-  // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg. The press
-  // readings at the row's end - Dashboard, Threads' record, and the opened document's thread
-  // card and Comments tab, each at two widths - are eight loads more, not measured; at about 3 s
-  // each, a load with its presses, they add some 24 s. The spec under the list of the comments a
-  // short `?mark=` names is two loads more, not measured either; at about 3 s each they add some
-  // 6 s. The issue's address of a comment written short, with the same list in the outline's
-  // place, is two loads more again, not measured either; at about 3 s each they add some 6 s, so
-  // the bound is about six times 65 s.
+  // The check reads the page's chrome in INV-2's twenty-two word states (eleven states at two
+  // widths, each state loaded once at the project's width - 1440 px on chromium, 390 px on iphone
+  // - and read at the other width after a resize and rule 3's settle) and in the body of every row
+  // the seeded issue draws with every branch open - 59 of them - each reading read against seven
+  // patterns and the declared list. One `expect` per reading was 70,000 calls at about 4 ms each -
+  // 281 s of assertion beside 20 s of page work - so each state gathers every offender it finds
+  // and names them in one assertion, which reads the same strength and says more: a state that
+  // draws three internal words names all three rather than the first. The press readings at the
+  // row's end - Dashboard, Threads' record, and the opened document's thread card and Comments
+  // tab, each at two widths - are eight loads more, and the References list at two widths two
+  // more; the bound stays at the earlier cold-load figure for a slow leg.
   test.setTimeout(390_000);
   await phase(browser, seedWordStates, async (page, seeded) => {
     // The page's one declared list of what it draws unasked holds names, states, labels and
@@ -2189,10 +2195,7 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       /\bblock\b/i,
     ];
 
-    const readChrome = async (where: string) => {
-      // A page still filling lists fewer of its own words, never a wrong one, and each later
-      // view reads the words it adds, so one read of the words drawn now serves.
-      const texts = await chromeTexts(page);
+    const checkChrome = (where: string, texts: readonly string[], undivided: readonly string[]) => {
       expect(texts.length, `${where} marks none of its own words as the page's`).toBeGreaterThan(0);
       const offenders: string[] = [];
       for (const text of texts) {
@@ -2213,31 +2216,64 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       // The attribute is what decides what this test covers, so it is asserted too: text the page
       // divides into neither its own words nor an author's would never be read above.
       expect(
-        await undividedTexts(page),
+        undivided,
         `${where} draws text that is neither the page's own words nor an author's`
       ).toEqual([]);
     };
 
-    for (const { state, width } of WORD_STATES) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
+    const readChrome = async (where: string) => {
+      // A page still filling lists fewer of its own words, never a wrong one, and each later
+      // view reads the words it adds, so one read of the words drawn now serves.
+      checkChrome(where, await chromeTexts(page), await undividedTexts(page));
+    };
+
+    const readWords = async () => ({
+      chrome: await chromeTexts(page),
+      drawn: await drawnText(page),
+      undivided: await undividedTexts(page),
+    });
+
+    const projectWidth = test.info().project.name === "iphone" ? PHONE.width : DESKTOP.width;
+    for (const { otherWidths, state } of statesByProjectWidth(WORD_STATES, projectWidth)) {
+      await page.setViewportSize({
+        height: projectWidth < 1024 ? PHONE.height : DESKTOP.height,
+        width: projectWidth,
+      });
       // `openPageState` waits for what the state draws - a view's rows, Dashboard's list read,
       // the list's rows, the document's words - since a page read before its own reads land is a
       // head and a frame, which draw no internal word because they draw almost nothing. What it
       // cannot say is that the page has finished filling: it reads the state's first rows, and
       // the walk over every row's body below covers the rest.
       await openPageState(page, seeded.key, state);
-      const where = `${stateName(state)} at ${width} px`;
-      await readChrome(where);
-      // A fresh load of the page is no act of the reader's: nothing the page says in answer to
-      // one - a refusal, a key's report, a write's line, a box's description - is drawn, in the
-      // page or in the Outline sheet an address opened. A refused button's reason is its
-      // description from the load on, heard and not drawn, and it is all the reading leaves out
-      // (`drawnText`).
-      const loaded = await drawnText(page);
-      expect(
-        answers.filter((answer) => loaded.includes(answer)),
-        `${where} draws on load what the page says only in answer to the reader`
-      ).toEqual([]);
+      const checkAt = (
+        width: number,
+        reading: {
+          readonly chrome: readonly string[];
+          readonly drawn: string;
+          readonly undivided: readonly string[];
+        }
+      ) => {
+        const where = `${stateName(state)} at ${width} px`;
+        checkChrome(where, reading.chrome, reading.undivided);
+        // A fresh load of the page is no act of the reader's: nothing the page says in answer to
+        // one - a refusal, a key's report, a write's line, a box's description - is drawn, in the
+        // page or in the Outline sheet an address opened. A refused button's reason is its
+        // description from the load on, heard and not drawn, and it is all the reading leaves out
+        // (`drawnText`).
+        expect(
+          answers.filter((answer) => reading.drawn.includes(answer)),
+          `${where} draws on load what the page says only in answer to the reader`
+        ).toEqual([]);
+      };
+      checkAt(projectWidth, await readWords());
+      for (const width of otherWidths) {
+        await page.setViewportSize({
+          height: width < 1024 ? PHONE.height : DESKTOP.height,
+          width,
+        });
+        const settled = await settleAfterResize(page, readWords);
+        checkAt(width, settled);
+      }
     }
 
     // Every node's body in turn, where a type's attributes and its state are drawn in full.
@@ -3055,24 +3091,50 @@ test("documents open from Documents and are never rows of the outline @phone", a
 // c-reflow, and part N's R9 over INV-2's reflow states (`REFLOW_STATES`): each control of the view
 // row on, Documents' list among them, a document open and the Outline sheet open, at seven widths.
 test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
-  // Nine states at seven widths, each a load of the page, with a clipping walk over every row a
-  // view draws, each read in the browser, plus the page's own fit, Documents' list's, the open
-  // document's, the sheet's and the panel's. Measured in the issue pod, alone: 1.6 min on
-  // chromium and 1.7 min on iphone, which read the same seven widths; the bound is about four
-  // times the pod's, for a slow leg.
+  // Ten states at seven widths: one cold load of each state at the project's width (1440 px on
+  // chromium, 390 px on iphone) and the other six widths by a resize with rule 3's settle
+  // (`settleAfterResize`), with the clipping walk over a view's rows read in one round trip
+  // (`assertEachFitsItsBox`), plus the page's own fit, Documents' list's, the open document's,
+  // the sheet's and the panel's. The bound stays at the earlier cold-load figure for a slow leg.
   test.setTimeout(420_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    // The test sets the viewport and writes no width rule of its own: every measure is the page's.
-    for (const { state, width } of REFLOW_STATES) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      // Nothing below is measured until the state is drawn: a view's rows, Dashboard's list read,
-      // the list's rows, the document's words (`openPageState`). `gotoIssue` waits for the head
-      // alone, and the tree is drawn empty and fills as the reads land, so a measurement taken
-      // then would read a page that holds no row - and a page that holds no row is a page that
-      // fits, which is the first thing `assertPageFits` retries its way into passing on. What the
-      // wait cannot say is that the last row has landed; the walk below reads the rows that are
-      // drawn when it runs, and seven widths read them seven times.
-      await openPageState(page, seeded.key, state);
+    const projectWidth = test.info().project.name === "iphone" ? PHONE.width : DESKTOP.width;
+    const reflowReading = (state: PageState, width: number) => () => {
+      let scope = page.locator(":root").or(identityBlock(page)).or(presetRow(page));
+      if (state.kind === "view" && state.preset === "documents") {
+        scope = scope.or(documentsList(page));
+      } else if (state.kind === "document") {
+        scope = scope.or(openedArtifact(page));
+      } else if (state.kind === "view" && state.preset === "dashboard") {
+        scope = scope.or(dashboardView(page));
+      } else if (state.kind === "view" && state.preset === "threads") {
+        scope = scope.or(threadsView(page));
+      } else if (state.kind === "outline-sheet") {
+        scope = scope.or(width >= 1024 ? contentsPane(page) : outlineSheet(page));
+        if (width >= 1024) scope = scope.or(drawnContentsEntries(contentsPane(page)));
+      } else {
+        scope = scope.or(nodeRows(page));
+        if (state.kind === "view" && state.preset === "conversation") {
+          scope = scope.or(iconRail(page)).or(nodeBodies(page));
+        }
+      }
+      return scope.evaluateAll((elements) =>
+        elements.map((element) => {
+          const box = element.getBoundingClientRect();
+          return [
+            element.tagName,
+            Math.round(box.left),
+            Math.round(box.top),
+            Math.round(box.width),
+            Math.round(box.height),
+            element.clientWidth,
+            element.scrollWidth,
+          ];
+        })
+      );
+    };
+
+    const measure = async (state: PageState, width: number) => {
       const at = `${stateName(state, width)} at ${width} px`;
       // In every state the page fits its viewport, with its header and its view row whole.
       await assertPageFits(page);
@@ -3083,7 +3145,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
         // each row with its controls - scrolls down with the page and is read for a sideways clip
         // and a clamped line, as Details is.
         await assertWholeAcross(documentsList(page));
-        continue;
+        return;
       }
       if (state.kind === "document") {
         // The open document - its head, its editor, its versions and what references it -
@@ -3095,7 +3157,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
           await scrollersOutsideAuthorText(page),
           `a code block, a table or a picture is drawn outside a node's own text with ${at}`
         ).toEqual([]);
-        continue;
+        return;
       }
       if (state.kind === "view" && state.preset === "dashboard") {
         // Dashboard, drawn in place of the outline, draws no row of it for the walk below: what
@@ -3107,7 +3169,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
           await scrollersOutsideAuthorText(page),
           `a code block, a table or a picture is drawn outside a node's own text with ${at}`
         ).toEqual([]);
-        continue;
+        return;
       }
       if (state.kind === "view" && state.preset === "threads") {
         // Threads, like Dashboard, draws no outline and so no row for the walk below: its own
@@ -3118,7 +3180,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
           await scrollersOutsideAuthorText(page),
           `a code block, a table or a picture is drawn outside a node's own text with ${at}`
         ).toEqual([]);
-        continue;
+        return;
       }
       if (state.kind === "outline-sheet") {
         // From 1024 px the Contents pane stands at the outline's left: its list scrolls down by
@@ -3140,12 +3202,12 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
           await page.keyboard.press("Escape");
           await expect(outlineSheet(page)).toHaveCount(0);
         }
-        continue;
+        return;
       }
       // A view, or none. The walk is read against the rows it covers, so the count is an
       // assertion of its own: a walk over no row would pass every clipping check for want of
       // anything to measure.
-      const walked = await rowsWithoutAuthorScrollers(page);
+      const walked = await rowIndicesWithoutAuthorScrollers(page);
       expect(
         walked.length,
         `the clipping walk covered no row with ${at}: the page draws none`
@@ -3153,17 +3215,15 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
       // R17's reading of a row, which is of its box and not of its words: a row draws its
       // node's words whole, cut only where an agent's words run past six lines (R1), and a
       // folded branch draws its one line, so no row may reach past the box it is drawn in or
-      // hold a box that scrolls inside it, which is what `assertFitsItsBox` reads
-      // (`e2e/unclipped.ts` has both readings and why a row takes the weaker one for its box).
-      // c-tree reads the one line against R1.
-      for (const row of walked) {
-        await assertFitsItsBox(row);
-      }
+      // hold a box that scrolls inside it, which is what `assertEachFitsItsBox` reads in one
+      // round trip (`e2e/unclipped.ts` has both readings and why a row takes the weaker one for
+      // its box). c-tree reads the one line against R1.
+      await assertEachFitsItsBox(nodeRows(page), walked);
       expect(
         await scrollersOutsideAuthorText(page),
         `a code block, a table or a picture is drawn outside a node's own text with ${at}`
       ).toEqual([]);
-      if (state.kind !== "view" || state.preset !== "conversation") continue;
+      if (state.kind !== "view" || state.preset !== "conversation") return;
 
       // With no view on, the frame (R14): the icon rail from 768 px up, 56 px of the width, and
       // none below it.
@@ -3185,13 +3245,42 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
       await assertWholeAcross(marginSlot(page));
       await closeDetails(page);
 
-      if (width >= 1024) continue;
+      if (width >= 1024) return;
       // Below 1024 px the tree is read one node at a time (R16): the node it is on and one
       // level below it, with the paths the frontier holds open, and one body at most.
       expect(
         await nodeBodies(page).count(),
         `the narrow tree draws more than the one node's body at ${width} px`
       ).toBeLessThanOrEqual(1);
+    };
+
+    // The test sets the viewport and writes no width rule of its own: every measure is the page's.
+    for (const { otherWidths, state } of statesByProjectWidth(REFLOW_STATES, projectWidth)) {
+      await page.setViewportSize({
+        height: projectWidth < 1024 ? PHONE.height : DESKTOP.height,
+        width: projectWidth,
+      });
+      // Nothing below is measured until the state is drawn: a view's rows, Dashboard's list read,
+      // the list's rows, the document's words (`openPageState`). `gotoIssue` waits for the head
+      // alone, and the tree is drawn empty and fills as the reads land, so a measurement taken
+      // then would read a page that holds no row - and a page that holds no row is a page that
+      // fits, which is the first thing `assertPageFits` retries its way into passing on. What the
+      // wait cannot say is that the last row has landed; the walk below reads the rows that are
+      // drawn when it runs, and seven widths read them seven times.
+      await openPageState(page, seeded.key, state);
+      await measure(state, projectWidth);
+      let onSpec = state.kind === "outline-sheet" && projectWidth < 1024;
+      for (const width of otherWidths) {
+        await page.setViewportSize({
+          height: width < 1024 ? PHONE.height : DESKTOP.height,
+          width,
+        });
+        if (state.kind === "outline-sheet") {
+          onSpec = await openOutlineSheetAtWidth(page, width, onSpec);
+        }
+        await settleAfterResize(page, reflowReading(state, width));
+        await measure(state, width);
+      }
     }
   });
 });

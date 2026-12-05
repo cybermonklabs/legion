@@ -145,6 +145,32 @@ export async function assertFitsItsBox(locator: Locator): Promise<void> {
 }
 
 /**
+ * Runs `assertFitsItsBox`'s reading (`"scrolls-only"`, `down: true`, and the right-edge check
+ * against each element's parent) over every element matched by `rows` - or only the elements at
+ * `indices`, where a caller filters in the page - in one `evaluateAll` round trip, and fails once
+ * naming every element that fails, with up to `CLIPS_NAMED` clips per element.
+ */
+export async function assertEachFitsItsBox(
+  rows: Locator,
+  indices?: readonly number[]
+): Promise<void> {
+  const findings = await rows.evaluateAll(readUnclipped, {
+    checkHolder: true,
+    indices,
+    named: CLIPS_NAMED,
+    readsDown: true,
+    readsEveryWord: false,
+  });
+  const failures = findings.map(({ clips, label, over }) => {
+    const parts: string[] = [];
+    if (clips.length > 0) parts.push(clips.join(", "));
+    if (over !== null) parts.push(over);
+    return `${label}: ${parts.join("; ")}`;
+  });
+  expect(failures, failures.join(" | ")).toEqual([]);
+}
+
+/**
  * Which question a scope is asking, said once here because the two readings differ in one
  * thing: what counts as a box holding content past its own edge.
  *
@@ -169,79 +195,122 @@ type Reading = "every-word" | "scrolls-only";
  *  its two sizes, say where to look without printing a subtree. */
 const CLIPS_NAMED = 10;
 
+interface UnclippedArgs {
+  readonly checkHolder: boolean;
+  readonly indices?: readonly number[];
+  readonly named: number;
+  readonly readsDown: boolean;
+  readonly readsEveryWord: boolean;
+}
+
+interface UnclippedFinding {
+  readonly clips: readonly string[];
+  readonly label: string;
+  readonly over: string | null;
+}
+
+/**
+ * In-page reading shared between `assertUnclipped` (`locator.evaluate`) and
+ * `assertEachFitsItsBox` (`locator.evaluateAll`): self-contained so Playwright serializes it into
+ * the browser with no closure references.
+ */
+function readUnclipped(target: Element | Element[], asked: UnclippedArgs): UnclippedFinding[] {
+  const all = Array.isArray(target) ? target : [target];
+  const elements =
+    asked.indices === undefined
+      ? all
+      : asked.indices.flatMap((index) => (all[index] === undefined ? [] : [all[index]]));
+  const where = (node: Element) => {
+    // Runs in the browser inside `evaluate` / `evaluateAll` on a DOM Element, not a Playwright locator.
+    const classes = node.getAttribute("class");
+    return `${node.tagName.toLowerCase()}${classes === null ? "" : `.${classes}`}`;
+  };
+  const holds = (overflow: string) =>
+    asked.readsEveryWord
+      ? overflow !== "visible"
+      : overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+  const findings: UnclippedFinding[] = [];
+  for (const element of elements) {
+    const found: string[] = [];
+    const read = (node: Element) => {
+      const style = getComputedStyle(node);
+      // Whether a reader on the screen sees this box at all: an element the page takes out of
+      // the drawing and leaves to assistive technology is a box of a pixel or less, or one
+      // with a `clip-path`, and either way nothing it holds is drawn.
+      const rect = node.getBoundingClientRect();
+      if (!((rect.width > 1 || rect.height > 1) && style.clipPath === "none")) return false;
+      const size = `${node.scrollWidth}x${node.scrollHeight} in ${node.clientWidth}x${node.clientHeight}`;
+      const cutsAcross = node.scrollWidth > node.clientWidth + 1;
+      // A box that puts every word on one line holds one line, so nothing of it can be
+      // hidden below: what stands past its height is the leading of that line (the doc
+      // above). Its sideways cut is read as any other box's.
+      const oneLine = style.whiteSpace === "nowrap";
+      const cutsDown = !oneLine && node.scrollHeight > node.clientHeight + 1;
+      // A declaration cuts nothing until the text is longer than its box, in the direction
+      // that declaration cuts: an ellipsis takes words off the end of a line, a line clamp
+      // takes lines off the end of a box.
+      if (
+        asked.readsEveryWord &&
+        ((style.textOverflow === "ellipsis" && cutsAcross) ||
+          (style.webkitLineClamp !== "none" && cutsDown))
+      ) {
+        found.push(
+          `${where(node)}: line clamp ${style.webkitLineClamp}, ${style.textOverflow}, ${size}`
+        );
+      }
+      // What counts as a box holding content past its edge: every box that is not `visible`
+      // for `"every-word"`, and only a box that can be scrolled for `"scrolls-only"` (the
+      // `Reading` above).
+      if (
+        (asked.readsDown && holds(style.overflowY) && cutsDown) ||
+        (holds(style.overflowX) && cutsAcross)
+      ) {
+        found.push(`${where(node)}: ${size}`);
+      }
+      return true;
+    };
+    // Down the subtree child by child rather than over one flat list, so an element that is
+    // not drawn takes its own descendants out of the walk with it.
+    const descend = (node: Element) => {
+      if (!read(node)) return;
+      for (const child of node.children) descend(child);
+    };
+    descend(element);
+    for (let node = element.parentElement; node !== null; node = node.parentElement) read(node);
+    const clips =
+      found.length <= asked.named
+        ? found
+        : [...found.slice(0, asked.named), `and ${found.length - asked.named} more`];
+    let over: string | null = null;
+    if (asked.checkHolder) {
+      const parent = element.parentElement;
+      if (parent !== null) {
+        const box = element.getBoundingClientRect();
+        const holder = parent.getBoundingClientRect();
+        if (box.right > holder.right + 1) {
+          over = `${Math.round(box.right)} past the ${Math.round(holder.right)} its container ends at`;
+        }
+      }
+    }
+    if (clips.length > 0 || over !== null) {
+      findings.push({ clips, label: where(element), over });
+    }
+  }
+  return findings;
+}
+
 async function assertUnclipped(
   locator: Locator,
   asked: { down: boolean; reading: Reading }
 ): Promise<void> {
   // One `evaluate` over the whole subtree: a round trip per element would be hundreds of them
   // per scope, and the six widths of c-reflow pay for every one.
-  const clips = await locator.evaluate(
-    (element, { named, readsDown, readsEveryWord }) => {
-      const found: string[] = [];
-      const where = (node: Element) => {
-        const classes = node.getAttribute("class");
-        return `${node.tagName.toLowerCase()}${classes === null ? "" : `.${classes}`}`;
-      };
-      // Whether a reader on the screen sees this box at all: an element the page takes out of
-      // the drawing and leaves to assistive technology is a box of a pixel or less, or one
-      // with a `clip-path`, and either way nothing it holds is drawn.
-      const drawn = (node: Element, style: CSSStyleDeclaration) => {
-        const rect = node.getBoundingClientRect();
-        return (rect.width > 1 || rect.height > 1) && style.clipPath === "none";
-      };
-      const read = (node: Element) => {
-        const style = getComputedStyle(node);
-        if (!drawn(node, style)) return false;
-        const size = `${node.scrollWidth}x${node.scrollHeight} in ${node.clientWidth}x${node.clientHeight}`;
-        const cutsAcross = node.scrollWidth > node.clientWidth + 1;
-        // A box that puts every word on one line holds one line, so nothing of it can be
-        // hidden below: what stands past its height is the leading of that line (the doc
-        // above). Its sideways cut is read as any other box's.
-        const oneLine = style.whiteSpace === "nowrap";
-        const cutsDown = !oneLine && node.scrollHeight > node.clientHeight + 1;
-        // A declaration cuts nothing until the text is longer than its box, in the direction
-        // that declaration cuts: an ellipsis takes words off the end of a line, a line clamp
-        // takes lines off the end of a box.
-        if (
-          readsEveryWord &&
-          ((style.textOverflow === "ellipsis" && cutsAcross) ||
-            (style.webkitLineClamp !== "none" && cutsDown))
-        ) {
-          found.push(
-            `${where(node)}: line clamp ${style.webkitLineClamp}, ${style.textOverflow}, ${size}`
-          );
-        }
-        // What counts as a box holding content past its edge: every box that is not `visible`
-        // for `"every-word"`, and only a box that can be scrolled for `"scrolls-only"` (the
-        // `Reading` above).
-        const holds = (overflow: string) =>
-          readsEveryWord
-            ? overflow !== "visible"
-            : overflow === "auto" || overflow === "scroll" || overflow === "overlay";
-        if (
-          (readsDown && holds(style.overflowY) && cutsDown) ||
-          (holds(style.overflowX) && cutsAcross)
-        ) {
-          found.push(`${where(node)}: ${size}`);
-        }
-        return true;
-      };
-      // Down the subtree child by child rather than over one flat list, so an element that is
-      // not drawn takes its own descendants out of the walk with it.
-      const descend = (node: Element) => {
-        if (!read(node)) return;
-        for (const child of node.children) descend(child);
-      };
-      descend(element);
-      for (let node = element.parentElement; node !== null; node = node.parentElement) read(node);
-      if (found.length <= named) return found;
-      return [...found.slice(0, named), `and ${found.length - named} more`];
-    },
-    {
-      named: CLIPS_NAMED,
-      readsDown: asked.down,
-      readsEveryWord: asked.reading === "every-word",
-    }
-  );
+  const findings = await locator.evaluate(readUnclipped, {
+    checkHolder: false,
+    named: CLIPS_NAMED,
+    readsDown: asked.down,
+    readsEveryWord: asked.reading === "every-word",
+  });
+  const clips = findings[0]?.clips ?? [];
   expect(clips, clips.join(", ")).toEqual([]);
 }
