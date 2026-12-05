@@ -551,7 +551,9 @@ test("every Go-written fixture parses to a value equal to the file", () => {
 test("LegionOperatorClaimsResponse keeps a page's next cursor", () => {
   const page = fixtureBody("operator-claims-page.json");
   expect(page.next).toBe("legion-legion-legion-209-implementer");
-  expect(LegionOperatorClaimsResponse.parse(page).next).toBe("legion-legion-legion-209-implementer");
+  expect(LegionOperatorClaimsResponse.parse(page).next).toBe(
+    "legion-legion-legion-209-implementer"
+  );
   const final = fixtureBody("operator-claims.json");
   expect("next" in final).toBeFalse();
   expect(LegionOperatorClaimsResponse.parse(final).next).toBeUndefined();
