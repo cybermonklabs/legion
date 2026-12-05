@@ -1,5 +1,6 @@
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { runCodexEnvoyServer, runCodexEnvoyStandby } from "../src/codex/codex-server"
+import { installCodexStandbyLog } from "../src/codex/codex-standby"
 import { runEnvoyChannelServer } from "../src/envoy-channel-server"
 import { exitProcess } from "../src/process-exit"
 
@@ -8,6 +9,8 @@ import { exitProcess } from "../src/process-exit"
 const args = process.argv.slice(2)
 const standby = args[0] === "--codex-standby"
 const codex = standby || args.join(" ") === "--host codex"
+
+if (standby) installCodexStandbyLog()
 
 // Every line this process writes, its MCP stream on stdout and its failures on stderr, passes the
 // scrub of the secrets it holds (`@legion/contracts/held-secrets`).

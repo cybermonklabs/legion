@@ -2,13 +2,16 @@
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { once } from "node:events"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createServer, type Socket } from "node:net"
+import { dirname, join, resolve } from "node:path"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { z } from "zod"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
@@ -102,15 +105,16 @@ describe("an Envoy tool call under the shared app server", () => {
 })
 
 describe("the standby a shared app server's owner or hook starts", () => {
-  /** A stand-in bundle that writes what it was started with, and one line to its stderr. */
-  function fakeBundle(name: string): { bundle: string; out: string; log: string } {
+  /** A stand-in bundle with real stderr writes, or a row's own child program. */
+  function fakeBundle(name: string, program?: string): { bundle: string; out: string; log: string } {
     const directory = join(root, name)
     mkdirSync(join(directory, "dist"), { recursive: true })
     const out = join(directory, "started.json")
     const bundle = join(directory, "dist", "envoy-channel.js")
     writeFileSync(
       bundle,
-      `require("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env }))\nprocess.stderr.write("standby failed: the reason\\n")\nprocess.exit(3)\n`,
+      program ??
+        `require("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env }))\nprocess.stderr.write("standby failed: the reason\\n")\nprocess.exit(3)\n`,
     )
     return { bundle, log: codexStandbyLogFile(join(directory, "servers")), out }
   }
@@ -155,6 +159,267 @@ describe("the standby a shared app server's owner or hook starts", () => {
       expect(readFileSync(log, "utf8")).toBe("standby failed: the reason\n".repeat(2))
     } finally {
       delete process.env["CODEX_ENVOY_TEST_INHERITED"]
+    }
+  })
+
+  test("bounds small and oversized writes for a detached child's lifetime after its spawning process exits", async () => {
+    const directory = join(root, "lifetime")
+    const controlFile = join(directory, "control.sock")
+    const pidFile = join(directory, "child.pid")
+    const out = join(directory, "observed.json")
+    const log = codexStandbyLogFile(join(directory, "servers"))
+    const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
+    const secretsModule = resolve(import.meta.dir, "../../contracts/src/held-secrets.ts")
+    const secret = fixtureSecret("standby")
+    const { bundle } = fakeBundle(
+      "lifetime",
+      `
+        import { once } from "node:events"
+        import { readFileSync, statSync, writeFileSync } from "node:fs"
+        import { createConnection } from "node:net"
+        import { installCodexStandbyLog } from ${JSON.stringify(standbyModule)}
+        import { holdSecret, scrubProcessStreams } from ${JSON.stringify(secretsModule)}
+        installCodexStandbyLog()
+        scrubProcessStreams()
+        holdSecret(${JSON.stringify(secret)})
+        const control = createConnection(${JSON.stringify(controlFile)})
+        await once(control, "connect")
+        await once(control, "data")
+        const log = ${JSON.stringify(log)}
+        let largest = 0
+        const measure = () => { largest = Math.max(largest, statSync(log).size) }
+        const block = "x".repeat(4096)
+        for (let i = 0; i < 255; i++) { process.stderr.write(block); measure() }
+        process.stderr.write("recent diagnostic before rotation\\n".padEnd(4096, "x"))
+        measure()
+        const atLimit = statSync(log).size
+        process.stderr.write("warning at the boundary\\n")
+        measure()
+        const rotated = readFileSync(log, "utf8")
+        for (let i = 0; i < 600; i++) { process.stderr.write(block); measure() }
+        process.stderr.write("é".repeat(1024 * 1024) + "\\noversized recent diagnostic\\n")
+        measure()
+        const oversized = readFileSync(log, "utf8").slice(-80)
+        const oversizedBuffer = Buffer.from("b".repeat(2 * 1024 * 1024) + "\\noversized buffer diagnostic\\n")
+        process.stderr.write(oversizedBuffer)
+        measure()
+        const bufferTail = readFileSync(log, "utf8").slice(-80)
+        const oversizedView = new Uint8Array(oversizedBuffer.buffer, oversizedBuffer.byteOffset + 1, oversizedBuffer.length - 1)
+        process.stderr.write(oversizedView)
+        measure()
+        const viewTail = readFileSync(log, "utf8").slice(-80)
+        process.stderr.write("n".repeat(2 * 1024 * 1024), "utf8", null)
+        measure()
+        let callbacks = 0
+        let asynchronous = true
+        async function checked(chunk, encoding) {
+          let returned = false
+          const { promise, resolve, reject } = Promise.withResolvers()
+          const done = (error) => {
+            callbacks++
+            asynchronous &&= returned
+            if (error) reject(error)
+            else resolve()
+          }
+          if (encoding === undefined) process.stderr.write(chunk, done)
+          else process.stderr.write(chunk, encoding, done)
+          returned = true
+          await promise
+          measure()
+        }
+        await checked("\\nstring diagnostic\\n")
+        await checked("encoded diagnostic\\n", "utf8")
+        await checked(Buffer.from("buffer diagnostic\\n"))
+        const view = Buffer.from("xxview diagnostic\\nyy")
+        await checked(new Uint8Array(view.buffer, view.byteOffset + 2, view.length - 4))
+        await checked(new DataView(view.buffer, view.byteOffset + 2, view.length - 4))
+        await checked(Buffer.from("hex diagnostic\\n").toString("hex"), "hex")
+        await checked(Buffer.from("third-argument callback\\n"), "utf8")
+        await checked("")
+        await checked("default encoding\\n", "")
+        await checked("null encoding\\n", null)
+        await checked(${JSON.stringify(`held secret: ${secret}\n`)})
+        writeFileSync(${JSON.stringify(out)}, JSON.stringify({
+          largest, atLimit, rotated, oversized, bufferTail, viewTail, callbacks, asynchronous,
+          final: readFileSync(log, "utf8").slice(-8192),
+        }))
+        control.write("observed")
+        // Keep the child alive until the test reads its still-open log, without a timer.
+        await once(control, "end")
+        control.end()
+      `,
+    )
+    const connected = Promise.withResolvers<Socket>()
+    let control: Socket | undefined
+    const server = createServer((socket) => {
+      control = socket
+      connected.resolve(socket)
+    })
+    server.listen(controlFile)
+    await once(server, "listening")
+    // This launcher must exit naturally, without an explicit process.exit or a logging supervisor.
+    const launcher = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
+          import { writeFileSync } from "node:fs"
+          import { spawnCodexEnvoyStandby } from ${JSON.stringify(standbyModule)}
+          const child = spawnCodexEnvoyStandby(${JSON.stringify(bundle)}, 4242, "start-time", ${JSON.stringify(log)})
+          writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+        `,
+      ],
+      { stdout: "ignore", stderr: "pipe" },
+    )
+    let pid: number | undefined
+    try {
+      const code = await launcher.exited
+      const error = await new Response(launcher.stderr).text()
+      expect({ code, error }).toEqual({ code: 0, error: "" })
+      pid = Number(readFileSync(pidFile, "utf8"))
+      // Only now may the detached child write: its parent no longer exists.
+      const socket = await connected.promise
+      const observed = once(socket, "data")
+      socket.write("go")
+      await observed
+      const seen = z
+        .object({
+          largest: z.number(),
+          atLimit: z.number(),
+          rotated: z.string(),
+          oversized: z.string(),
+          bufferTail: z.string(),
+          viewTail: z.string(),
+          callbacks: z.number(),
+          asynchronous: z.boolean(),
+          final: z.string(),
+        })
+        .parse(JSON.parse(readFileSync(out, "utf8")))
+      expect(seen.atLimit).toBe(1024 * 1024)
+      expect(seen.largest).toBeLessThanOrEqual(1024 * 1024)
+      expect(seen.rotated).toContain("older diagnostics removed")
+      expect(seen.rotated).toContain("recent diagnostic before rotation")
+      expect(seen.rotated).toEndWith("warning at the boundary\n")
+      expect(seen.oversized).toEndWith("\noversized recent diagnostic\n")
+      expect(seen.bufferTail).toEndWith("\noversized buffer diagnostic\n")
+      expect(seen.viewTail).toEndWith("\noversized buffer diagnostic\n")
+      expect(seen.final).toContain("string diagnostic\nencoded diagnostic\nbuffer diagnostic\n")
+      expect(seen.final).toContain(
+        "view diagnostic\nview diagnostic\nhex diagnostic\nthird-argument callback\n",
+      )
+      expect(seen.final).toContain("default encoding\nnull encoding\n")
+      expect(seen.final).toEndWith("held secret: <withheld>\n")
+      expect(seen.final).not.toContain(secret)
+      expect(seen.callbacks).toBe(11)
+      expect(seen.asynchronous).toBe(true)
+      expect(statSync(log).mode & 0o777).toBe(0o600)
+    } finally {
+      control?.destroy()
+      const closed = once(server, "close")
+      server.close()
+      await closed
+      if (pid === undefined && existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf8"))
+      if (pid !== undefined) {
+        try {
+          process.kill(pid, "SIGKILL")
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
+        }
+      }
+      launcher.kill()
+      await launcher.exited
+    }
+  }, 30_000)
+
+  test("keeps a reopened oversized log bounded after its next overflow", async () => {
+    const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
+    const { bundle, log } = fakeBundle(
+      "reopened-log",
+      `
+        import { installCodexStandbyLog } from ${JSON.stringify(standbyModule)}
+        installCodexStandbyLog()
+        process.stderr.write("x".repeat(1024 * 1024))
+        process.stderr.write("\\nrecent diagnostic after reopening\\n")
+      `,
+    )
+    mkdirSync(dirname(log), { recursive: true })
+    writeFileSync(log, Buffer.alloc(2 * 1024 * 1024))
+    const child = spawnCodexEnvoyStandby(bundle, 4242, "start-time", log)
+    try {
+      const [code] = await once(child, "exit")
+      expect(code).toBe(0)
+      expect(statSync(log).size).toBeLessThanOrEqual(1024 * 1024)
+      expect(readFileSync(log, "utf8")).toEndWith("\nrecent diagnostic after reopening\n")
+    } finally {
+      child.kill()
+    }
+  })
+
+  test("leaves stdout and a directly launched standby's stderr pipe uncapped", async () => {
+    const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
+    const { bundle } = fakeBundle(
+      "pipes",
+      `
+        import { installCodexStandbyLog } from ${JSON.stringify(standbyModule)}
+        installCodexStandbyLog()
+        process.stdout.write("o".repeat(1024 * 1024 + 1))
+        process.stderr.write("e".repeat(1024 * 1024 + 1))
+      `,
+    )
+    const child = Bun.spawn([process.execPath, bundle], { stdout: "pipe", stderr: "pipe" })
+    try {
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+      expect(code).toBe(0)
+      expect(stdout).toBe("o".repeat(1024 * 1024 + 1))
+      expect(stderr).toBe("e".repeat(1024 * 1024 + 1))
+    } finally {
+      child.kill()
+      await child.exited
+    }
+  })
+
+  test("reports a failed standby log write once to its callback and stderr error listener", async () => {
+    const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
+    const out = join(root, "log-failure", "observed.json")
+    const { bundle, log } = fakeBundle(
+      "log-failure",
+      `
+        import { closeSync, writeFileSync } from "node:fs"
+        import { installCodexStandbyLog } from ${JSON.stringify(standbyModule)}
+        installCodexStandbyLog()
+        let returned = false
+        const observed = { callbacks: 0, errors: 0, callbackCode: null, errorCode: null, asynchronous: false }
+        process.stderr.on("error", (error) => {
+          observed.errors++
+          observed.errorCode = error.code
+          writeFileSync(${JSON.stringify(out)}, JSON.stringify(observed))
+        })
+        closeSync(process.stderr.fd)
+        process.stderr.write("cannot write to the closed log\\n", (error) => {
+          observed.callbacks++
+          observed.callbackCode = error?.code
+          observed.asynchronous = returned
+        })
+        returned = true
+      `,
+    )
+    const child = spawnCodexEnvoyStandby(bundle, 4242, "start-time", log)
+    try {
+      const [code] = await once(child, "exit")
+      expect(code).toBe(0)
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+        callbacks: 1,
+        errors: 1,
+        callbackCode: "EBADF",
+        errorCode: "EBADF",
+        asynchronous: true,
+      })
+    } finally {
+      child.kill()
     }
   })
 })
