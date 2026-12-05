@@ -200,6 +200,9 @@ linters:
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/agentstream/agentstreamtest/agentstreamtest\.go$ # testnats: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(testnats)'
       - path: ^internal/dispatch/api/message_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

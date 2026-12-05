@@ -4261,6 +4261,8 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null
@@ -4386,6 +4388,16 @@ type MessageAcceptedEventPayload struct {
 	SessionID  string `json:"session_id"`
 	AcceptedAs string `json:"accepted_as"`
 	Target     string `json:"target"`
+}
+
+// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// Target is the original message target, including the session owning an issue-less event.
+type MessageWithdrawnEventPayload struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
+	SessionID string `json:"session_id"`
+	Target    string `json:"target"`
+	TurnID    string `json:"turn_id"`
 }
 
 // HandoffSummary is one phase handoff without its body: what GET /api/v1/issues/{key}/handoffs
