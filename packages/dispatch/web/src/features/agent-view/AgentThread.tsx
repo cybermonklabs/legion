@@ -52,6 +52,7 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
@@ -105,7 +106,7 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
   return (
     <div
-      className={`my-1 rounded-lg border px-3 py-1 ${card} ${failed ? calloutDangerBorder : borderDefault}`}
+      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
       data-testid="agent-tool-call"
     >
       {question === undefined ? null : (
