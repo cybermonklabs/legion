@@ -329,7 +329,7 @@ GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
-# The pg-stat run's invocation: its gotestsum file before the Bazel cutover (INFRA-6699), and after
+# The pg-stat run's invocation: its gotestsum file before the Bazel cutover, and after
 # it the events .github/actions/bazel-test writes for the pg-stat unit's one target.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
@@ -352,7 +352,7 @@ NO_TEST_FILES = "no test files"
 NOT_RUN = "ran no test binary"
 SHOWS = (RAN, FAILED_BUILD, NO_TEST_FILES, NOT_RUN)
 
-# The step each Go job runs since the Bazel cutover (INFRA-6699) to install Bazel and restore its
+# The step each Go job runs since the Bazel cutover to install Bazel and restore its
 # caches: setup, not test, in that job's steps.
 BAZEL_SETUP_STEP = "Set up Bazel"
 # The setup steps, by the starts of their names as the jobs API gives them: what a job does before
@@ -2111,7 +2111,7 @@ DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
 CALLOUT_PROOF = "scripts/callout-check.sh"
-# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover (INFRA-6699), and
+# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover, and
 # the forced-order job of ci-job-envoy-go-race.yaml after it.
 RACE_FORCED_ORDER_JOBS = ("envoy-go-race / envoy-go-race (leg 6)", "envoy-go-race / envoy-go-race (forced-order)")
 TEST_JOB = "test / test"
@@ -2125,7 +2125,7 @@ DIRECT_HARNESS_STEPS = {
     ".github/scripts/dispatch-browser-run-reads.test.sh": "Test the browser lane's run reads",
     ".github/scripts/harness-pool.test.sh": "Test the harness pool",
 }
-# The pool, its wait and these direct steps are gone since the Bazel cutover (INFRA-6699): a job
+# The pool, its wait and these direct steps are gone since the Bazel cutover: a job
 # with BAZEL_SETUP_STEP runs its harnesses and proofs as Bazel targets, whose verdicts are in each
 # target's test.log (the job's bazel-bep-* artifacts), so kept reads no verdict from its log.
 BAZEL_LOG_UNREAD = (f'it ran through Bazel (its step "{BAZEL_SETUP_STEP}"), so its harness and proof '

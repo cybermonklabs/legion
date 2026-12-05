@@ -916,7 +916,7 @@ check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
 
 echo "case R0 step names: the reader's copied names match named workflow steps"
-# The Bazel cutover (INFRA-6699) removed two of the steps the reader names: the harness pool's wait
+# The Bazel cutover removed two of the steps the reader names: the harness pool's wait
 # and the go test events check. The reader keeps their names for the runs before it, and each is
 # held absent from the live workflow it stood in ("removed").
 step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
