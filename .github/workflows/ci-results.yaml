@@ -163,8 +163,8 @@ jobs:
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
-    # deep 70, from probe run 47549771866 (32 min 21 s, 2026-12-05), and ci 10, from probe run
-    # 47549729959 (4 min 5 s, 2026-12-05), each a run of this file's own copy on a branch with the
+    # deep 70, from probe run 47549771866 (32 min 21 s), and ci 10, from probe run
+    # 47549729959 (4 min 5 s), each a run of this file's own copy on a branch with the
     # 15 checks of fixture and airlock. Measure a depth again when the manifest's models or their
     # bounds at that depth change, or when a run takes more than half of its timeout, which the
     # last line of the run's step summary shows.
@@ -279,8 +279,8 @@ jobs:
       # property, and its Markdown summary, which names each failed model, property, planted fault
       # and witness, to the step summary. `--` ends its flags, so a model id a spec file names is
       # never read as one; the line is one of rule 27 (j)'s list. A failed property fails the step,
-      # so the job and the run fail, as R5 of dispatch://INFRA-6551/spec asks. The last line of the
-      # summary names the job's time so far, its timeout and the depth.
+      # so the job and the run fail. The last line of the summary names the job's time so far, its
+      # timeout and the depth.
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         env:

@@ -4849,10 +4849,11 @@ check and its runner, since such a check gives it no model to run. The job resto
 Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
 it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
 branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
-an entry: each goes after 7 days unread, by GitHub's eviction. A deep run saves at most one entry:
-the deep probe's run saved one of 53,399 bytes. Its timeout is one number per depth, twice the time
-the job took on a probe run of the workflow's own copy, rounded up to the next 10 minutes and at
-most 360 minutes, GitHub's cap: 70 minutes at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
+an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
+at most one entry: the deep probe's run saved one entry of 53,399 bytes.
+Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
+own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
+at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
 runs named in the comment above it. The last line of its step summary names the minutes and
 seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
