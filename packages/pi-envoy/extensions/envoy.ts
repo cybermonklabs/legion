@@ -497,7 +497,7 @@ function commandReply(
   mode: AcceptedUserTurn["mode"] | undefined,
   outcome: NonNullable<DeliveryReplyArgs["command_outcome"]>
 ): DeliveryReplyArgs {
-  return mode === "steer" ? { body, command_outcome: outcome } : { body };
+  return mode === "steer" || mode === "aside" ? { body, command_outcome: outcome } : { body };
 }
 
 function typedInputAnswer(
@@ -506,7 +506,6 @@ function typedInputAnswer(
 ): DeliveryReplyArgs | undefined {
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
-  if (turn.mode !== "steer") return { body };
   const command = slashCommandFrom(turn.body);
   if (command === undefined) return { body };
   if (

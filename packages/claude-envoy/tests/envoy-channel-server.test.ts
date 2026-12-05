@@ -383,7 +383,7 @@ async function paneSendHarness(
               {
                 code: "REPLY_FORBIDDEN",
                 error:
-                  "command_outcome requires the original session of an accepted direct command Send",
+                  "command_outcome requires the original session of an accepted direct command Send or Aside",
               },
               { status: 403 },
             )
@@ -786,11 +786,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
-  for (const [body, suffix, outcome] of [
-    ["/compact", "", "not_sent"],
-    ["/", " for a bare slash", undefined],
-    ["/ ", " for a space-only slash suffix", undefined],
-    ["/ \t\r\n\u00a0", " for a whitespace-only slash suffix", undefined],
+  for (const [body, mode, suffix, outcome] of [
+    ["/compact", "steer", "", "not_sent"],
+    ["/compact", "aside", " accepted as an Aside", "not_sent"],
+    ["/", "steer", " for a bare slash", undefined],
+    ["/ ", "steer", " for a space-only slash suffix", undefined],
+    ["/ \t\r\n\u00a0", "steer", " for a whitespace-only slash suffix", undefined],
   ] as const) {
     test(`a closed ${host} relay refuses an accepted slash command before settling it${suffix}`, async () => {
       const reply = Promise.withResolvers<void>()
@@ -806,7 +807,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
         stateDirectory,
         stop,
         writes,
-      } = await paneSendHarness({ host, acceptedBody: body, replyGate: reply.promise })
+      } = await paneSendHarness({
+        host,
+        acceptedBody: body,
+        acceptedMode: mode,
+        replyGate: reply.promise,
+      })
       const recipient = "ses_claude"
       const key = handledAttemptKey(FIRST_SEND, 1)
       const file = userTurnStateFile(stateDirectory, recipient)
@@ -953,7 +959,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
                   FIRST_SEND,
                   recipient,
                   MOVED_COMMAND_REFUSAL,
-                  mode === "steer" ? "not_sent" : undefined,
+                  mode === undefined ? undefined : "not_sent",
                 ),
               ]
             : [],

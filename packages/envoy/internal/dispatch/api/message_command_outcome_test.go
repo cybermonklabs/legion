@@ -148,9 +148,14 @@ func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
 
 func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int{1, 2} {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			f := newCommandReplyFixture(t, version)
+	for _, tc := range []struct {
+		version int
+		mode    string
+	}{
+		{1, "steer"}, {1, "aside"}, {2, "steer"}, {2, "aside"},
+	} {
+		t.Run(fmt.Sprintf("v%d/%s", tc.version, tc.mode), func(t *testing.T) {
+			f := newCommandReplyFixture(t, tc.version)
 			refuse := func(id string, attempt int, session, outcome string, followUp bool, status int, code string) {
 				t.Helper()
 				response := f.reply(id, attempt, session, followUp, map[string]any{"body": "A reported result.", "command_outcome": outcome})
@@ -164,7 +169,8 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 			}{
 				{"Please run /cost.", "steer", true},
 				{"!\u00a0\t", "steer", true},
-				{"/cost", "aside", true},
+				{"/cost", "aside", false},
+				{"/cost", "btw", false},
 				{"/cost", "steer", false},
 			} {
 				message := f.send(tc.body, tc.mode, tc.accept)
@@ -172,7 +178,7 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 				f.body(message.ID, "Ordinary reply is still allowed.", "", false, http.StatusCreated)
 			}
 
-			command := f.send("/cost", "steer", true)
+			command := f.send("/cost", tc.mode, true)
 			for _, invalid := range []string{"", "unknown", "not_known"} {
 				refuse(command.ID, 1, "s1", invalid, false, http.StatusBadRequest, "INVALID_MESSAGE")
 			}
@@ -196,8 +202,8 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 	t.Parallel()
 	f := newCommandReplyFixture(t, 1)
-	deferred := f.send("/cost", "steer", true)
-	stopped := f.send("!echo hello", "steer", true)
+	deferred := f.send("/cost", "aside", true)
+	stopped := f.send("!echo hello", "aside", true)
 	f.body(deferred.ID, waitingForCost, "", false, http.StatusCreated)
 	cut := func() time.Time {
 		t.Helper()

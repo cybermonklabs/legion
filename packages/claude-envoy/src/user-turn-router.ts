@@ -199,7 +199,7 @@ export interface UserTurnRouterOptions {
   /** Answers a delivery on Dispatch: the reply the person reads, or the error that stopped it.
    *  `followUp` is the ask that Dispatch post this answer although the attempt is already
    *  answered, which every answer to a delivery after the first carries (`post`). When reporting
-   *  a command outcome, `acceptingSessionId` names the original session of the Send. */
+   *  a command outcome, `acceptingSessionId` names the original session of the Send or Aside. */
   readonly reply: (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -482,8 +482,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
     const effort = name === "effort" ? pickedEffort(value) : undefined
-    const commandSessionId =
-      typed !== null && turn.mode === "steer" ? acceptingSessionId : undefined
+    const commandSessionId = typed !== null ? acceptingSessionId : undefined
     if (!session.connected()) {
       await answer(
         delivery,

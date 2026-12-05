@@ -2334,7 +2334,7 @@ describe("envoy OMP extension", () => {
         sendUserInput: async () => ({ handled: "prompt" }),
       });
 
-      // The restored acceptance, not the frame's mode, determines whether this is a command Send.
+      // The restored acceptance, not the frame's mode, determines the command's outcome.
       agent.push(directDispatchEnvelope("steer", slug, { body }));
       await replied(2);
 
@@ -2346,7 +2346,7 @@ describe("envoy OMP extension", () => {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: report,
-          ...(mode === "steer" && { command_outcome: "not_sent" }),
+          command_outcome: "not_sent",
         }))
       );
       expect(accepts).toEqual([]);
@@ -2359,8 +2359,11 @@ describe("envoy OMP extension", () => {
     ["a moved Send", "refuse", "steer", "not_sent"],
     ["a moved Aside", "refuse", "aside", "not_sent"],
     ["an expired Send", "shell-too-late", "steer", "not_sent"],
+    ["an expired Aside", "shell-too-late", "aside", "not_sent"],
     ["a stopped shell Send", "shell-refused", "steer", "not_sent"],
+    ["a stopped shell Aside", "shell-refused", "aside", "not_sent"],
     ["a busy shell Send", "shell-refused", "steer", "refused"],
+    ["a busy shell Aside", "shell-refused", "aside", "refused"],
     ["an older moved command", "refuse", undefined, undefined],
     ["an older shell refusal", "shell-refused", undefined, undefined],
     ["an older expired command", "shell-too-late", undefined, undefined],
@@ -2412,7 +2415,7 @@ describe("envoy OMP extension", () => {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: report,
-          ...(mode === "steer" && outcome !== undefined && { command_outcome: outcome }),
+          ...(mode !== undefined && outcome !== undefined && { command_outcome: outcome }),
         },
       ]);
       expect(accepts).toEqual([]);
@@ -16644,7 +16647,15 @@ console.log(JSON.stringify(args));
           "/jobs",
           { handled: "command", output: "3 jobs running" },
           "3 jobs running",
-          undefined,
+          "ran",
+          "aside",
+        ],
+        [
+          "a terminal-only command accepted as an Aside",
+          "/new",
+          { handled: "terminal-only" },
+          "/new runs only in the session's own terminal; nothing was sent.",
+          "refused",
           "aside",
         ],
         [
@@ -17421,7 +17432,7 @@ console.log(JSON.stringify(args));
         });
       });
 
-      test("runs a shell command accepted as an Aside without giving it a Send outcome", async () => {
+      test("runs a shell command accepted as an Aside and reports its outcome", async () => {
         const { agent, replied, replies } = await bootShellSession("shell-accepted-aside", {
           accept: () => ({ accepted: true, body: "!printf hi", delivery: "aside" }),
         });
@@ -17433,6 +17444,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "!printf hi\n\n```\nhi\n```",
+          command_outcome: "ran",
         });
       });
 

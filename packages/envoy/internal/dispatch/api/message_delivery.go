@@ -1077,8 +1077,8 @@ type messageReplyInput struct {
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
 	// CommandOutcome is optional terminal metadata from the original session of an accepted
-	// direct command Send. A notice that the command is still running leaves it out.
-	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send. Omit while the command is still running."`
+	// direct command Send or Aside. A notice that the command is still running leaves it out.
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
 	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
@@ -1311,8 +1311,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	// Acceptance proves the message was the person's own direct message to this session.
 	// Unlike the reply itself, its command outcome cannot come from a replacement session.
 	if input.CommandOutcome != nil && (!command || attempt.AcceptedAt == nil ||
-		attempt.Delivery != "steer" || attempt.SessionID != actor.ID) {
-		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send")
+		(attempt.Delivery != "steer" && attempt.Delivery != "aside") || attempt.SessionID != actor.ID) {
+		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
 		return
 	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one

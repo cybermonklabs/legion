@@ -403,10 +403,11 @@ test("a message taken while no row could exist is never recorded as shown, so it
   }
 })
 
-for (const [name, body] of [
+for (const [name, body, mode = "steer"] of [
   ["plain text", "ship it"],
   ["a bang line", "!printf hi"],
   ["a blank bang line", "! \t"],
+  ["a bang line accepted as an Aside", "!printf hi", "aside"],
 ] as const) {
   test(`answers a dropped prompt as an ordinary reply: ${name}`, async () => {
     // A prompt the session refused is the person's to be told about: their own words were
@@ -414,7 +415,7 @@ for (const [name, body] of [
     const mod = fakeMod({
       "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
     })
-    const session = await harness({ link: mod.link, accept: () => accepted(body) })
+    const session = await harness({ link: mod.link, accept: () => accepted(body, mode) })
     try {
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
@@ -424,6 +425,7 @@ for (const [name, body] of [
         "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
       )
       expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect(session.replySessions).toEqual([undefined])
       expect(mod.madeOf("session.message")).toHaveLength(1)
       expect(mod.madeOf("command.run")).toEqual([])
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
@@ -532,7 +534,7 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
 
 for (const [name, body, mode, outcome] of [
   ["as Send", "/compact keep the plan", "steer", "ran"],
-  ["as Aside", "/compact keep the plan", "aside", undefined],
+  ["as Aside", "/compact keep the plan", "aside", "ran"],
   ["without a command name", "/", "steer", undefined],
 ] as const) {
   test(`a slash message runs and posts the mod's output ${name}`, async () => {
@@ -556,44 +558,49 @@ for (const [name, body, mode, outcome] of [
   })
 }
 
-test("a prepared slash Send runs only at handoff and replies for the session that accepted it", async () => {
-  let live = SESSION
-  const mod = fakeMod({
-    "command.run": () => {
-      live = "ses_after_clear"
-      return { text: "The session was cleared." }
-    },
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/clear"),
-    sessionId: () => live,
-  })
-  try {
-    const write = await session.router.prepare(
-      frame(personSends("/clear")),
-      () => undefined,
-      () => undefined,
-    )
-    expect(write?.acceptedKind).toBe("command")
-    expect(write).toHaveProperty("acceptedMode", "steer")
-    expect(mod.madeOf("command.run")).toEqual([])
-    expect(session.replies).toEqual([])
-
-    await write?.handoff()
-    await waitFor(async () => session.replies.length === 1, "the command's reply after handoff")
-    expect(mod.madeOf("command.run")).toEqual([{ command: "clear" }])
-    expect(live).toBe("ses_after_clear")
-    expect(session.replySessions).toEqual([SESSION])
-    expect(session.replies[0]).toMatchObject({
-      body: "The session was cleared.",
-      command_outcome: "ran",
-      followUp: false,
+for (const [name, mode] of [
+  ["Send", "steer"],
+  ["Aside", "aside"],
+] as const) {
+  test(`a prepared slash ${name} runs only at handoff and replies for the session that accepted it`, async () => {
+    let live = SESSION
+    const mod = fakeMod({
+      "command.run": () => {
+        live = "ses_after_clear"
+        return { text: "The session was cleared." }
+      },
     })
-  } finally {
-    await rm(session.directory, { recursive: true, force: true })
-  }
-})
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/clear", mode),
+      sessionId: () => live,
+    })
+    try {
+      const write = await session.router.prepare(
+        frame(personSends("/clear")),
+        () => undefined,
+        () => undefined,
+      )
+      expect(write?.acceptedKind).toBe("command")
+      expect(write).toHaveProperty("acceptedMode", mode)
+      expect(mod.madeOf("command.run")).toEqual([])
+      expect(session.replies).toEqual([])
+
+      await write?.handoff()
+      await waitFor(async () => session.replies.length === 1, "the command's reply after handoff")
+      expect(mod.madeOf("command.run")).toEqual([{ command: "clear" }])
+      expect(live).toBe("ses_after_clear")
+      expect(session.replySessions).toEqual([SESSION])
+      expect(session.replies[0]).toMatchObject({
+        body: "The session was cleared.",
+        command_outcome: "ran",
+        followUp: false,
+      })
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
 
 // Measured on 2.1.310 in a terminal session: `$.command.run("context")` resolves
 // `{context: ["## Context Usage\n\n**Model:** …"]}` with no `text` field at all
@@ -768,38 +775,44 @@ test("a command that has not ended in time is answered that it is waiting, and i
 // a Claude Code 2.1.310 pane: `/context` inside a turn got the waiting reply, the mod's POST of
 // the table was answered 200 with nothing inserted, and the conversation holds one reply
 // (INFRA-1026).
-test("the refusal that follows a waiting reply asks Dispatch to post it", async () => {
-  const held = Promise.withResolvers<void>()
-  const mod = fakeMod({
-    "command.run": async () => {
-      await held.promise
-      throw new Error("the terminal refused the command")
-    },
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/clear"),
-    commandWaitingMs: 10,
-  })
-  try {
-    await session.router.route(frame(personSends("/clear")))
-    await waitFor(async () => session.replies.length === 1, "the waiting reply")
-    held.resolve()
-    await waitFor(async () => session.replies.length === 2, "the command's refusal")
-
-    // The first answer settles the attempt, so it asks for nothing; the second is the one
-    // Dispatch drops without the ask.
-    expect(session.replies.map((posted) => posted.followUp === true)).toEqual([false, true])
-    expect(session.replies[0]).not.toHaveProperty("command_outcome")
-    expect(session.replies[1]).toMatchObject({
-      body: "/clear was not run: the terminal refused the command",
-      command_outcome: "refused",
+for (const [name, mode] of [
+  ["Send", "steer"],
+  ["Aside", "aside"],
+] as const) {
+  test(`the refusal that follows a waiting reply for a ${name} asks Dispatch to post it`, async () => {
+    const held = Promise.withResolvers<void>()
+    const mod = fakeMod({
+      "command.run": async () => {
+        await held.promise
+        throw new Error("the terminal refused the command")
+      },
     })
-  } finally {
-    held.resolve()
-    await rm(session.directory, { recursive: true, force: true })
-  }
-})
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/clear", mode),
+      commandWaitingMs: 10,
+    })
+    try {
+      await session.router.route(frame(personSends("/clear")))
+      await waitFor(async () => session.replies.length === 1, "the waiting reply")
+      held.resolve()
+      await waitFor(async () => session.replies.length === 2, "the command's refusal")
+
+      // The first answer settles the attempt, so it asks for nothing; the second is the one
+      // Dispatch drops without the ask.
+      expect(session.replies.map((posted) => posted.followUp === true)).toEqual([false, true])
+      expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect(session.replies[1]).toMatchObject({
+        body: "/clear was not run: the terminal refused the command",
+        command_outcome: "refused",
+      })
+      expect(session.replySessions).toEqual([undefined, SESSION])
+    } finally {
+      held.resolve()
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
 
 test("a disconnected Claude Code session refuses the slash Send without running it", async () => {
   const mod = fakeMod()

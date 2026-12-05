@@ -802,7 +802,7 @@ export function createChannelDelivery(input: {
           target,
           {
             body: MOVED_COMMAND_REFUSAL,
-            ...(state.commandMode(key) === "steer" && { command_outcome: "not_sent" }),
+            ...(state.commandMode(key) !== undefined && { command_outcome: "not_sent" }),
           },
           recipient,
         ),

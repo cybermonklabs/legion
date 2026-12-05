@@ -316,11 +316,11 @@ var itemRows = `
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false,
-	       case when accepted.delivery = 'steer' and accepted.session_id = $1 then
+	       case when accepted.delivery in ('steer', 'aside') and accepted.session_id = $1 then
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
-		    when taken.delivery = 'steer' and taken.requested_by->>'kind' = 'user'
+		    when taken.delivery in ('steer', 'aside') and taken.requested_by->>'kind' = 'user'
 			 and lower(taken.requested_by->>'id') = lower(m.author->>'id')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end
@@ -342,7 +342,7 @@ var itemRows = `
 		limit 1
 	) accepted on true
 	left join lateral (
-		-- Without an accept, the last taken attempt can identify a Send but proves no outcome.
+		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
 		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
 		-- subquery lets the planner scan that same window again for every command.
 		select d.delivery, d.requested_by
@@ -358,7 +358,7 @@ var itemRows = `
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
-	left join messages reply on accepted.delivery = 'steer' and accepted.session_id = $1
+	left join messages reply on accepted.delivery in ('steer', 'aside') and accepted.session_id = $1
 		and accepted.command_outcome is null and accepted.stopped is not true
 		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
@@ -380,7 +380,7 @@ var itemRows = `
 		order by r.created_at desc, r.id desc limit 1
 	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
-	  and (x.id is not null or (accepted.delivery = 'steer' and accepted.session_id = $1
+	  and (x.id is not null or (accepted.delivery in ('steer', 'aside') and accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
