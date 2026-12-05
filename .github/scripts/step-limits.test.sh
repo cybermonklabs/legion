@@ -895,6 +895,47 @@ check "flags the workflow step's for loop that breaks when go test passes" \
 check "flags the action step's while loop" \
   "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/actions/check/action\.yml${colon}6	")"
 
+echo "case: a test retry that starts after another command on its line fails retries"
+# The loops above start their line. A loop after `cd <dir> &&`, after `set -e;`, inside a
+# subshell, or inside `bash -c` under a `timeout` is the same retry construct, and the form a step
+# takes when it must first change directory or bound the whole loop. The loops that run each test
+# once, or repeat a fetch, after the same prefixes pass.
+root=$(fixture retry-after-a-command)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Test
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: cd packages/x && until bun test; do sleep 1; done
+      - run: |
+          set -e; for n in 1 2 3; do go test ./... && break; done
+      - run: |
+          (while ! .github/scripts/x.test.sh; do sleep 1; done)
+      - run: timeout 600 bash -c 'until bun test; do sleep 1; done'
+      - run: cd packages/x && for f in a b; do go test ./$f; done
+      - run: cd packages/x && until curl -fsS https://example.com/x; do sleep 1; done
+YAML
+cat > "$root/.github/scripts/again.sh" <<'SH'
+#!/usr/bin/env bash
+cd packages/x && until go test ./...; do sleep 1; done
+SH
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the loop after cd on a one-line run" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}7	")"
+check "flags the loop after set -e in a block" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}9	")"
+check "flags the loop in a subshell" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}11	")"
+check "flags the loop inside bash -c" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}12	")"
+check "flags the loop after cd in a script" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/scripts/again\.sh${colon}2	")"
+check "passes the loop that runs each test once and the fetch retry" \
+  "$(is "$(grep -c -E "^FAIL:.*ci\.yaml${colon}(13|14)	" <<<"$out" || true)" 0)"
+
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
 # ---------------------------------------------------------------------------
