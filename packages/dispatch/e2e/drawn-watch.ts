@@ -4,11 +4,10 @@
  * page's `performance.now()` timeline the input event and the frame that draws the act's result,
  * so every act is timed by one clock and by no poll.
  *
- * It took the place of Node's time from before the save to the moment the act's locator expects
- * resolved. A Playwright 1.64.1 expect checks its locator once and then again after 0, 20, 50,
- * 100, 100 and 500 ms (`retryWithProgressAndBackoff`), so a result drawn just after a check was
- * seen up to 50 or 100 ms late, and the runs of both servers fell into groups about 45 ms apart:
- * that time held Playwright's polling, not the page (dispatch://INFRA-6776).
+ * Node's time to the act's locator expects is not the page's: a Playwright 1.64.1 expect checks
+ * its locator once and then again after 0, 20, 50, 100, 100 and 500 ms
+ * (`retryWithProgressAndBackoff`), so a result drawn just after a check is seen up to 50 or 100 ms
+ * late (dispatch://INFRA-6776).
  *
  * What the watch stamps (`DrawnStamps`):
  *
@@ -44,10 +43,10 @@ import type { Page } from "@playwright/test";
 
 /** Which stamp of the input an act's time starts from: the event's own, for every act on both
  *  servers. */
-export const CLICK_STAMP = "event.timeStamp";
+const CLICK_STAMP = "event.timeStamp";
 
 /** How long the read waits for the drawn result before it fails the run naming the condition. */
-export const DRAWN_TIMEOUT_MS = 30_000;
+const DRAWN_TIMEOUT_MS = 30_000;
 
 /** A test of a text, as Playwright reads a string or a pattern, each with its white space
  *  collapsed first: `exact` the whole text, case kept (`exact: true`); `has` a part of it in any
@@ -72,13 +71,17 @@ export interface DrawnTarget {
    *  by its style, nor one inside `display: none` or under `aria-hidden="true"`. */
   readonly accessible?: boolean;
   /** Keeps an element whose accessible name passes: the text of the elements its
-   *  `aria-labelledby` names, else its `aria-label`, else a field's labels, else its own text
-   *  with no part hidden from assistive technology. */
+   *  `aria-labelledby` names, else its `aria-label`, else a field's labels, `title` or
+   *  `placeholder`, else its own text with no part hidden from assistive technology where its
+   *  role takes a name from its content (`fromContent`), else its `title`. */
   readonly name?: TextTest;
+  /** Whether the role `name` reads takes a name from its content, as Playwright's `button` and
+   *  `link` do; `byRole` sets it from the role. */
+  readonly fromContent?: boolean;
   /** Keeps an element whose text passes (`hasText`, or `getByText`'s exact text). */
   readonly text?: TextTest;
   /** Keeps an element that holds one this names, itself included (Playwright's `has`). */
-  readonly holding?: DrawnTarget;
+  readonly holding?: Omit<DrawnTarget, "first" | "within">;
   readonly first?: boolean;
 }
 
@@ -117,7 +120,8 @@ export interface DrawnStamps {
   readonly input_at: number;
   /** The condition's name. */
   readonly drawn: string;
-  /** The first observer callback that found the condition holding. */
+  /** The observer callback that found the condition holding and asked for the frame that drew
+   *  it. */
   readonly changed_at: number;
   /** The frame after it, which draws the result. */
   readonly drawn_at: number;
@@ -129,6 +133,9 @@ export interface DrawnWatch {
   readonly read: () => Promise<DrawnStamps>;
   /** Fails unless the condition holds now, once the act's own locator expects have passed. */
   readonly agree: () => Promise<void>;
+  /** The page's `performance.now()` sampled as the install's last step, so right before the
+   *  act's input. */
+  readonly installedAt: number;
 }
 
 /** What the watch keeps in the page, by `performance.now()`, until it is read. */
@@ -184,13 +191,20 @@ export function byTestId(id: string, more: Omit<DrawnTarget, "css"> = {}): Drawn
 }
 
 /** The elements of `role` whose accessible name passes `name`, as `getByRole(role, { name })`
- *  names them. */
+ *  names them: of these roles, a `button`'s and a `link`'s name is read from their content where
+ *  no label gives one, as Playwright reads it. */
 export function byRole(
   role: keyof typeof ROLE_SELECTORS,
   name: TextTest,
-  more: Omit<DrawnTarget, "accessible" | "css" | "name"> = {}
+  more: Omit<DrawnTarget, "accessible" | "css" | "fromContent" | "name"> = {}
 ): DrawnTarget {
-  return { ...more, accessible: true, css: ROLE_SELECTORS[role], name };
+  return {
+    ...more,
+    accessible: true,
+    css: ROLE_SELECTORS[role],
+    fromContent: role === "button" || role === "link",
+    name,
+  };
 }
 
 /** Holds where `expect(target).toBeVisible()` would pass. */
@@ -225,7 +239,7 @@ export function toHaveValue(target: DrawnTarget, pattern: RegExp): DrawnPart {
  * already holds, since the result was then drawn before the input.
  */
 export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Promise<DrawnWatch> {
-  await page.evaluate(
+  const installedAt = await page.evaluate(
     ({ run, when }) => {
       /** Playwright's white space: no zero-width space or soft hyphen, the rest collapsed. */
       const normal = (text: string): string =>
@@ -256,6 +270,10 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
         if (node instanceof Element && node.shadowRoot !== null) text += textOf(node.shadowRoot);
         return text;
       }
+      /** Whether `element`'s style shows it, as Playwright's `isElementVisible` reads a style:
+       *  `Element.checkVisibility()`, and not `visibility: hidden` or `collapse`. */
+      const styleShows = (element: Element): boolean =>
+        element.checkVisibility({ visibilityProperty: true });
       /** Playwright's `isElementVisible`: a `display: contents` element is shown where a child
        *  element is or a child text draws a non-empty box, and any other where its style shows it
        *  and its box is not empty. */
@@ -275,7 +293,7 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
           }
           return false;
         }
-        if (!element.checkVisibility() || style.visibility !== "visible") return false;
+        if (!styleShows(element)) return false;
         const box = element.getBoundingClientRect();
         return box.width > 0 && box.height > 0;
       }
@@ -284,17 +302,17 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
       const leftOut = (element: Element): boolean =>
         element.getAttribute("aria-hidden")?.toLowerCase() === "true" ||
         getComputedStyle(element).display === "none";
-      /** Whether `getByRole` leaves `element` out, as hidden from assistive technology. */
+      /** Whether `getByRole` leaves `element` out, as hidden from assistive technology. A
+       *  `display: contents` element has no box of its own for the style check to read, so each
+       *  ancestor is read for both ways out; any other that passes the style check has a box, so
+       *  no ancestor is `display: none`, and only `aria-hidden` is left to read. */
       const ariaHidden = (element: Element): boolean => {
-        const style = getComputedStyle(element);
-        if (
-          style.display !== "contents" &&
-          (!element.checkVisibility() || style.visibility !== "visible")
-        ) {
-          return true;
-        }
+        const contents = getComputedStyle(element).display === "contents";
+        if (!contents && !styleShows(element)) return true;
         for (let at: Element | null = element; at !== null; at = at.parentElement) {
-          if (leftOut(at)) return true;
+          if (contents ? leftOut(at) : at.getAttribute("aria-hidden")?.toLowerCase() === "true") {
+            return true;
+          }
         }
         return false;
       };
@@ -308,7 +326,9 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
         }
         return text;
       }
-      const nameOf = (element: Element): string => {
+      /** The accessible name of `element`, which its own content gives only where `fromContent`
+       *  (`DrawnTarget.name`). */
+      const nameOf = (element: Element, fromContent: boolean): string => {
         const named = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).flatMap((id) => {
           const label = id === "" ? null : document.getElementById(id);
           return label === null ? [] : [textOf(label)];
@@ -325,15 +345,16 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
           if (labels.length > 0) return labels.join(" ");
           return element.title || (element.getAttribute("placeholder") ?? "");
         }
-        return contentText(element) || element.getAttribute("title") || "";
+        return (fromContent ? contentText(element) : "") || element.getAttribute("title") || "";
       };
-      function keeps(target: DrawnTarget, element: Element): boolean {
+      function keeps(target: Omit<DrawnTarget, "first" | "within">, element: Element): boolean {
         const { holding } = target;
         return (
+          (target.name === undefined ||
+            passes(nameOf(element, target.fromContent === true), target.name)) &&
+          (target.text === undefined || passes(textOf(element), target.text)) &&
           (target.visible !== true || shown(element)) &&
           (target.accessible !== true || !ariaHidden(element)) &&
-          (target.name === undefined || passes(nameOf(element), target.name)) &&
-          (target.text === undefined || passes(textOf(element), target.text)) &&
           (holding === undefined ||
             [
               ...(element.matches(holding.css) ? [element] : []),
@@ -476,6 +497,9 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
           }
         },
       };
+      // The page's clock as the install's last step, so the caller pairs it with its own clock
+      // read right after (`DrawnWatch.installedAt`).
+      return performance.now();
     },
     { run, when }
   );
@@ -496,6 +520,7 @@ export async function watchDrawn(page: Page, run: string, when: DrawnWhen): Prom
         { name: when.name, run }
       );
     },
+    installedAt,
     read: async () => {
       const stamps = await page.evaluate(
         async ({ name, run, timeoutMs }) => {

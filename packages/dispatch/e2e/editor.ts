@@ -66,12 +66,16 @@ export const VERSIONS_TRIGGER = /^Version(?: |$)/;
 /** The accessible name of the page's Version list (`MultiSelect.tsx`'s `<label> options`). */
 export const VERSIONS_LIST = "Version options";
 
-/** Opens the page's Version list - the issue Spec tab's, or a document page's header's - and
- *  answers the list, which its text box narrows: its options are the document's versions and
- *  its current text. */
+/** The page's Version list - the issue Spec tab's, or a document page's header's - which its text
+ *  box narrows: its options are the document's versions and its current text. */
+export function versionsList(page: Page): Locator {
+  return page.getByRole("listbox", { name: VERSIONS_LIST });
+}
+
+/** Opens the page's Version list and answers it (`versionsList`). */
 export async function openVersions(page: Page): Promise<Locator> {
   await page.getByRole("button", { name: VERSIONS_TRIGGER }).click();
-  return page.getByRole("listbox", { name: VERSIONS_LIST });
+  return versionsList(page);
 }
 
 /** Picks `version` of the document from the page's Version list, or its current text for null,

@@ -80,6 +80,7 @@ import {
   typeAtEnd,
   VERSIONS_LIST,
   VERSIONS_TRIGGER,
+  versionsList,
 } from "./editor";
 import {
   awaitEventFeedFlush,
@@ -93,7 +94,7 @@ import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { closeDetails, gotoIssue, openDetails } from "./issue-page";
-import { nodeRow, nodeRows } from "./issue-page-g";
+import { SELECTORS as NODE_SELECTORS, nodeRow, nodeRows } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { childRow, openPreset } from "./issue-page-i";
 import { composerField, composerTarget } from "./issue-page-l";
@@ -765,7 +766,7 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     window.localStorage.setItem("dispatch.issue.page:alice", "outline");
   });
   await page.goto(`/issues/${PRIMARY_ISSUE}`);
-  await expect(page.locator("[data-issue-page]")).toBeVisible();
+  await expect(page.locator(NODE_SELECTORS.issuePage)).toBeVisible();
   await expectLoadSettled(reads);
   const newIssueReads = reads.requests
     .filter((r) => r.method === "GET")
@@ -1101,7 +1102,7 @@ function conversationTurn(page: Page, words: string): Locator {
 // reads it with a locator.
 
 /** The new page's root (`issue-page-g.ts`'s `issuePage`). */
-const NEW_PAGE = byCss("[data-issue-page]");
+const NEW_PAGE = byCss(NODE_SELECTORS.issuePage);
 /** Its header (`issue-page-p.ts`'s `issueHeader`). */
 const NEW_HEADER = byCss("header[data-issue-header]", { within: NEW_PAGE });
 /** Its outline (`issue-page-g.ts`'s `tree`). */
@@ -1113,10 +1114,7 @@ const OPENED_RECORD = byCss(THREAD_SELECTORS.record, {
 
 /** A row of the outline, by its node's id (`issue-page-g.ts`'s `nodeRow`). */
 function nodeRowTarget(id: string): DrawnTarget {
-  return byCss("[data-node-row]", {
-    holding: byCss(`:scope[data-node-id=${cssString(id)}]`),
-    within: NEW_PAGE,
-  });
+  return byCss(`${NODE_SELECTORS.nodeRow}[data-node-id=${cssString(id)}]`, { within: NEW_PAGE });
 }
 
 /** A row of Details, by its label's words (`issue-page-h.ts`'s `detailsRow`). */
@@ -1414,7 +1412,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           name: `the comment's row "${said}" shown in the outline`,
           parts: [
             toBeVisible(
-              byCss("[data-node-row]", { first: true, text: { has: said }, within: NEW_PAGE })
+              byCss(NODE_SELECTORS.nodeRow, { first: true, text: { has: said }, within: NEW_PAGE })
             ),
           ],
         },
@@ -1438,8 +1436,9 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const edited = `${said} now cites ${CITATION}.`;
       await loadIssue(page, pageKind, host.key);
       if (pageKind === "today") {
-        const card = page.locator(`[data-turn="comment:${comment.id}"]`);
-        const cardTarget = byCss(`[data-turn=${cssString(`comment:${comment.id}`)}]`);
+        const cardCss = `[data-turn=${cssString(`comment:${comment.id}`)}]`;
+        const card = page.locator(cardCss);
+        const cardTarget = byCss(cardCss);
         await card.getByRole("button", { name: "Expand thread" }).click();
         await card.getByRole("button", { exact: true, name: "Edit" }).click();
         const field = card.getByRole("textbox", { name: "Edit comment" });
@@ -1543,8 +1542,9 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const said = `Awaited save ${tag} answers with`;
       if (pageKind === "today") {
         await loadIssue(page, "today", host.key);
-        const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
-        const turnTarget = byCss(`[data-turn=${cssString(`ask:${ask.id}`)}]`);
+        const turnCss = `[data-turn=${cssString(`ask:${ask.id}`)}]`;
+        const turn = page.locator(turnCss);
+        const turnTarget = byCss(turnCss);
         await turn.getByLabel(ASK_FORM_WORDS.your_answer).fill(`${said} ${CITATION}.`);
         return {
           drawn: async () => {
@@ -1661,17 +1661,17 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const upload = page.getByRole("button", { exact: true, name: "Upload" });
       await expect(upload).toBeVisible();
       const uploaded = watchUpload(page, target);
+      const rowTestId = `artifact-${name.replace(".", "-")}`;
       return {
         after: async () => {
           const stored = await uploaded();
           await removeUpload(run, stored, page.getByTestId(`artifact-${stored.slug}`));
         },
         afterMoves: NOTHING,
-        drawn: () =>
-          expect(page.getByTestId(`artifact-${name.replace(".", "-")}`)).toContainText(name),
+        drawn: () => expect(page.getByTestId(rowTestId)).toContainText(name),
         drawnWhen: {
           name: `the uploaded document's row holds ${name}`,
-          parts: [toContainText(byTestId(`artifact-${name.replace(".", "-")}`), name)],
+          parts: [toContainText(byTestId(rowTestId), name)],
         },
         moves: NOTHING,
         save: () => upload.click(),
@@ -1746,7 +1746,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         // control again, which would close it.
         drawn: async () => {
           await expect(dialog).toHaveCount(0);
-          await expect(page.getByRole("listbox", { name: VERSIONS_LIST })).toContainText(said);
+          await expect(versionsList(page)).toContainText(said);
         },
         drawnWhen: {
           name: `the Name this version dialog gone, and the Version list lists "${said}"`,
@@ -2140,10 +2140,11 @@ async function suggestionDecision(
   names: { readonly new: string; readonly today: string }
 ): Promise<PreparedAct> {
   await loadIssue(page, pageKind, key);
+  const turnCss = `[data-turn=${cssString(`comment:${suggestionId}`)}]`;
   const control =
     pageKind === "today"
       ? page
-          .locator(`[data-turn="comment:${suggestionId}"]`)
+          .locator(turnCss)
           .getByTestId(`margin-comment-${suggestionId}`)
           .getByRole("button", { name: names.today })
       : (await focusedRowFacts(page, suggestionId)).getByRole("button", {
@@ -2161,9 +2162,7 @@ async function suggestionDecision(
                 "button",
                 { has: names.today },
                 {
-                  within: byTestId(`margin-comment-${suggestionId}`, {
-                    within: byCss(`[data-turn=${cssString(`comment:${suggestionId}`)}]`),
-                  }),
+                  within: byTestId(`margin-comment-${suggestionId}`, { within: byCss(turnCss) }),
                 }
               ),
               0
@@ -2279,7 +2278,9 @@ function statusMoveAct(): AwaitedAct {
             // `getByText`'s exact text, which `IssueHeader.tsx` draws as a `p`.
             toBeVisible(byCss("p", { text: { exact: STATE_LINES.closed }, within: NEW_HEADER })),
             toHaveCount(
-              byCss(`[data-node-row][data-node-id=${cssString(child.key)}]`, { within: OUTLINE }),
+              byCss(`${NODE_SELECTORS.nodeRow}[data-node-id=${cssString(child.key)}]`, {
+                within: OUTLINE,
+              }),
               0
             ),
           ],
@@ -2538,7 +2539,6 @@ test.describe("awaited saves", () => {
             page.off("requestfailed", onRequestSettled);
           };
           let beforeEventId = 0n;
-          let clickPageNow = 0;
           let preparationQuiet: PreparationQuiet | undefined;
           if (pageKind === "today") {
             // Both servers' pages reach the click with the refresh scheduler in the same state: a
@@ -2546,9 +2546,6 @@ test.describe("awaited saves", () => {
             // that it sends at once on the other.
             preparationQuiet = await awaitPreparationQuiet(page);
             beforeEventId = BigInt((await sql("select coalesce(max(id), 0) from events")).trim());
-            // Sample the browser's monotonic clock right before the click so the flush timestamp
-            // is measured on the page's own clock relative to the click.
-            clickPageNow = await page.evaluate(() => performance.now());
           }
           page.on("request", onRequest);
           page.on("requestfinished", onRequestSettled);
@@ -2556,10 +2553,9 @@ test.describe("awaited saves", () => {
           const logOffset = serverLogOffset();
           const noticesFrom = liveSockets.received.length;
           let noticesTo = noticesFrom;
-          let stamps: DrawnStamps | undefined;
+          let stamps: DrawnStamps;
           let playwrightMs = 0;
           let clock: PageClockTimes | undefined;
-          let elapsedMs: number | null = null;
           let taken: readonly AccessLine[] = [];
           let saveMs = 0;
           let marks: MarksSpent | null = null;
@@ -2567,6 +2563,9 @@ test.describe("awaited saves", () => {
           // The page's own watch of the act's drawn result, installed untimed as the last step
           // before the timed span (`drawn-watch.ts`).
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
+          // Today's flush is measured on the page's own clock from the click: the browser's
+          // monotonic clock, sampled as the install's last step and so right before `started`.
+          const clickPageNow = pageKind === "today" ? watch.installedAt : 0;
           const started = performance.now();
           try {
             await prepared.save();
@@ -2574,7 +2573,6 @@ test.describe("awaited saves", () => {
             // event's own `timeStamp` to the frame that draws its result, both stamped by the
             // page's own clock, and read with no poll.
             stamps = await watch.read();
-            elapsedMs = stamps.drawn_at - stamps.input_at;
             // The act's own locator expects, which resolve at once now, and then the watch's
             // condition once more, so a condition that drifted from them fails the run. Node's
             // time to them is recorded (`playwright_ms`) and decides nothing.
@@ -2636,6 +2634,7 @@ test.describe("awaited saves", () => {
           } finally {
             detachRequestWatchers();
           }
+          const elapsedMs = stamps.drawn_at - stamps.input_at;
           const requests = sent.map(({ at, request }) => {
             const url = new URL(request.url());
             const took = request.timing().responseEnd;
@@ -2679,17 +2678,14 @@ test.describe("awaited saves", () => {
                 .slice(noticesFrom, noticesTo)
                 .filter((type) => type === "backlink_count").length,
               page: pageKind,
-              page_clock:
-                stamps === undefined
-                  ? undefined
-                  : {
-                      changed_at: hundredths(stamps.changed_at),
-                      click_stamp: stamps.click_stamp,
-                      drawn: stamps.drawn,
-                      drawn_at: hundredths(stamps.drawn_at),
-                      input: stamps.input,
-                      input_at: hundredths(stamps.input_at),
-                    },
+              page_clock: {
+                changed_at: hundredths(stamps.changed_at),
+                click_stamp: stamps.click_stamp,
+                drawn: stamps.drawn,
+                drawn_at: hundredths(stamps.drawn_at),
+                input: stamps.input,
+                input_at: hundredths(stamps.input_at),
+              },
               page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
               playwright_ms: hundredths(playwrightMs),
               preparation_quiet: preparationQuiet,
@@ -2718,11 +2714,10 @@ test.describe("awaited saves", () => {
           }
           // Soft, so every run is measured and printed before the case fails.
           if (clock === undefined) {
-            const ms = elapsedMs ?? Number.NaN;
             expect
               .soft(
-                ms,
-                `${name} took ${ms.toFixed(1)} ms from its input to the frame that draws its result, want <= 200 ms`
+                elapsedMs,
+                `${name} took ${elapsedMs.toFixed(1)} ms from its input to the frame that draws its result, want <= 200 ms`
               )
               .toBeLessThanOrEqual(200);
           } else {
