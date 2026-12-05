@@ -135,6 +135,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
@@ -263,6 +264,7 @@ var (
 	InvalidIssue         = both("INVALID_ISSUE", http.StatusBadRequest)
 	InvalidIssueRef      = both("INVALID_ISSUE_REF", http.StatusBadRequest)
 	InvalidJSON          = both("INVALID_JSON", http.StatusBadRequest)
+	InterruptInput       = both("INTERRUPT_INPUT", http.StatusBadRequest)
 	InvalidKeep          = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly  = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	InvalidKind          = both("INVALID_KIND", http.StatusBadRequest)
@@ -310,21 +312,26 @@ var (
 	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NotAnIssueMessage         = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
-	NotAnswerer               = both("NOT_ANSWERER", http.StatusForbidden)
-	NotAuthor                 = both("NOT_AUTHOR", http.StatusForbidden)
-	NotDocument               = both("NOT_DOCUMENT", http.StatusBadRequest)
-	NotFound                  = both("NOT_FOUND", http.StatusNotFound)
-	NotPlanDocument           = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
-	NotRemovable              = both("NOT_REMOVABLE", http.StatusConflict)
-	NotSpecDocument           = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
-	NoVerificationDocument    = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
-	NoVersion                 = both("NO_VERSION", http.StatusConflict)
-	NULCharacter              = both("NUL_CHARACTER", http.StatusBadRequest)
-	OAuthScopeRequired        = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	OIDCIssuerUnavailable     = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	OIDCTokenInvalid          = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
-	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
+	// before_merge check whose input carries an empty negative_control, or one of whitespace
+	// alone: a passing before_merge result states the negative control that would have caught its
+	// failure.
+	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
+	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
+	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
+	NotAuthor               = both("NOT_AUTHOR", http.StatusForbidden)
+	NotDocument             = both("NOT_DOCUMENT", http.StatusBadRequest)
+	NotFound                = both("NOT_FOUND", http.StatusNotFound)
+	NotPlanDocument         = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
+	NotRemovable            = both("NOT_REMOVABLE", http.StatusConflict)
+	NotSpecDocument         = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
+	NoVerificationDocument  = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
+	NoVersion               = both("NO_VERSION", http.StatusConflict)
+	NULCharacter            = both("NUL_CHARACTER", http.StatusBadRequest)
+	OAuthScopeRequired      = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
+	OIDCIssuerUnavailable   = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	OIDCTokenInvalid        = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
+	OwnerInvalid            = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
@@ -807,8 +814,7 @@ var (
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
-	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
+	// run's commit does not have the shape delivery's callerShape documents.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact
 	// spec-report--<job id>--<attempt>.

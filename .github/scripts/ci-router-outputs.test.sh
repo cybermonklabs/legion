@@ -508,6 +508,23 @@ set -e
 check "--input every-job=true exits 2" "$(is "$status" 2)"
 check "names every-job as undeclared" "$(contains "$err" 'every-job=true names no workflow_dispatch input this workflow declares')"
 
+echo "case: a round-trips mode changes no router output"
+# A dispatch on a branch names one job, so the modes are compared on a request of envoy-go, the
+# job ci.yaml hands the input to.
+declare -A default_outputs=()
+for verdicts in true false; do
+  # As in the comparison below, use stdout and leave stderr visible even if outputs fails.
+  printf -v "default_outputs[$verdicts]" '%s' \
+    "$(outputs --event workflow_dispatch --ref refs/heads/feature --input job=envoy-go --verdicts "$verdicts")"
+done
+for mode in default plain delay-0.5ms delay-1ms sample-alone; do
+  for verdicts in true false; do
+    args=(--event workflow_dispatch --ref refs/heads/feature --input job=envoy-go --verdicts "$verdicts")
+    check "$mode with filters $verdicts keeps the default outputs" \
+      "$(is "$(outputs "${args[@]}" --input round-trips="$mode")" "${default_outputs[$verdicts]}")"
+  done
+done
+
 echo "case: a dispatch off refs/heads/main without job is refused, turning on no selection output"
 for ref in refs/heads/feature refs/heads/Main refs/tags/main refs/tags/v1; do
   got=$(outputs --event workflow_dispatch --ref "$ref" --verdicts true)

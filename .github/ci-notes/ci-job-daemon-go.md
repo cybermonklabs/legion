@@ -4,6 +4,23 @@ The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, wh
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why tmux setup checks the runner first
+
+In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
+the tmux setup step lasted 74 min 15 s. The job hit its 75-minute limit while `apt-get update`
+was waiting for the Azure Ubuntu mirror, before any Go test ran.
+A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
+reported that tmux was already installed, spent 5 s in the old installer, and passed.
+
+The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
+Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+Race leg 4 still runs its separately bounded PostgreSQL setup.
+
+To measure this setup, dispatch `daemon-go` on a branch whose head is the head of no open pull
+request (`gh workflow run ci.yaml --ref <branch> -f job=daemon-go`,
+[ci.md](ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table)). Read the start
+and finish of `Install tmux` in the daemon legs that run it.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
