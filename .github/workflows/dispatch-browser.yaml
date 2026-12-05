@@ -216,12 +216,11 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
         # A hang guard, read from a p90 and not a bound on a healthy leg: 1,025 s x 1.75 x 1.115 =
-        # 2,000 s -> 34 min. 1,025 s is the p90 of the 72 legs of main's 12 newest full-lane
-        # six-leg runs, read 2026-12-05 at a median shard-lane row time of 19,462 s; 1.75 is the
-        # slowest runner seen (run 44985914477 ran its rows 1.75 times slower, per-row median,
-        # than a runner of the same minute); 1.115 is the worst share of the mean the heaviest of
-        # six legs took under a row-time table up to 7 days old. A cut is not by itself a hang:
-        # the leg's log says whether rows had stopped.
+        # 2,000 s -> 34 min. 1,025 s is the p90 of the 72 legs of that section's census, at a
+        # median shard-lane row time of 19,462 s; 1.75 is the slowest runner seen (run 44985914477
+        # ran its rows 1.75 times slower, per-row median, than a runner of the same minute); 1.115
+        # is the worst share of the mean the heaviest of six legs took under a row-time table up to
+        # 7 days old. A cut is not by itself a hang: the leg's log says whether rows had stopped.
         timeout-minutes: 34
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ matrix.shard }}" "${{ inputs.lane }}" \
