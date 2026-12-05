@@ -285,6 +285,11 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// DashboardAssets is the store of the files every dashboard build published, its source maps
+	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
+	// answers every map 404.
+	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
@@ -449,6 +454,8 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
+	DashboardAssets DashboardAssets
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
@@ -559,6 +566,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
+		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
 	}
@@ -610,6 +618,9 @@ type server struct {
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
 	meaningSlotsOnce sync.Once
+	// sourceMapReads holds the source map reads this process runs at once to maxSourceMapReads
+	// (getSourceMap); register makes it.
+	sourceMapReads *semaphore.Weighted
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
 	// (specresults.Reads).
@@ -1208,6 +1219,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
+	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
@@ -1633,12 +1645,8 @@ type apiError struct {
 	message        string
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429 and its 503 BROKER_UNAVAILABLE where the broker's own 503
-	// named a wait, the results write's 409 CHECK_CONTENDED, both deletes' 409
-	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
-	// rate-limited with a wait, admitInteractive's 503 SEARCH_BUSY, and the keyed layer's 409
-	// KEY_IN_FLIGHT (writeKeyInFlight, writeKeyFreed). writeHandlerError writes the header.
+	// that carries none. Only a refusal that knows when the caller may come back sets it.
+	// writeHandlerError writes the header.
 	retryAfter int
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header

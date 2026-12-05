@@ -1,4 +1,4 @@
-import type { ECharts } from "echarts";
+import type { EChartsType } from "echarts/core";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -22,8 +22,10 @@ import {
 } from "./lib/lanes";
 import { type WaitingMerge, waitingSeries } from "./lib/waiting";
 
-// echarts is loaded only here, dynamically, so it ships with the /delivery route's own chunk and
-// never the app shell — no other module in this feature imports it.
+// ECharts is loaded only here, dynamically, through `echarts-parts.ts`, which registers only the
+// parts this chart draws: it ships in a chunk that only the /delivery route's own chunk imports,
+// never in the app shell. Nothing else imports `echarts-parts.ts`, and no module but it imports
+// ECharts' code (this one imports its types alone).
 
 const GLOBAL_DEPLOY_X = 0.15;
 const GLOBAL_FAILURE_X = 0.85;
@@ -115,7 +117,7 @@ export function Timeline({
   // The chart instance is state, not a ref: the data effect below depends on it, so the first
   // render after `echarts.init` resolves (asynchronously, in the mount effect) always runs the
   // data effect at least once with a ready chart.
-  const [chart, setChart] = useState<ECharts | undefined>(undefined);
+  const [chart, setChart] = useState<EChartsType | undefined>(undefined);
   const encodeHTMLRef = useRef<(text: string) => string>((text) => text);
   const lastWindowKeyRef = useRef<string | null>(null);
   const justBrushedRef = useRef(false);
@@ -198,7 +200,7 @@ export function Timeline({
     let disposed = false;
     let cleanup: (() => void) | undefined;
 
-    void import("echarts").then((echarts) => {
+    void import("./echarts-parts").then((echarts) => {
       const el = containerRef.current;
       if (disposed || el === null) return;
       const instance = echarts.init(el, undefined, { renderer: "canvas" });
