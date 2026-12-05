@@ -61,7 +61,7 @@ test("clipboard patch holds no legion region or is retired cleanly", () => {
     // (`@milkdown%2Fpreset-gfm@7.22.1.patch`).
     expect(
       readdirSync(join(repoRoot, "patches")).filter((name) =>
-        name.startsWith(`${CLIPBOARD_PACKAGE.replace("/", "%2F")}@`)
+        name.startsWith(`${CLIPBOARD_PACKAGE.replaceAll("/", "%2F")}@`)
       ),
       "patches/"
     ).toEqual([]);
