@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// These fixtures drive the public command, not a proposed relay API. Without a socket the
-// stand-in uses ONLY the explicitly supplied loopback capture proxy. This lets main reach the
-// assertion for the missing behavior instead of failing to start a fixture or reaching GitHub.
 const ghRelayHarnessError = "gh-relay harness:"
 
 const ghRelayBody = `{"visibility":"private","full_name":"acme/widgets","fork":false}`

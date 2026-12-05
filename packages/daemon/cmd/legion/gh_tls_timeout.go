@@ -24,7 +24,7 @@ var (
 	tlsTimeoutBound    time.Duration
 )
 
-// ghTLSTimeouts records a TLS handshake timeout of the request relay, or a legacy guard read
+// ghTLSTimeouts records a TLS handshake timeout of the request relay, or a guard read
 // told through guardTLSTimeout. Neither has a child CPU measurement. Its curl starts through
 // procgroup.NoReaper: legion gh reaps no child it did not start.
 func ghTLSTimeouts(stderr io.Writer) *tlstimeout.Recorder {

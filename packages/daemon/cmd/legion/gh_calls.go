@@ -676,8 +676,7 @@ func ghCallLogValue(value string) string {
 	return strconv.Quote(ghCallLogCut(value))
 }
 
-// ghCallLogCut is value cut to the first 256 bytes, which a field of the call log, and of a call's
-// line on the container's log, holds at most.
+// ghCallLogCut limits each call-log field to its first 256 bytes.
 func ghCallLogCut(value string) string {
 	const max = 256
 	if len(value) > max {

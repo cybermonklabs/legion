@@ -67,7 +67,7 @@ type captureProxy struct {
 	// request and `graphql <operation>` for a GraphQL one (answer), so a command reaches the git
 	// it runs after them.
 	answers map[string]string
-	// relayAnswers is opt-in: existing capture rows keep their original refusal policy.
+
 	relayAnswers  map[string][]ghRelayReply
 	relayRequests []ghRelayCapturedRequest
 }

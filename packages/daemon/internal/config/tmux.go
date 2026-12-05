@@ -106,6 +106,8 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 // scalar, and every variable runtime.PaneVariableRefusal refuses, named with its reason and never
 // its value. What only the runtime knows — the names it sets on every pane, the git identity, the
 // provider keys — tmux.New refuses at boot.
+// The session REST budget is refused here too, so `legion config check` catches overrides of
+// github_session_rest_budget before boot.
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role

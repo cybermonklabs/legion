@@ -417,22 +417,26 @@ func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	if opts.LeakCheckSetting != leakCheckSetting {
 		t.Errorf("sandbox LeakCheckSetting = %+v, want the deployment's setting %+v", opts.LeakCheckSetting, leakCheckSetting)
 	}
-	t.Run("TestTheSessionBudgetReachesEitherRuntime", func(t *testing.T) {
-		for _, budget := range []int{ghconfig.DefaultSessionRESTBudget, 731} {
-			cfg.GitHubSessionRESTBudget = budget
-			if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).GitHubSessionRESTBudget; got != budget {
-				t.Errorf("tmux GitHubSessionRESTBudget = %d, want %d", got, budget)
-			}
-			k.GitHubSessionRESTBudget = budget
-			opts, err := sandboxOptions(k, *k.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-			if err != nil {
-				t.Fatalf("sandboxOptions: %v", err)
-			}
-			if opts.GitHubSessionRESTBudget != budget {
-				t.Errorf("sandbox GitHubSessionRESTBudget = %d, want %d", opts.GitHubSessionRESTBudget, budget)
-			}
+}
+
+func TestTheSessionBudgetReachesEitherRuntime(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}}
+	k := kubernetesConfig(t, "https://127.0.0.1:1")
+	for _, budget := range []int{ghconfig.DefaultSessionRESTBudget, 731} {
+		cfg.GitHubSessionRESTBudget = budget
+		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).GitHubSessionRESTBudget; got != budget {
+			t.Errorf("tmux GitHubSessionRESTBudget = %d, want %d", got, budget)
 		}
-	})
+		k.GitHubSessionRESTBudget = budget
+		opts, err := sandboxOptions(k, *k.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		if opts.GitHubSessionRESTBudget != budget {
+			t.Errorf("sandbox GitHubSessionRESTBudget = %d, want %d", opts.GitHubSessionRESTBudget, budget)
+		}
+	}
 }
 
 // The boot says once which shared leak check the deployment runs: under the deployment's setting,

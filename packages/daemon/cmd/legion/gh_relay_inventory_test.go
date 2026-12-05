@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// I1 lists runnable consumers, including the three direct-curl paths. No row identifies a
-// source-file spelling, and no stand-in prints debug request lines to make counts appear.
 func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -376,11 +376,17 @@ Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, for a guard visibility-read call.
 `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
+`counted` is always `true`: the process accounts for requests directly, even when the call sends none.
+It does not indicate whether GitHub charged quota.
+`charged` records those REST outcomes.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the guard's own visibility attempts.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` counts local budget refusals; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
 Each `rest_paths` value is an object of nonzero `charged`, `revalidated` and `refused` counts.
-Routes use the path after the repository, replace digit-bearing segments with `*`, keep at most four segments, and group overflow under `(other)` after at most 16 named routes.
+Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
+Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.
+Digit-bearing segments become `*`, and each route key is cut at 64 bytes.
+After at most 16 named routes, additional routes join `(other)`.
 Queries are not route names.
 Counts are kept when a line must combine more routes to fit one atomic 4,096-byte write.
 

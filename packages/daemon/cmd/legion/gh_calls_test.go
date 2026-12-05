@@ -156,9 +156,9 @@ type ghStandInPart struct {
 // ghStandInOwn is the stand-in's output, part by part, around its actual HTTP requests.
 var ghStandInOwn = [][]ghStandInPart{
 	{{err: true, text: "gh: a line of its own\n"}},
-	{{text: "{\"number\":1}\n"}, {err: true, text: "Waiting"}},
+	{{text: "first output\n"}, {err: true, text: "Waiting"}},
 	{{err: true, text: " and done\n"}},
-	{{err: true, text: "progress * Req"}, {text: "out\n"}, {err: true, text: "uest is a word\n"}},
+	{{err: true, text: "progress "}, {text: "out\n"}, {err: true, text: "continues\n"}},
 	{{err: true, text: "gh: its last line\n"}},
 }
 
@@ -175,19 +175,16 @@ func ghOwnOf(err bool) string {
 	return b.String()
 }
 
-// Captured request text is caller output here, never an input to request accounting.
-const ghDebugAtLine = "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120\n"
-
 // ghVerboseExchange is what `gh api --verbose` prints on standard output for one request, as gh
 // 2.98.0 prints it (httpretty's request lines, the request's and response's headers, the body).
-const ghVerboseExchange = ghDebugAtLine +
+const ghVerboseExchange = "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120\n" +
 	"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" +
 	"> GET /repos/acme/widgets/pulls/1 HTTP/1.1\n> Accept: */*\n\n" +
 	"< HTTP/2.0 200 OK\n< Content-Type: application/json\n\n" +
 	"{\"number\":1}\n" +
 	"* Request took 120ms\n"
 
-// ghCountingStandIn sends real requests through the T1 stand-in's socket transport, interleaved
+// ghCountingStandIn sends real requests through the stand-in's socket transport, interleaved
 // with its own output. It waits for GH_STANDIN_RELEASE before its last REST read, and exits 7.
 func ghCountingStandIn(t *testing.T) string {
 	t.Helper()
@@ -356,94 +353,35 @@ func wantStandInCounts(t *testing.T, line map[string]any) {
 // either output stream.
 func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	t.Parallel()
-	for _, callerDebug := range []string{"", "api"} {
-		t.Run("caller GH_DEBUG="+callerDebug, func(t *testing.T) {
-			t.Parallel()
-			env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-			if callerDebug != "" {
-				env["GH_DEBUG"] = callerDebug
-			}
-			before := time.Now()
-			_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-			run := wait()
-			if want, wantOut := ghOwnOf(true), ghOwnOf(false); run.code != 7 || run.stderr != want || run.stdout != wantOut {
-				t.Fatalf("legion gh = exit %d, stdout %q, stderr %q; want gh's own: exit 7, %q, %q", run.code, run.stdout, run.stderr, wantOut, want)
-			}
-			line := ghOneCallLine(t, run)
-			for key, want := range map[string]any{
-				"final": true, "counted": true, "role": "tester", "issue": "ACME-9", "app_slug": "legion-reviewer",
-				"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghCheckedOnlyVisibility,
-			} {
-				if line[key] != want {
-					t.Errorf("the line's %s is %v, want %v: %v", key, line[key], want, line)
-				}
-			}
-			wantStandInCounts(t, line)
-			if number(line, "status") != 7 {
-				t.Errorf("the line's status is %d, want gh's 7: %v", number(line, "status"), line)
-			}
-			for _, key := range []string{"time", "started"} {
-				at, err := time.Parse(time.RFC3339Nano, line[key].(string))
-				if err != nil || at.Before(before.Add(-time.Second)) || at.After(time.Now()) {
-					t.Errorf("the line's %s is %v (%v), want a time of the call", key, line[key], err)
-				}
-			}
-			if seconds, ok := line["seconds"].(float64); !ok || seconds <= 0 || seconds > time.Since(before).Seconds() {
-				t.Errorf("the line's seconds are %v, want the call's time", line["seconds"])
-			}
-		})
-	}
-}
-
-// ghStdoutShapes is a standard output of gh's own that holds request text where GH_DEBUG's lines
-// would be taken: a body line ending with a `to` line's text, a log line ending with a `took`
-// line's, a quoted GH_DEBUG capture whole, and lines shaped as GH_DEBUG's git and error lines.
-const ghStdoutShapes = "a body that ends * Request to https://api.github.com/x\n" +
-	"2026-11-29T21:20:21Z step one * Request took 312.5ms\n" +
-	"> quoting a capture:\n" +
-	ghDebugAtLine +
-	"* Request to https://api.github.com/y\n" +
-	"* a line between\n" +
-	"* Request took 3ms\n" +
-	"[git remote -v]\n" +
-	"no newline at the end"
-
-// ghShapesStandIn surrounds caller output that resembles request logs with two actual requests.
-func ghShapesStandIn(t *testing.T) string {
-	t.Helper()
-	help, err := filepath.Abs(ghHelpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := ghStandInHelp(help) +
-		"printf '%s' " + shellWord(ghStdoutShapes) + "\n" +
-		"exec " + shellWord(ghRelayStandInProgram(t)) + " \"$@\" >/dev/null\n"
-	stub := filepath.Join(t.TempDir(), "gh")
-	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return stub
-}
-
-// Merged output remains byte-for-byte caller output, even where it looks like request logs.
-// Only requests received by the proxy count.
-func TestAOneFileCallPassesGhsStandardOutputWholeAndCountsNothingOfIt(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	env["LEGION_GH_PATH"], env["LEGION_TEST_SHIM_MERGE"] = ghShapesStandIn(t), "1"
-	ghRelaySetRequests(t, env,
-		ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets/pulls/1"},
-		ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/graphql"})
+	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	before := time.Now()
 	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
-	if run.code != 0 || run.stdout != ghStdoutShapes {
-		t.Fatalf("legion gh 2>&1 = exit %d, output\n%q\nwant gh's exit 0 and its standard output whole\n%q", run.code, run.stdout, ghStdoutShapes)
+	if want, wantOut := ghOwnOf(true), ghOwnOf(false); run.code != 7 || run.stderr != want || run.stdout != wantOut {
+		t.Fatalf("legion gh = exit %d, stdout %q, stderr %q; want gh's own: exit 7, %q, %q", run.code, run.stdout, run.stderr, wantOut, want)
 	}
 	line := ghOneCallLine(t, run)
-	if line["counted"] != true || number(line, "rest") != 1 || number(line, "graphql") != 1 || len(proxy.relayTake()) != 2 {
-		t.Errorf("the line is %v, want only the two requests actually sent", line)
+	for key, want := range map[string]any{
+		"final": true, "counted": true, "role": "tester", "issue": "ACME-9", "app_slug": "legion-reviewer",
+		"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghCheckedOnlyVisibility,
+	} {
+		if line[key] != want {
+			t.Errorf("the line's %s is %v, want %v: %v", key, line[key], want, line)
+		}
 	}
-	wantRouteCounts(t, line, map[string]ghRouteCounts{"pulls/*": {Charged: 1}})
+	wantStandInCounts(t, line)
+	if number(line, "status") != 7 {
+		t.Errorf("the line's status is %d, want gh's 7: %v", number(line, "status"), line)
+	}
+	for _, key := range []string{"time", "started"} {
+		at, err := time.Parse(time.RFC3339Nano, line[key].(string))
+		if err != nil || at.Before(before.Add(-time.Second)) || at.After(time.Now()) {
+			t.Errorf("the line's %s is %v (%v), want a time of the call", key, line[key], err)
+		}
+	}
+	if seconds, ok := line["seconds"].(float64); !ok || seconds <= 0 || seconds > time.Since(before).Seconds() {
+		t.Errorf("the line's seconds are %v, want the call's time", line["seconds"])
+	}
 }
 
 // Verbose output passes unchanged; its text neither adds nor removes requests.

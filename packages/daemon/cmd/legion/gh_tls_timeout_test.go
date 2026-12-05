@@ -269,7 +269,7 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 // waits on a peer that never answers TLS, so only the signal ends the record before the row gives
 // up. The signal goes to the command's own pid, as a stop sends it. The record still writes its
 // line, the last the command prints, after the call's own output, and its curl is gone once the
-// command has exited. The rows cover the relay's own TLS record, and the legacy guard callback
+// command has exited. The rows cover the relay's own TLS record, and the guard callback
 // once a legion gh call is over and once a pre-push has been refused (recordGuardTLSTimeout).
 func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T) {
 	t.Parallel()
