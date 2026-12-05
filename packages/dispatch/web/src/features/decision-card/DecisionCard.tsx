@@ -32,6 +32,7 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -638,7 +639,7 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button
           className={tones.filled}
           disabled={change.pending || body.trim() === ""}
@@ -650,6 +651,7 @@ function ChangeForm({
         <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
           {DECISION_ACT_WORDS.cancel}
         </button>
+        <ListTabHelp />
       </div>
     </form>
   );

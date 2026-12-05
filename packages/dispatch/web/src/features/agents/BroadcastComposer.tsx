@@ -19,6 +19,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -58,7 +59,8 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
  *
  * Its groups, in this order: Heading ("Broadcast to N of M selected"), Recipients (the chosen
  * agents: ten, then "+N"), Mode (the delivery picker), Message, Notice (the one line: the limit,
- * the Excluded line, the Not confirmed line) and Send. On a wide screen each is a line of its own.
+ * the Excluded line, the Not confirmed line) and Send with keyboard help. On a wide screen each
+ * is a line of its own.
  * On a narrow or short screen (`narrow-or-short`, styles.css) the composer is a compact grid, so
  * it takes about a third of a phone screen: the heading on one line, the recipients on one line
  * (the first chip, its name and reason on one line that ends in an ellipsis with the whole as its
@@ -337,16 +339,20 @@ export function BroadcastComposer({
           <AgentParts parts={asideLine} />
         </p>
       ) : null}
-      <RefusableButton
-        busy={held ? "Sending…" : undefined}
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
-        describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={send}
-        refusal={refusal}
-        refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
-      >
-        {sendState.label}
-      </RefusableButton>
+      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4">
+        <RefusableButton
+          busy={held ? "Sending…" : undefined}
+          describedBy={
+            sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId
+          }
+          onPress={send}
+          refusal={refusal}
+          refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
+        >
+          {sendState.label}
+        </RefusableButton>
+        <ListTabHelp />
+      </div>
     </section>
   );
 }

@@ -36,7 +36,6 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { ListTabHelp } from "./ListTabHelp";
 import { LIST_TAB_HELP, textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -380,8 +379,6 @@ export function MentionField({
 
   return (
     <>
-      {/* Before the field so Tab still reaches the host's existing Send control next. */}
-      <ListTabHelp />
       <label
         className={
           labelClassName ??

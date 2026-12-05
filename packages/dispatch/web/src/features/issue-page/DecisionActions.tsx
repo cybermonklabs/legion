@@ -30,6 +30,7 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import {
   anchorBlock,
@@ -466,6 +467,7 @@ function ChangeComposer({
         >
           {CONTROL_LABELS.cancel}
         </button>
+        <ListTabHelp />
       </p>
     </form>
   );

@@ -1006,7 +1006,7 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
           ? page.getByRole("article", { exact: true, name: "Document" })
           : page;
       await editorBox.getByRole("button", { exact: true, name: "List keyboard help" }).click();
-      await expect(editorBox.getByRole("dialog", { name: "List keyboard help" })).toContainText(
+      await expect(page.getByRole("dialog", { name: "List keyboard help" })).toContainText(
         "Ctrl+M"
       );
       await page.keyboard.press("Escape");

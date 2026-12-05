@@ -22,6 +22,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
 import { statusText } from "../project/board-model";
@@ -318,6 +319,7 @@ function UnassignedRow({
           <button className={secondaryButton} type="submit">
             Save reason
           </button>
+          <ListTabHelp />
         </form>
       ) : null}
       <RowError error={write.error} />

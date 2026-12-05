@@ -36,6 +36,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import type { AskPress } from "../inbox/ask-writes";
 import {
@@ -108,7 +109,7 @@ export function declineRefusal(error: Error): string {
 }
 
 /**
- * What **Decline to answer** opens: the person's note, which is optional, and the two controls.
+ * What **Decline to answer** opens: the person's optional note, keyboard help, Cancel and Decline.
  * It follows the document's **Request changes** dialog (`doc/ApprovalChip.tsx`) - the shared
  * field and the picker in it, so a note names a party as every other box does - and adds the
  * count of what they may still write, in the UTF-16 units the server counts
@@ -117,9 +118,9 @@ export function declineRefusal(error: Error): string {
  * pick writes into the box without typing, so a reference taken near the bound can pass it:
  * the count then reads below zero and **Decline to answer** is disabled until the note is shorter,
  * so the bound is met here rather than as a refusal from the server. While the decline is out
- * the note and both controls are held (`held-press.ts`), never disabled: the one the reader
- * pressed keeps the focus, the dialog's Tab cycle keeps all three, so a Tab never leaves the
- * open dialog, and a press of either control does nothing. A host that hands `marks`
+ * the note and both actions are held (`held-press.ts`), never disabled: the one the reader
+ * pressed keeps the focus, the dialog's Tab cycle keeps them and keyboard help inside the
+ * open dialog, and a press of either action does nothing. A host that hands `marks`
  * (`AskBodyProps.marks`) gets the dialog's own words in the mark of the body's words, the count
  * in the mark of a value, and the shared field and a refusal in the mark of a value too, as the
  * field's words and the server's are not the body's.
@@ -226,7 +227,9 @@ function DeclineDialog({
               {declineRefusal(error)}
             </p>
           )}
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* Before Cancel so Decline still wraps to the note, with help inside the cycle. */}
+            <ListTabHelp />
             <button
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${tones.cancel}`}
               {...heldPress(saving, close)}

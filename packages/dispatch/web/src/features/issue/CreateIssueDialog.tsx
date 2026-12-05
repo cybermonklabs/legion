@@ -25,6 +25,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
@@ -263,7 +264,7 @@ export function CreateIssueDialog({
               {refusal}
             </p>
           )}
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
               onClick={onClose}
@@ -291,6 +292,7 @@ export function CreateIssueDialog({
             >
               Create
             </RefusableButton>
+            <ListTabHelp />
           </div>
         </form>
       </div>
