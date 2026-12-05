@@ -426,8 +426,7 @@ func TestQueueCapKeepsAWaitsTitleAsTheQueueMoves(t *testing.T) {
 // queue does not name, is on its way in and may already be in the queue: it takes a place first
 // and keeps its verdict, as a pull request at a queued one's head does, so a pull request ranked
 // above it cannot take a place it may hold. One the recorded queue names, its move waiting for a
-// read, has most likely left (a dequeue, an ejection, a push): the cap judges it like any other
-// pull request, and its entry in the record still counts, the safe direction.
+// read, keeps its published run until the read answers, and its entry in the record counts.
 func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueRank(2, "ACME", "M"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
@@ -438,33 +437,65 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 		t.Fatalf("admissions %+v, want #50 freed as one that may already be in the queue", e.Admissions)
 	}
 
-	recorded := evaluate(capped(3, inQueue(1, 50), append(queuedPulls(1), moving, pull(51, issueRank(1, "ACME", "M")))...)).Heads
-	requireKind(t, recorded, 51, mergewindow.Free, freeTitle(51))
-	requireWait(t, recorded, 50, 2, 3, 0)
+	recorded := evaluate(capped(3, inQueue(1, 50), append(queuedPulls(1), moving, pull(51, issueRank(1, "ACME", "M")))...))
+	requireKind(t, recorded.Heads, 51, mergewindow.Free, freeTitle(51))
+	requireKept(t, recorded, 50)
 }
 
-// A pull request that has just left the queue, a dequeue or an ejection its facts show as a move
-// waiting for a read while the recorded queue still names it, gets no success ahead of its rank:
-// it competes by rank like any other. With no place free, here the record's three entries over a
-// cap of 2, both it and a pull request of higher rank wait; with one place, the higher rank takes
-// it.
-func TestQueueCapGivesAPullRequestThatLeftTheQueueNoPlaceAheadOfItsRank(t *testing.T) {
+// requireKept fails the test unless the head of #n is kept as it was published, nothing posted
+// there, and #n is neither freed nor given a wait for the cap: no admission names it.
+func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
+	t.Helper()
+	v, p := verdictOf(t, e.Heads, n)
+	if !v.Kept || p.Kind == mergewindow.WaitsForCap {
+		t.Fatalf("#%d's head = %+v, #%d %+v; want the head kept as published and no wait for the cap", n, v, n, p)
+	}
+	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == n }) {
+		t.Fatalf("admissions %+v name #%d, which the cap does not judge while its move waits for a read", e.Admissions, n)
+	}
+}
+
+// A pull request the recorded queue names, with a queue move that waits for a read, keeps its
+// published run until the queue read answers, whatever the move was: a dequeue or an ejection
+// (its facts still say queued), a late delivery of an enqueue the read already found, or a
+// re-enqueue at a new head after a push (its facts no longer say queued). It is neither freed nor
+// given a wait for the cap, so it gets no success ahead of its rank and no failure while it may be
+// in the queue, and it counts against the cap as the record says: with the record's three entries
+// under a cap of 4, the one free place goes to #10, and #11 waits with no pull request above it.
+// A repository with no cap judges it as before.
+func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARead(t *testing.T) {
 	t.Parallel()
-	left := pull(3, issueRank(3, "ACME", "M"), func(p *mergewindow.PullRequest) {
-		p.Queued, p.Unread = true, []string{mergewindow.UnreadQueue}
-	})
-	prs := append(queuedPulls(1, 2), left, pull(10, issueRank(0, "ACME", "M")))
-	full := evaluate(capped(2, inQueue(1, 2, 3), prs...)).Heads
-	requireWait(t, full, 10, 3, 2, 0)
-	requireWait(t, full, 3, 3, 2, 1)
-	room := evaluate(capped(4, inQueue(1, 2, 3), prs...)).Heads
-	requireKind(t, room, 10, mergewindow.Free, freeTitle(10))
-	requireWait(t, room, 3, 3, 4, 0)
+	for _, row := range []struct {
+		name   string
+		queued bool
+	}{{"its facts still say queued", true}, {"its facts no longer say queued", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			moved := pull(3, issueRank(3, "ACME", "M"), func(p *mergewindow.PullRequest) {
+				p.Queued, p.Unread = row.queued, []string{mergewindow.UnreadQueue}
+			})
+			prs := append(queuedPulls(1, 2), moved, pull(10, issueRank(0, "ACME", "M")), pull(11, issueRank(5, "ACME", "M")))
+			e := evaluate(capped(4, inQueue(1, 2, 3), prs...))
+			requireKept(t, e, 3)
+			requireKind(t, e.Heads, 10, mergewindow.Free, freeTitle(10))
+			requireWait(t, e.Heads, 11, 3, 4, 0)
+
+			full := evaluate(capped(3, inQueue(1, 2, 3), prs...))
+			requireKept(t, full, 3)
+			requireWait(t, full.Heads, 10, 3, 3, 0)
+
+			uncapped := evaluate(capped(0, inQueue(1, 2, 3), prs...)).Heads
+			if v, _ := verdictOf(t, uncapped, 3); v.Kept {
+				t.Fatalf("with no cap, #3's head = %+v; want it judged as before, not kept", v)
+			}
+		})
+	}
 }
 
 // At the head of a pull request on its way into the queue, another pull request takes a place and
 // is logged free only where every other rule frees it: one whose rank was not read is Not judged,
-// takes no place and is not in the admission list as free.
+// takes no place and is not in the admission list as free. The pull request on its way in is
+// logged by its head's verdict, as the others at that head are: Not judged here, since the head's
+// check is a failure.
 func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueRank(2, "ACME", "M"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
@@ -474,6 +505,10 @@ func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 	requireKind(t, e.Heads, 51, mergewindow.Free, freeTitle(51))
 	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 52 && a.Kind == mergewindow.Free }) {
 		t.Fatalf("admissions %+v log #52 free, though its head's check is a failure", e.Admissions)
+	}
+	if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 50 }); k < 0 || e.Admissions[k].Kind != mergewindow.NotJudged ||
+		!strings.Contains(e.Admissions[k].Reason, "may already be in the merge queue") {
+		t.Fatalf("admissions %+v, want #50 logged by its head's verdict, Not judged, as one that may already be in the queue", e.Admissions)
 	}
 }
 

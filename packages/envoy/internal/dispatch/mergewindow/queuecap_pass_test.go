@@ -1,11 +1,15 @@
 package mergewindow_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -96,19 +100,7 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
 		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
 	now := h.Clock.Now()
-	var spent int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation = 'installation:1' and attempted_at > $1`,
-		now.Add(-time.Hour)).Scan(&spent); err != nil {
-		t.Fatal(err)
-	}
-	backlog := mergewindow.CapWaitPostsPerHour - spent - 2 - 1
-	// The backlog was posted a minute short of an hour ago, so it leaves the hour a minute from now,
-	// well within the bound on GitHub's facts, which the next pass still needs read.
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
-		select 'installation:1', $1, (array['o/other', 'o/r'])[1 + n % 2], lpad(to_hex(n), 40, '0'), false, false from generate_series(1, $2) n`,
-		now.Add(-59*time.Minute), backlog); err != nil {
-		t.Fatal(err)
-	}
+	backlog(t, h, 2)
 	stale, fresh := heads[1], heads[3]
 	if stale < fresh {
 		stale, fresh = fresh, stale
@@ -122,4 +114,141 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	h.Clock.Advance(time.Minute + time.Second)
 	h.Pass()
 	w.require(t, "the backlog out of the hour", patch(fresh))
+}
+
+// backlog fills the installation's attempts of the last hour so that, after creates more attempts
+// of the pass to come, the share of a wait's patches leaves exactly one. It was posted a minute
+// short of an hour ago, so it leaves the hour a minute from now, well within the bound on GitHub's
+// facts, which the next pass still needs read.
+func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
+	t.Helper()
+	now := h.Clock.Now()
+	var spent int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation = 'installation:1' and attempted_at > $1`,
+		now.Add(-time.Hour)).Scan(&spent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
+		select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), false, false from generate_series(1, $2) n`,
+		now.Add(-59*time.Minute), mergewindow.CapWaitPostsPerHour-spent-creates-1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Within a pass, every create of every capped repository posts before any patch of a wait's
+// numbers, and those patches go stalest first across the repositories, not one repository after
+// another. Two repositories, o/r with #1 and #2 and o/s with #3, #4 and later #5, each at a cap of
+// 1 over a queue of one entry, so every pull request waits; their runs were last posted #3 first,
+// then #1, #4 and #2. When both queues grow and #5 opens in o/s, with a backlog that leaves the
+// share one attempt, the pass creates #5's run first and gives the one attempt to o/s's #3, not to
+// o/r's newer #1; once the backlog leaves the hour, #1, #4 and #2 are patched in that order, the two
+// repositories' heads interleaved.
+func TestTheEvaluatorPostsEveryCreateBeforeAnyPatchAndPatchesStalestFirstAcrossRepositories(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Origin.Serve(t, "o/s")
+	w := &writes{h: h}
+	base := h.Origin.SHA("main")
+	heads := map[int]string{}
+	open := func(n int) {
+		key := fmt.Sprintf("ACME-%d", n)
+		heads[n] = h.Commit(base, key+" edits its own file", map[string]string{key + ".txt": key + "\n"})
+		h.Issue(key, "ACME", min(n-1, 3), fmt.Sprintf("M%d", n))
+		h.Open(n, key, heads[n], fmt.Sprintf("b%d", n), "main")
+		h.Approve(n, heads[n])
+		h.Settle(n, heads[n])
+	}
+	for n := 1; n <= 4; n++ {
+		open(n)
+	}
+	repos := []string{mergewindowtest.Repo, "o/s"}
+	members := map[string][]int{repos[0]: {1, 2}, repos[1]: {3, 4, 5}}
+	queues := map[string][]mergewindow.QueueEntry{
+		repos[0]: {{Number: 90, Head: headOf(90), Position: 1}},
+		repos[1]: {{Number: 91, Head: headOf(91), Position: 1}},
+	}
+	caps, err := mergewindow.ParseQueueCaps("o/r=1,o/s=1", repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Evaluator.Repos, h.Evaluator.QueueCaps = repos, caps
+	// Each repository's window is o/r's facts, its own pull requests and its own queue, read.
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := delivery.LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
+		if err != nil {
+			return s, err
+		}
+		s.Repo, s.Queue, s.QueueUnread = repo, queues[repo], ""
+		s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return !slices.Contains(members[repo], p.Number) })
+		return s, nil
+	}
+	h.Pass()
+	w.require(t, "every pull request waiting", create(heads[1], "failure", capTitle(1, 1)), create(heads[2], "failure", capTitle(2, 1)),
+		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
+	now := h.Clock.Now()
+	for k, n := range []int{3, 1, 4, 2} {
+		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[n], now.Add(time.Duration(k*2-10)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, repo := range repos {
+		queues[repo] = append(queues[repo], mergewindow.QueueEntry{Number: 92, Head: headOf(92), Position: 2})
+	}
+	open(5)
+	backlog(t, h, 1)
+	h.Pass()
+	posted := w.require(t, "both queues grown, #5 open, one attempt in the share", create(heads[5], "failure", capTitle(5, 1)), patch(heads[3]))
+	if posted[0].Method != http.MethodPost {
+		t.Fatalf("the pass patched %s before it created #5's run", posted[0].Head)
+	}
+	h.Clock.Advance(time.Minute + time.Second)
+	h.Pass()
+	posted = w.require(t, "the backlog out of the hour", patch(heads[1]), patch(heads[4]), patch(heads[2]))
+	if order := []string{posted[0].Head, posted[1].Head, posted[2].Head}; !slices.Equal(order, []string{heads[1], heads[4], heads[2]}) {
+		t.Fatalf("the pass patched %v, want #1, #4 and #2 in the order their runs were last posted", order)
+	}
+}
+
+// A pull request the recorded queue names keeps its published run while a dequeue of it waits for
+// a read of the queue: the pass posts nothing, so it gets no success ahead of its rank and no wait,
+// and its entry counts as the record says. Once the read answers, the cap judges it by rank: #2
+// takes the free place, and #3 waits behind #1.
+func TestTheEvaluatorKeepsTheRunOfADequeuedPullRequestUntilTheQueueIsRead(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.Reconcile()
+	group := h.Enqueue(3)
+	h.Pass()
+	w.require(t, "#3 in the queue", create(heads[3], "success", queuedTitle(3)), create(group, "success", mergeGroupTitle),
+		create(heads[2], "failure", capTitle(2, 1)), create(heads[1], "failure", capTitle(1, 1)))
+	h.MoveUnread(3, false)
+	h.Pass()
+	w.require(t, "the dequeue of #3 before a read of the queue")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the queue read after the dequeue", create(heads[2], "success", freeTitle(2)), create(heads[3], "failure", capTitle(3, 1)), patch(heads[1]))
+}
+
+// A late delivery of an enqueue the queue read already found leaves the pull request in the
+// queue with its run: the pass posts nothing while the delivery waits for a read, no wait for the
+// cap on a pull request in the queue, and nothing after the read finds it queued again.
+func TestTheEvaluatorKeepsTheRunOfAPullRequestInTheQueueWhileALateEnqueueWaitsForARead(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.Reconcile()
+	group := h.Enqueue(2)
+	h.Pass()
+	w.require(t, "#2 in the queue", create(heads[2], "success", queuedTitle(2)), create(group, "success", mergeGroupTitle),
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+	h.MoveUnread(2, true)
+	h.Pass()
+	w.require(t, "a late enqueue of #2 before a read of the queue")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the queue read after the late enqueue")
 }

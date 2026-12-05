@@ -85,9 +85,12 @@ type PullRequestVerdict struct {
 type CapWait struct{ Length, Cap, Above, Below int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
-// requests that share a head share it.
+// requests that share a head share it. Kept is whether the run published at the head stays as it
+// is, nothing posted there, whatever the rest says: under a queue cap, a pull request at it that the
+// recorded queue names has a queue move that waits for a read (keptAsRecorded).
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
+	Kept                             bool
 	PullRequests                     []PullRequestVerdict
 }
 
@@ -101,10 +104,12 @@ type Evaluation struct {
 }
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a
-// success, WaitsForCap where it waits for a place, and NotJudged where the cap could not judge it;
-// Reason says why, in the words of its line. Rank is its effective rank, each rank it counts at
-// with its board rank; Readiness is its readiness as its line says it; Since is when it became
-// ready (zero where no time is recorded). The pass's log carries all of it (admissionLog).
+// success, WaitsForCap where it waits for a place, NotJudged where the cap could not judge it or
+// its head's check is Not judged, and Held where its head's check is held by another pull request
+// at it; a pull request at a head kept as published (HeadVerdict.Kept) has none. Reason says why,
+// in the words of its line. Rank is its effective rank, each rank it counts at with its board
+// rank; Readiness is its readiness as its line says it; Since is when it became ready (zero where
+// no time is recorded). The pass's log carries all of it (admissionLog).
 type Admission struct {
 	Number          int
 	Head            string
@@ -643,9 +648,9 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 }
 
 // render is the check run of a judged head: its conclusion, its title and each subject's line of
-// its summary.
+// its summary, and whether the run published there is kept as it is (keptAsRecorded).
 func (w *window) render(h headJudgement) HeadVerdict {
-	verdict := HeadVerdict{Head: h.head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(h.members))}
+	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: slices.ContainsFunc(h.members, w.keptAsRecorded), PullRequests: make([]PullRequestVerdict, len(h.members))}
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait}

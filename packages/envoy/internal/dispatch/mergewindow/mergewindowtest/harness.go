@@ -548,6 +548,16 @@ func (h *Harness) queue(n int, queued bool) {
 // rather than failing the test, for a refresh whose read of the queue GitHub refuses.
 func (h *Harness) TryQueue(n int, queued bool) error {
 	h.t.Helper()
+	h.MoveUnread(n, queued)
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
+}
+
+// MoveUnread is a move of pull request n into the merge queue (queued) or out of it that no read
+// has answered yet: it changes the fake's queue and delivers the move, and drives no refresh, as
+// before the reconcile reads the queue the move wakes it for. A move that delivers what the last
+// read already found, a late delivery of an enqueue, is one too.
+func (h *Harness) MoveUnread(n int, queued bool) {
+	h.t.Helper()
 	payload := h.pr(n, "enqueued")
 	if !queued {
 		payload["action"] = "dequeued"
@@ -555,7 +565,6 @@ func (h *Harness) TryQueue(n int, queued bool) error {
 	head := payload["head_sha"].(string)
 	h.GitHub.update(n, func(p *Pull) { p.Head, p.Queued = head, queued })
 	h.Deliver(payload)
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
 }
 
 // Stack delivers the listener's read of pull request n's GitHub stack: stack number, with trunk.

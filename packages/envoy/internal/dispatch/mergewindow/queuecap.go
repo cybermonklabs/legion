@@ -110,16 +110,42 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 // onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
 // waits for a read of its queue place (UnreadQueue), and the recorded queue does not name it, as
 // after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
-// would stand on a pull request GitHub may already hold in its queue. A pull request the record
-// names whose move waits for a read has most likely left (a dequeue, an ejection, a push), and
-// the cap judges it like any other, its entry in the record still counted.
+// would stand on a pull request GitHub may already hold in its queue. One the record names is
+// keptAsRecorded.
 func (w *window) onItsWayIn(i int) bool {
 	return !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue) && !w.recorded(w.prs[i].Number)
+}
+
+// keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
+// names whose queue move waits for a read (UnreadQueue): a dequeue or an ejection, a late delivery
+// of an enqueue the read already found, or a re-enqueue at a new head after a push. Until the read
+// answers, its head keeps the run published there (HeadVerdict.Kept) and its entry counts against
+// the cap as the record says: the cap neither frees it nor makes it wait.
+func (w *window) keptAsRecorded(i int) bool {
+	return w.s.QueueCap > 0 && !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue) && w.recorded(w.prs[i].Number)
 }
 
 // recorded is whether the recorded queue names pull request n.
 func (w *window) recorded(n int) bool {
 	return slices.ContainsFunc(w.s.Queue, func(e QueueEntry) bool { return e.Number == n })
+}
+
+// headKind is the verdict head h's check gives, as its title names it: Free where a subject at it
+// is queued or none is held or not judged, else Held where one is held, else NotJudged.
+func headKind(h headJudgement) VerdictKind {
+	if h.queued >= 0 {
+		return Free
+	}
+	kind := Free
+	for _, j := range h.judged {
+		switch j.kind {
+		case Held:
+			return Held
+		case NotJudged:
+			kind = NotJudged
+		}
+	}
+	return kind
 }
 
 // admit is the queue cap, the window's last rule, applied to heads as every other rule judged
@@ -129,26 +155,40 @@ func (w *window) recorded(n int) bool {
 // too. Some places are taken first, since the cap cannot hold their checks: a pull request on its
 // way into the queue (onItsWayIn) takes one and keeps its verdict, and so does each pull request
 // every other rule frees at its head, while a pull request at the head of a queued one takes one
-// whatever its verdict, since that head's check stays a success. With a place for each other pull
-// request, every one is freed and no rank is compared. With fewer, a head whose effective rank
-// holds a rank not read is Not judged, naming it, and takes no place, since a rank not read is
-// above none and below none; the other heads take places in the order capOrder gives them, ready
-// ones first, each a place for each pull request it frees, until one finds too few: it and every
-// head after it wait for the cap. A head that takes more places than the cap takes them when it is
-// first and the queue is empty, as a smaller head would find room there. A pull request that is
-// not ready so takes no place a ready one needs, and holds no success that would let it in the
-// moment it turns ready while a ready one waits. Under a cap, a layer of a stack is never freed
-// while a layer below it (capCandidate.below) is neither queued nor freed in the same pass: where
-// that layer is freed, it was freed earlier in the pass and took its own place; where it cannot
-// be, the layer above waits for it, its wait naming that layer, and while the line still runs it
-// holds no place and stops no one. With a cap and the queue not read, the queue's length is not
-// known, and every head is Not judged, naming the queue.
+// whatever its verdict, since that head's check stays a success. Each of them is logged by its
+// head's verdict (headKind). The cap judges no pull request at a head kept as published
+// (keptAsRecorded), and every other one there that may ride that run takes a place. With a place
+// for each other pull request, every one is freed and no rank is compared. With fewer, a head
+// whose effective rank holds a rank not read is Not judged, naming it, and takes no place, since a
+// rank not read is above none and below none; the other heads take places in the order capOrder
+// gives them, ready ones first, each a place for each pull request it frees, until one finds too
+// few: it and every head after it wait for the cap. A head that takes more places than the cap
+// takes them when it is first and the queue is empty, as a smaller head would find room there. A
+// pull request that is not ready so takes no place a ready one needs, and holds no success that
+// would let it in the moment it turns ready while a ready one waits. Under a cap, a layer of a
+// stack is never freed while a layer below it (capCandidate.below) is neither queued nor freed in
+// the same pass: where that layer is freed, it was freed earlier in the pass and took its own
+// place; where it cannot be, the layer above waits for it, its wait naming that layer, and while
+// the line still runs it holds no place and stops no one. With a cap and the queue not read, the
+// queue's length is not known, and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
 	freed := map[int]bool{}
 	taken := 0
 	for k, h := range heads {
+		if slices.ContainsFunc(h.members, w.keptAsRecorded) {
+			for m, i := range h.members {
+				if !w.keptAsRecorded(i) && (w.onItsWayIn(i) || h.judged[m].kind == Free) {
+					taken++
+				}
+			}
+			continue
+		}
+		kind, fails := headKind(h), ""
+		if kind != Free {
+			fails = ", and its head's check fails on another pull request at it"
+		}
 		moving := -1
 		for m, i := range h.members {
 			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
@@ -158,7 +198,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Free {
 				freed[i] = true
 				moving = i
-				admissions = append(admissions, w.admission(i, h.head, Free, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"))
+				admissions = append(admissions, w.admission(i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails))
 			}
 		}
 		keeper, reason := -1, ""
@@ -179,8 +219,8 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			}
 			taken++
 			freed[i] = true
-			admissions = append(admissions, w.admission(i, h.head, Free,
-				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold", w.prs[keeper].Number, reason)))
+			admissions = append(admissions, w.admission(i, h.head, kind,
+				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
 	length, limit := len(w.s.Queue), w.s.QueueCap
