@@ -27,6 +27,7 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "no key"},
 		{name: "an empty list", key: "models: []\n"},
 		{name: "a scalar", key: "models: m-one\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]"},
+		{name: "a null", key: "models: null\n", refusal: "models"},
 		{name: "a number", key: "models: [7]\n", refusal: "models[0] must be a model's name"},
 		{name: "a mapping entry", key: "models: [m-one, {name: m-two}]\n", refusal: "models[1] must be a model's name"},
 		{name: "an empty entry", key: "models: [\"\"]\n", refusal: "models[0] is empty"},
