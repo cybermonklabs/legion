@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The role prompts no longer tell a worker to use jj and never git in the issue's repository.
+  A worker prefers jj and uses git, or another tool, where it does the job better.
+  The prompt gives a `git push` of the issue branch beside the `jj git push`.
+  The rules stay the same with either tool: push to the issue branch, name the pushed commit as the handoff's `head`, never force and never rewrite a pushed commit, and never discard another role's change in the shared working copy.
+time: 2026-12-04T06:22:31Z
+custom:
+    Issue: pr7030

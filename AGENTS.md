@@ -92,7 +92,7 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
-- Version control is jj (Jujutsu).
+- Prefer jj (Jujutsu) for version control, and use git where it does the job better.
 
 ## Documentation
 
