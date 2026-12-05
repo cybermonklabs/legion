@@ -175,18 +175,7 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	// a request built from what will be sent: the command's own headers, without the ones this
 	// connection owns and without the two the signer writes itself.
 	header := r.Header.Clone()
-	for _, name := range connectionHeaders {
-		header.Del(name)
-	}
-	// And every header the command's own Connection header names, which net/http drops with
-	// it for the same reason.
-	for _, value := range r.Header.Values("Connection") {
-		for _, named := range strings.Split(value, ",") {
-			if named = strings.TrimSpace(named); named != "" {
-				header.Del(named)
-			}
-		}
-	}
+	removeConnectionHeaders(header)
 	for _, name := range signerHeaders {
 		header.Del(name)
 	}

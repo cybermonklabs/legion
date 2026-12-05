@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
@@ -132,6 +133,60 @@ func TestGitHubConditionalRevalidate(t *testing.T) {
 	}
 	if len(r.requests()) != 4 {
 		t.Fatalf("upstream received %d requests, want all four", len(r.requests()))
+	}
+}
+
+func TestGitHubConditionalStoreIgnoresConnectionFields(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	r.proxy.upstream.Protocols = &protocols
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{
+		"Etag": {`"representation"`}, "Connection": {"Set-Cookie, Cache-Control, Vary"},
+		"Set-Cookie": {"connection=value"}, "Cache-Control": {"no-store"}, "Vary": {"*"},
+	}, "stored body"))
+	conditionalGet(t, r, client, "/connection-fields", nil)
+	r.answerWith(conditionalAnswer(304, http.Header{
+		"Etag": {`"updated"`}, "Connection": {"Set-Cookie, Cache-Control, Vary"},
+		"Set-Cookie": {"connection=value"}, "Cache-Control": {"no-store"}, "Vary": {"*"},
+	}, ""))
+	answer, body := conditionalGet(t, r, client, "/connection-fields", nil)
+	conditionalValidator(t, r, `"representation"`, "")
+	if answer.StatusCode != 200 || body != "stored body" {
+		t.Fatalf("connection fields prevented storage: %d %q", answer.StatusCode, body)
+	}
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	conditionalGet(t, r, client, "/connection-fields", nil)
+	conditionalValidator(t, r, `"updated"`, "")
+}
+
+func TestGitHubConditionalConfiguredAPIHost(t *testing.T) {
+	rules := proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{boundHost, conditionalHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
+	}
+	r := newServedRig(t, []string{conditionalHost}, rules, Options{GitHubAPIHost: boundHost})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"stand-in"`}}, "stand-in body"))
+	conditionalRead(t, r, client, http.MethodGet, "https://"+boundHost+"/configured", nil)
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	answer, body := conditionalRead(t, r, client, http.MethodGet, "https://"+boundHost+"/configured", nil)
+	conditionalValidator(t, r, `"stand-in"`, "")
+	if answer.StatusCode != 200 || body != "stand-in body" {
+		t.Fatalf("configured API replay = %d %q", answer.StatusCode, body)
+	}
+	fields := r.logs.callsAtLeast(t, 2)[1].fields
+	if fields["cache"] != "revalidated" || fields["upstream_status"] != int64(304) {
+		t.Fatalf("configured API call = %v", fields)
+	}
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"not-configured"`}}, "not configured"))
+	for range 2 {
+		conditionalGet(t, r, client, "/configured", nil)
+		conditionalValidator(t, r, "", "")
+	}
+	if _, ok := r.logs.callsAtLeast(t, 4)[3].fields["cache"]; ok {
+		t.Fatal("the unconfigured default host still used the conditional cache")
 	}
 }
 
@@ -328,7 +383,7 @@ func TestGitHubConditionalStorePolicy(t *testing.T) {
 		{name: "Set-Cookie", status: 200, header: http.Header{"Etag": {`"policy"`}, "Set-Cookie": {"session=value"}}},
 		{name: "response no-store", status: 200, header: http.Header{"Etag": {`"policy"`}, "Cache-Control": {"private", "max-age=60, No-StOrE"}}},
 		{name: "request no-store", status: 200, request: http.Header{"Cache-Control": {"private", "max-age=60, NO-STORE = yes"}}},
-		{name: "over body limit", status: 200, size: (2 << 20) + 1},
+		{name: "over body limit", status: 200, size: githubBodyLimit + 1},
 		{name: "rate limit", status: 200, path: "/rate_limit"},
 		{name: "Vary star", status: 200, header: http.Header{"Etag": {`"policy"`}, "Vary": {"Accept", "X-Requested-With, *"}}},
 	} {
@@ -437,7 +492,7 @@ func TestGitHubConditionalStoreInvalidatesChangedAnswers(t *testing.T) {
 		{"no validator", 200, nil, 1},
 		{"cookie", 200, http.Header{"Etag": {`"unusable"`}, "Set-Cookie": {"a=b"}}, 1},
 		{"no-store", 200, http.Header{"Etag": {`"unusable"`}, "Cache-Control": {"no-store"}}, 1},
-		{"oversize", 200, http.Header{"Etag": {`"unusable"`}}, (2 << 20) + 1},
+		{"oversize", 200, http.Header{"Etag": {`"unusable"`}}, githubBodyLimit + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newGitHubConditionalRig(t, Options{})
@@ -474,7 +529,7 @@ func TestGitHubConditionalStoreRejectsCredentialEcho(t *testing.T) {
 			body := "safe body"
 			switch where {
 			case "body":
-				body = strings.Repeat("x", (32<<10)-5) + workerValue
+				body = strings.Repeat("x", githubInitialBodySize-5) + workerValue
 			case "ETag":
 				header.Set("ETag", `"`+workerValue+`"`)
 			case "header value":
@@ -513,10 +568,38 @@ func TestGitHubConditionalStoreExpiry(t *testing.T) {
 	conditionalValidator(t, r, "", "")
 }
 
+func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
+	fake := fakeClock()
+	r := newGitHubConditionalRig(t, Options{Clock: fake})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"old"`}}, "old body"))
+	conditionalGet(t, r, client, "/expiry/old", nil)
+	fake.Advance(30 * time.Minute)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"new"`}}, "new body"))
+	conditionalGet(t, r, client, "/expiry/new", nil)
+	fake.Advance(29 * time.Minute)
+	r.answerWith(conditionalAnswer(304, http.Header{"Etag": {`"refreshed"`}}, ""))
+	conditionalGet(t, r, client, "/expiry/old", nil)
+	conditionalValidator(t, r, `"old"`, "")
+	// Refreshing metadata moves the oldest stored entry to the access front.
+	// Expiry must still remove it, without dropping the younger access-LRU entry.
+	fake.Advance(time.Minute)
+	answer, body := conditionalGet(t, r, client, "/expiry/new", nil)
+	conditionalValidator(t, r, `"new"`, "")
+	if answer.StatusCode != 200 || body != "new body" {
+		t.Fatalf("younger entry expired with the access-front entry: %d %q", answer.StatusCode, body)
+	}
+	answer, body = conditionalGet(t, r, client, "/expiry/old", nil)
+	conditionalValidator(t, r, "", "")
+	if answer.StatusCode != 304 || body != "" {
+		t.Fatalf("old entry survived its original storage expiry: %d %q", answer.StatusCode, body)
+	}
+}
+
 func TestGitHubConditionalStoreBodyBoundaryAndLRU(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
-	body := strings.Repeat("x", 2<<20)
+	body := strings.Repeat("x", githubBodyLimit)
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 		if request.Header.Get("If-None-Match") != "" {
 			w.WriteHeader(304)
@@ -566,7 +649,7 @@ func TestGitHubConditionalStoreStreamsPastBound(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	written := make(chan struct{})
-	prefix := strings.Repeat("x", (2<<20)+1)
+	prefix := strings.Repeat("x", githubBodyLimit+1)
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 		w.Header().Set("ETag", `"stream"`)
 		io.WriteString(w, prefix)
@@ -713,6 +796,133 @@ func TestGitHubConditionalStoreDecodedMetadata(t *testing.T) {
 	}
 }
 
+func TestGitHubConditionalKeyGzipCredentialInspection(t *testing.T) {
+	const auxiliary = "auxiliary-fixture-credential"
+	longCredential := strings.Repeat("a", githubScanWindow) + "credential-end"
+	for _, row := range []struct {
+		name, decoded string
+		request       http.Header
+	}{
+		{name: "swapped token", decoded: strings.Repeat("echo "+workerValue+"\n", 64)},
+		{name: "authorization value", decoded: strings.Repeat("echo Bearer "+workerValue+"\n", 64)},
+		{name: "scanner boundary", decoded: strings.Repeat("x", githubScanWindow-5) + strings.Repeat(workerValue+" tail ", 64)},
+		{name: "additional authorization", decoded: strings.Repeat("echo "+auxiliary+"\n", 64), request: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "token " + auxiliary}}},
+		{name: "credential longer than window", decoded: "prefix " + longCredential + " suffix", request: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "token " + longCredential}}},
+		{name: "released value without authorization", decoded: strings.Repeat("echo "+workerValue+"\n", 64), request: http.Header{"Authorization": {""}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			request := row.request.Clone()
+			if request == nil {
+				request = make(http.Header)
+			}
+			request.Set("Accept-Encoding", "gzip")
+			wire := gzipped(t, row.decoded)
+			if row.name == "swapped token" && strings.Contains(wire, workerValue) {
+				t.Fatal("token echo must require decoded inspection, not an encoded-byte match")
+			}
+			r.answerWith(conditionalAnswer(200, http.Header{
+				"Etag": {`"echo"`}, "Content-Encoding": {"gzip"}, "X-Response": {"unchanged"},
+			}, wire))
+			answer, got := conditionalGet(t, r, client, "/gzip-echo", request)
+			if answer.StatusCode != 200 || got != wire || answer.Header.Get("Content-Encoding") != "gzip" || answer.Header.Get("X-Response") != "unchanged" {
+				t.Fatal("gzip credential inspection changed the caller's response")
+			}
+			r.proxy.githubCache.mu.Lock()
+			size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+			r.proxy.githubCache.mu.Unlock()
+			if size != 0 || count != 0 {
+				t.Fatalf("credential echo retained %d bytes and %d entries", size, count)
+			}
+			r.answerWith(conditionalAnswer(304, nil, ""))
+			answer, got = conditionalGet(t, r, client, "/gzip-echo", request)
+			conditionalValidator(t, r, "", "")
+			if answer.StatusCode != 304 || got != "" {
+				t.Fatalf("compressed credential echo was replayed: %d, %d bytes", answer.StatusCode, len(got))
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalKeyGzipStoragePolicy(t *testing.T) {
+	safe := gzipped(t, "safe decoded body")
+	corrupt := []byte(safe)
+	corrupt[len(corrupt)-8] ^= 1 // corrupt the checksum without changing HTTP framing
+	optionalHeader := func(value string) string {
+		var out bytes.Buffer
+		writer := gzip.NewWriter(&out)
+		writer.Extra = bytes.Repeat([]byte("e"), (1<<16)-1)
+		writer.Name = value
+		writer.Comment = strings.Repeat("ñ", 255)
+		if _, err := io.WriteString(writer, "safe decoded body"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	for _, row := range []struct {
+		name, wire string
+		encoding   []string
+		stored     bool
+	}{
+		{name: "safe gzip", wire: safe, encoding: []string{"gzip"}, stored: true},
+		{name: "gzip optional headers", wire: optionalHeader("fixture-name"), encoding: []string{"gzip"}, stored: true},
+		{name: "encoded credential in gzip header", wire: optionalHeader(workerValue), encoding: []string{"gzip"}},
+		{name: "safe gzip members", wire: safe + safe, encoding: []string{"gzip"}, stored: true},
+		{name: "credential crossing gzip members", wire: gzipped(t, workerValue[:5]) + gzipped(t, workerValue[5:]), encoding: []string{"gzip"}},
+		{name: "decoded exactly at limit", wire: gzipped(t, strings.Repeat("x", githubBodyLimit)), encoding: []string{"gzip"}, stored: true},
+		{name: "decoded over limit", wire: gzipped(t, strings.Repeat("x", githubBodyLimit+1)), encoding: []string{"gzip"}},
+		{name: "malformed gzip", wire: "not a gzip stream", encoding: []string{"gzip"}},
+		{name: "truncated gzip", wire: safe[:len(safe)-3], encoding: []string{"gzip"}},
+		{name: "bad gzip checksum", wire: string(corrupt), encoding: []string{"gzip"}},
+		{name: "other encoding", wire: "opaque encoded bytes", encoding: []string{"br"}},
+		{name: "multiple encoding tokens", wire: safe, encoding: []string{"gzip, br"}},
+		{name: "multiple encoding fields", wire: safe, encoding: []string{"gzip", "gzip"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			request := http.Header{"Accept-Encoding": {"gzip"}}
+			r.answerWith(conditionalAnswer(200, http.Header{
+				"Etag": {`"encoded"`}, "Content-Encoding": row.encoding, "X-Response": {"original"},
+			}, row.wire))
+			first, body := conditionalGet(t, r, client, "/gzip-policy", request)
+			if first.StatusCode != 200 || body != row.wire || !reflect.DeepEqual(first.Header.Values("Content-Encoding"), row.encoding) || first.Header.Get("X-Response") != "original" {
+				t.Fatal("encoding inspection changed the upstream response")
+			}
+			r.proxy.githubCache.mu.Lock()
+			size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+			if row.stored && count == 1 {
+				entry := r.proxy.githubCache.lru.Front().Value.(*githubEntry)
+				if size != entry.charge+entry.buffer.charge {
+					t.Errorf("gzip inspection leaked a reservation: %d bytes, entry owns %d", size, entry.charge+entry.buffer.charge)
+				}
+			}
+			r.proxy.githubCache.mu.Unlock()
+			if row.stored && count != 1 || !row.stored && (count != 0 || size != 0) {
+				t.Fatalf("encoding storage = %d bytes, %d entries, want stored=%t", size, count, row.stored)
+			}
+			r.answerWith(conditionalAnswer(304, http.Header{"X-Response": {"validated"}}, ""))
+			second, replay := conditionalGet(t, r, client, "/gzip-policy", request)
+			validator := ""
+			if row.stored {
+				validator = `"encoded"`
+			}
+			conditionalValidator(t, r, validator, "")
+			if row.stored {
+				if second.StatusCode != 200 || replay != row.wire || !reflect.DeepEqual(second.Header.Values("Content-Encoding"), row.encoding) || second.ContentLength != int64(len(row.wire)) || second.Header.Get("X-Response") != "validated" {
+					t.Fatal("304 replay changed the stored gzip wire representation")
+				}
+			} else if second.StatusCode != 304 || replay != "" {
+				t.Fatalf("ineligible encoding was cached: %d, %d bytes", second.StatusCode, len(replay))
+			}
+		})
+	}
+}
+
 func TestGitHubConditionalStoreConcurrentRevalidation(t *testing.T) {
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -840,7 +1050,7 @@ func TestGitHubConditionalStoreRetainedCapacity(t *testing.T) {
 	for element := r.proxy.githubCache.lru.Front(); element != nil; element = element.Next() {
 		retained += cap(element.Value.(*githubEntry).body)
 	}
-	if retained > 64<<20 {
+	if retained > githubCacheLimit {
 		t.Fatalf("cache retained %d bytes of body buffers, above 64 MiB", retained)
 	}
 }
@@ -1168,14 +1378,88 @@ type conditionalRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f conditionalRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// R3's 64 MiB is one bound for all of the memory that the cache holds: each entry's body, its
-// stored headers, its request digests, its Vary digests and a fixed amount for each entry
-// (plan.md, task cache, the memory bound). So the heap that the cache's entries hold must not
-// pass what the cache charged for them, or at its bound the cache holds more than 64 MiB. Each
-// row stores entries until the first eviction (the bound) or its count, then reads the heap
-// the entries give back once the cache lets go of them. The caller chooses how many header
-// fields a request carries, so many fields must not pass the charge, and nor must many small
-// entries.
+func TestGitHubConditionalKeyEncodingRevalidation(t *testing.T) {
+	safe := gzipped(t, "safe decoded body")
+	for _, row := range []struct {
+		name, wire string
+		stored     bool
+		noStore    bool
+	}{
+		{name: "decoded token", wire: gzipped(t, strings.Repeat("echo "+workerValue+"\n", 64))},
+		{name: "safe gzip", wire: safe, stored: true},
+		{name: "decoded exactly at limit", wire: gzipped(t, strings.Repeat("x", githubBodyLimit)), stored: true},
+		{name: "decoded over limit", wire: gzipped(t, strings.Repeat("x", githubBodyLimit+1))},
+		{name: "invalid gzip", wire: "not a gzip stream"},
+		{name: "truncated gzip", wire: safe[:len(safe)-3]},
+		{name: "no-store leaves original encoding", wire: gzipped(t, strings.Repeat("echo "+workerValue+"\n", 64)), stored: true, noStore: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			request := http.Header{"Accept-Encoding": {"gzip"}}
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"old"`}}, row.wire))
+			first, body := conditionalGet(t, r, client, "/encoding-update", request)
+			if first.StatusCode != 200 || body != row.wire || first.Header.Get("Content-Encoding") != "" {
+				t.Fatal("initial wire response changed")
+			}
+			r.proxy.githubCache.mu.Lock()
+			countFirst := r.proxy.githubCache.lru.Len()
+			r.proxy.githubCache.mu.Unlock()
+			if countFirst != 1 {
+				t.Fatalf("initial count %d, encoded bytes contain fixture token: %t", countFirst, strings.Contains(row.wire, workerValue))
+			}
+			r.answerWith(conditionalAnswer(304, http.Header{"Etag": {`"updated"`}, "Content-Encoding": {"gzip"}}, ""))
+			validation := request.Clone()
+			if row.noStore {
+				validation.Set("Cache-Control", "no-store")
+			}
+			second, body := conditionalGet(t, r, client, "/encoding-update", validation)
+			conditionalValidator(t, r, `"old"`, "")
+			if second.StatusCode != 200 || body != row.wire || second.Header.Get("Content-Encoding") != "gzip" || second.Header.Get("ETag") != `"updated"` {
+				t.Fatal("304 encoding inspection changed the caller's replay")
+			}
+			r.proxy.githubCache.mu.Lock()
+			size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+			if row.stored && count == 1 {
+				entry := r.proxy.githubCache.lru.Front().Value.(*githubEntry)
+				if size != entry.charge+entry.buffer.charge {
+					t.Errorf("304 encoding inspection leaked a reservation: %d bytes, entry owns %d", size, entry.charge+entry.buffer.charge)
+				}
+			}
+			r.proxy.githubCache.mu.Unlock()
+			if !row.stored && count != 0 {
+				t.Fatal("304 encoding update retained an unsafe gzip body")
+			}
+			if row.stored && count != 1 || !row.stored && size != 0 {
+				t.Fatalf("304 encoding storage = %d bytes, %d entries, want stored=%t", size, count, row.stored)
+			}
+			r.answerWith(conditionalAnswer(304, nil, ""))
+			third, body := conditionalGet(t, r, client, "/encoding-update", request)
+			if !row.stored {
+				conditionalValidator(t, r, "", "")
+				if third.StatusCode != 304 || body != "" {
+					t.Fatal("unsafe encoding update was replayed again")
+				}
+				return
+			}
+			validator, encoding := `"updated"`, "gzip"
+			if row.noStore {
+				validator, encoding = `"old"`, ""
+			}
+			conditionalValidator(t, r, validator, "")
+			if third.StatusCode != 200 || body != row.wire || third.Header.Get("Content-Encoding") != encoding {
+				t.Fatal("304 encoding update did not preserve the correct stored representation")
+			}
+		})
+	}
+}
+
+// One 64 MiB bound covers every entry's body, stored headers, request digests,
+// Vary digests and fixed overhead. The heap retained by entries must not exceed
+// their charge. Each row stores entries until the first eviction or its count,
+// then measures the heap released when the cache lets them go. Callers choose
+// how many header fields a request carries, so neither many fields nor many
+// small entries may exceed the charge.
 func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 	for _, row := range []struct {
 		name         string

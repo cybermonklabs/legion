@@ -247,6 +247,42 @@ func (s *Server) DropName(name string) {
 	s.dropAccess(name)
 }
 
+// boundResult belongs to one forwarded call. The transport records the service's status
+// before a conditional response can replace it. The body reader finishes the cache result
+// before serveBound writes the call's line.
+type boundResult struct {
+	upstreamStatus int
+	cache          string
+}
+
+type boundStatusTransport struct {
+	base   http.RoundTripper
+	result *boundResult
+}
+
+func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if answer != nil {
+		t.result.upstreamStatus = answer.StatusCode
+	}
+	return answer, err
+}
+
+// removeConnectionHeaders removes the fixed connection fields and each field
+// nominated by Connection. Transfer-Encoding is handled separately by the caller.
+func removeConnectionHeaders(header http.Header) {
+	for _, value := range header.Values("Connection") {
+		for name := range strings.SplitSeq(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				header.Del(name)
+			}
+		}
+	}
+	for _, name := range connectionHeaders {
+		header.Del(name)
+	}
+}
+
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
 // airlock does to a request, in the order the refusals have to run in. The grant is read again
 // for each of them, so that what a connection may carry is what the grant holds now and not
@@ -675,7 +711,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result}
-	if info.host == githubname.APIHost && r.Method == http.MethodGet {
+	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"net/http"
+	"strings"
 )
 
 // Entries retain only the mandatory representation fields and their answer's Vary.
@@ -13,10 +14,26 @@ type githubHeaderDigest struct {
 	name, value githubDigest
 }
 
-func githubMatchingHeaders(request githubRequestHeaders, vary []githubDigest) []githubHeaderDigest {
-	out := make([]githubHeaderDigest, len(vary))
-	for i, name := range vary {
-		out[i] = githubHeaderDigest{name: name, value: request[name]}
+func githubMatchingHeaders(request githubRequestHeaders, header http.Header, capacity int) []githubHeaderDigest {
+	out := make([]githubHeaderDigest, 0, capacity)
+	add := func(name string) {
+		digest := githubHeaderName(name)
+		for _, field := range out {
+			if field.name == digest {
+				return
+			}
+		}
+		out = append(out, githubHeaderDigest{name: digest, value: request[digest]})
+	}
+	for _, name := range [...]string{"Accept", "Accept-Encoding", "X-GitHub-Api-Version"} {
+		add(name)
+	}
+	for _, value := range header.Values("Vary") {
+		for name := range strings.SplitSeq(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				add(name)
+			}
+		}
 	}
 	return out
 }
@@ -113,6 +130,6 @@ func githubAllocationCharge(size int) int {
 	return 1 << bits.Len(uint(max(size, 16)-1))
 }
 
-func githubEntryCharge(vary []githubDigest, header http.Header) int {
-	return githubEntryOverhead + githubAllocationCharge(len(vary)*2*len(githubDigest{})) + githubAllocationCharge(githubStoredHeaderSize(header))
+func githubEntryCharge(fields int, header http.Header) int {
+	return githubEntryOverhead + githubAllocationCharge(fields*2*len(githubDigest{})) + githubAllocationCharge(githubStoredHeaderSize(header))
 }
