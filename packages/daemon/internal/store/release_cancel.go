@@ -386,10 +386,12 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
 // issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), the claim of the worker of each of an issue's steps that
-// take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
-// workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
-// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
-// the store restates.
+// take work, read in the cancel's transaction (OpenWorkers: each such step, the workflow's
+// workflow.OpenStepsOf, and the claim record.StepWorkerClaim gives its worker, the agent the plan
+// names for the step where claims go by task and else the claim its role's phases row names,
+// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop, internal/daemon's
+// getsBackstop, which finds the step a claim works by record.StepWorkerClaim too), neither of
+// which the store restates.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same
 // reason a cancel whose Backstop is above zero needs both rules, OpenWorkers and GetsBackstop, and

@@ -8,9 +8,10 @@
 -- The earlier daemon names its claim columns explicitly. It can read and write claims with the
 -- column in place, but does not check the task of a parked launch. The way back below keeps the
 -- claim, its phase and generation, and every queued delivery; only the launch's task id is lost.
--- Run it with all daemons that share the database stopped, before any older daemon starts. If
--- rolling back past other migrations, run this block first. Rolling forward adds the blank
--- column again; it cannot recover the task ids removed by the rollback.
+-- Run it with all daemons that share the database stopped, before any older daemon starts. When
+-- rolling back past other migrations, run the way back of 20261204223521_plan_added first where the
+-- store recorded it, then this block, before the way back of each older migration. Rolling forward
+-- adds the blank column again; it cannot recover the task ids removed by the rollback.
 --
 -- begin;
 -- alter table claims drop column if exists start_plan_task;

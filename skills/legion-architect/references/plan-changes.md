@@ -22,10 +22,12 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 
 - A later version keeps the key rules of `skill://legion-architect/references/plan.md`: as in `implementer:a tester reviewer`, a key in this release names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
   A tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds.
-  This release stores each key and the name of its agent, but still runs each step in the agent of its role.
+  This release stores each key and the name of its agent.
+  In a plan of several tasks it runs each step on the claim of the agent its plan names, and in a plan of one task it runs each step in the agent of its role.
 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
-  A later version that needs a name another agent or key of the plan holds is refused (`PLAN_REFUSED`): over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` is refused, since key `a` holds the name `tester`.
+  A second agent with no key of a role whose name another agent with no key holds takes that name with a number, as `implementer-2`.
+  A later version is refused (`PLAN_REFUSED`) where an agent would take a name a key holds, or an agent of a key a name another agent of the plan holds: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` is refused, since key `a` holds the name `tester`.
 
 ## A decision for an agent
 
