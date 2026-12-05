@@ -1255,7 +1255,7 @@ func lexVersionTextSQL(text string) []versionTextToken {
 				at += end + 2
 			}
 			tokens = append(tokens, versionTextToken{kind: versionTextWord, text: strings.Trim(text[start:at], `"`), start: start, end: at})
-		case identifier(c) && !(c >= '0' && c <= '9'):
+		case identifier(c) && (c < '0' || c > '9'):
 			for at < len(text) && identifier(text[at]) {
 				at++
 			}
@@ -1663,8 +1663,11 @@ func (a *versionTextSQL) readColumns() {
 		if column && (a.bound[at] || a.punct(at+1, ".") || a.punct(at+1, "(") || a.word(at-1) == "as" || a.punct(at-1, "::")) {
 			continue
 		}
-		if star && !(a.level(at) && (a.punct(at-1, ",") || slices.Contains([]string{"select", "distinct", "all", "returning"}, a.word(at-1)))) {
-			continue
+		if star {
+			listed := a.punct(at-1, ",") || slices.Contains([]string{"select", "distinct", "all", "returning"}, a.word(at-1))
+			if !a.level(at) || !listed {
+				continue
+			}
 		}
 		for _, relation := range a.scopes[a.scopeOf[at]].relations {
 			if read := a.reads(relation, name); read >= 0 {
