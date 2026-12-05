@@ -43,6 +43,26 @@
 # a skipped job's check run is a passing required check; a step of each fails the attempt before
 # this script judges anything, so the run of skips it leaves never reaches this verdict.
 #
+# On a merge-group run, a job cancelled from outside its run, or ended by a lost runner, runs
+# again in a replacement run, and ci.yaml's ci-ok job reads where each such job stands before this
+# verdict (.github/actions/ci-ok-replace): the last `wait` of ci-ok-replace.sh leaves REPLACEMENTS,
+# the stdout lines of its `verdict` mode, in $RUNNER_TEMP/ci-ok-replace/replacements, and, when the
+# work `changes` was replaced, REPLACED_CHANGES, `{"result": …, "outputs": {…}}` of the completed
+# replacement's `changes`, in $RUNNER_TEMP/ci-ok-replace/replaced-changes.json. With neither file
+# the verdict is the one above. With REPLACED_CHANGES, `changes`' result and outputs in NEEDS are
+# that file's, so the selection is the replacement's. For each job of NEEDS, the lines whose name
+# is the job or starts with `<job> / ` (a called workflow's jobs reach ci-ok under their caller's
+# name) decide its result in place of NEEDS:
+#   - a `no-replacement` line makes it a failure whose error names the cause (R2, WK15, WK22);
+#   - a `replacing` or `upload` line leaves it unfinished, a failure whose error names the
+#     replacement that had not completed (WK21): a job that did not complete never counts as a
+#     pass;
+#   - a line of none of verdict's four shapes is no pass either, and neither are `changes` lines
+#     that all say `replaced` with no REPLACED_CHANGES to give the replacement's selection;
+#   - and only when every line of the job says `replaced` is its result their conclusions, taken
+#     as ci-ok-report.sh's `ended` takes a caller's jobs (WK12), so a cancelled one fails as today.
+# A job no line names is judged as above. ci-ok.sh reads no artifact and no replacement run.
+#
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
 #   NEEDS              `changes`' result and outputs, as `toJSON(needs.changes)` gives them, and
 #                      every other job's result, in the shape `toJSON(needs)` would give it. One
@@ -73,6 +93,9 @@
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run whose jobs are read.
 #   RUNNER_SHUTDOWN_JOBS, RUNNER_SHUTDOWN_CACHE, optional: runner-shutdown.sh's shared jobs file
 #                      and cache directory.
+#   RUNNER_TEMP        optional, as Actions sets it: the directory REPLACEMENTS and
+#                      REPLACED_CHANGES are read under (above). Only the ci-ok job of a merge-group
+#                      run writes them; every other job's runner has neither file.
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
 # A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
 # make of its result), and so does a job either of them names that is absent from NEEDS. It
@@ -96,7 +119,7 @@
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
-#     .github/scripts/ci-ok.sh
+#     [RUNNER_TEMP=...] .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
 # ci-ok.test.sh, which ci.yaml's test job runs.
@@ -132,10 +155,73 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   exit 1
 fi
 
+# REPLACEMENTS and REPLACED_CHANGES (the header). With neither file, NEEDS stays as it came.
+replace_dir=${RUNNER_TEMP:+$RUNNER_TEMP/ci-ok-replace}
+replaced_changes_read=false
+if [ -n "$replace_dir" ] && [ -e "$replace_dir/replaced-changes.json" ]; then
+  if ! replaced_changes=$(jq -c -s 'if length == 1 and (.[0] | type == "object" and (.result | type) == "string"
+      and (.outputs | type) == "object") then .[0] else error("not one object") end' \
+      "$replace_dir/replaced-changes.json" 2>/dev/null); then
+    echo "::error::$replace_dir/replaced-changes.json is not one JSON object of the replaced changes' result and outputs, so ci-ok cannot read the replacement's selection"
+    exit 1
+  fi
+  NEEDS=$(jq -c --argjson changes "$replaced_changes" '.changes = {result: $changes.result, outputs: $changes.outputs}' <<<"$NEEDS")
+  replaced_changes_read=true
+fi
+replacements=
+if [ -n "$replace_dir" ] && [ -e "$replace_dir/replacements" ]; then
+  replacements=$(<"$replace_dir/replacements")
+fi
+
+# Each job of NEEDS that lines of REPLACEMENTS name gets `replacement`: `result`, the result those
+# lines give it; `runs`, the replacement runs a `replaced` line names; and `errors`, each reason
+# its lines make it no pass (the header). `ended` is ci-ok-report.sh's reading of a caller's jobs.
+# A job no line names gets no `replacement`, and keeps its result from NEEDS.
+read -r -d '' apply <<'JQ' || true
+def ended:
+  if any(. == "success" or . == "skipped" or . == "cancelled" | not) then "failure"
+  elif any(. == "cancelled") then "cancelled"
+  elif any(. == "success") then "success"
+  else "skipped" end;
+# A line of one of verdict's four shapes, with every field filled.
+def readable:
+  all(.fields[]; . != "")
+  and (.fields | length) == (if .state == "replaced" then 2
+                             elif .state == "no-replacement" or .state == "replacing" or .state == "upload" then 1
+                             else -1 end);
+def unfinished:
+  if .state == "upload" then "the record of its group in \(.fields[0]) was not uploaded, so no replacement run of it was dispatched"
+  elif .fields[0] == "pending" then "GitHub accepted the dispatch of its replacement run, and no listed run answered that dispatch"
+  else "its replacement run \(.fields[0]) had not completed" end;
+[$text | split("\n")[] | select(. != "") | . as $raw | split("\t")
+ | {raw: $raw, name: .[0], state: .[1], fields: .[2:]}] as $lines
+| with_entries(.key as $job
+  | [$lines[] | select(.name == $job or (.name | startswith($job + " / ")))] as $mine
+  | if $mine == [] then . else
+      ([$mine[] | select(readable and .state == "no-replacement") | .fields[0]] | unique) as $causes
+      | ([$mine[] | select(readable and (.state == "replacing" or .state == "upload")) | unfinished] | unique) as $unfinished
+      | [$mine[] | select(readable | not) | .raw | split("\t") | tojson] as $unread
+      | ([$mine[] | select(readable and .state == "replaced") | .fields[1]] | unique) as $runs
+      | [(select($causes != [])
+          | "\($job) is a failure of this group, and no replacement run will judge it: \($causes | join("; "))"),
+         (select($unfinished != [])
+          | "\($job) had not ended when this verdict was reached: \($unfinished | join("; ")); a job that did not complete never counts as a pass"),
+         (select($unread != [])
+          | "\($job) has a line of ci-ok-replace.sh's verdict that ci-ok.sh cannot read, \($unread | join(" and ")), so it is no pass"),
+         (select($job == "changes" and ($outputs_read | not) and $causes == [] and $unfinished == [] and $unread == [])
+          | "changes takes its result from replacement run \($runs | join(" and ")), and no replaced-changes.json gives that run's outputs, so the replacement's selection is unknown and changes is no pass")
+        ] as $errors
+      | .value.replacement = {runs: $runs, errors: $errors,
+          result: (if $errors != [] then "failure" else [$mine[].fields[0]] | ended end)}
+    end)
+JQ
+NEEDS=$(jq -c --arg text "$replacements" --argjson outputs_read "$replaced_changes_read" "$apply" <<<"$NEEDS")
+
 # runner_shutdown_kills reads the shared lost-runner forms (CL8) from this run's jobs,
 # annotations and logs. The program below reads each job it names as cancelled. A refused read
-# leaves the list empty, with that script's warning in the log, so every failure stands.
-mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS")
+# leaves the list empty, with that script's warning in the log, so every failure stands. A job
+# whose result REPLACEMENTS gives is not asked about.
+mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure" and .value.replacement == null) | .key' <<<"$NEEDS")
 shutdown='[]'
 if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]}"); then
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
@@ -145,9 +231,10 @@ fi
 # `passed` and a job that ended `success`, or `not_run` and the line naming a job a pull request
 # held back. Every job is printed in NEEDS order, after each ALWAYS_RUN job NEEDS lacks and before
 # each SELECTED_BY job it lacks. A job $shutdown names ended `failure` only because its runner was
-# shut down, so `result` reads it as cancelled. `cut_off` is why a selected job that did not
-# succeed failed: the causes those results carry are not one fault, and only the skip is the
-# filter's.
+# shut down, so `result` reads it as cancelled. A job with a `replacement` takes its result from
+# it, its line names where that result came from, and where its lines make it no pass their
+# errors stand in place of its class's. `cut_off` is why a selected job that did not succeed
+# failed: the causes those results carry are not one fault, and only the skip is the filter's.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
@@ -169,23 +256,28 @@ include "ci-ok";
     else
       "a \($result) is no conclusion at all, so this verdict was reached before the job ended"
     end;
-  def rows($job; $raw):
-    result($job; $raw) as $result |
-    (select($result == "success") | ["passed", $job]),
+  def rows($job; $raw; $r):
+    (if $r == null then result($job; $raw) else $r.result end) as $result
+    | ($r != null and $r.errors != []) as $blocked
+    | (if $r == null then ""
+       elif $blocked then "no replacement run gave it a result"
+       else "the result of replacement run \($r.runs | join(" and "))" end) as $via
+    | (select($result == "success") | ["passed", $job]),
     if $job == "changes" then
-      ["info", "changes: \($result)"],
-      (select($result != "success")
+      ["info", "changes: \($result)\(if $via == "" then "" else " (\($via))" end)"],
+      (select($result != "success" and ($blocked | not))
        | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"])
     elif ($always | any(. == $job)) then
-      ["info", "\($job): \($result)"],
-      (select($result != "success")
+      ["info", "\($job): \($result)\(if $via == "" then "" else " (\($via))" end)"],
+      (select($result != "success" and ($blocked | not))
        | ["error", "\($job) ended \($result); \($job) runs on every change, so ci-ok passes only when it succeeded"])
     elif ($map | has($job)) then
       selection($job) as $s
-      | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
+      | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why)\(if $via == "" then "" else "; \($via)" end))"],
         (select($s.gated and $result == "skipped")
          | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
-        if $result == "absent" then
+        if $blocked then empty
+        elif $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
           ["error", "\($job) ended \($result), but changes selected it (\($s.why)); a selected job must succeed, and \(cut_off($job; $result))"]
@@ -193,13 +285,14 @@ include "ci-ok";
           ["error", "\($job) ended \($result); a job changes did not select must succeed or be skipped"]
         else empty end
     else
-      ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
+      ["info", "\($job): \($result) (in none of ci-ok's three classes\(if $via == "" then "" else "; \($via)" end))"],
       ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
-    end;
+    end,
+    (select($blocked) | $r.errors[] | ["error", .]);
   . as $needs
-  | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-    ($needs | to_entries[] | rows(.key; .value.result // "absent")),
-    ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"))
+  | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"; null)),
+    ($needs | to_entries[] | rows(.key; .value.result // "absent"; .value.replacement)),
+    ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"; null))
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
