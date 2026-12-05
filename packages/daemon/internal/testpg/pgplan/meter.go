@@ -324,7 +324,9 @@ func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, 
 	for _, form := range []Form{Generic, Custom} {
 		measured, err := m.measureOn(ctx, q, status == 'T', sql, args, form)
 		if err != nil {
-			m.t.Errorf("pgplan: measure the %s plan of\n%s\nwith %v: %v", form, sql, args, err)
+			// The arguments are left out by value: a store call's arguments can carry what a
+			// request's headers gave it, such as a session's secret.
+			m.t.Errorf("pgplan: measure the %s plan of\n%s\nwith %d arguments: %v", form, sql, len(args), err)
 			continue
 		}
 		statement.Measured = append(statement.Measured, measured)
@@ -367,7 +369,7 @@ func (m *Meter) measureWrite(ctx context.Context, statement *Statement) {
 	for _, form := range []Form{Generic, Custom} {
 		measured, err := m.measureWriteForm(ctx, replay, statement, form)
 		if err != nil {
-			m.t.Errorf("pgplan: measure the %s plan of the write\n%s\nwith %v: %v", form, statement.SQL, statement.Args, err)
+			m.t.Errorf("pgplan: measure the %s plan of the write\n%s\nwith %d arguments: %v", form, statement.SQL, len(statement.Args), err)
 			continue
 		}
 		statement.Measured = append(statement.Measured, measured)

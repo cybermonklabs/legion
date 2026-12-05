@@ -69,7 +69,7 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	t.Parallel()
 	t.Run("a sequential scan", func(t *testing.T) {
 		t.Parallel()
-		plan := captured(t, "seq-scan.json")
+		plan := captured(t, "seq-scan.out")
 		if scans := SeqScans(t, plan, "claims"); len(scans) != 1 {
 			t.Fatalf("SeqScans = %v, want the one Seq Scan of claims", scans)
 		}
@@ -79,7 +79,7 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("an index scan", func(t *testing.T) {
 		t.Parallel()
-		plan := captured(t, "index-scan.json")
+		plan := captured(t, "index-scan.out")
 		scans := IndexScans(t, plan, "claims")
 		if len(scans) != 1 || scans[0].Type != "Index Scan" || scans[0].Index != "claims_issue" ||
 			!equalityOn(scans[0].IndexCond, "issue") || !equalityOn(scans[0].IndexCond, "project") {
@@ -91,14 +91,14 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("an index-only scan", func(t *testing.T) {
 		t.Parallel()
-		scans := IndexScans(t, captured(t, "index-only-scan.json"), "claims")
+		scans := IndexScans(t, captured(t, "index-only-scan.out"), "claims")
 		if len(scans) != 1 || scans[0].Type != "Index Only Scan" || scans[0].Index != "claims_issue" {
 			t.Fatalf("IndexScans = %v, want one Index Only Scan of claims_issue", scans)
 		}
 	})
 	t.Run("a bitmap over two indexes", func(t *testing.T) {
 		t.Parallel()
-		scans := IndexScans(t, captured(t, "bitmap-or.json"), "claims")
+		scans := IndexScans(t, captured(t, "bitmap-or.out"), "claims")
 		var indexes []string
 		for _, scan := range scans {
 			if scan.Type != "Bitmap Index Scan" || scan.Relation != "claims" {
@@ -113,25 +113,25 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("a lossy bitmap", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"bitmap-lossy.json", "bitmap-lossy-loops.json"} {
+		for _, name := range []string{"bitmap-lossy.out", "bitmap-lossy-loops.out"} {
 			lossy := LossyScans(t, captured(t, name), "claims")
 			if len(lossy) != 1 || lossy[0].LossyBlocks == 0 || lossy[0].RowsRemovedByIndexRecheck == 0 {
 				t.Errorf("%s: LossyScans = %v, want one scan with lossy blocks and rows removed by recheck", name, lossy)
 			}
 		}
-		if lossy := LossyScans(t, captured(t, "bitmap-or.json"), "claims"); len(lossy) != 0 {
+		if lossy := LossyScans(t, captured(t, "bitmap-or.out"), "claims"); len(lossy) != 0 {
 			t.Errorf("an exact bitmap reads as lossy: %v", lossy)
 		}
 	})
 	t.Run("a Gather and a Gather Merge", func(t *testing.T) {
 		t.Parallel()
-		for name, want := range map[string]string{"parallel.json": "Gather", "parallel-merge.json": "Gather Merge"} {
+		for name, want := range map[string]string{"parallel.out": "Gather", "parallel-merge.out": "Gather Merge"} {
 			gathers := ParallelNodes(t, captured(t, name))
 			if len(gathers) != 1 || gathers[0].Type != want || gathers[0].WorkersLaunched != 1 {
 				t.Errorf("%s: ParallelNodes = %v, want one %s with one worker launched", name, gathers, want)
 			}
 		}
-		if gathers := ParallelNodes(t, captured(t, "index-scan.json")); len(gathers) != 0 {
+		if gathers := ParallelNodes(t, captured(t, "index-scan.out")); len(gathers) != 0 {
 			t.Errorf("a serial plan names %v", gathers)
 		}
 	})
@@ -171,21 +171,21 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("an index scan in loops", func(t *testing.T) {
 		t.Parallel()
-		scans := IndexScans(t, captured(t, "nested-loop.json"), "claims")
+		scans := IndexScans(t, captured(t, "nested-loop.out"), "claims")
 		if len(scans) != 1 || scans[0].Loops < 2 || scans[0].IndexSearches != scans[0].Loops {
 			t.Fatalf("IndexScans = %v, want one scan whose searches total its loops", scans)
 		}
 	})
 	t.Run("a session's digest", func(t *testing.T) {
 		t.Parallel()
-		scans := IndexScans(t, captured(t, "session-digest.json"), "claims")
+		scans := IndexScans(t, captured(t, "session-digest.out"), "claims")
 		if len(scans) != 1 || scans[0].Index != "claims_session" || !equalityOn(scans[0].IndexCond, "md5(session)") {
 			t.Fatalf("IndexScans = %v, want one scan of claims_session on md5(session)", scans)
 		}
 	})
 	t.Run("a generic plan", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"generic.json", "analyzed-generic.json"} {
+		for _, name := range []string{"generic.out", "analyzed-generic.out"} {
 			scans := IndexScans(t, captured(t, name), "claims")
 			if len(scans) != 1 || !strings.Contains(scans[0].IndexCond, "$1") || !equalityOn(scans[0].IndexCond, "issue") {
 				t.Errorf("%s: IndexScans = %v, want one scan whose condition holds $1 on issue", name, scans)
@@ -194,7 +194,7 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("an upsert's arbiter", func(t *testing.T) {
 		t.Parallel()
-		plan := captured(t, "upsert-arbiter.json")
+		plan := captured(t, "upsert-arbiter.out")
 		if arbiters := ConflictArbiters(t, plan); !slices.Equal(arbiters, []string{"claims_pkey"}) {
 			t.Errorf("ConflictArbiters = %v, want claims_pkey alone", arbiters)
 		}
@@ -210,7 +210,7 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 	})
 	t.Run("shared blocks", func(t *testing.T) {
 		t.Parallel()
-		if blocks := SharedBlocks(t, captured(t, "index-scan.json")); blocks.Hit+blocks.Read == 0 {
+		if blocks := SharedBlocks(t, captured(t, "index-scan.out")); blocks.Hit+blocks.Read == 0 {
 			t.Errorf("SharedBlocks = %+v, want the blocks the scan touched", blocks)
 		}
 	})
@@ -220,7 +220,7 @@ func TestTheWalksReadTheCapturedPlans(t *testing.T) {
 // recheck read rows of other keys that an entry count does not hold.
 func TestALossyPlanFailsTheBoundAnEntryCountWouldPass(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"bitmap-lossy.json", "bitmap-lossy-loops.json"} {
+	for _, name := range []string{"bitmap-lossy.out", "bitmap-lossy-loops.out"} {
 		plan := captured(t, name)
 		statement := &Statement{SQL: name, Measured: []Measurement{{Plan: plan, RowsRead: 1, HeapRowsFetched: 1}}}
 		breaches := Breaches(t, statement, "claims", Bound{Scans: []Scan{{Index: "claims_issue", Key: []string{"project"}, Rows: 1 << 20}}})
@@ -233,11 +233,11 @@ func TestALossyPlanFailsTheBoundAnEntryCountWouldPass(t *testing.T) {
 // A scan whose condition does not hold its key's equality, or a sequential scan, breaks the bound.
 func TestTheBoundHoldsEachScanToItsKey(t *testing.T) {
 	t.Parallel()
-	statement := &Statement{SQL: "seq", Measured: []Measurement{{Plan: captured(t, "seq-scan.json")}}}
+	statement := &Statement{SQL: "seq", Measured: []Measurement{{Plan: captured(t, "seq-scan.out")}}}
 	if breaches := Breaches(t, statement, "claims", Bound{Scans: []Scan{{Index: "claims_issue", Key: []string{"issue"}, Rows: 100000}}}); len(breaches) == 0 {
 		t.Error("the bound passes a sequential scan")
 	}
-	statement = &Statement{SQL: "index", Measured: []Measurement{{Plan: captured(t, "index-scan.json"), RowsRead: 5, HeapRowsFetched: 5}}}
+	statement = &Statement{SQL: "index", Measured: []Measurement{{Plan: captured(t, "index-scan.out"), RowsRead: 5, HeapRowsFetched: 5}}}
 	if breaches := Breaches(t, statement, "claims", Bound{Scans: []Scan{{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: 5}}}); len(breaches) != 0 {
 		t.Errorf("the bound fails a keyed scan within its rows: %v", breaches)
 	}

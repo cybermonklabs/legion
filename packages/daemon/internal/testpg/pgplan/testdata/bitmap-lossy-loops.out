@@ -1,4 +1,4 @@
--- on the same copy as bitmap-lossy.json: psql "$DSN" -XAtq -c "set work_mem = '64kB'" -c "set enable_indexscan = off" -c "set enable_seqscan = off" -c "set enable_hashjoin = off" -c "set enable_mergejoin = off" -c "set enable_material = off" -c "explain (format json, analyze, buffers) select c.token from (values ('legion'), ('other'), ('legion')) v(project) join lateral (select token from claims where project = v.project and state <> 'queued') c on true"
+-- on the same copy as bitmap-lossy.out: psql "$DSN" -XAtq -c "set work_mem = '64kB'" -c "set enable_indexscan = off" -c "set enable_seqscan = off" -c "set enable_hashjoin = off" -c "set enable_mergejoin = off" -c "set enable_material = off" -c "explain (format json, analyze, buffers) select c.token from (values ('legion'), ('other'), ('legion')) v(project) join lateral (select token from claims where project = v.project and state <> 'queued') c on true"
 -- PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
 [
   {
