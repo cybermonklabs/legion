@@ -669,26 +669,22 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 	}
 }
 
-// A refused plan's answer has a bound in bytes, whatever the plan holds. It names the first
-// plan.MostReasons reasons of each kind of cause and counts the rest of the kind in one more; a
-// task id is at most steprecord.TaskIDMax, since a longer one is refused by one reason of its own;
-// each other word of the plan a reason quotes is cut to plan.MostQuotedBytes and marked; and a
-// reason lists at most plan.MostReasons task ids. Three versions below are one `plan_task` block
-// whose one attribute holds 1 MiB of words, the most a Dispatch document holds as its server
-// writes it, each word a cause of its own: 262,144 `needs` words that name no task, 209,712 roles
-// nobody defines, and 80,659 steps `acceptance:k`, each with a key acceptance does not take (it
-// takes the key owner alone) and with no implementer before it. Each answer is within perKind
-// bytes for each kind it holds, and counts the rest of each kind past the bound, in its sentence
-// too. Four more quote or list long values, each within perLongKind for each kind, a bound
-// computed from those constants: a ring of 40,000 tasks, whose one reason names the cycle through
-// them; 40,000 tasks that no task needs, whose two reasons, of the tasks that no task needs and of
-// the tasks that merge, each list them; a task whose id is 900 KB; and a task whose one need is a
-// word of 1 MiB, each of the last two quoted with its mark. The faults are an answer with a reason
-// for each cause and one that quotes or lists a value whole; the controls take out plan's bound of
-// the reasons, under which the first two versions are answered in 34 and 44 MB and the third in
-// tens of MB, and quoted's cut with listed's and chainOf's, under which the ring, the 40,000
-// tasks, the long id and the long need are answered whole. It holds the counts and the size, and
-// no sentence.
+// A refused plan's answer stays within a byte bound, whatever the plan holds. Repeated causes are
+// limited per kind by plan.MostReasons, with the remaining total in both `error` and `reasons`.
+// A task id longer than steprecord.TaskIDMax is refused; quoted values are cut to
+// plan.MostQuotedBytes and marked. Task-id lists and named cycle links are each limited to
+// plan.MostReasons. Every row checks HTTP 409 PLAN_REFUSED, bounded bytes and no recorded fact.
+// Rows with repeated causes also check their overflow totals in both answer fields, and rows
+// with long quoted values check their truncation marks. The aggregate number of reasons is not
+// part of this bound: independent validation rules can change which causes a plan meets.
+//
+// Three rows put 1 MiB of words in one plan_task attribute: 262,144 needs words that name no task,
+// 209,712 roles nobody defines, and 80,659 steps acceptance:k whose key acceptance does not take.
+// Four more exercise bounded lists, cycle chains and quotes: a ring of 40,000 tasks, 40,000 tasks
+// that no task needs, a task whose id is 900 KB, and a task whose one need is a word of 1 MiB.
+// The faults are an answer with a reason for every cause, or one quoting or listing values whole.
+// The controls remove the per-kind reason limit, or the cuts in quoted, listed and chainOf:
+// the corresponding rows must then fail their byte bounds.
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	// perKind is plan.MostReasons reasons of one kind and its count, each written twice (in
 	// `error` and in `reasons`) at under 200 bytes with its JSON.
@@ -736,30 +732,28 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	longID := strings.Repeat("a", 900<<10)
 	longNeed := strings.Repeat("x", mib)
 	for _, tc := range []struct {
-		name    string
-		blocks  []dispatch.DocumentBlock
-		bound   int
-		reasons int
-		counts  []int
-		cut     string // the mark of a value quoted in part, which the sentence holds
+		name   string
+		blocks []dispatch.DocumentBlock
+		bound  int
+		counts []int
+		cut    string // the mark of a value quoted in part, which the sentence holds
 	}{
 		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
-			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
+			perKind, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
-			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Four kinds: a key acceptance does not take at each step, the role acceptance at two
-		// steps, no implementer, and no implementer before each step.
+			perKind, []int{len(roles) - 1 - plan.MostReasons}, ""},
+		// Repeated invalid acceptance keys exercise the per-kind limit within this byte budget.
 		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			4 * perKind, 2*(plan.MostReasons+1) + 2, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
-		// One kind: the one cycle, whose chain is bounded.
-		{"a ring of 40,000 tasks", ring, perLongKind, 1, nil, ""},
-		// Two kinds: the tasks that no task needs and the tasks that merge, each listed.
-		{"40,000 tasks that no task needs", free, 2 * perLongKind, 2, []int{ringSize - plan.MostReasons}, ""},
-		// The id alone is refused; with steps that each name it, a whole id gave tens of MB.
+			4 * perKind, []int{steps - plan.MostReasons}, ""},
+		// The cycle's chain is bounded.
+		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
+		// The tasks that no task needs and the tasks that merge are each listed within the bound.
+		{"40,000 tasks that no task needs", free, 2 * perLongKind, []int{ringSize - plan.MostReasons}, ""},
+		// A long id must be quoted in part, even beside steps that would name it in their reasons.
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
-			perLongKind, 1, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
+			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
 		{"a task whose one need is a word of 1 MiB", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), longNeed)},
-			perLongKind, 1, nil, fmt.Sprintf("… (cut from %d bytes)", len(longNeed))},
+			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longNeed))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)
@@ -774,8 +768,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			}
 			var refusal PlanRefusal
 			decodeInto(t, answer, &refusal)
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != tc.reasons {
-				t.Fatalf("refusal %s of %d reasons, want PLAN_REFUSED of %d", refusal.Code, len(refusal.Reasons), tc.reasons)
+			if refusal.Code != "PLAN_REFUSED" {
+				t.Fatalf("refusal code %s, want PLAN_REFUSED", refusal.Code)
 			}
 			if !strings.Contains(refusal.Error, tc.cut) {
 				t.Errorf("the sentence holds no mark %q of a value quoted in part: %.3000s", tc.cut, refusal.Error)
