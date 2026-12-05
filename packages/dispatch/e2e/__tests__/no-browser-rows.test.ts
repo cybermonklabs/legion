@@ -28,11 +28,8 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // three wall-clock projects (`clockProjectNames`, e2e/configurations.ts), the bus project
 // (`busProjectNames`, the same module) and the tool project (`toolProjectNames`, the same
 // module), in one listing (`outOfDefaultProjectNames`, the same module): they carry
-// `default: false`, the first three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of theirs, and `agent-workspace-timing.e2e.ts`, `failed-room.e2e.ts`,
-// `heavy-bodies.e2e.ts` and `nested-directive.e2e.ts` (52 rows in this head's wall-clock
-// listing), every row of `answer-parties.bus.e2e.ts` and `reference-picker-speed.e2e.ts`, the
-// tool project's row, reach the union below from it alone.
+// `default: false`. A listing that names no project holds none of their rows, so only this
+// listing adds the wall-clock, bus and tool rows to the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES and DISPATCH_E2E_SIGNIN and never the
 // ambient ones, so this file reads the same suite wherever it runs. That is also what lets the
