@@ -133,7 +133,7 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 //
 // A request whose `view` is other than exactly one observedView (stateViewOf says which) gets the
 // whole state, as a daemon without the view serves it. The route warns of such requests, because a
-// later version may refuse them, but the route authenticates nobody and the values are the
+// later version may refuse them, but the values are the
 // caller's, so it logs at most one warning in otherViewWarnEvery in all (otherViewWarnings.admit):
 // the warning names the values of the request it is logged for, the one view the route serves,
 // and how many such requests since the last warning were not logged.

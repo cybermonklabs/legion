@@ -150,7 +150,7 @@ func projectOf(key string) string {
 // wire rather than the Go type that writes it.
 func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}

@@ -86,7 +86,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -94,6 +94,11 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
+	// A Legion state token names its project and its secret, and the secret's path is marked
+	// secret, as chatTokenSecret is (daemon API contract entry 20261130025255).
+	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
+	require.ElementsMatch(t, []string{"project", "secret"}, token.Required)
+	require.True(t, token.Properties["secret"].Secret)
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {

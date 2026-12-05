@@ -32,8 +32,10 @@ import (
 	"time"
 )
 
-// StatePath is the daemon route a whole read (Intake.readWhole) reads a project's state from. It
-// authenticates nobody, and Dispatch sends it no credential.
+// StatePath is the daemon route a whole read (Intake.readWhole) reads a project's state from. The
+// daemon answers it only for a caller presenting one of its credentials (daemon API contract entry
+// 20261130025255), and Dispatch presents the read-only bearer the daemon's state_token_file holds
+// (WithBearer, stateToken).
 const StatePath = "/legion/v1/state"
 
 // RequestTimeout bounds one call to a daemon — the request and reading its body — unless the
@@ -94,6 +96,8 @@ func (responseTooLarge) Unwrap() error { return ErrResponseTooLarge }
 type Client struct {
 	baseURL string
 	http    *http.Client
+	// bearer is the read-only bearer State presents as its Authorization (WithBearer); "" for none.
+	bearer string
 }
 
 // Option configures a Client.
@@ -103,6 +107,12 @@ type Option func(*Client)
 // timeout without waiting out the production window.
 func WithTimeout(timeout time.Duration) Option {
 	return func(c *Client) { c.http.Timeout = timeout }
+}
+
+// WithBearer has State present token as its bearer: the read-only bearer the daemon's
+// state_token_file holds, which the daemon's state route admits and no other of its routes does.
+func WithBearer(token string) Option {
+	return func(c *Client) { c.bearer = token }
 }
 
 // New returns a client for the daemon at baseURL.
@@ -152,12 +162,16 @@ func callFailure(err error) error {
 // the 187 bytes of each issue's observed members, not by the whole issue (ResponseLimit). A daemon
 // of an earlier build ignores the query and serves its whole state, which the decode reads the
 // same way. The decode is loose — encoding/json ignores a field State does not name — so a daemon
-// that grows the route's shape is still read (state.go). The call carries no credential: the route
-// authenticates nobody.
+// that grows the route's shape is still read (state.go). The call presents the Client's bearer
+// where it has one (WithBearer), and a daemon that requires a credential answers a call without
+// one, or with another, 403, which is a failed read naming the status.
 func (c *Client) State(ctx context.Context) (State, int64, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+StatePath, nil)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("%w: build GET %s: %v", ErrUnavailable, StatePath, err)
+	}
+	if c.bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	// A setting's URL carries no query (api/settings_legion.go), so the view is the whole query.
 	request.URL.RawQuery = url.Values{"view": {stateView}}.Encode()

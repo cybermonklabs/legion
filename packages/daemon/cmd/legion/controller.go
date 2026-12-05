@@ -260,11 +260,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
-	// The state's repositories block (GET /legion/v1/state, unauthenticated) is read and
-	// validated before the capability mint: the mint revokes the incumbent controller's
+	// The state's repositories block (GET /legion/v1/state, with the operator's bearer) is read
+	// and validated before the capability mint: the mint revokes the incumbent controller's
 	// registration and grants (api.controllerSecret), so an unusable block found here must never
 	// cut a running controller off for a replacement that will not start.
-	if err := checkControllerRepositories(ctx, cfg.DaemonURL); err != nil {
+	if err := checkControllerRepositories(ctx, cfg.DaemonURL, operatorToken); err != nil {
 		removeDirs(created)
 		return 0, err
 	}
@@ -504,12 +504,13 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 }
 
 // checkControllerRepositories refuses a daemon whose repositories block cannot be read, and
-// answers nil for one that can: it reads the one unauthenticated route that serves the block
-// (GET /legion/v1/state's `repositories` field, the bytes `legion state --json` prints), which
-// this command, a caller the daemon places in no pod, is served in the shape this contract
-// writes. controllerStart runs it before the capability mint, so a daemon that does not answer as
-// a conforming one does is found before the mint revokes a running controller for a replacement
-// that will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
+// answers nil for one that can: it reads the one route that serves the block (GET
+// /legion/v1/state's `repositories` field, the bytes `legion state --json` prints) with the
+// operator's bearer, which every state read presents, and this command, a caller the daemon places
+// in no pod, is served it in the shape this contract writes. controllerStart runs it before the
+// capability mint, so a daemon that does not answer as a conforming one does, or refuses the
+// operator's bearer, is found before the mint revokes a running controller for a replacement that
+// will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
 // (main.go's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
@@ -524,15 +525,19 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // `legion` label"). It refuses only an unusable read: a body without a `repositories` object
 // (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
-func checkControllerRepositories(ctx context.Context, daemonURL string) error {
+func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken string) error {
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
+		hint := ""
+		if status == http.StatusForbidden {
+			hint = " — the operator token does not match the daemon's operator_token_file"
+		}
+		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s%s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)), hint)
 	}
 	var state struct {
 		Repositories *api.RepositoriesView `json:"repositories"`

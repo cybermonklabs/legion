@@ -721,7 +721,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 // names from one the daemon has still to reach. No Go unit test reaches that on a booted daemon.
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
 	}

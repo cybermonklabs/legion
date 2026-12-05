@@ -8,7 +8,11 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import { LegionDaemonApiError, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import {
+  LegionDaemonApiError,
+  type LegionDaemonClient,
+  type StateReader,
+} from "@legion/pi-shared/daemon-client";
 import {
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
@@ -66,6 +70,9 @@ export interface ControllerSession {
   readonly startCommand: (context: CommandContext) => Promise<void>;
   readonly isClaimedSession: (sessionID: string) => boolean;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
+  /** The credential the registered controller session's state reads present: the controller's
+   * claim token and its registration's secret (daemon API contract entry 20261130025255). */
+  readonly reader: (sessionID: string) => StateReader;
   /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
    * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503
    * is not made again, and a claim that fails from then on says nothing: the daemon-launched
@@ -111,6 +118,8 @@ export function createControllerSession(
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
+  // The registration's claim and secret, which the session's state reads present.
+  let controllerReader: StateReader | undefined;
   // Whether this process has ever sent LEGION_CONTROLLER_START_MESSAGE.
   let startMessageSent = false;
   // Whether the claim that made the last registration went on to hold the role and its topics: a
@@ -452,6 +461,7 @@ export function createControllerSession(
     claimComplete = false;
     mintControllerGrant = () =>
       client.controllerGrant({ sessionId: sessionID, secret: registration.secret });
+    controllerReader = { claimToken: registration.claimToken, secret: registration.secret };
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
@@ -917,6 +927,13 @@ export function createControllerSession(
     return mintControllerGrant();
   };
 
+  const reader = (sessionID: string): StateReader => {
+    if (controllerSessionID !== sessionID || controllerReader === undefined) {
+      throw new Error("Controller session is not registered; cannot read the daemon's state");
+    }
+    return controllerReader;
+  };
+
   return {
     claim,
     handleSessionStart,
@@ -925,6 +942,7 @@ export function createControllerSession(
     startCommand,
     isClaimedSession,
     mintGrant,
+    reader,
     stop: () => stopped.abort(),
   };
 }

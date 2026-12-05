@@ -690,7 +690,7 @@ func watchPhase(t *testing.T, d *daemon, issue string) *phaseWatch {
 // read is one read of the state, which keeps the issue's phase when it differs from the last kept.
 func (w *phaseWatch) read(client *http.Client, base, issue string) {
 	var state api.State
-	response, err := client.Get(base + "/legion/v1/state")
+	response, err := operatorGet(context.Background(), client, base+"/legion/v1/state")
 	if err == nil {
 		err = json.NewDecoder(response.Body).Decode(&state)
 		response.Body.Close()

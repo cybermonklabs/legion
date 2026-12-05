@@ -72,6 +72,9 @@ const CONTRACT = 60;
 const CLAIM_SECRET = fixtureSecret("claim");
 /** The boot token the pane hands a registering session. */
 const BOOT_TOKEN = fixtureSecret("boot");
+/** The credential a state or record read below presents: a claim and the secret its
+ * registration was issued (`StateReader`). */
+const READER = { claimToken: "legion-legion-legion-208-implementer", secret: CLAIM_SECRET };
 
 const registration = {
   bootToken: BOOT_TOKEN,
@@ -413,10 +416,79 @@ test("reads the daemon's state over a bodyless GET", async () => {
   const { fetch, requests } = daemon(() => Response.json(state));
 
   await expect(
-    createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch }).state()
+    createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch }).state(
+      READER
+    )
   ).resolves.toEqual(state as never);
   expect(requests).toEqual([
     { method: "GET", url: "http://daemon.test/legion/v1/state", body: undefined },
+  ]);
+});
+
+/** The Authorization and Legion-Claim each request carried, by method and path. */
+function credentialRecorder(answer: (url: URL) => Response): {
+  readonly fetch: typeof fetch;
+  readonly seen: { path: string; authorization: string | null; claim: string | null }[];
+} {
+  const seen: { path: string; authorization: string | null; claim: string | null }[] = [];
+  const stub = (async (input, init) => {
+    const url = new URL(input.toString());
+    const headers = new Headers(init?.headers);
+    seen.push({
+      path: `${init?.method ?? "GET"} ${url.pathname}`,
+      authorization: headers.get("Authorization"),
+      claim: headers.get("Legion-Claim"),
+    });
+    return answer(url);
+  }) as typeof fetch;
+  return { fetch: stub, seen };
+}
+
+// Daemon API contract entry 20261130025255: the state and an issue's record answer only a caller
+// presenting a credential of the daemon. A session presents the secret its registration was
+// issued, as the bearer, with the claim it was issued for in Legion-Claim: a role's claim, or the
+// controller's.
+// No other request of the client carries the secret in a header.
+test("the state and record reads present the reader's secret with its claim, and no other request does", async () => {
+  const role = daemonFixture("register.json") as { claimToken: string; secret: string };
+  const controller = daemonFixture("register-controller.json") as {
+    claimToken: string;
+    secret: string;
+  };
+  const { fetch, seen } = credentialRecorder((url) => {
+    if (url.pathname === "/legion/v1/state") return Response.json(PARED_STATE);
+    if (url.pathname === "/healthz") return Response.json({ project: "legion" });
+    if (url.pathname.endsWith("/record")) return Response.json({ phase: "implementing" });
+    return new Response(null, { status: 204 });
+  });
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+
+  await client.state(role);
+  await client.record("LEGION-208", { reader: role });
+  await client.state(controller);
+  await client.health();
+  await client.exit({
+    claimToken: role.claimToken,
+    sessionId: registration.sessionId,
+    secret: role.secret,
+    generation: 3,
+    reason: "session ended",
+  });
+
+  const asRole = { authorization: `Bearer ${role.secret}`, claim: role.claimToken };
+  expect(seen).toEqual([
+    { path: "GET /legion/v1/state", ...asRole },
+    { path: "GET /legion/v1/issues/LEGION-208/record", ...asRole },
+    {
+      path: "GET /legion/v1/state",
+      authorization: `Bearer ${controller.secret}`,
+      claim: controller.claimToken,
+    },
+    { path: "GET /healthz", authorization: null, claim: null },
+    { path: "POST /legion/v1/claims/exit", authorization: null, claim: null },
   ]);
 });
 
@@ -451,7 +523,7 @@ test("a state from a daemon a release ahead parses without its unknown top-level
     generation: 1,
   };
 
-  await expect(client.state()).resolves.toEqual(state as never);
+  await expect(client.state(READER)).resolves.toEqual(state as never);
   await expect(
     executePhaseOp(
       {
@@ -1029,7 +1101,7 @@ test("a body that drops a field the plugin reads, or carries one of a type the c
     pluginContract: CONTRACT,
     fetch: daemon(() => Response.json(without(state, "issues"))).fetch,
   })
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
   expect(dropped).toBeInstanceOf(LegionDaemonContractError);
   expect((dropped as Error).message).toContain("issues");
@@ -1043,7 +1115,7 @@ test("a body that drops a field the plugin reads, or carries one of a type the c
       })
     ).fetch,
   })
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
   expect(mistyped).toBeInstanceOf(LegionDaemonContractError);
   expect((mistyped as Error).message).toContain("issues.LEGION-208.generation");
@@ -1064,7 +1136,7 @@ function refusing(status: number, code: string): LegionDaemonClient {
 
 test("a 409 refusal keeps its stable code through a key no schema names", async () => {
   const refused = await refusing(409, "GATE_UNAPPROVED")
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
 
   expect(refused).toBeInstanceOf(LegionDaemonApiError);
@@ -1209,7 +1281,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
 
 test("a 502 refusal keeps its stable code through a key no schema names, and is the daemon's own answer, which is handed back rather than retried for ten minutes", async () => {
   const client = refusing(502, "DISPATCH_FAILED");
-  const refused = await client.state().catch((error: unknown) => error);
+  const refused = await client.state(READER).catch((error: unknown) => error);
 
   expect(refused).toBeInstanceOf(LegionDaemonApiError);
   expect(refused).toMatchObject({ status: 502, code: "DISPATCH_FAILED" });
@@ -1223,7 +1295,7 @@ test("a 502 refusal keeps its stable code through a key no schema names, and is 
     "read the state",
     async () => {
       attempts += 1;
-      return client.state();
+      return client.state(READER);
     },
     {
       now: () => clock,
@@ -1278,7 +1350,7 @@ test.each([
   "a proxy's page answering %i is an outage the restart retry waits out, %s",
   async (status, reading) => {
     const { client, attempts } = behindAProxy(status);
-    const first = await client.state().catch((error: unknown) => error);
+    const first = await client.state(READER).catch((error: unknown) => error);
     expect(first).toMatchObject({ status, code: undefined, refusalShape: false });
     expect(daemonUnreachable(first)).toBe(reading);
 
@@ -1286,7 +1358,7 @@ test.each([
     let clock = 0;
     const refused = (await retryWhileDaemonRestarts(
       "handoff_complete",
-      () => proxied.client.state(),
+      () => proxied.client.state(READER),
       {
         now: () => clock,
         sleep: async (ms: number) => {
@@ -1318,7 +1390,7 @@ test.each([408, 429, 500, 502, 503, 504])(
         return Response.json({ error: sentence }, { status });
       }) as typeof fetch,
     });
-    const first = await client.state().catch((error: unknown) => error);
+    const first = await client.state(READER).catch((error: unknown) => error);
     expect(first).toBeInstanceOf(LegionDaemonApiError);
     expect(first).toMatchObject({ status, code: undefined, detail: sentence, refusalShape: true });
     expect(daemonUnreachable(first)).toBeUndefined();
@@ -1327,7 +1399,7 @@ test.each([408, 429, 500, 502, 503, 504])(
     let clock = 0;
     const waits: number[] = [];
     const told: string[] = [];
-    const refused = await retryWhileDaemonRestarts("handoff_complete", () => client.state(), {
+    const refused = await retryWhileDaemonRestarts("handoff_complete", () => client.state(READER), {
       now: () => clock,
       sleep: async (ms: number) => {
         waits.push(ms);
@@ -1444,7 +1516,7 @@ test("an answer with every field no plugin code reads left out is read whole", a
     fetch: stating(PARED_STATE, CONTRACT),
   });
 
-  await expect(client.state()).resolves.toEqual(PARED_STATE as never);
+  await expect(client.state(READER)).resolves.toEqual(PARED_STATE as never);
 
   // The per-issue record and the health body, pared the same way.
   const record = { phase: "done", check: { role: "tester", looks: 2, last: false } };
@@ -1452,7 +1524,7 @@ test("an answer with every field no plugin code reads left out is read whole", a
     pluginContract: CONTRACT,
     fetch: stating(record, CONTRACT),
   });
-  await expect(reading.record("LEGION-208")).resolves.toEqual(record as never);
+  await expect(reading.record("LEGION-208", { reader: READER })).resolves.toEqual(record as never);
 
   const healthy = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1467,7 +1539,7 @@ test("an answer whose field carries a type the contract does not describe is ref
     fetch: stating({ ...PARED_STATE, issues: { "LEGION-208": { phase: 7 } } }, CONTRACT),
   });
 
-  const refused = await client.state().catch((error: unknown) => error);
+  const refused = await client.state(READER).catch((error: unknown) => error);
   expect(refused).toBeInstanceOf(LegionDaemonContractError);
   expect((refused as Error).message).toContain("issues.LEGION-208.phase");
   // The phrase the refusal opens with, spelled here rather than taken from the client: a reader
@@ -1486,7 +1558,7 @@ async function refusalFrom(daemonContract: number | undefined): Promise<Error> {
     pluginContract: CONTRACT,
     fetch: stating({ daemon: { project: "legion" }, secret: BODY_SECRET }, daemonContract),
   });
-  return (await client.state().catch((error: unknown) => error)) as Error;
+  return (await client.state(READER).catch((error: unknown) => error)) as Error;
 }
 
 /** A value only the body carries: no refusal message may quote it. */
@@ -1546,7 +1618,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
     });
 
   const behind = await proxied(CONTRACT + 1)
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
   expect(behind).toBeInstanceOf(LegionDaemonApiError);
   expect(behind).toMatchObject({ status: 503, code: undefined, refusalShape: false });
@@ -1567,7 +1639,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   expect((behind as LegionDaemonApiError).message.length).toBeLessThan(400);
 
   const ahead = await proxied(CONTRACT - 1)
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
   expect(ahead).toBeInstanceOf(LegionDaemonApiError);
   expect(ahead).toMatchObject({ status: 503, code: undefined });
@@ -1580,7 +1652,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   // refusal names its length in bytes and quotes none of it.
   const bare = `${"a".repeat(180)}${BODY_SECRET}`;
   const word = await proxied(CONTRACT + 1, bare)
-    .state()
+    .state(READER)
     .catch((error: unknown) => error);
   expect(word).toBeInstanceOf(LegionDaemonApiError);
   const wordDetail = (word as LegionDaemonApiError).detail;
@@ -1610,7 +1682,7 @@ test("a refusal raised on the retry of a dropped attempt says the earlier attemp
   });
 
   let clock = 0;
-  const refused = (await retryWhileDaemonRestarts("handoff_complete", () => client.state(), {
+  const refused = (await retryWhileDaemonRestarts("handoff_complete", () => client.state(READER), {
     now: () => clock,
     sleep: async (ms: number) => {
       clock += ms;
@@ -1646,8 +1718,8 @@ test("every request states this build's contract, a GET included", async () => {
     fetch: recording,
   });
 
-  await client.state();
-  await client.record("LEGION-208");
+  await client.state(READER);
+  await client.record("LEGION-208", { reader: READER });
   await client.health();
   await client.daemonContract();
   await client.exit({
@@ -1676,26 +1748,32 @@ test("a record read answers undefined for RECORD_NOT_FOUND and throws for every 
       404
     ),
   });
-  await expect(absent.record("LEGION-404")).resolves.toBeUndefined();
+  await expect(absent.record("LEGION-404", { reader: READER })).resolves.toBeUndefined();
 
   // A 404 of another code is a read that failed, not an absent record.
   const otherCode = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: stating({ code: "ISSUE_NOT_FOUND", error: "no such issue" }, CONTRACT, 404),
   });
-  await expect(otherCode.record("LEGION-404")).rejects.toBeInstanceOf(LegionDaemonApiError);
+  await expect(otherCode.record("LEGION-404", { reader: READER })).rejects.toBeInstanceOf(
+    LegionDaemonApiError
+  );
 
   const refused = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: stating({ error: "the daemon is restarting" }, CONTRACT, 503),
   });
-  await expect(refused.record("LEGION-208")).rejects.toBeInstanceOf(LegionDaemonApiError);
+  await expect(refused.record("LEGION-208", { reader: READER })).rejects.toBeInstanceOf(
+    LegionDaemonApiError
+  );
 
   const unreadable = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: stating({ status: "ok" }, CONTRACT),
   });
-  await expect(unreadable.record("LEGION-208")).rejects.toBeInstanceOf(LegionDaemonContractError);
+  await expect(unreadable.record("LEGION-208", { reader: READER })).rejects.toBeInstanceOf(
+    LegionDaemonContractError
+  );
 });
 
 test("the daemon's contract is read from the header, and no body is parsed", async () => {
