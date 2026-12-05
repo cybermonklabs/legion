@@ -24,10 +24,19 @@
  *  records the first row's key beside the highest key of the priority's issues, which it reads
  *  from the API 200 rows at a time: the highest number, the first in the server's order of two
  *  that share it, as the Key column sorts. A later page that fails to load there fails the row,
- *  which the script reads as a run that cannot measure. It writes all of that as JSON to
+ *  which the script reads as a run that cannot measure.
+ *
+ *  A third context (`priority-page-lab/waiting`) opens the page twice with a view already set:
+ *  sorted by Key, descending, over every status (`w.nofilter=1&w.sort=-key`), and that sort with
+ *  the Assignee filter set to `PRIORITY_PAGE_LAB_ASSIGNEE` (`w.f.assignee`). Each load's later
+ *  pages of the work are held in the browser until the table, drawn from the pages before them,
+ *  has been read: the keys of the rows it draws (`held`) and the words it says in place of rows
+ *  (`says`). They are then let through, and once every issue is in it records the rows drawn
+ *  again (`after`). A table that sorts or filters the rows in so far draws a part of the result as
+ *  the whole; this one draws no row and says it waits. It writes all of that as JSON to
  *  `PRIORITY_PAGE_LAB_OUT`; the script prints the check's lines from it. */
 import { writeFileSync } from "node:fs";
-import { expect, type Request, test } from "@playwright/test";
+import { expect, type Page, type Request, test } from "@playwright/test";
 
 import { drawnKeys, holdToFirstRowReads, isIssueList, keysOf, ROW } from "./priority-page-reads";
 import { signIn } from "./users";
@@ -39,6 +48,10 @@ const assignee = process.env.PRIORITY_PAGE_LAB_ASSIGNEE ?? "";
 const assigned = process.env.PRIORITY_PAGE_LAB_ASSIGNED ?? "";
 const agentPrefix = "priority-page-lab";
 const FIRST_ROW_MS = 30_000;
+/** What the table says in place of rows while a view waits for every page
+ *  (`IssuesTable`'s `waitingForRows`), and where a view matches no row. */
+const WAITS_WORDS = "Filters and sorts apply once every issue is in.";
+const NO_MATCH = "No issues match these filters.";
 
 test("the priority page's first rows, the reads behind them, and the whole result", async ({
   browser,
@@ -47,7 +60,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     out === undefined,
     "only e2e/acceptance/priority-page-lab.sh runs this, over its corpus"
   );
-  test.setTimeout(loads * (FIRST_ROW_MS + 15_000) + 300_000);
+  test.setTimeout(loads * (FIRST_ROW_MS + 15_000) + 900_000);
   const recorded: { agent: string; sent: string[]; behind: number[]; firstRowMs: number | null }[] =
     [];
   for (let n = 1; n <= loads; n++) {
@@ -91,16 +104,16 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   // within the wait, as one whose first read the server refuses, shows neither whole-result row.
   // A later page that fails ends the notice too, with the table's alert in its place: the rows in
   // are then not every issue, and the run cannot measure the whole result.
-  const everyIssueIn = async () => {
+  const everyIssueIn = async (on: Page = page) => {
     try {
-      await page.locator(ROW).first().waitFor({ timeout: 60_000 });
+      await on.locator(ROW).first().waitFor({ timeout: 60_000 });
     } catch {
       return false;
     }
-    await expect(page.getByText(/Loading the rest of the issues/)).toHaveCount(0, {
+    await expect(on.getByText(/Loading the rest of the issues/)).toHaveCount(0, {
       timeout: 180_000,
     });
-    const failed = page.getByRole("alert").filter({ hasText: /Could not load (closed )?issues\./ });
+    const failed = on.getByRole("alert").filter({ hasText: /Could not load (closed )?issues\./ });
     // The render that ends the notice draws this alert where a later page failed, so one read holds.
     if ((await failed.count()) > 0)
       throw new Error(
@@ -159,8 +172,52 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     if (body.issues.length === 0 || offset >= body.total) break;
   }
   await context.close();
+
+  // While later pages load: two loads whose address already sets a sort, and a filter beside it,
+  // each with its later pages of the work held in the browser until the table has been read.
+  const waitingContext = await browser.newContext({ userAgent: `${agentPrefix}/waiting` });
+  await signIn(waitingContext, "alice");
+  const waitingPage = await waitingContext.newPage();
+  let later = Promise.withResolvers<void>();
+  await waitingPage.route(isIssueList, async (route) => {
+    const url = new URL(route.request().url());
+    if (
+      url.searchParams.get("advances") === priority &&
+      Number(url.searchParams.get("offset") ?? "0") > 0
+    )
+      await later.promise;
+    return route.continue();
+  });
+  const whileLoading = async (search: string) => {
+    later = Promise.withResolvers<void>();
+    await waitingPage.goto(`/priorities/${priority}${search}`);
+    const waits = waitingPage.getByText(WAITS_WORDS, { exact: true });
+    const nothing = waitingPage.getByText(NO_MATCH, { exact: true });
+    let held: (string | null)[] = [];
+    let says: string | null = null;
+    try {
+      // The table drawn from the pages before the held ones: rows, or words in their place.
+      await waitingPage.locator(ROW).first().or(waits).or(nothing).waitFor({ timeout: 60_000 });
+      held = await drawnKeys(waitingPage);
+      says =
+        (await waits.count()) > 0 ? WAITS_WORDS : (await nothing.count()) > 0 ? NO_MATCH : null;
+    } catch {
+      // Neither rows nor words within the wait: `held` stays empty and `says` null.
+    } finally {
+      later.resolve();
+    }
+    const after = (await everyIssueIn(waitingPage)) ? await drawnKeys(waitingPage) : [];
+    return { held, says, after };
+  };
+  const sorted = await whileLoading("?w.nofilter=1&w.sort=-key");
+  const filtered = await whileLoading(`?w.sort=-key&w.f.assignee=${encodeURIComponent(assignee)}`);
+  await waitingContext.close();
   writeFileSync(
     out ?? "",
-    JSON.stringify({ loads: recorded, whole: { assigneeShown, first, highest: highest?.key } })
+    JSON.stringify({
+      loads: recorded,
+      whole: { assigneeShown, first, highest: highest?.key },
+      waiting: { sorted, filtered },
+    })
   );
 });

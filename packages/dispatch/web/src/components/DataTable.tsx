@@ -490,7 +490,8 @@ export interface DataTableProps<Row> {
   readonly leaving?: (id: string) => boolean;
   /** When the table's sorts and filters apply, while they wait for rows still loading: words
    *  each header's sort and filter add to their names, `once every issue is in` on a table read in
-   *  pages (`IssuesTable`). Unset, they apply as they are set, and say nothing more. */
+   *  pages (`IssuesTable`). While it is set the pager counts none of the rows, which are part of
+   *  the table's (`Pager`'s `loading`). Unset, they apply as they are set, and say nothing more. */
   readonly waits?: string;
 }
 
@@ -866,7 +867,14 @@ export function DataTable<Row>({
       </div>
 
       {pager === undefined ? null : (
-        <Pager {...pager} noun={noun} pagerRef={layout.pagerRef} size={size} table={table} />
+        <Pager
+          {...pager}
+          loading={waits !== undefined}
+          noun={noun}
+          pagerRef={layout.pagerRef}
+          size={size}
+          table={table}
+        />
       )}
     </>
   );

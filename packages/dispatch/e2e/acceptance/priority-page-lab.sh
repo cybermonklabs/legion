@@ -11,6 +11,15 @@
 # build Job, as the issue's other lab checks run. DISPATCH_TEST_DATABASE_URL names a loopback
 # Postgres server on which this run makes a database of its own and drops it at its end.
 #
+# The form in which the checkout's web app reads the in-flight fault list and listAll is an input
+# of the run, read before the seed. By default it is a page of ISSUE_PAGE_ROWS rows at a time, the
+# count web/src/api/issue-pages.ts exports, and the run cannot measure a checkout that does not
+# export it, however the import fails: a moved module, a renamed constant or a broken import would
+# otherwise read as a checkout whose app reads both whole, and the run would time reads the app no
+# longer sends. READS_WHOLE=1, which only the check's control at the merge base sets, names the
+# whole form, whose web app holds no such module; the run then cannot measure a checkout that does
+# export the count, whose app pages what the run would read whole. It prints the form it reads in.
+#
 # Its steps, in order:
 #   1. The seed: TestWriteTheListCorpusForABrowser (packages/envoy/internal/dispatch/api) writes
 #      the corpus and fills priority_members into that database, and leaves it there.
@@ -24,13 +33,14 @@
 #      reads each read's elapsed_ms from the access log, by the user agent and the order of the
 #      load's issue list reads. One more context waits until the table says every issue is in,
 #      filters by that assignee, then opens the page with every status, waits again and sorts by
-#      Key, descending.
+#      Key, descending. A third opens the page twice with the view already set - the Key sort,
+#      then that sort with the assignee filter - holds each load's later pages in the browser
+#      until it has read the table, then lets them through and reads the table again.
 #   4. The callers that were unpaged before R5 (dispatch://INFRA-1098/comment/26341ff1, point 5):
 #      each read 20 times as the checkout's web app sends it, its elapsed_ms read from the access
-#      log. The in-flight fault list and the table's listAll are read a page of ISSUE_PAGE_ROWS at
-#      a time where the checkout's web app reads them so (web/src/api/issue-pages.ts), every page
-#      read counted in the line's p90, and whole where the checkout has no such module, as at the
-#      merge base; the parked fault list is read whole.
+#      log. The in-flight fault list and the table's listAll are read in the run's form: a page of
+#      ISSUE_PAGE_ROWS at a time, every page read counted in the line's p90, or whole under
+#      READS_WHOLE=1; the parked fault list is read whole.
 #
 # It prints the check's lines, each exactly as the check's `run` greps it:
 #   the first rows: p90 N ms over 20 loads, at most 75 ms          (or `, over 75 ms`)
@@ -39,9 +49,15 @@
 #                                    (or `paged: a read behind the first rows carries no limit`)
 #   whole result: the assignee filter shows the issue on the last page   (or `does not show`)
 #   whole result: the key sort shows the highest key first               (or `does not show`)
+#   while pages load: the filter and the sort show no partial result, then the whole result
+#            (or `while pages load: a filter or a sort shows a partial result (...)`, or `... does
+#            not show the whole result once every page is in (...)`)
 #   the in-flight fault list: p90 N ms over 20 reads, at most 75 ms      (or `, over 75 ms`)
 #   the parked fault list: p90 N ms over 20 reads, at most 75 ms         (or `, over 75 ms`)
 #   listAll: p90 N ms over 20 reads, at most 75 ms                       (or `, over 75 ms`)
+# and two lines no grep of the check reads: the form it reads in (`reads: ...`), first, and the
+# server's time for the reads of one listAll together, which an issues table action waits for:
+#   listAll's reads of one run together: p90 N ms over 20 runs of M reads
 #
 # Exit codes: 0 every line holds; 1 a line misses, a load showed no row, or a measured read
 # answered other than 200; 2 the run cannot measure (a tool or an input missing, a step that
@@ -52,7 +68,7 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_TEST_DATABASE_URL=postgres://user@127.0.0.1:5432/postgres \
+Usage: DISPATCH_TEST_DATABASE_URL=postgres://user@127.0.0.1:5432/postgres [READS_WHOLE=1] \
          bash e2e/acceptance/priority-page-lab.sh      (from packages/dispatch)
 USAGE
 }
@@ -91,6 +107,27 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# The form in which the checkout's web app reads the in-flight fault list and listAll (step four),
+# taken before anything is seeded or built, so that a run that cannot measure ends at once.
+case "${READS_WHOLE:-}" in
+  '') reads_whole=0 ;;
+  1) reads_whole=1 ;;
+  *) cannot_measure "READS_WHOLE is $READS_WHOLE: only 1 sets it" ;;
+esac
+readonly reads_whole
+page_rows="$(bun -e 'import("./web/src/api/issue-pages.ts").then((m) => console.log(m.ISSUE_PAGE_ROWS))' 2>"$work/issue-pages")"
+if ((reads_whole)); then
+  [[ ! "$page_rows" =~ ^[1-9][0-9]*$ ]] ||
+    cannot_measure "READS_WHOLE=1, but web/src/api/issue-pages.ts exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app reads the in-flight fault list and listAll a page at a time"
+  page_rows=''
+  printf 'reads: the in-flight fault list and listAll whole (READS_WHOLE=1)\n'
+else
+  [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] ||
+    cannot_measure "web/src/api/issue-pages.ts exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages")): name READS_WHOLE=1 for a checkout whose web app reads the in-flight fault list and listAll whole"
+  printf 'reads: the in-flight fault list and listAll a page of %d rows at a time (ISSUE_PAGE_ROWS)\n' "$page_rows"
+fi
+readonly page_rows
 
 # The corpus's database: the admin URL with its database replaced, its options kept.
 query=''
@@ -166,13 +203,11 @@ browsed=$?
   cannot_measure "the browser run did not finish (Playwright exited $browsed): $(tail -c 2000 "$work/playwright.log")"
 
 # Fourth, the callers that read these listings outside the page's first rows, each as the
-# checkout's web app sends it: the in-flight fault list and listAll a page of ISSUE_PAGE_ROWS at a
-# time where web/src/api/issue-pages.ts holds it (readsInPages, everyAdvancesIssue), and whole
-# where it does not; the parked fault list whole.
+# checkout's web app sends it: the in-flight fault list and listAll in the run's form, a page of
+# ISSUE_PAGE_ROWS at a time (readsInPages, everyAdvancesIssue) or whole under READS_WHOLE=1; the
+# parked fault list whole.
 in_flight="/api/v1/issues?advances=none&status=in_progress&status=testing&status=needs_review&status=retro&open=true"
 parked="/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true&open=true"
-page_rows="$(bun -e 'import("./web/src/api/issue-pages.ts").then((m) => console.log(m.ISSUE_PAGE_ROWS ?? ""), () => console.log(""))' 2>/dev/null)"
-[[ -z "$page_rows" || "$page_rows" =~ ^[1-9][0-9]*$ ]] || cannot_measure "ISSUE_PAGE_ROWS reads $page_rows"
 declare -A failed_reads=()
 # read_as FORM PATH N: PATH as the checkout's web app reads it, with the User-Agent of FORM's read N:
 # whole, or where the app pages it (`page_rows`), every page of it in turn.
@@ -286,6 +321,30 @@ else
   failed=1
 fi
 
+# While later pages load, from the third context's two loads with a view already set: the key
+# sort, and the assignee filter beside it. Each table drawn while the later pages were held must
+# draw no row and say it waits, or draw what it draws once every page is in (a table that read the
+# listing whole), and then the whole result: the highest key first, and the assigned issue alone.
+jq -e '.waiting.sorted.held and .waiting.filtered.held' "$work/browser.json" >/dev/null ||
+  cannot_measure "the browser run recorded no load while later pages were held"
+# shellcheck disable=SC2016 # each jq filter names jq variables, not shell ones
+held_ok="$(jq -r --arg waits 'Filters and sorts apply once every issue is in.' '.waiting
+  | [.sorted, .filtered] | all((.held == [] and .says == $waits) or .held == .after)' "$work/browser.json")"
+# shellcheck disable=SC2016
+whole_ok="$(jq -r --arg highest "$highest" --arg assigned "$assigned" '.waiting
+  | .sorted.after[0] == $highest and .filtered.after == [$assigned]' "$work/browser.json")"
+if [[ "$held_ok" != true ]]; then
+  printf 'while pages load: a filter or a sort shows a partial result (%s)\n' \
+    "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$work/browser.json")"
+  failed=1
+elif [[ "$whole_ok" != true ]]; then
+  printf 'while pages load: a filter or a sort does not show the whole result once every page is in (%s)\n' \
+    "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$work/browser.json")"
+  failed=1
+else
+  printf 'while pages load: the filter and the sort show no partial result, then the whole result\n'
+fi
+
 # The reads outside the page's first rows.
 for form in in-flight parked listall; do
   awk -v p="$agent_prefix/$form/" 'index($1, p) == 1 { print $3 }' "$work/reads" >"$work/elapsed-$form"
@@ -299,5 +358,16 @@ for form in in-flight parked listall; do
     failed=1
   fi
 done
+
+# The server's time for the reads of one listAll together, which an issues table action waits
+# for, the reads one after another: each read of a run is a request of its own, and the bound
+# above holds each request.
+awk -v p="$agent_prefix/listall/" 'index($1, p) == 1 { sum[$1] += $3; n[$1]++ }
+  END { for (run in sum) print sum[run], n[run] }' "$work/reads" >"$work/listall-runs"
+cut -d' ' -f1 "$work/listall-runs" >"$work/listall-together"
+printf "listAll's reads of one run together: p90 %d ms over %d runs of %s reads\n" \
+  "$(p90 "$work/listall-together")" "$(wc -l <"$work/listall-together")" \
+  "$(awk 'NR == 1 || $2 < least { least = $2 } $2 > most { most = $2 }
+    END { print (least == most ? least : least " to " most) }' "$work/listall-runs")"
 
 exit "$failed"

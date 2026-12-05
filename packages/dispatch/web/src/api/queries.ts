@@ -521,6 +521,27 @@ export function issuesOfPages(pages: readonly IssueSummaryPage[]): IssueSummary[
   return [...byKey.values()];
 }
 
+/** Whether the pages disagree on the listing's total, or the unique rows (`issuesOfPages`) do
+ *  not match that total. Each page reads the listing as it stands then (`issue_page.go`): a
+ *  removal before a page edge can skip a row while a stale row keeps the unique count equal to
+ *  the final total. Comparing every page's total detects that change too, and the listing is
+ *  read again from the first page. This is not a snapshot check: a removal and an insertion
+ *  between the same two page reads can preserve every total and the unique count while a row
+ *  is missed. These counts cannot detect that case. */
+export function missesAnIssue(
+  pages: readonly IssueSummaryPage[],
+  issues: readonly IssueSummary[]
+): boolean {
+  const total = pages.at(-1)?.total ?? 0;
+  return issues.length !== total || pages.some((page) => page.total !== total);
+}
+
+/** How many times a listing read a page at a time is read again, one time after another, while
+ *  its pages fail the consistency check (`missesAnIssue`), before the read fails: a listing that
+ *  changes under every read, or a server whose rows never reach its count, would otherwise be
+ *  read again without end. */
+export const ISSUE_PAGES_READ_AGAIN = 2;
+
 /** The pages of an advances listing, `ISSUE_PAGE_ROWS` issues each, in the order the server
  *  answers the listing in: lifecycle status, then rank (`advancesIssuePage`). Its key is the
  *  listing's own with `pages` after it, under `["issues", "advances"]` as the listing's is, so the
@@ -536,19 +557,27 @@ export const advancesIssuePagesQuery = (listing: AdvancesListing, open = false) 
   });
 
 /** Every issue of an advances listing, closed ones included, read afresh a page of
- *  `ISSUE_PAGE_ROWS` at a time until the count the pages carry is reached, each issue once
- *  (`issuesOfPages`): the listing an issues table action checks itself against (`listAll`,
- *  `issues-table-actions.ts`). Read whole, the largest priority's 2,977 issues took 92 to 103 ms
- *  in the lab on `main`, over the 75 ms that stands for production's 200 (build Job
- *  `infra-5609-cutbc-t2-zx5rs`); each page of 200 is a read of its own within it. */
+ *  `ISSUE_PAGE_ROWS` at a time, one page after another, until the count the pages carry is
+ *  reached, each issue once (`issuesOfPages`), and read again from its first page where the
+ *  pages fail the consistency check (`missesAnIssue`): the listing an issues table action checks
+ *  itself against (`listAll`, `issues-table-actions.ts`). The lab's 75 ms bound is per request,
+ *  not per action: the action waits for each page in turn, fifteen for the largest priority.
+ *  Count agreement does not prove a snapshot; `missesAnIssue` describes the undetectable case. */
 export async function everyAdvancesIssue(listing: AdvancesListing): Promise<IssueSummary[]> {
-  const pages: IssueSummaryPage[] = [];
-  for (let offset: number | undefined = 0; offset !== undefined; ) {
-    const page = await advancesIssuePage(listing, false, offset);
-    pages.push(page);
-    offset = nextIssueOffset(page);
+  for (let read = 0; ; read++) {
+    const pages: IssueSummaryPage[] = [];
+    for (let offset: number | undefined = 0; offset !== undefined; ) {
+      const page = await advancesIssuePage(listing, false, offset);
+      pages.push(page);
+      offset = nextIssueOffset(page);
+    }
+    const issues = issuesOfPages(pages);
+    if (!missesAnIssue(pages, issues)) return issues;
+    if (read === ISSUE_PAGES_READ_AGAIN)
+      throw new Error(
+        `Could not read every issue of the listing: it changed while its pages were read, ${read + 1} times in a row. Try again.`
+      );
   }
-  return issuesOfPages(pages);
 }
 
 /** Every live priority with the work under each and the two faults beside them

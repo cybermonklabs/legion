@@ -153,13 +153,9 @@ export function probeLogAnswer(agent: string, after: string): string[] {
 }
 
 /** The line that ends a probe, and the values it names, each one the next look takes: PROBE_ID,
- *  PROBE_AT and PROBE_STOPPED, then each of `more`, the values of that look's own. */
-export function probeLineWith(...more: readonly string[]): RegExp {
-  const values = more.map((name) => ` ${name}=(\\S+)`).join("");
-  return new RegExp(
-    `^PROBE_ID=([0-9a-f]{40}/[0-9a-f]{16}) PROBE_AT=(\\S+) PROBE_STOPPED=(\\S+)${values}$`
-  );
-}
+ *  PROBE_AT and PROBE_STOPPED. */
+export const probeLine =
+  /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+)$/;
 
 /** Writes `log` into `dir`/log, a line each, and answers the environment that carries each
  *  stand-in of `bodies`, which is the lines of a bash function: a `BASH_FUNC_<name>%%` variable,

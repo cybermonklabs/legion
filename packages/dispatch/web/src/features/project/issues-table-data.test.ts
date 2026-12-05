@@ -1,6 +1,6 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../../api/client";
@@ -72,19 +72,55 @@ test("a whole advances listing is read a page of 200 at a time, every issue once
   ]);
 });
 
-/** Two pages a write moved CORE-2 across the edge of between their reads: the first holds it
- *  where it stood, and the second, read after the write, holds it again, retitled. */
-const movedAcrossAnEdge = () => [
+/** A page as the stand-in answers it, but for where it starts and how many rows it asks for. */
+type Answer = { issues: IssueSummary[]; total: number };
+
+/** Two pages read across a write that put CORE-4 before the edge between them: the first holds
+ *  CORE-1 and CORE-2 of the three issues the listing held; the second, read after the write,
+ *  holds CORE-2 again, retitled, and CORE-3, and counts the four issues the listing holds now.
+ *  CORE-4 is on neither. */
+const movedAcrossAnEdge = (): Answer[] => [
   { issues: [row("CORE-1"), row("CORE-2")], total: 3 },
   { issues: [{ ...row("CORE-2"), title: "Moved" }, row("CORE-3")], total: 4 },
 ];
 
-/** Answers each page read with the next of `answers`, and nothing once they run out. */
-function answerPages(answers: { issues: IssueSummary[]; total: number }[]) {
+/** The listing after that write, on one page, as a read of it from the first page answers. */
+const afterTheWrite = (): Answer => ({
+  issues: [row("CORE-1"), row("CORE-4"), { ...row("CORE-2"), title: "Moved" }, row("CORE-3")],
+  total: 4,
+});
+
+/** CORE-1 leaves after page 0 is read, shifting CORE-3 before page 1's offset. The unique count
+ *  still equals the final total, but CORE-3 was never read and CORE-1 is stale. */
+const removedBeforeAnEdge = (): Answer[] => [
+  { issues: [row("CORE-1"), row("CORE-2")], total: 4 },
+  { issues: [row("CORE-4")], total: 3 },
+];
+const afterTheRemoval: Answer = {
+  issues: [row("CORE-2"), row("CORE-3"), row("CORE-4")],
+  total: 3,
+};
+
+/** Answers each page read with the next of `answers`, once that answer settles, and nothing once
+ *  they run out. */
+function answerPages(answers: (Answer | Promise<Answer>)[]) {
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
-    const answer = answers.shift() ?? { issues: [], total: 0 };
+    const answer = (await answers.shift()) ?? { issues: [], total: 0 };
     return { ...answer, limit: options.limit, offset: options.offset };
   });
+  restores.push(() => pages.mockRestore());
+  return pages;
+}
+
+/** Answers every read of the listing as the two pages that miss CORE-4 (`movedAcrossAnEdge`),
+ *  however often it is read again. */
+function answerPagesThatAlwaysMiss() {
+  const [first, second] = movedAcrossAnEdge();
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => ({
+    ...((options.offset === 0 ? first : second) as Answer),
+    limit: options.limit,
+    offset: options.offset,
+  }));
   restores.push(() => pages.mockRestore());
   return pages;
 }
@@ -94,33 +130,114 @@ function answerPages(answers: { issues: IssueSummary[]; total: number }[]) {
 const kept = (rows: readonly IssueSummary[] | undefined) =>
   rows?.map((issue) => `${issue.key} ${issue.title ?? "as first read"}`);
 
-// A write between two page reads that moves a row across a page's edge hands it over twice; it is
-// kept once, at its first place, holding what the later page read.
-test("a row two pages both hold is kept once, as the later page read it", async () => {
-  const pages = answerPages(movedAcrossAnEdge());
-  const every = await everyAdvancesIssue({ advances: "any", statuses: ["backlog"] });
-  expect(kept(every)).toEqual(["CORE-1 as first read", "CORE-2 Moved", "CORE-3 as first read"]);
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 2]);
-});
+/** The offset each page read asked for, in order. */
+const offsets = (pages: Mock<typeof api.listIssuePage>) =>
+  pages.mock.calls.map(([options]) => options.offset);
 
-// The pages a table reads its listing in keep each issue once the same way, so the table, which
-// names each row by its issue's key, draws no row twice.
-test("a row two pages of a table's paged read both hold is one row, as the later page read it", async () => {
-  const pages = answerPages(movedAcrossAnEdge());
+/** A table's paged read of the open work under ship-it, in a client of its own. */
+function renderPages() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { result, unmount } = renderHook(() => useIssuePages({ advances: "ship-it" }, true), {
+  const hook = renderHook(() => useIssuePages({ advances: "ship-it" }, true), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children),
   });
   restores.push(() => {
-    unmount();
+    hook.unmount();
     client.clear();
   });
-  await waitFor(() => expect(result.current.allIn).toBe(true));
+  return hook.result;
+}
+
+// The pages are no snapshot: a write between two page reads that puts a row before a page's edge
+// hands one row over twice and another never. Rows that fall short of the count the last page
+// carries are not every issue, so the whole listing is read again from its first page.
+test("pages that miss an issue are read again from the first, and the read again is every issue", async () => {
+  const pages = answerPages([...movedAcrossAnEdge(), afterTheWrite()]);
+  const every = await everyAdvancesIssue({ advances: "any", statuses: ["backlog"] });
+  expect(kept(every)).toEqual([
+    "CORE-1 as first read",
+    "CORE-4 as first read",
+    "CORE-2 Moved",
+    "CORE-3 as first read",
+  ]);
+  expect(offsets(pages)).toEqual([0, 2, 0]);
+});
+
+// A listing whose pages miss an issue every time it is read, as one that moves under every read
+// or a server whose rows never reach its count, is read again twice, and then the action fails
+// rather than checking itself against part of the listing or reading it without end.
+test("pages that miss an issue each time they are read fail the whole read on the third read", async () => {
+  const pages = answerPagesThatAlwaysMiss();
+  const error = await everyAdvancesIssue({ advances: "ship-it" }).catch((thrown) => thrown);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toBe(
+    "Could not read every issue of the listing: it changed while its pages were read, 3 times in a row. Try again."
+  );
+  expect(offsets(pages)).toEqual([0, 2, 0, 2, 0, 2]);
+});
+
+// A table's paged read keeps each issue once while it holds the pages that missed one, so the
+// table, which names each row by its issue's key, draws no row twice; it does not say every issue
+// is in until the listing read again from its first page is.
+test("a table's paged read whose pages miss an issue is not every issue until it is read again", async () => {
+  const again = Promise.withResolvers<Answer>();
+  const pages = answerPages([...movedAcrossAnEdge(), again.promise]);
+  const result = renderPages();
+  await waitFor(() => expect(offsets(pages)).toEqual([0, 2, 0]));
+  expect(result.current.allIn).toBe(false);
+  expect(result.current.total).toBe(4);
   expect(kept(result.current.data)).toEqual([
     "CORE-1 as first read",
     "CORE-2 Moved",
     "CORE-3 as first read",
   ]);
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 2]);
+  again.resolve(afterTheWrite());
+  await waitFor(() => expect(result.current.allIn).toBe(true));
+  expect(kept(result.current.data)).toEqual([
+    "CORE-1 as first read",
+    "CORE-4 as first read",
+    "CORE-2 Moved",
+    "CORE-3 as first read",
+  ]);
+  expect(result.current.isError).toBe(false);
+  expect(offsets(pages)).toEqual([0, 2, 0]);
+});
+
+// A table's paged read whose pages miss an issue each time is read again twice and then says it
+// failed, which the table draws with its Retry; Retry reads it once more.
+test("a table's paged read whose pages miss an issue each time fails after two reads again, and Retry reads it again", async () => {
+  const pages = answerPagesThatAlwaysMiss();
+  const result = renderPages();
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.allIn).toBe(false);
+  expect(offsets(pages)).toEqual([0, 2, 0, 2, 0, 2]);
+  await act(() => result.current.refetch());
+  await waitFor(() => expect(offsets(pages)).toEqual([0, 2, 0, 2, 0, 2, 0, 2]));
+  expect(result.current.isError).toBe(true);
+  expect(result.current.allIn).toBe(false);
+});
+
+test("the whole read retries when a row is removed before a page edge despite matching the final total", async () => {
+  const pages = answerPages([...removedBeforeAnEdge(), afterTheRemoval]);
+  const every = await everyAdvancesIssue({ advances: "ship-it" });
+  expect(every.map((issue) => issue.key)).toEqual(["CORE-2", "CORE-3", "CORE-4"]);
+  expect(offsets(pages)).toEqual([0, 2, 0]);
+});
+
+test("the table read stays incomplete when a row is removed before a page edge despite matching the final total", async () => {
+  const again = Promise.withResolvers<Answer>();
+  const pages = answerPages([...removedBeforeAnEdge(), again.promise]);
+  const result = renderPages();
+  try {
+    await waitFor(() => expect(result.current.total).toBe(3));
+    expect(result.current.data?.map((issue) => issue.key)).toEqual(["CORE-1", "CORE-2", "CORE-4"]);
+    expect(result.current.allIn).toBe(false);
+    await waitFor(() => expect(offsets(pages)).toEqual([0, 2, 0]));
+    await act(async () => again.resolve(afterTheRemoval));
+    await waitFor(() => expect(result.current.allIn).toBe(true));
+    expect(result.current.data?.map((issue) => issue.key)).toEqual(["CORE-2", "CORE-3", "CORE-4"]);
+    expect(result.current.isError).toBe(false);
+  } finally {
+    await act(async () => again.resolve(afterTheRemoval));
+  }
 });

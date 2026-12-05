@@ -437,15 +437,21 @@ test("a table read in pages opens in the server's order, and its link names only
 });
 
 // The rule a table read in pages draws its first rows by: only a view that shows exactly what its
-// read answers, in the server's order, draws before the last page is in.
+// read answers, in the server's order, on a page that starts within the rows in, draws before the
+// last page is in.
 test("only a view its read answers in the server's order draws before every page is in", () => {
   const opened = { ...defaultView, sorting: [] };
-  expect(viewAnsweredByRead(opened, false)).toBe(true);
+  // The first page of 200 rows is in.
+  const rowsIn = 200;
+  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
   // The read of every issue applies no status filter, so only a view with none is its own.
-  expect(viewAnsweredByRead({ ...opened, filters: [] }, true)).toBe(true);
-  expect(viewAnsweredByRead(opened, true)).toBe(false);
-  expect(viewAnsweredByRead({ ...opened, filters: [] }, false)).toBe(false);
-  // Every sort, grouping, search, other filter or picked set of issues waits.
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
+  // The fourth page of 50 rows is the last one the 200 rows in fill; the fifth starts past them.
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  // Every sort, grouping, search, other filter, picked set of issues or page past the rows in
+  // waits.
   const waits = [
     { ...opened, sorting: [{ id: "key", desc: true }] },
     { ...opened, sorting: defaultView.sorting },
@@ -454,6 +460,8 @@ test("only a view its read answers in the server's order draws before every page
     { ...opened, filters: [...opened.filters, { id: "assignee", value: ["ada"] }] },
     { ...opened, filters: [{ id: "status", value: ["todo"] }] },
     { ...opened, selection: { keys: new Set(["CORE-1"]), label: "Picked" } },
+    { ...opened, page: 4 },
+    { ...opened, page: 9 },
   ];
-  for (const view of waits) expect(viewAnsweredByRead(view, false)).toBe(false);
+  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
 });

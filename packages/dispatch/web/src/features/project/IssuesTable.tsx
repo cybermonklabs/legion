@@ -70,6 +70,7 @@ import {
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
+  pageStartsIn,
   SERVER_ORDER,
   UNCLAIMED_FACET,
   viewAnsweredByRead,
@@ -293,13 +294,22 @@ export function IssuesTable({
   const loaded = !loading && !failed;
   // A listing read in pages draws its first rows as soon as they are in, in the server's order,
   // while the rest load behind them (`useIssuePages`), as long as the view asks for nothing its
-  // read does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups or
-  // narrows the rows any other way waits for the last page and draws no row until then: it would
-  // otherwise answer over part of the listing. Every sort and filter of the table says it waits
-  // while the rest load (`WAITS`), and the notice under the toolbar says how much is in.
+  // read does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups,
+  // narrows the rows any other way or shows a page past the rows in waits for the last page and
+  // draws no row until then: it would otherwise answer over part of the listing. Every sort and
+  // filter of the table says it waits while the rest load (`WAITS`), and the notice under the
+  // toolbar says how much is in. Nothing that counts the rows - the status bar, the pager, Select
+  // all N matching - counts them until the last page is in, nor after a later page failed: it
+  // would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
+  const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
-    loadingRest && (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded));
+    loadingRest &&
+    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
+  // What the listing's alert says it could not load (`listingError`): closed issues where the
+  // read of every issue failed before it answered, while the open read's rows are drawn, and
+  // issues where a later page of a read failed, whose missing rows are open issues as well.
+  const closedMissing = wantsDone && listingError?.data === undefined;
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -653,10 +663,12 @@ export function IssuesTable({
           <>
             {listingError ? (
               <p className={dangerText} role="alert">
-                Could not load {wantsDone ? "closed " : ""}issues.{" "}
+                Could not load {closedMissing ? "closed " : ""}issues.{" "}
                 <button
                   type="button"
-                  aria-label={wantsDone ? "Retry loading closed issues" : "Retry loading issues"}
+                  aria-label={
+                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
+                  }
                   onClick={() => void listingError.refetch()}
                 >
                   Retry
@@ -686,12 +698,14 @@ export function IssuesTable({
               </p>
             ) : null}
             {/* Issues by status: a click shows only that status, a second click every status. */}
-            <IssueTableStatus
-              epics={epics}
-              items={allItems}
-              legend={ownLayout?.statusLegend}
-              table={table}
-            />
+            {loadingRest ? null : (
+              <IssueTableStatus
+                epics={epics}
+                items={allItems}
+                legend={ownLayout?.statusLegend}
+                table={table}
+              />
+            )}
           </>
         ) : null}
 
@@ -800,7 +814,9 @@ export function IssuesTable({
             <DataTable
               empty={
                 waitingForRows
-                  ? "Filters and sorts apply once every issue is in."
+                  ? pageStartsIn(view, rowsIn)
+                    ? "Filters and sorts apply once every issue is in."
+                    : `Page ${view.page + 1} shows once every issue is in.`
                   : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
                     ? empty
                     : "No issues match these filters."
@@ -839,6 +855,7 @@ export function IssuesTable({
               renderRow={({ row, index, measure }) => (
                 <IssueRow
                   busy={busy}
+                  everyRowIn={issues.allIn}
                   index={index}
                   measure={measure}
                   moved={moved}
@@ -867,6 +884,7 @@ export function IssuesTable({
               })
             }
             returnFocus={returnFocus}
+            everyRowIn={issues.allIn}
             table={table}
             epics={epics}
             busy={busy}

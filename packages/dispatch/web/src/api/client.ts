@@ -559,12 +559,14 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
-/** What a page read of an issue's comments, messages or asks rejects with where the build that
- *  answered serves no page: a build from before the pages answers `order=activity` with the
+/** What a page read rejects with where the build that answered serves no page: a build from
+ *  before the pages answers `order=activity` of an issue's comments, messages or asks with the
  *  route's bare list, as one does while a release rolls out, so the read says what a route no
  *  build answering it serves says once its attempts are spent (`answered`): the read is not
- *  offered yet. */
-function threadPageNotOffered(): ApiError {
+ *  offered yet. A page of the issue list (`listIssuePage`) rejects the same way: this server and
+ *  the release before it answer a request that names `limit` with the page object, so a bare
+ *  list there is a wrong answer, which a caller would otherwise read as every issue. */
+function pageNotOffered(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
 
@@ -1360,20 +1362,13 @@ export class DispatchApiClient {
   /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
    *  count of every issue the filters match, which says where the next page starts
    *  (`nextOffsetPage`). A server answers a request that names `limit` with the page object
-   *  alone; a plain list is read as one page that holds every row, so `nextOffsetPage` finds no
-   *  page after it. */
+   *  alone, and the read rejects a bare list (`pageNotOffered`). */
   async listIssuePage(
     query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {
     const answer = await this.read("/api/v1/issues", {}, query);
-    return Array.isArray(answer)
-      ? {
-          issues: answer,
-          total: query.offset + answer.length,
-          limit: query.limit,
-          offset: query.offset,
-        }
-      : answer;
+    if (Array.isArray(answer)) throw pageNotOffered();
+    return answer;
   }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to
@@ -1586,7 +1581,7 @@ export class DispatchApiClient {
    *  `state`, `thread`, `limit`, `before` and `author` as the route takes them. Under
    *  `thread: "1"` each row carries its thread, typed as `listIssueAskThreads` types its rows. A
    *  build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  (`pageNotOffered`). */
   listAskThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
@@ -1604,7 +1599,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw pageNotOffered();
     return answer;
   }
 
@@ -1683,7 +1678,7 @@ export class DispatchApiClient {
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
    *  A build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  (`pageNotOffered`). */
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
@@ -1693,7 +1688,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw pageNotOffered();
     return answer;
   }
 
@@ -1819,7 +1814,7 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`threadPageNotOffered`). */
+   *  from before the page answers the bare list, and the read rejects (`pageNotOffered`). */
   async listMessageThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
@@ -1829,7 +1824,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw pageNotOffered();
     return answer;
   }
 

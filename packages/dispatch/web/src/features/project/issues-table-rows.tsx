@@ -33,6 +33,7 @@ import { columnFilterSpec, type Item } from "./issues-table-model";
  *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
 export function IssueRow({
   busy,
+  everyRowIn,
   index,
   measure,
   moved,
@@ -40,6 +41,9 @@ export function IssueRow({
   row,
 }: {
   busy: boolean;
+  /** Whether every issue of the listing is in: a partial queue cannot choose the predecessor
+   *  of the issue that starts next. */
+  everyRowIn: boolean;
   index: number;
   measure: (element: Element | null) => void;
   /** The issues this action has just changed, which the row shows until the next one. */
@@ -72,10 +76,10 @@ export function IssueRow({
           onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
             <button
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
+              {...heldPress(busy || !everyRowIn, () => onStartNext(issue.key))}
               type="button"
             >
-              Start next
+              Start next{everyRowIn ? null : " once every issue is in"}
             </button>
           ) : null
         }

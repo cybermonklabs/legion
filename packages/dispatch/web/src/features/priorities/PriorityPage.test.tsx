@@ -694,6 +694,9 @@ test("a later page of the work that fails ends the notice of the rest, and Retry
   expect(within(work).queryByText(/Loading the rest of the issues/)).toBeNull();
   expect(drawnNumbers(work).length).toBeGreaterThan(0);
   expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 200]);
+  // The rows in are not every issue, so nothing counts them beside the alert.
+  expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
+  expect(within(work).getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
   await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
   await waitFor(() =>
     expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 200, 200, 400])
@@ -701,6 +704,77 @@ test("a later page of the work that fails ends the notice of the rest, and Retry
   await waitFor(() => expect(within(work).queryByRole("alert")).toBeNull());
   expect(within(work).queryByText(/Loading the rest/)).toBeNull();
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  expect(within(work).getByRole("group", { name: "Issues by status" })).toBeDefined();
+  await description();
+});
+
+/** The status bar's segments of the work table, each named by its title: its status and count. */
+const statusCounts = (work: HTMLElement) =>
+  within(within(work).getByRole("group", { name: "Issues by status" }))
+    .getAllByRole("button")
+    .map((segment) => segment.getAttribute("title"));
+
+// While the later pages load, every count of the rows would count the first page as the whole
+// work: the status bar is not drawn, the pager names its page and nothing more, and a row picked
+// offers no Select all N matching. Once every page is in, each counts all 450.
+test("while the work's later pages load, nothing counts its rows, and once they are in each counts every issue", async () => {
+  const user = userEvent.setup();
+  const { description, pages } = page("rocq-lean", manyIssues(450));
+  const release = holdLaterPages(pages);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
+  expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
+  const pager = within(work).getByTestId("issues-table-pager");
+  expect(within(pager).getByText("Page 1")).toBeDefined();
+  expect(pager.textContent).not.toMatch(/\bof\b/);
+  const key = drawnKeys(work)[0] ?? "";
+  const row = work.querySelector(`[data-issue-row="${key}"]`) as HTMLElement;
+  await user.click(within(row).getByRole("checkbox", { name: `Select ${key}` }));
+  expect(screen.queryByRole("button", { name: /^Select all \d+ matching$/ })).toBeNull();
+
+  await act(async () => release());
+  await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
+  expect(statusCounts(work)).toEqual(["In progress: 450"]);
+  expect(within(pager).getByText("Page 1 of 9")).toBeDefined();
+  expect(within(pager).getByText("450 of 450 issues")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Select all 450 matching" })).toBeDefined();
+  await description();
+});
+
+// A later page of the read of every issue that fails misses open issues as well as closed ones,
+// so the alert says it could not load issues, not closed issues.
+test("a later page of every issue of the work that fails says it could not load issues, not closed issues", async () => {
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "?w.nofilter=1");
+  const answer = pages.getMockImplementation();
+  pages.mockImplementation(async (options) => {
+    if (options.open === undefined && options.offset === 200)
+      throw new ApiError(500, { error: "Dispatch could not read it" });
+    return (await answer?.(options)) as never;
+  });
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  const alert = await within(work).findByRole("alert");
+  expect(alert.textContent).toContain("Could not load issues.");
+  expect(alert.textContent).not.toContain("closed");
+  expect(within(alert).getByRole("button", { name: "Retry loading issues" })).toBeDefined();
+  await description();
+});
+
+// A link to a page of the table past the rows in waits for the pages that hold it, and says so,
+// rather than drawing an empty page whose pager counts only the rows in so far; once every page is
+// in, a page past the last is the last.
+test("a link to a page of the work past the rows in waits for every page, then draws the last page", async () => {
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "?w.page=10");
+  const release = holdLaterPages(pages);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  expect(await within(work).findByText("Page 10 shows once every issue is in.")).toBeDefined();
+  expect(drawnKeys(work)).toEqual([]);
+  const pager = within(work).getByTestId("issues-table-pager");
+  expect(within(pager).getByText("Page 10")).toBeDefined();
+  await act(async () => release());
+  await waitFor(() => expect(within(pager).getByText("Page 9 of 9")).toBeDefined());
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  expect(Math.min(...drawnNumbers(work))).toBeGreaterThan(400);
   await description();
 });
 

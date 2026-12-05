@@ -1,7 +1,6 @@
-/** What the browser runs of the checks c-paged-page (`priority-page-lab.e2e.ts`) and
- *  c-paged-page-production (`priority-page-production.e2e.ts`) share: how a load's issue list
- *  reads are told apart, held to the reads behind its first rows, and matched to the rows the
- *  table draws. This module holds no row. */
+/** What the browser run of the check c-paged-page (`priority-page-lab.e2e.ts`) reads of a load:
+ *  how its issue list reads are told apart, held to the reads behind its first rows, and matched
+ *  to the rows the table draws. This module holds no row. */
 import type { Page, Request } from "@playwright/test";
 
 /** The rows of the priority page's work table. */

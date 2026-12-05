@@ -51,7 +51,7 @@ import {
   mergeSha,
   type Printed,
   printed,
-  probeLineWith,
+  probeLine,
   probeLogAnswer,
   recorded,
   requestLine,
@@ -273,8 +273,7 @@ const passingLines = [
   /^the page of 50: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
 
-/** The line that ends a probe, and the values it names. */
-const probeLine = probeLineWith();
+/** The values that the line that ends a probe names (`probeLine`). */
 function probeOf(run: Look): { id: string; at: string; stopped: string } {
   const match = run.lines.map((line) => probeLine.exec(line)).find((found) => found !== null);
   if (match === undefined) throw new Error(`no PROBE_ID line.${said(run)}`);

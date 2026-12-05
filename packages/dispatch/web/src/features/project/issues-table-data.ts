@@ -4,12 +4,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   advancesIssuePagesQuery,
   advancesIssuesQuery,
+  ISSUE_PAGES_READ_AGAIN,
   issueQuery,
   issuesOfPages,
+  missesAnIssue,
   projectIssuesQuery,
 } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
@@ -99,13 +101,16 @@ export interface ListingRead {
   /** The rows read so far, in the order the server answers them, or undefined before the first
    *  answer. */
   readonly data: readonly IssueSummary[] | undefined;
-  /** Whether every row of the listing is in: the one answer of a read whole, or the last page of
-   *  a paged one. */
+  /** Whether the listing read has finished without a detected inconsistency: one whole answer,
+   *  or a final page with the same total on every page and a matching unique-row count. A paged
+   *  read is not a snapshot (`missesAnIssue`). */
   readonly allIn: boolean;
   /** How many rows the listing holds: the count the last page read carries, or the rows of a
    *  read whole. Undefined before the first answer. */
   readonly total: number | undefined;
   readonly isPending: boolean;
+  /** Whether the read failed: the listing, a later page, or a paged read whose pages still failed
+   *  the consistency check after `ISSUE_PAGES_READ_AGAIN` additional full reads. */
   readonly isError: boolean;
   /** Reads again what failed: the listing, or where a later page failed, that page and the pages
    *  after it. */
@@ -122,8 +127,12 @@ const NO_PAGES: AdvancesListing = { advances: "" };
  * answers, in the server's order (lifecycle status, then rank), and each later page in the
  * background once the one before it is in, `ISSUE_PAGE_ROWS` rows each, until the count the pages
  * carry is reached. A page that fails stops the loading there, and `refetch` asks for it again.
- * The rows are each issue once (`issuesOfPages`): a row a write moves across a page's edge
- * between two page reads is read twice, and the table names its rows by their key.
+ * The rows are each issue once (`issuesOfPages`): a row can move across a page edge between two
+ * reads and appear twice. Pages that disagree on their totals, or whose unique rows do not
+ * match the last total, fail the consistency check (`missesAnIssue`): every page is read again,
+ * at most `ISSUE_PAGES_READ_AGAIN` times in a row, after which the read says it failed. Count
+ * agreement is not a snapshot: a removal and an insertion between the same two page reads can
+ * keep all the counts equal while a row is missed, which this check cannot detect.
  *
  * It is the one paged read of the priority page, which its table and its links out of the scope
  * both take, so the two share one set of requests, and of the priorities page's list of the work
@@ -146,22 +155,51 @@ export function useIssuePages(
     // issue listings stale draws that table again for a read it never takes.
     subscribed: listing !== undefined,
   });
-  const { data, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, refetch } = pages;
+  const { data, fetchNextPage, hasNextPage, isError, isFetching, isFetchNextPageError, refetch } =
+    pages;
+  const rows = useMemo(() => (data === undefined ? undefined : issuesOfPages(data.pages)), [data]);
+  // Whether the final page is in and the pages fail the consistency check.
+  const missed =
+    data !== undefined && rows !== undefined && !hasNextPage && missesAnIssue(data.pages, rows);
+  // How many times in a row this listing was read again for a detected inconsistency, held by
+  // its name so that another listing starts from none.
+  const name = listing === undefined ? "" : `${listingName(listing)} ${open}`;
+  const [readAgain, setReadAgain] = useState({ name, times: 0 });
+  const times = readAgain.name === name ? readAgain.times : 0;
+  const givenUp = missed && times >= ISSUE_PAGES_READ_AGAIN;
   // The next page, once nothing of this read is out: never two of its requests at once, so each
   // page is a read of its own, and a refresh of the pages it holds finishes before the next one.
-  // Every reader of the read runs this, and `cancelRefetch: false` answers a second ask with the
-  // fetch the first started rather than cancelling it.
+  // Once the final page is in, every page again where the consistency check fails. Every reader
+  // of the read runs this, and `cancelRefetch: false` answers a second ask with the fetch the
+  // first started rather than cancelling it.
   useEffect(() => {
-    if (reads && hasNextPage && !isFetching && !isFetchNextPageError)
-      void fetchNextPage({ cancelRefetch: false });
-  }, [reads, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
-  const rows = useMemo(() => (data === undefined ? undefined : issuesOfPages(data.pages)), [data]);
+    if (!reads || isFetching) return;
+    if (hasNextPage) {
+      if (!isFetchNextPageError) void fetchNextPage({ cancelRefetch: false });
+    } else if (!missed) {
+      if (times > 0) setReadAgain({ name, times: 0 });
+    } else if (!isError && times < ISSUE_PAGES_READ_AGAIN) {
+      setReadAgain({ name, times: times + 1 });
+      void refetch({ cancelRefetch: false });
+    }
+  }, [
+    reads,
+    hasNextPage,
+    isError,
+    isFetching,
+    isFetchNextPageError,
+    fetchNextPage,
+    missed,
+    name,
+    refetch,
+    times,
+  ]);
   return {
     data: rows,
-    allIn: data !== undefined && !hasNextPage,
+    allIn: data !== undefined && !hasNextPage && !missed,
     total: data?.pages.at(-1)?.total,
     isPending: pages.isPending,
-    isError: pages.isError,
+    isError: isError || givenUp,
     refetch: () =>
       data !== undefined && hasNextPage ? fetchNextPage({ cancelRefetch: false }) : refetch(),
   };

@@ -3833,6 +3833,72 @@ test("a column filter press that sends the List off to read its issues leaves th
   expect(view).toHaveFocus();
 });
 
+// The server's rank collation can order "a" before "B", while Legion's queue compares ranks by
+// byte order. An issue on a later page can therefore be ahead of every queued issue on the first.
+// Neither a row nor the selection bar may choose a predecessor from that partial queue.
+for (const from of ["row", "selection bar"] as const) {
+  test(`Start next from the ${from} waits for a held later page before placing an issue in the queue`, async () => {
+    const user = userEvent.setup();
+    const sent: { path: string; body: unknown }[] = [];
+    const send = spyOn(api, "send").mockImplementation(async (request) => {
+      sent.push({ path: request.path, body: request.body });
+      return savedIssue(request.path.slice(request.path.lastIndexOf("/") + 1)) as never;
+    });
+    restores.push(() => send.mockRestore());
+    const advances = [{ id: "ship-it", inherited: false }];
+    const rows = Array.from({ length: 200 }, (_, index) =>
+      issue(`CORE-${index + 1}`, {
+        advances,
+        labels: ["legion"],
+        priority: 1,
+        rank: `a${String(index + 1).padStart(3, "0")}`,
+      })
+    );
+    // Last in the server's rank collation but first in Legion's byte-ordered queue.
+    rows.push(issue("CORE-201", { advances, labels: ["legion"], priority: 1, rank: "B" }));
+    const { pages } = table(rows, "", undefined, { listing: { advances: "ship-it" } });
+    const answer = pages.getMockImplementation();
+    const later = Promise.withResolvers<void>();
+    pages.mockImplementation(async (options) => {
+      if (options.offset > 0) await later.promise;
+      return (await answer?.(options)) as never;
+    });
+    try {
+      await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+      const row = await waitFor(() => {
+        const drawn = [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].find(
+          (candidate) => candidate.dataset.issueRow !== "CORE-1"
+        );
+        if (drawn === undefined) throw new Error("No queued row after CORE-1 is drawn");
+        return drawn;
+      });
+      const key = row.dataset.issueRow ?? "";
+      if (from === "selection bar")
+        await user.click(within(row).getByRole("checkbox", { name: `Select ${key}` }));
+      const controls =
+        from === "row"
+          ? within(row)
+          : within(screen.getByRole("toolbar", { name: "Selected issues" }));
+      const start = controls.getByRole("button", { name: /^Start next/ });
+      await user.click(start);
+      // Without the hold this writes before CORE-1, overlooking CORE-201 on the held page.
+      expect(sent).toEqual([]);
+      expect(start).toHaveAttribute("aria-disabled", "true");
+      expect(start).toHaveTextContent("once every issue is in");
+      await act(async () => later.resolve());
+      await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+      await user.click(start);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { path: `/api/v1/issues/${key}`, body: { rank: { before: "CORE-201" } } },
+        ])
+      );
+    } finally {
+      await act(async () => later.resolve());
+    }
+  });
+}
+
 // A row's own Start next is held (`aria-disabled`, `heldPress`) from its press until the list
 // read again moves its issue up the queue and takes the Start next away: it keeps the focus while
 // its write is out, and its going is the reader's doing, so the focus goes to a control of that

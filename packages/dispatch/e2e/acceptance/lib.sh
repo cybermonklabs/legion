@@ -414,15 +414,16 @@ fetch() {
   fi
 }
 
-# The probes of the issue list, priority-list-production.sh's reads and priority-page-production.sh's
-# page loads, each named by its User-Agent, whose access log lines a look reads back. The probe id
-# is the fleet's commit, a slash and 16 random hex digits. A later look takes the probe's PROBE_ID,
-# PROBE_AT and PROBE_STOPPED, sends nothing, and reads that probe's lines back. The steps below
-# read what the look sets: `forms`, the forms in the order the probe sends them; `reads_per_form`
-# and `stop_after`; `wanted`, yes where the look measures a fleet that carries MERGE_SHA and no
-# where BEFORE_DEPLOY=1 measures one that does not, and `before_deploy`; `log_window_s`,
-# `log_pause_s` and `log_pauses`; `base`, `merge` and `work`. `probe_log_wait` calls the look's own
-# `read_log` and `complete`, as `hold_roles` calls its `send`.
+# The probes of the issue list, priority-list-production.sh's reads of its three forms and
+# priority-page-production.sh's reads of the page's first-rows request, each named by its
+# User-Agent, whose access log lines a look reads back. The probe id is the fleet's commit, a slash
+# and 16 random hex digits. A later look takes the probe's PROBE_ID, PROBE_AT and PROBE_STOPPED,
+# sends nothing, and reads that probe's lines back. The steps below read what the look sets:
+# `forms`, the forms in the order the probe sends them; `reads_per_form` and `stop_after`;
+# `wanted`, yes where the look measures a fleet that carries MERGE_SHA and no where BEFORE_DEPLOY=1
+# measures one that does not, and `before_deploy`; `log_window_s`, `log_pause_s` and `log_pauses`;
+# `base`, `merge` and `work`. `probe_log_wait` calls the look's own `read_log` and `complete`, as
+# `hold_roles` calls its `send`.
 
 # fleet_serves_merge WAIT: the steps before a probe is sent. /healthz's `fleet_commit` must carry
 # MERGE_SHA by GitHub's compare (`wanted` yes), or with BEFORE_DEPLOY=1 must not (`wanted` no), and
@@ -543,12 +544,11 @@ probe_log_wait() {
   done
 }
 
-# probe_ends MISSING RESTART [MORE]: the line a look that did not fail ends on where it waits
-# (exit 3), from the host's clock (`now`). With MISSING 1 the log lacks lines of the probe: within
-# the two hours after PROBE_AT the look is read again in ten minutes with the probe's values, MORE
-# after PROBE_STOPPED; after them those lines are lost. With RESTART 1 a form stopped where the
-# server was not slow. Each of those two owes a new probe an hour from now. With neither, the
-# look goes on.
+# probe_ends MISSING RESTART: the line a look that did not fail ends on where it waits (exit 3),
+# from the host's clock (`now`). With MISSING 1 the log lacks lines of the probe: within the two
+# hours after PROBE_AT the look is read again in ten minutes with the probe's values; after them
+# those lines are lost. With RESTART 1 a form stopped where the server was not slow. Each of those
+# two owes a new probe an hour from now. With neither, the look goes on.
 # shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
 probe_ends() {
   local now_s
@@ -556,8 +556,8 @@ probe_ends() {
   now_s="$(now)"
   if (($1)); then
     if ((now_s < probe_at_s + log_window_s)); then
-      printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s%s\n' \
-        "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped" "${3:-}"
+      printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' \
+        "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped"
       exit 3
     fi
     printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
@@ -566,9 +566,9 @@ probe_ends() {
   exit 3
 }
 
-# The checks of the priority page, priority-page-lab.sh in the lab and priority-page-production.sh
-# in production, each print these two lines of a browser run's loads, which read the caller's
-# `most_rows`, the most rows a read behind a load's first rows may ask for.
+# The check of the priority page in the lab, priority-page-lab.sh, prints these two lines of its
+# browser run's loads, which read the caller's `most_rows`, the most rows a read behind a load's
+# first rows may ask for.
 
 # navigation_line FILE: `navigation to the first row: p90 N ms over M loads`, the times FILE holds,
 # one a line, from each load's navigation to its first row; nothing where it holds none.

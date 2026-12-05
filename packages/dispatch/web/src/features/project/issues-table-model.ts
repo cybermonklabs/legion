@@ -686,19 +686,27 @@ export function narrowsNothing(view: View): boolean {
 /**
  * Whether `view` of a table read in pages shows exactly the rows its read answers, in the order
  * the server answers them, so the rows read so far can be drawn before the last page is in: no
- * sort of the table's own (`SERVER_ORDER`), no grouping, and nothing that narrows the rows
+ * sort of the table's own (`SERVER_ORDER`), no grouping, nothing that narrows the rows
  * (`narrowsNothing`) but the one filter the read applies itself - the open statuses on the open
- * read, none on the read of every issue (`everyIssue`). Every other view sorts or narrows the
- * whole listing, and waits for its last page. The flags beside the view, Needs you and Unread,
- * narrow it too.
+ * read, none on the read of every issue (`everyIssue`) - and a page of the table that starts
+ * within the `rowsIn` rows read so far (`pageStartsIn`). Every other view sorts or narrows the
+ * whole listing, or shows rows not read yet, and waits for its last page. The flags beside the
+ * view, Needs you and Unread, narrow it too.
  */
-export function viewAnsweredByRead(view: View, everyIssue: boolean): boolean {
+export function viewAnsweredByRead(view: View, everyIssue: boolean, rowsIn: number): boolean {
   return (
     view.sorting.length === 0 &&
     view.grouping.length === 0 &&
     narrowsNothing(view) &&
-    view.filters.length === (everyIssue ? 0 : 1)
+    view.filters.length === (everyIssue ? 0 : 1) &&
+    pageStartsIn(view, rowsIn)
   );
+}
+/** Whether the first row of the page of the table `view` shows is among the first `rowsIn` rows:
+ *  a link to the tenth page of a table whose first page of 200 issues alone is in starts past
+ *  them, and would draw an empty page. */
+export function pageStartsIn(view: View, rowsIn: number): boolean {
+  return view.page * view.pageSize < rowsIn;
 }
 export function writeUrl(
   params: URLSearchParams,
