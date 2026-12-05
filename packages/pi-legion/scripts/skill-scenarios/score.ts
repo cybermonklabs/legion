@@ -67,7 +67,8 @@
 //     (owner-cases.ts OWNER_TEXTS), by name; the counted runs whose answered writes introduced a
 //     block pointer Dispatch would refuse, as the replay stand-in named them on the writes' lines,
 //     by name with those pointers; and how many filings the replay stored without Dispatch's
-//     near-copy check over the counted runs.
+//     near-copy check, and how many writes it stored that add or change a check block without
+//     Dispatch's rule of a check block's attributes, over the counted runs.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.

@@ -85,10 +85,16 @@ export type DispatchReplay = {
 /**
  * Dispatch's two round trips, by path (packages/envoy/internal/dispatch/api/markdown_round_trip.go),
  * which write nothing and read no row: each answers `{markdown}`, the text Dispatch would store
- * for the text it is given, inline or a file's bytes in base64. `dispatch artifact` asks one before
- * each upload of a markdown document and refuses the upload when it is not answered
- * (`storedTextCheck`, envoy-client's dispatch-commands/stored-text.ts). The stand-in answers the
- * text as given, and the file's bytes as UTF-8; it makes none of the route's refusals.
+ * for the text it is given, inline or a file's bytes in base64, or the route's refusal of the
+ * text. `dispatch artifact` asks one before each upload of a markdown document and refuses the
+ * upload when it is not answered (`storedTextCheck`, envoy-client's
+ * dispatch-commands/stored-text.ts). A case whose writes are answered has the route's own handler,
+ * built with its parser, answer each (replay-writes.ts `roundTrip`): the status, the headers and
+ * the body the route answers, its refusals among them, or the router's own fallback for a route
+ * the commit does not serve, as before d25252d5b for the file round trip. Any other case, which
+ * builds no parser, has the stand-in answer the
+ * text as given, and the file's bytes as UTF-8, making none of the route's refusals; these
+ * schemas read its body.
  */
 const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<string>>> = {
   "/api/v1/markdown/round-trip": z
@@ -306,16 +312,25 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         request.method === "POST"
           ? (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname]
           : undefined;
+      // Dispatch's keyed layer names the request's key back on each answer of a write route, and
+      // the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
+      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+      const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+      if (roundTrip !== undefined && replay.writes !== undefined) {
+        const answer = replay.writes.roundTrip(`POST ${pathname}`, body);
+        await recordRead(answer.status, true);
+        return new Response(answer.body, {
+          status: answer.status,
+          headers: { ...answer.headers, ...keyed },
+        });
+      }
       const stored = roundTrip?.safeParse(parsedJson(body));
       if (stored?.success) {
         await recordRead(200, true);
-        // Dispatch's keyed layer names the request's key back on each answer of a write route,
-        // and the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
-        const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
         return Response.json(
           // The route answers "" for a text Go's strings.TrimSpace empties.
           { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
-          { headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
+          { headers: keyed }
         );
       }
       if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body);
@@ -334,6 +349,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         status: outcome.response.status,
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
         ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
+        ...(outcome.uncheckedCheckBlocks === undefined
+          ? {}
+          : { uncheckedCheckBlocks: outcome.uncheckedCheckBlocks }),
         ...(outcome.dispatchRefusal === undefined
           ? {}
           : { dispatchRefusal: outcome.dispatchRefusal }),

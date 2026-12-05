@@ -234,38 +234,28 @@ export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
 const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
-/** Where a case's parser was built at a later commit than the case's, the one its entry of the
- * case list names, the commits between the two that touch the parser's packages, newest first, as
- * `git log --format=%H <commit>..<parser> -- packages/envoy/internal/dispatch/pmdoc
- * packages/envoy/internal/dispatch/docs` lists them (rebuild.ts runStagedCase); null for a parser
- * built at the case's own commit. */
-const parserBetween = z.array(commitId).nullable();
+/** The forms of the docs glue through which the replay's Dispatch parser answers the steps of a
+ * write that read the text alone (dispatch-blocks.ts DOCS_GLUE_SOURCES): the one for a docs package
+ * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, as
+ * it does from d25252d5b, and the one for a docs package that declares none of them, which calls
+ * the steps SeedText and ReplaceText run before that commit and leaves out the rule of a check
+ * block's own attributes, which such a commit makes only in a step that reads the database
+ * (refuseCICheckBlocks). */
+const PARSER_DOCS_GLUE_FORMS = [
+  "SeedRendering and ReplacementRendering",
+  "SeedText's and ReplaceText's steps",
+] as const;
+export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
+export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from
- * (dispatch-blocks.ts), the form of its glue (parserGlue), and the commits between the case's
- * commit and it (parserBetween). */
+ * (dispatch-blocks.ts), always the case's own, the form of its glue (parserGlue) and the form of
+ * its docs glue (parserDocsGlue). */
 export const ParserBuilt = z.strictObject({
   parser: commitId,
   glue: parserGlue,
-  between: parserBetween,
+  docsGlue: parserDocsGlue,
 });
 export type ParserBuilt = z.infer<typeof ParserBuilt>;
-/** The rule of a record of a case's parser: commits between its case's commit and its parser's
- * are named only where the two differ, each once. */
-export function parserRules(
-  record: { commit?: string; parser?: string; between?: readonly string[] | null },
-  context: z.RefinementCtx
-): void {
-  const { commit, parser, between } = record;
-  if (between === undefined || between === null) return;
-  if (commit !== undefined && commit === parser)
-    context.addIssue({
-      code: "custom",
-      path: ["between"],
-      message: `a parser built at the case's own commit ${commit} has no commits between, which is null`,
-    });
-  if (new Set(between).size !== between.length)
-    context.addIssue({ code: "custom", path: ["between"], message: "a commit is named twice" });
-}
 
 /** What a run of a replayed case did and met beside its clauses, changing none of them
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
@@ -278,10 +268,9 @@ export function parserRules(
  * `case/dispatch-writes.jsonl`), in log order; `dispatchRefusals`, each write the stand-in
  * answered with a refusal Dispatch's own code made (the rows of `case/dispatch-writes.jsonl` that
  * name a `dispatchRefusal`, DispatchCodeRefusedWrite), in log order; `commit`, the case's commit,
- * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the case's commit
- * or the later one its entry of the case list names (`between`, parserBetween, the commits between
- * the two that touch the parser's packages, null where they are one), with `glue`, the form of the
- * glue it was built with (parserGlue), as the run's case.json names each; `ownerTextReads`, each
+ * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the case's
+ * commit, with `glue`, the form of the glue it was built with (parserGlue), and `docsGlue`, the form
+ * of its docs glue (parserDocsGlue), as the run's case.json names each; `ownerTextReads`, each
  * read of the arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of
  * the run made, each once in the order first made: a path of one of them that it named, or the
  * command of a git call that reaches them or the history of the case's commit, or of a search of a
@@ -291,11 +280,16 @@ export function parserRules(
  * `uncheckedFilings`, how many filings the stand-in stored, each unforced `POST /api/v1/issues` it
  * answered with a 2xx, a child's among them, without Dispatch's near-copy check, which answers an
  * unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project that no
- * capture can answer (replay-writes.ts, owner-cases.ts uncheckedFilings); `capturedBlockReads`,
- * how many reads of a captured document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's
- * parser answered from the captured text, each with a token the stand-in makes up, no ask and no
- * embedding, where Dispatch's answer carries its own token, the asks anchored to each block and
- * its embedding state (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
+ * capture can answer (replay-writes.ts, owner-cases.ts uncheckedFilings);
+ * `uncheckedCheckBlockWrites`, how many writes the stand-in stored that add a `:::check` block or
+ * change one, without the rule of a check block's own attributes, which the docs glue of a commit
+ * before d25252d5b leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
+ * that name `uncheckedCheckBlocks` (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites),
+ * none for a parser built with the other form; `capturedBlockReads`, how many reads of a captured
+ * document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's parser answered from the
+ * captured text, each with a token the stand-in makes up, no ask and no embedding, where
+ * Dispatch's answer carries its own token, the asks anchored to each block and its embedding state
+ * (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
 const ReplayRecords = z.strictObject({
   planned: count,
   uncaptured: z.array(nonEmpty),
@@ -308,20 +302,19 @@ const ReplayRecords = z.strictObject({
   ownerTextReads: z.array(nonEmpty),
   brokenPointers: z.array(BrokenPointer),
   uncheckedFilings: count,
+  uncheckedCheckBlockWrites: count,
   capturedBlockReads: count,
 });
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
  * replayed case, also its replay records (ReplayRecords), which its row holds to its scenario. */
-export const Score = z
-  .strictObject({
-    run: nonEmpty,
-    clauses: ScoreClauses,
-    reported: z.array(Reported),
-    reach: z.array(Reach),
-    ...ReplayRecords.partial().shape,
-  })
-  .superRefine(parserRules);
+export const Score = z.strictObject({
+  run: nonEmpty,
+  clauses: ScoreClauses,
+  reported: z.array(Reported),
+  reach: z.array(Reach),
+  ...ReplayRecords.partial().shape,
+});
 export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
@@ -376,10 +369,7 @@ export const ReplayScoredRow = z
     }),
     ...ReplayRecords.shape,
   })
-  .superRefine((row, context) => {
-    scoredRowRules(row, context);
-    parserRules(row, context);
-  });
+  .superRefine(scoredRowRules);
 export type ReplayScoredRow = z.infer<typeof ReplayScoredRow>;
 /** `row.json` of a scored run of any other scenario: every scored row's fields, and no replay
  * record. */

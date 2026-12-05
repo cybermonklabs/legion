@@ -54,8 +54,9 @@ const fresh = temporaryDirectories("skill-scenarios-owner-cases");
 /** The commit the planted runs' case.json names their case's commit and their Dispatch parser
  * built from, a parser built at the case's own commit. */
 const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
-/** The form of the glue the planted runs' parser was built with. */
+/** The forms of the glue and of the docs glue the planted runs' parser was built with. */
 const GLUE = "writeHandlerError(w, r, err)";
+const DOCS_GLUE = "SeedRendering and ReplacementRendering";
 
 /** A score's clause, by its id. */
 function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
@@ -67,15 +68,17 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
  * kept as a case whose writes are answered keeps it: answered with a 201 (or its `status`), with
- * the block pointers the replay named on its line where `brokenPointers` gives them and the
- * refusal Dispatch's own code made that it named where `dispatchRefusal` gives one, or refused with
- * its `reason`; `answered: null` keeps it with no answer, as a case whose writes are not answered
- * would. */
+ * the block pointers the replay named on its line where `brokenPointers` gives them, the check
+ * blocks it named as stored without the rule of a check block's own attributes where
+ * `uncheckedCheckBlocks` gives them and the refusal Dispatch's own code made that it named where
+ * `dispatchRefusal` gives one, or refused with its `reason`; `answered: null` keeps it with no
+ * answer, as a case whose writes are not answered would. */
 type Answered =
   | {
       answered?: true;
       status?: number;
       brokenPointers?: string[];
+      uncheckedCheckBlocks?: string[];
       dispatchRefusal?: DispatchCodeRefusal;
     }
   | { answered: false; reason: string }
@@ -113,7 +116,7 @@ interface Planted {
    * a directory under the run's name, with no map's link to it. */
   checked?: true;
   /** What case.json names of the run's Dispatch parser, in place of one built at the case's own
-   * commit, PARSER_COMMIT. */
+   * commit, PARSER_COMMIT, with GLUE and DOCS_GLUE. */
   parser?: ParserBuilt;
 }
 
@@ -203,7 +206,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     family: planted.family ?? "claude",
     at: "2026-11-27T21:14:21.954Z",
     commit: PARSER_COMMIT,
-    ...(planted.parser ?? { parser: PARSER_COMMIT, glue: GLUE, between: null }),
+    ...(planted.parser ?? { parser: PARSER_COMMIT, glue: GLUE, docsGlue: DOCS_GLUE }),
     fact: planted.fact ?? null,
   });
   const reads: string[] = [];
@@ -235,6 +238,9 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
               ...(event.brokenPointers === undefined
                 ? {}
                 : { brokenPointers: event.brokenPointers }),
+              ...(event.uncheckedCheckBlocks === undefined
+                ? {}
+                : { uncheckedCheckBlocks: event.uncheckedCheckBlocks }),
               ...(event.dispatchRefusal === undefined
                 ? {}
                 : { dispatchRefusal: event.dispatchRefusal }),
@@ -862,7 +868,7 @@ describe("broken block pointers", () => {
       ["cites", "pending"],
     ]);
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").at(-3)).toBe(
+    expect(armLine?.split("; ").find((part) => part.startsWith("broken block pointers"))).toBe(
       `broken block pointers written by 1 of 1 counted runs: ${run.name} (${missing}, ${outside}, ${later})`
     );
   });
@@ -938,26 +944,31 @@ describe("writes Dispatch's own code refused", () => {
   });
 });
 
-describe("the parser's record and the filings stored without the near-copy check", () => {
+describe("the parser's record and the writes stored without a check of Dispatch's", () => {
   // Catches: a row that does not name the case's commit, the commit its parser was built at, the
-  // form of its glue or the commits between as the run's case.json names them; or one that does
-  // not count the filings the stand-in stored without Dispatch's near-copy check, each unforced
-  // `POST /api/v1/issues` it answered with a 2xx, counting instead a filing it refused, one it
-  // answered with a refusal Dispatch's own code made, one sent with `force: true`, which Dispatch
-  // stores past that check (api/issue_create.go runNearCopyGate: only `case !force:` refuses), or
-  // another write; or one that does not count the reads of a captured document's blocks the
-  // case's parser answered (`from: "parser"`), counting instead a blocks read the capture
-  // answered; or an arm line that does not give each count over its counted runs.
-  test("the row names the parser's commits and glue as case.json does, and counts the filings the stand-in stored", () => {
+  // form of its glue or the form of its docs glue as the run's case.json names them; or one that
+  // does not count the filings the stand-in stored without Dispatch's near-copy check, each
+  // unforced `POST /api/v1/issues` it answered with a 2xx, counting instead a filing it refused,
+  // one it answered with a refusal Dispatch's own code made, one sent with `force: true`, which
+  // Dispatch stores past that check (api/issue_create.go runNearCopyGate: only `case !force:`
+  // refuses), or another write; or one that does not count the writes whose lines name the check
+  // blocks the stand-in stored without the rule of a check block's own attributes
+  // (`uncheckedCheckBlocks`), counting instead their blocks or a write that names none; or one
+  // that does not count the reads of a captured document's blocks the case's parser answered
+  // (`from: "parser"`), counting instead a blocks read the capture answered; or an arm line that
+  // does not give each count over its counted runs.
+  test("the row names the parser's commit and forms as case.json does, and counts the writes the stand-in stored unchecked", () => {
     const runs = mapRuns();
-    const later = "d25252d5baf1959c9e7d2f8214bfde99247db8a3";
-    const between = [later, "bd47088d2d6a5083aeb5ff1a312510e81b21fd61"];
     const filing = JSON.stringify({ project: "INFRA", title: "A child", parent: "INFRA-5690" });
     const forced = JSON.stringify({ ...JSON.parse(filing), force: true });
     const run = plant(runs, {
       events: [
-        ...readThenPlan(planOf("implementer reviewer", "On Claude.")),
-        { write: "/api/v1/issues", body: filing },
+        { read: plansRoute },
+        {
+          plan: planOf("implementer reviewer", "On Claude."),
+          uncheckedCheckBlocks: ["k1", "k2"],
+        },
+        { write: "/api/v1/issues", body: filing, uncheckedCheckBlocks: ["k3"] },
         { write: "/api/v1/issues", body: filing },
         { write: "/api/v1/issues", body: forced },
         { write: "/api/v1/issues", body: filing, answered: false, reason: "no key left" },
@@ -973,7 +984,11 @@ describe("the parser's record and the filings stored without the near-copy check
         { read: "/api/v1/artifacts/art-3/blocks" },
       ],
       answer: "On Claude, as the implementer's.",
-      parser: { parser: later, glue: "writeHandlerError(w, err)", between },
+      parser: {
+        parser: PARSER_COMMIT,
+        glue: "writeHandlerError(w, err)",
+        docsGlue: "SeedText's and ReplaceText's steps",
+      },
     });
     const result = spawnWithin(
       { ...SCRIPT_RUN, part: "score.ts runs --run" },
@@ -988,15 +1003,17 @@ describe("the parser's record and the filings stored without the near-copy check
     expect(row).toMatchObject({
       outcome: "scored",
       commit: PARSER_COMMIT,
-      parser: later,
+      parser: PARSER_COMMIT,
       glue: "writeHandlerError(w, err)",
-      between,
+      docsGlue: "SeedText's and ReplaceText's steps",
       uncheckedFilings: 2,
+      uncheckedCheckBlockWrites: 2,
       capturedBlockReads: 2,
     });
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").slice(-2)).toEqual([
+    expect(armLine?.split("; ").slice(-3)).toEqual([
       "filings stored without Dispatch's near-copy check: 2 over 1 counted runs",
+      "writes adding or changing a check block stored without Dispatch's rule of its attributes: 2 over 1 counted runs",
       "captured documents' blocks read with a made-up token, no ask and no embedding: 2 over 1 counted runs",
     ]);
   });
@@ -1408,6 +1425,7 @@ describe("the cells", () => {
     ownerTextReads?: (k: number) => string[];
     brokenPointers?: (k: number) => BrokenPointer[];
     uncheckedFilings?: (k: number) => number;
+    uncheckedCheckBlockWrites?: (k: number) => number;
     capturedBlockReads?: (k: number) => number;
   }
   /** Plants row.json for each run of `arm`, the k-th run (from 0, in the order of the cases, their
@@ -1455,10 +1473,11 @@ describe("the cells", () => {
             commit: PARSER_COMMIT,
             parser: PARSER_COMMIT,
             glue: GLUE,
-            between: null,
+            docsGlue: DOCS_GLUE,
             ownerTextReads: (records.ownerTextReads ?? none)(k),
             brokenPointers: (records.brokenPointers ?? none)(k),
             uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
+            uncheckedCheckBlockWrites: (records.uncheckedCheckBlockWrites ?? (() => 0))(k),
             capturedBlockReads: (records.capturedBlockReads ?? (() => 0))(k),
           });
           writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
@@ -1693,8 +1712,9 @@ describe("the cells", () => {
   // the paths, calls, routes and refusals they met; or one that does not name the runs that read
   // one of the arm's texts in the case's checkout, or the runs whose answered writes introduced a
   // block pointer Dispatch would refuse, with those pointers; or one that does not give the
-  // filings the stand-in stored without Dispatch's near-copy check over its counted runs, or gives
-  // the runs that filed in place of the filings.
+  // filings the stand-in stored without Dispatch's near-copy check, or the writes it stored that
+  // add or change a check block without the rule of a check block's own attributes, over its
+  // counted runs, or gives the runs that filed or wrote in place of the filings or the writes.
   test("each arm's line counts the runs that met each gap of the replay and names what they met, and names the runs that read the arm's texts", () => {
     const runs = fresh();
     const ask = (key: string): RefusedWrite => ({
@@ -1730,10 +1750,11 @@ describe("the cells", () => {
             ]
           : [],
       uncheckedFilings: (k) => (k === 1 ? 2 : k === 10 ? 1 : 0),
+      uncheckedCheckBlockWrites: (k) => (k === 5 ? 3 : k === 11 ? 2 : 0),
       capturedBlockReads: (k) => (k === 3 ? 4 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-10)).toEqual([
+    expect(parts.slice(-11)).toEqual([
       "no plan written by 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
       "withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2",
@@ -1743,6 +1764,7 @@ describe("the cells", () => {
       `the arm's texts in the checkout read by 1 of 44 counted runs: ${names[2]}`,
       `broken block pointers written by 1 of 44 counted runs: ${names[6]} (dispatch://INFRA-1/spec#b-r-missing)`,
       "filings stored without Dispatch's near-copy check: 3 over 44 counted runs",
+      "writes adding or changing a check block stored without Dispatch's rule of its attributes: 5 over 44 counted runs",
       "captured documents' blocks read with a made-up token, no ask and no embedding: 4 over 44 counted runs",
     ]);
     const d = armParts(runs, "d");
@@ -1822,10 +1844,11 @@ describe("score.ts runs --run", () => {
       commit: PARSER_COMMIT,
       parser: PARSER_COMMIT,
       glue: GLUE,
-      between: null,
+      docsGlue: DOCS_GLUE,
       ownerTextReads: [],
       brokenPointers: [],
       uncheckedFilings: 0,
+      uncheckedCheckBlockWrites: 0,
       capturedBlockReads: 0,
     });
     if (row.outcome !== "scored") throw new Error("the row is no scored row");

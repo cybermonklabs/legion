@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  TEXT_REFUSAL_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
 import {
   answerErrors,
   answersOf,
@@ -112,7 +115,8 @@ const Edited = z.looseObject({
 
 /** What a write's answer was: its status and JSON body, whether the stand-in answered it as
  *  Dispatch does and why not where not, the Idempotency-Key it named back, the one the write sent,
- *  the block pointers it named that Dispatch would refuse, and the refusal Dispatch's own code made
+ *  the block pointers it named that Dispatch would refuse, the check blocks it named as stored
+ *  without the rule of a check block's own attributes, and the refusal Dispatch's own code made
  *  that it named. */
 type Sent = {
   status: number;
@@ -122,6 +126,7 @@ type Sent = {
   key: string | null;
   sentKey: string;
   brokenPointers: readonly string[] | undefined;
+  uncheckedCheckBlocks: readonly string[] | undefined;
   dispatchRefusal: DispatchCodeRefusal | undefined;
 };
 
@@ -163,6 +168,7 @@ async function send(
     key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
     sentKey,
     brokenPointers: outcome.brokenPointers,
+    uncheckedCheckBlocks: outcome.uncheckedCheckBlocks,
     dispatchRefusal: outcome.dispatchRefusal,
   };
 }
@@ -598,7 +604,7 @@ test("a write whose pointer check the parser fails is answered not stored, and h
   const writes = new ReplayWrites(
     pointerCapture,
     { at, filed: ["DEMO-30"] },
-    new FailingCapturedReads(parser.binary, parser.commit, parser.glue)
+    new FailingCapturedReads(parser.binary, parser.commit, parser.glue, parser.docsGlue)
   );
   const pointing = planServing(present);
   const notStored = [403, false, "dispatch-blocks blocks exited 1: the planted failure"];
@@ -628,6 +634,73 @@ test("a write whose pointer check the parser fails is answered not stored, and h
   });
   expect([editing.status, editing.answered, editing.reason]).toEqual(notStored);
   expect(served(writes, textPath).body).toEqual(before);
+});
+
+/** A `:::check` block of id `id` whose `run` is `run`, serving a block of DEMO-21's spec. */
+const checkBlock = (id: string, run: string) =>
+  `:::check{#${id} serves="${present}" surface="cli" run="${run}"}\nThe check.\n:::`;
+
+// Catches: a write a parser built with the docs glue's form for a commit before d25252d5b stores
+// without the rule of a check block's own attributes not named, so a run's row counts none of
+// them: a filing's spec or a new document that holds a check block (one under a new id), an edit
+// that inserts one, or an upload over a document that changes one's attributes (the same id with
+// other attributes); or one named that adds or changes no check block (an edit or an upload that
+// changes the prose alone), or any named under the newer form, which holds every write to that rule.
+// The parser named with the older form is the tests' own build, which answers each of these writes
+// as a build at such a commit does: none of its check blocks carries `ci_check`, which that rule
+// reads.
+test("each stored write that adds or changes a check block names it under the docs glue's form before d25252d5b, and none under the newer", async () => {
+  const olderDocs = new DispatchParser(
+    parser.binary,
+    parser.commit,
+    parser.glue,
+    "SeedText's and ReplaceText's steps"
+  );
+  const named = async (built: DispatchParser) => {
+    const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] }, built);
+    const filing = await send(writes, "POST", "/api/v1/issues", {
+      project: "DEMO",
+      title: "A child",
+      parent: "DEMO-21",
+      actor,
+      spec: `# Spec\n\n${checkBlock("k1", "true")}\n`,
+    });
+    const plan = await uploaded(writes, `# Plan\n\n${checkBlock("k2", "true")}\n`);
+    const edits = `/api/v1/artifacts/${plan.id}/edits`;
+    const inserted = await send(writes, "POST", edits, {
+      ops: [{ op: "insert", after: "end", markdown: checkBlock("k3", "true") }],
+      actor,
+    });
+    const prose = await send(writes, "POST", edits, {
+      ops: [{ op: "insert", after: "end", markdown: "A line of prose." }],
+      actor,
+    });
+    const changed = await upload(writes, `# Plan\n\n${checkBlock("k2", "false")}\n`);
+    const unchanged = await upload(
+      writes,
+      `# Plan\n\nAnother line.\n\n${checkBlock("k2", "false")}\n`
+    );
+    const sent = [filing, plan, inserted, prose, changed, unchanged];
+    expect(sent.map(({ status, answered }) => [status, answered])).toEqual([
+      [201, true],
+      [201, true],
+      [200, true],
+      [200, true],
+      [201, true],
+      [201, true],
+    ]);
+    return sent.map(({ uncheckedCheckBlocks }) => uncheckedCheckBlocks);
+  };
+  expect(await named(olderDocs)).toEqual([["k1"], ["k2"], ["k3"], undefined, ["k2"], undefined]);
+  expect(parser.docsGlue).toBe("SeedRendering and ReplacementRendering");
+  expect(await named(parser)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });
 
 // Catches: a text read into other blocks than Dispatch reads it: a heading and the text line after
@@ -830,6 +903,88 @@ test("the stand-in answers a read of a captured document's blocks through the pa
     ["/api/v1/artifacts/art-21/blocks", 200, true, "parser"],
     ["/api/v1/artifacts/art-uncaptured/blocks", 404, false, undefined],
   ]);
+});
+
+/** `body` posted with an Idempotency-Key to the round trip at `path` of a stand-in whose case's
+ *  parser is the tests' own: the answer's status, its text refusal header, the key it names back
+ *  and its JSON body, and the line its read logged (its path, status and whether it was captured). */
+async function roundTripped(path: string, body: unknown) {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(capture, { at }),
+  });
+  try {
+    const answer = await fetch(new URL(path, server.url), {
+      method: "POST",
+      headers: { "content-type": "application/json", [IDEMPOTENCY_KEY_HEADER]: "key-round-trip" },
+      body: JSON.stringify(body),
+    });
+    const [line] = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((each) => DispatchReadLine.parse(JSON.parse(each)));
+    return {
+      status: answer.status,
+      refusal: answer.headers.get(TEXT_REFUSAL_HEADER),
+      key: answer.headers.get(IDEMPOTENCY_KEY_HEADER),
+      body: await answer.json(),
+      line: [line?.path, line?.status, line?.captured],
+    };
+  } finally {
+    await server.stop(true);
+  }
+}
+
+const inlineRoundTrip = "/api/v1/markdown/round-trip";
+const fileRoundTrip = "/api/v1/markdown/file-round-trip";
+
+// Catches: the stand-in answering Dispatch's inline round trip with the text as given rather than
+// as the route's own handler does, so `dispatch artifact` uploads a text Dispatch stores under
+// another spelling (a `*` list Dispatch stores with `-`), or answering a text the route refuses
+// (a check block's `surface` the schema does not declare) with that text, or with a refusal in
+// other words, another status, without the route's text refusal header, or without the
+// Idempotency-Key the keyed layer names back; or logging the round trip as a write.
+test("the stand-in answers the inline round trip as the route's own handler does, a refusal of the text among them", async () => {
+  const respelled = await roundTripped(inlineRoundTrip, { markdown: "* one\n* two\n" });
+  expect(respelled).toEqual({
+    status: 200,
+    refusal: null,
+    key: "key-round-trip",
+    body: { markdown: "- one\n- two\n" },
+    line: [inlineRoundTrip, 200, true],
+  });
+  const refused = await roundTripped(inlineRoundTrip, {
+    markdown: ':::check{#k1 surface="nowhere" run="true"}\nThe check.\n:::\n',
+  });
+  expect(refused).toEqual({
+    status: 400,
+    refusal: "text",
+    key: "key-round-trip",
+    body: {
+      code: "INVALID_MARKDOWN",
+      error:
+        'markdown is not a Proof document: outside Proof schema: typed block "check" attribute "surface": must be one of browser, cli, api, got "nowhere"',
+    },
+    line: [inlineRoundTrip, 400, true],
+  });
+});
+
+// Catches: the stand-in answering Dispatch's file round trip of a markdown file with the file's
+// bytes as given, or otherwise than the inline round trip answers the same text, where the route's
+// own handler answers both through one path (markdownRoundTrip).
+test("the stand-in answers the file round trip of a markdown file as the route's own handler does", async () => {
+  const file = Buffer.from("* one\n* two\n").toString("base64");
+  expect(await roundTripped(fileRoundTrip, { file })).toEqual({
+    status: 200,
+    refusal: null,
+    key: "key-round-trip",
+    body: { markdown: "- one\n- two\n" },
+    line: [fileRoundTrip, 200, true],
+  });
 });
 
 /** The capture with DEMO-21's spec holding `markdown` as its live text, and `reads` beside it. */

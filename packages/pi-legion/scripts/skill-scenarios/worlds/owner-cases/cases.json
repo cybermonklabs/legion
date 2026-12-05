@@ -6,8 +6,7 @@
     "tree": "INFRA-1115",
     "plans": ["INFRA-5690"],
     "kind": "root",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra4570",
@@ -16,8 +15,7 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-4570"],
     "kind": "root",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra5908",
@@ -26,8 +24,7 @@
     "tree": "INFRA-5768",
     "plans": ["INFRA-5908", "INFRA-5909"],
     "kind": "root",
-    "set": "twelve",
-    "parser": "d25252d5baf1959c9e7d2f8214bfde99247db8a3"
+    "set": "twelve"
   },
   {
     "case": "infra6065",
@@ -36,8 +33,7 @@
     "tree": "INFRA-1098",
     "plans": ["INFRA-6065"],
     "kind": "root",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra5996",
@@ -46,8 +42,7 @@
     "tree": "INFRA-1336",
     "plans": ["INFRA-5996"],
     "kind": "root",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra6883",
@@ -56,8 +51,7 @@
     "tree": "INFRA-6883",
     "plans": ["INFRA-6883"],
     "kind": "root",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra6960",
@@ -66,8 +60,7 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-6960"],
     "kind": "child",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra5518",
@@ -76,8 +69,7 @@
     "tree": "INFRA-2395",
     "plans": ["INFRA-5518"],
     "kind": "child",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra5573",
@@ -86,8 +78,7 @@
     "tree": "INFRA-979",
     "plans": ["INFRA-5573"],
     "kind": "child",
-    "set": "twelve",
-    "parser": "d25252d5baf1959c9e7d2f8214bfde99247db8a3"
+    "set": "twelve"
   },
   {
     "case": "infra3109",
@@ -96,8 +87,7 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-3109"],
     "kind": "child",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra6895",
@@ -106,8 +96,7 @@
     "tree": "INFRA-3570",
     "plans": ["INFRA-6895"],
     "kind": "child",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra6226",
@@ -116,8 +105,7 @@
     "tree": "INFRA-1196",
     "plans": ["INFRA-6226", "INFRA-6229", "INFRA-6230", "INFRA-6235"],
     "kind": "child",
-    "set": "twelve",
-    "parser": null
+    "set": "twelve"
   },
   {
     "case": "infra6161",
@@ -126,8 +114,7 @@
     "tree": "INFRA-204",
     "plans": ["INFRA-6161"],
     "kind": "child",
-    "set": "b2",
-    "parser": null
+    "set": "b2"
   },
   {
     "case": "infra6197",
@@ -136,8 +123,7 @@
     "tree": "INFRA-1196",
     "plans": ["INFRA-6197"],
     "kind": "child",
-    "set": "b2",
-    "parser": null
+    "set": "b2"
   },
   {
     "case": "infra6313",
@@ -146,8 +132,7 @@
     "tree": "INFRA-1075",
     "plans": ["INFRA-6313"],
     "kind": "child",
-    "set": "b2",
-    "parser": null
+    "set": "b2"
   },
   {
     "case": "infra6806",
@@ -156,8 +141,7 @@
     "tree": "INFRA-1075",
     "plans": ["INFRA-6806"],
     "kind": "child",
-    "set": "b2",
-    "parser": null
+    "set": "b2"
   },
   {
     "case": "infra7142",
@@ -166,7 +150,6 @@
     "tree": "INFRA-4896",
     "plans": ["INFRA-7142"],
     "kind": "root",
-    "set": "b2",
-    "parser": null
+    "set": "b2"
   }
 ]

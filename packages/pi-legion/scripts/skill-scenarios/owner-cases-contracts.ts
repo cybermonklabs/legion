@@ -17,7 +17,6 @@ import {
   nonEmpty,
   OWNER_WALK_KINDS,
   ParserBuilt,
-  parserRules,
 } from "./scored-runs-contracts";
 
 /** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
@@ -33,10 +32,7 @@ const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner and the set; and the commit its replay's Dispatch parser is built at
- * (`parser`), a descendant of the case's commit, for a case whose own commit lacks a name the
- * parser's program needs, else null, which builds it at the case's commit (rebuild.ts
- * runStagedCase). A root owner's tree is its own issue. */
+ * first), the kind of owner and the set. A root owner's tree is its own issue. */
 export const OwnerCase = z
   .strictObject({
     case: z.string().regex(/^[a-z][a-z0-9]*$/),
@@ -46,7 +42,6 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
-    parser: commitId.nullable(),
   })
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
@@ -74,24 +69,21 @@ export const OwnerCases = z
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
  * dispatch-blocks.ts), which a run builds at the case's commit, the one its block schema is staged
- * from, or at the later commit its entry names, with the form of the glue it was built with
- * (`glue`) and the commits between the case's commit and that later one that touch the parser's
- * packages (`between`, null for a parser of the case's commit), and the one fact the rebuilt case
- * changed (`world.fact`), null for a case that changed none. */
-export const OwnerCasesRun = z
-  .strictObject({
-    id: nonEmpty,
-    issue: issueKey,
-    kind: z.enum(OWNER_WALK_KINDS),
-    set: z.enum(OWNER_CASES_SETS),
-    arm: z.enum(OWNER_CASES_ARMS),
-    family,
-    at: instant,
-    commit: commitId,
-    ...ParserBuilt.shape,
-    fact: nonEmpty.nullable(),
-  })
-  .superRefine(parserRules);
+ * from, with the form of the glue it was built with (`glue`) and the form of its docs glue
+ * (`docsGlue`), and the one fact the rebuilt case changed (`world.fact`), null for a case that
+ * changed none. */
+export const OwnerCasesRun = z.strictObject({
+  id: nonEmpty,
+  issue: issueKey,
+  kind: z.enum(OWNER_WALK_KINDS),
+  set: z.enum(OWNER_CASES_SETS),
+  arm: z.enum(OWNER_CASES_ARMS),
+  family,
+  at: instant,
+  commit: commitId,
+  ...ParserBuilt.shape,
+  fact: nonEmpty.nullable(),
+});
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
 /** The two round trips of Dispatch that the replay stand-in answers (dispatch-replay.ts
@@ -138,13 +130,16 @@ const writeLine = {
   body: z.string(),
 };
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
- * the block pointers it introduced that Dispatch would refuse where it introduced any, and the
- * refusal Dispatch's own code made of it where the stand-in answered it with one. */
+ * the block pointers it introduced that Dispatch would refuse where it introduced any, the
+ * `:::check` blocks it added or changed without the rule of a check block's own attributes where
+ * it stored any, and the refusal Dispatch's own code made of it where the stand-in answered it with
+ * one. */
 const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
   brokenPointers: z.array(nonEmpty).min(1).optional(),
+  uncheckedCheckBlocks: z.array(nonEmpty).min(1).optional(),
   dispatchRefusal: DispatchCodeRefusal.optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
@@ -163,9 +158,13 @@ const RefusedReplayWrite = z.strictObject({
  * one it refused. An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
- * brokenPointers). An answered write the stand-in answered with a refusal Dispatch's own code made
- * (dispatch-blocks.ts) names that refusal in `dispatchRefusal`: its status, code and words
- * (DispatchCodeRefusal). Any other case's rows carry none of these, each write answered 403. */
+ * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
+ * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue) names, in
+ * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
+ * document order (replay-writes.ts uncheckedCheckBlocks). An answered write the stand-in answered
+ * with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal in
+ * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). Any other case's rows carry
+ * none of these, each write answered 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,

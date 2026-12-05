@@ -8,16 +8,15 @@
 //     owner-cases-session, in this process's own environment, with the replay's values under names
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
-//     the case list (run-names.ts OWNER_CASES) as JSON; where it names a commit for the replay's
-//     Dispatch parser (`parser`), the rebuild builds the parser at that commit, else at the
-//     case's. It reads the bundle and removes it before anything else, and refuses a bundle that
-//     lacks either opt-in a run of the scenario needs (optInsLacked) or that gives other facts than
-//     the entry (entryDifferences). Once the session ends it writes <run dir>/case.json
-//     (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts capturedReads), which
-//     the run's agent so never sees.
-//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit, and the
-//     commit its entry names for its parser, are fetched from in place of
-//     github.com/cybermonklabs/legion, runStagedCase's own: a test's or a pod's own copy.
+//     the case list (run-names.ts OWNER_CASES) as JSON. The rebuild builds the replay's Dispatch
+//     parser at the case's commit. It reads the bundle and removes it before anything else, and
+//     refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked) or that
+//     gives other facts than the entry (entryDifferences). Once the session ends it writes
+//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts
+//     capturedReads), which the run's agent so never sees.
+//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
+//     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
+//     pod's own copy.
 //     SKILL_SCENARIOS_PARSERS, when set, is where the replay's Dispatch parser (dispatch-blocks.ts)
 //     is kept, one per commit, for every run of its commit (rebuild.ts keptParsers): rig.sh's work
 //     directory's `parsers` (owner-cases.sh run_owner_cases).
@@ -62,8 +61,8 @@ const REPLAY_VARIABLES = {
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
  * rebuild names of the replay's Dispatch parser (scored-runs-contracts.ts ParserBuilt: the commit
- * it was built from, the form of its glue and the commits between), and the one fact the rebuilt
- * case changed, null for a case that changed none. */
+ * it was built from, the form of its glue and the form of its docs glue), and the one fact the
+ * rebuilt case changed, null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
@@ -211,7 +210,6 @@ async function runCase(
           : parsers !== undefined && parsers !== ""
             ? keptParsers(parsers)
             : undefined,
-      parserAt: kase.parser ?? undefined,
     }
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;

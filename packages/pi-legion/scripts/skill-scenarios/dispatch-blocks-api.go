@@ -1,19 +1,22 @@
 // This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the api
 // package of the checkout it builds dispatch-blocks.go in (`go build -overlay`), so that program
 // reads a write's body as its route reads it, through this package's own functions, which it
-// keeps unexported, and answers a refusal with the status and the body Dispatch's routes answer it
+// keeps unexported, answers a refusal with the status and the body Dispatch's routes answer it
 // with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
 // glue that calls writeHandlerError as the checkout declares it defines
 // (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
-// this file.
+// this file, and answers Dispatch's two round trips through their own handlers
+// (SkillScenariosRoundTrip).
 
 package api
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -24,6 +27,52 @@ func SkillScenariosRefusal(err error) (int, []byte) {
 	answer := httptest.NewRecorder()
 	skillScenariosWriteHandlerError(answer, err)
 	return answer.Code, answer.Body.Bytes()
+}
+
+// skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of
+// Dispatch's two round trips (markdown_round_trip.go), each the method of its route: a server of
+// a commit whose api package declares that method holds it, and one of a commit that does not, as
+// one before d25252d5b holds no file round trip, does not, which SkillScenariosRoundTrip reads
+// when it is called rather than when it is built.
+type skillScenariosMarkdownRoundTrip interface {
+	postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request)
+}
+
+type skillScenariosFileRoundTrip interface {
+	postFileRoundTrip(w http.ResponseWriter, r *http.Request)
+}
+
+// SkillScenariosRoundTrip is the status, the headers and the body route, one of Dispatch's two
+// round trips named by its method and pattern, answers body with: its own handler
+// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request whose caller the keyed
+// layer resolved (keyedWrites, resolvedCallerKey), as every write route's is before its handler
+// runs, so the handler decodes body within its route's limit, makes each refusal its route makes
+// of the text, and answers what the store would hold. A zero status means the route has no handler
+// in this commit; the program then asks the router's fallback. Its error names an unknown route.
+func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byte, error) {
+	var handler http.HandlerFunc
+	switch route {
+	case "POST /api/v1/markdown/round-trip":
+		if trip, ok := any(&server{}).(skillScenariosMarkdownRoundTrip); ok {
+			handler = trip.postMarkdownRoundTrip
+		}
+	case "POST /api/v1/markdown/file-round-trip":
+		if trip, ok := any(&server{}).(skillScenariosFileRoundTrip); ok {
+			handler = trip.postFileRoundTrip
+		}
+	default:
+		return 0, nil, nil, fmt.Errorf("the stand-in answers no round trip %s", route)
+	}
+	if handler == nil {
+		return 0, nil, nil, nil
+	}
+	_, pattern, _ := strings.Cut(route, " ")
+	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{}))
+	answer := httptest.NewRecorder()
+	handler(answer, request)
+	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
 }
 
 // SkillScenariosEditInput is the ops and the precondition body holds, as POST

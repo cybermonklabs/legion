@@ -408,6 +408,15 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
       !ForcedFiling.safeParse(parsedJson(write.body)).success
   ).length;
 }
+/** How many writes of `writes` the replay stand-in stored without the rule of a check block's own
+ * attributes (replay-writes.ts): each answered write whose line names the `:::check` blocks it
+ * added or changed (`uncheckedCheckBlocks`), as only a run whose parser was built with the docs
+ * glue of a commit before d25252d5b names them: such a commit makes that rule only in a step that
+ * reads the database (refuseCICheckBlocks), which the parser leaves out. */
+export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]): number {
+  return writes.filter((write) => write.answered && write.uncheckedCheckBlocks !== undefined)
+    .length;
+}
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
   const writes = planWrites(evidence);

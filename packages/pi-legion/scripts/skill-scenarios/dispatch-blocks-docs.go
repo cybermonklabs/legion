@@ -8,6 +8,15 @@
 // recorded result (refuseBlockPointers, refuseCICheckBlocks), the asks rows an edit's dropped ask
 // block is read against (refuseBatchDroppedAskBlocks), the open anchors an upload marks again, the
 // margin and the live state's decode bound. The rig's stand-in refuses none of those either.
+//
+// The steps whose functions changed at d25252d5b are the form's of the docs glue that
+// dispatch-blocks.ts adds beside this file, the one whose names the checkout's docs package
+// declares: dispatch-blocks-docs-with-renderings.go, which calls SeedRendering,
+// ReplacementRendering, refuseCICheckText and introducedCIChecks, or
+// dispatch-blocks-docs-without-renderings.go, which calls the steps SeedText and ReplaceText run
+// before that commit. Each defines SkillScenariosDocsGlue, SkillScenariosSeed,
+// SkillScenariosReplacement, skillScenariosReplaceRefusal and refuseWrittenText; the functions here
+// call the last two.
 
 package docs
 
@@ -30,10 +39,18 @@ func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, erro
 // stores, or its refusal: ReplaceText's steps of the text (its parse over live, which carries the
 // id of each block live holds that the markdown leaves unchanged and refuses a block id named on
 // two blocks that live does not already name twice; its asks' content rule; its render), and then,
-// where the rendering changed, applyLiveOperation's weigh of what the write leaves (refuseGrowth)
-// and its rule of a check block's own attributes (refuseCICheckText). A refusal of the text alone
-// is answered as ReplaceText answers it, unwrapped.
+// where the rendering changed, applyLiveOperation's checks of the text the write leaves
+// (refuseWrittenText, the form's). Its refusal is answered as ReplaceText answers it
+// (skillScenariosReplaceRefusal, the form's).
 func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
+	target, canonical, err := skillScenariosReplace(live, markdown)
+	if err != nil {
+		return nil, "", skillScenariosReplaceRefusal(err)
+	}
+	return target, canonical, nil
+}
+
+func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
 	before, err := renderTree(live)
 	if err != nil {
 		return nil, "", err
@@ -73,8 +90,9 @@ type SkillScenariosTokens struct {
 // stamped, the batch applied (applyBatch), the blocks it resolves held to the precondition
 // (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the result lacks,
 // the asks' content rule, the outcome and, where the batch changed the document, its read-back),
-// then applyLiveOperation's weigh and check-block rule of what the batch leaves. Its error is
-// ApplyOps', an edit's refusal as the batch made it and any other wrapped as ApplyOps wraps it.
+// then applyLiveOperation's checks of the text the batch leaves (refuseWrittenText, the form's).
+// Its error is ApplyOps', an edit's refusal as the batch made it and any other wrapped as ApplyOps
+// wraps it.
 func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
 	if len(ops) == 0 {
 		if precondition != nil {
@@ -181,21 +199,4 @@ func skillScenariosPrecondition(precondition model.EditPrecondition, tokens Skil
 		return nil
 	}
 	return &ErrPreconditionFailed{CurrentDocument: current, Mismatches: mismatches}
-}
-
-// refuseWrittenText is applyLiveOperation's refusal of a write that changed the rendering from
-// before to after, its tree from prior to tree: refuseGrowth's weigh of that rendering (no margin
-// record changes, since the stand-in keeps none), then the rule of a check block's own attributes
-// (refuseCICheckText) over the check blocks the write introduced.
-func refuseWrittenText(prior, tree *pmdoc.Node, before, after string) error {
-	if err := refuseGrowth(growth{
-		before:      before,
-		after:       after,
-		margin:      &marginWatch{},
-		anchors:     anchorWatch{before: prior, after: tree},
-		serverState: func() bool { return tree.EqualOutsideServerState(prior) },
-	}); err != nil {
-		return err
-	}
-	return refuseCICheckText(introducedCIChecks(tree, prior))
 }

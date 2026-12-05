@@ -4508,10 +4508,11 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     commit: "a".repeat(40),
     parser: "a".repeat(40),
     glue: "writeHandlerError(w, r, err)",
-    between: null,
+    docsGlue: "SeedRendering and ReplacementRendering",
     ownerTextReads: [],
     brokenPointers: [],
     uncheckedFilings: 0,
+    uncheckedCheckBlockWrites: 0,
     capturedBlockReads: 0,
   });
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);

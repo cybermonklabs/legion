@@ -3,12 +3,14 @@
 // computed by Dispatch's own functions, for the Dispatch replay stand-in (replay-writes.ts). It
 // belongs to no module: dispatch-blocks.ts builds it with `go build -overlay` as a main inside a
 // checkout's packages/envoy, the one place Dispatch's internal packages can be imported from, with
-// files of its own added to the docs and api packages (dispatch-blocks-docs.go,
+// files of its own added to the docs and api packages (dispatch-blocks-docs.go, the form of the
+// docs glue whose names the checkout's docs package declares,
+// dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-api.go, and the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go),
 // which reach the steps those packages keep unexported. One program serves each checkout's version
 // of those packages: the replay of a case builds it at the case's commit, the commit the case's
-// block schema is staged from, or at the later commit the case's entry names for it.
+// block schema is staged from.
 //
 // Each command but `schema` and `built` reads one JSON object on stdin and prints one on stdout.
 // Where the request names `schema`, the block schema the case's bundle holds (the answer of GET
@@ -26,10 +28,10 @@
 //	         given, else by the block of listed (a captured read of its blocks) that stands where it
 //	         stands, else by its typed block's id, else by a new id, as a write mints one
 //	seed     {schema, markdown}: a new document's text, a filing's spec or an upload naming a new
-//	         document, as Dispatch seeds it (docs.SeedRendering)
+//	         document, as Dispatch seeds it (docs.SkillScenariosSeed)
 //	replace  {schema, document, markdown}: an upload over the held document
 //	         (SkillScenariosReplace), or, with no document, over one whose text the stand-in does
-//	         not hold, which the most permissive replacement answers (docs.ReplacementRendering)
+//	         not hold, which the most permissive replacement answers (docs.SkillScenariosReplacement)
 //	body     {route, body}: the read of body by route, a write route the stand-in answers that
 //	         takes a JSON body, named by its method and pattern, into its own input type with its
 //	         own reader (SkillScenariosReadBody): `{}`, or `{refusal}`
@@ -41,10 +43,15 @@
 //	         of the document and of each block, which also answers `applied`, `changed`,
 //	         `unchanged` and `written` as the route does (SkillScenariosEditInput,
 //	         SkillScenariosEdit)
+//	round-trip {schema, route, body}: one of Dispatch's two round trips, POST
+//	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
+//	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
+//	         the status, the headers and the body it answers, a refusal of the text among them
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
-//	built    prints {commit, glue}: the commit the program was built from (builtFrom) and the
-//	         form of the glue it was built with (api.SkillScenariosGlue)
+//	built    prints {commit, glue, docsGlue}: the commit the program was built from (builtFrom),
+//	         the form of the glue it was built with (api.SkillScenariosGlue) and the form of the
+//	         docs glue (docs.SkillScenariosDocsGlue)
 package main
 
 import (
@@ -53,14 +60,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | round-trip < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -140,14 +149,23 @@ type refusal struct {
 	Body   json.RawMessage `json:"body"`
 }
 
+// response is an HTTP answer as a route's own handler writes it: its status, each header it sets
+// with its first value, and its body.
+type response struct {
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body"`
+}
+
 type answer struct {
-	Text      *text    `json:"text,omitempty"`
-	Refusal   *refusal `json:"refusal,omitempty"`
-	Ops       []string `json:"ops,omitempty"`
-	Applied   *int     `json:"applied,omitempty"`
-	Changed   *bool    `json:"changed,omitempty"`
-	Unchanged []int    `json:"unchanged,omitempty"`
-	Written   *string  `json:"written,omitempty"`
+	Text      *text     `json:"text,omitempty"`
+	Refusal   *refusal  `json:"refusal,omitempty"`
+	Ops       []string  `json:"ops,omitempty"`
+	Applied   *int      `json:"applied,omitempty"`
+	Changed   *bool     `json:"changed,omitempty"`
+	Unchanged []int     `json:"unchanged,omitempty"`
+	Written   *string   `json:"written,omitempty"`
+	Response  *response `json:"response,omitempty"`
 }
 
 func main() {
@@ -158,9 +176,10 @@ func main() {
 			os.Exit(1)
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(struct {
-			Commit string `json:"commit"`
-			Glue   string `json:"glue"`
-		}{builtFrom, api.SkillScenariosGlue}); err != nil {
+			Commit   string `json:"commit"`
+			Glue     string `json:"glue"`
+			DocsGlue string `json:"docsGlue"`
+		}{builtFrom, api.SkillScenariosGlue, docs.SkillScenariosDocsGlue}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
 			os.Exit(1)
 		}
@@ -172,6 +191,7 @@ func main() {
 	}
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
+		"round-trip": roundTrip,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -356,7 +376,7 @@ func textAnswer(tree *pmdoc.Node) (answer, error) {
 }
 
 func seed(req request) (answer, error) {
-	canonical, err := docs.SeedRendering(req.Markdown)
+	canonical, err := docs.SkillScenariosSeed(req.Markdown)
 	if err != nil {
 		return refused(err), nil
 	}
@@ -375,7 +395,7 @@ func storedText(canonical string) (answer, error) {
 
 func replace(req request) (answer, error) {
 	if req.Document == nil {
-		canonical, err := docs.ReplacementRendering(req.Markdown)
+		canonical, err := docs.SkillScenariosReplacement(req.Markdown)
 		if err != nil {
 			return refused(err), nil
 		}
@@ -390,6 +410,22 @@ func replace(req request) (answer, error) {
 		return refused(err), nil
 	}
 	return textAnswer(tree)
+}
+
+func roundTrip(req request) (answer, error) {
+	status, headers, body, err := api.SkillScenariosRoundTrip(req.Route, []byte(req.Body))
+	if err != nil {
+		return answer{}, err
+	}
+	if status == 0 {
+		_, pattern, _ := strings.Cut(req.Route, " ")
+		status, headers, body = routes.SkillScenariosUnmatched(pattern)
+	}
+	named := make(map[string]string, len(headers))
+	for name := range headers {
+		named[name] = headers.Get(name)
+	}
+	return answer{Response: &response{Status: status, Headers: named, Body: string(body)}}, nil
 }
 
 func readBody(req request) (answer, error) {

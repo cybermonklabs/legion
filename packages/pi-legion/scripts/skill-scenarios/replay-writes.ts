@@ -49,18 +49,28 @@
  * run's row counts the unforced filings the stand-in stored so (owner-cases.ts uncheckedFilings,
  * `uncheckedFilings`), and each arm's line their total over its counted runs.
  *
+ * A known difference of a case whose parser was built with the docs glue of a commit before
+ * d25252d5b (dispatch-blocks.ts DOCS_GLUE_SOURCES): such a commit holds a `:::check` block a write
+ * adds or changes to the rule of a check block's own attributes only inside refuseCICheckBlocks
+ * (docs/ci_check.go), a step that reads the database, which the parser leaves out, so the stand-in
+ * stores such a write without that rule. Each such write names on its line the check blocks it
+ * added or changed (`#uncheckedCheckBlocks`), each run's row counts the writes that name any
+ * (owner-cases.ts uncheckedCheckBlockWrites, `uncheckedCheckBlockWrites`), and each arm's line
+ * their total over its counted runs. A parser built with the other form holds every write to that
+ * rule, and names none.
+ *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
- * case's commit, or the later one the case's entry names (dispatch-blocks.ts), under the case's own
- * block schema (block-schema.ts `stagedBlockSchema`, the stage's read of `GET
- * /api/v1/schema/blocks`, else, for a bundle that holds none, the schema the parser's build
- * embeds): a write that leaves a document's text (a filing's spec, an upload, an edit) stores the
- * text Dispatch stores, its rendering of what was written, with the blocks and the block ids
- * Dispatch gives it, and each read of the document's blocks lists them, a table with its rows, with
- * the comments the capture holds anchored to each block; or the write is refused with the status
- * and the body Dispatch answers, stores nothing, and its outcome names that refusal
- * (`dispatchRefusal`: its status, code and words). A read of the blocks of a document the case
- * captured and the run has not written, which the CLI makes before an edit or an approval
- * request, is answered from the capture's text of it (`capturedBlocks`).
+ * case's commit (dispatch-blocks.ts), under the case's own block schema (block-schema.ts
+ * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for a bundle that
+ * holds none, the schema the parser's build embeds): a write that leaves a document's text (a
+ * filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was
+ * written, with the blocks and the block ids Dispatch gives it, and each read of the document's
+ * blocks lists them, a table with its rows, with the comments the capture holds anchored to each
+ * block; or the write is refused with the status and the body Dispatch answers, stores nothing,
+ * and its outcome names that refusal (`dispatchRefusal`: its status, code and words). A read of
+ * the blocks of a document the case captured and the run has not written, which the CLI makes
+ * before an edit or an approval request, is answered from the capture's text of it
+ * (`capturedBlocks`).
  *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
  * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
@@ -82,6 +92,7 @@ import {
   type ParsedText,
   ParserFailed,
   type ParserRefusal,
+  type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
@@ -106,13 +117,16 @@ export type WriteRequest = {
 
 /** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not; on
  *  an answered 2xx write that introduced any, the block pointers Dispatch would refuse
- *  (`#brokenPointers`), each once in document order; and on a write answered with a refusal
- *  Dispatch's own code made, that refusal (`dispatchRefusal`). */
+ *  (`#brokenPointers`), each once in document order; on an answered 2xx write that added or
+ *  changed any without the rule of a check block's own attributes, the ids of those check blocks
+ *  (`#uncheckedCheckBlocks`), in document order; and on a write answered with a refusal Dispatch's
+ *  own code made, that refusal (`dispatchRefusal`). */
 export type WriteOutcome = {
   readonly response: Response;
   readonly answered: boolean;
   readonly reason?: string;
   readonly brokenPointers?: readonly string[];
+  readonly uncheckedCheckBlocks?: readonly string[];
   readonly dispatchRefusal?: DispatchCodeRefusal;
 };
 
@@ -130,13 +144,15 @@ type Json = Record<string, unknown>;
 class NotAnswered extends Error {}
 
 /** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
- *  refuse (`#brokenPointers`), which change nothing of it, and the refusal Dispatch's own code made
- *  that it is, where it is one. */
+ *  refuse (`#brokenPointers`) and the check blocks it stored without the rule of a check block's
+ *  own attributes (`#uncheckedCheckBlocks`), which change nothing of it, and the refusal Dispatch's
+ *  own code made that it is, where it is one. */
 class Answer {
   constructor(
     readonly status: number,
     readonly body: unknown,
     readonly brokenPointers: readonly string[] = [],
+    readonly uncheckedCheckBlocks: readonly string[] = [],
     readonly dispatchRefusal?: DispatchCodeRefusal
   ) {}
 }
@@ -155,7 +171,9 @@ function refusal(status: number, code: string, error: string, extra: Json = {}):
 /** Dispatch's refusal of a write as the case's parser answers it (dispatch-blocks.ts), which the
  *  write's outcome names as its `dispatchRefusal`. */
 function parserRefused({ status, body }: ParserRefusal): Refused {
-  return new Refused(new Answer(status, body, [], { status, code: body.code, error: body.error }));
+  return new Refused(
+    new Answer(status, body, [], [], { status, code: body.code, error: body.error })
+  );
 }
 
 /** The ask blocks of `text`, at any depth, as Dispatch counts them in a document write's advice
@@ -163,6 +181,29 @@ function parserRefused({ status, body }: ParserRefusal): Refused {
  *  each block of type `ask` the case's parser reads (none, for a text it does not read). */
 function askBlocks(text: ParsedText | undefined): number {
   return text?.blocks.filter((block) => block.type === "ask").length ?? 0;
+}
+
+/** The id of each `:::check` block of `after`, at any depth, that a write over `before` adds or
+ *  changes, in document order, as the case's parser lists the blocks of each (ParsedBlock): one
+ *  under an id that `before` holds no check block under, or one whose markdown or attributes
+ *  differ from those of the check block `before` holds under its id. */
+function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): string[] {
+  const held = new Map(
+    (before?.blocks ?? [])
+      .filter((block) => block.type === "check")
+      .map((block) => [block.id, block])
+  );
+  return after.blocks
+    .filter((block) => {
+      if (block.type !== "check") return false;
+      const was = held.get(block.id);
+      return (
+        was === undefined ||
+        was.markdown !== block.markdown ||
+        JSON.stringify(was.attributes ?? []) !== JSON.stringify(block.attributes ?? [])
+      );
+    })
+    .map((block) => block.id);
 }
 
 function isJson(value: unknown): value is Json {
@@ -685,6 +726,16 @@ export class ReplayWrites {
     );
   }
 
+  /** The `:::check` blocks of `after`, a document's text after a 2xx write the stand-in stores,
+   *  that the write stores without the rule of a check block's own attributes: none where the
+   *  case's parser holds the write to that rule (dispatch-blocks.ts DispatchParser
+   *  checksCheckBlocks), else each check block the write adds or changes over `before`, its text
+   *  before the write (changedCheckBlocks), every one of them for a document the write makes or
+   *  one whose text the stand-in does not hold (undefined). */
+  #uncheckedCheckBlocks(before: ParsedText | undefined, after: ParsedText): string[] {
+    return this.#parser.checksCheckBlocks ? [] : changedCheckBlocks(before, after);
+  }
+
   /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first), which
    *  the run holds once `#hold` takes it. */
   #newDocument(
@@ -787,6 +838,12 @@ export class ReplayWrites {
     }
   }
 
+  /** The case parser's round-trip answer under the case's block schema, including the handler's
+   *  status, headers and body, or the router's fallback when the commit serves no such route. */
+  roundTrip(route: string, body: string): RoundTripAnswer {
+    return this.#parser.roundTrip(route, body);
+  }
+
   /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
    *  answer (`NotAnswered`, or a call of the case's parser that failed, ParserFailed), with
    *  `Idempotency-Key` named back as Dispatch's keyed layer does, the block pointers an answered
@@ -809,10 +866,12 @@ export class ReplayWrites {
       } else throw error;
     }
     const broken = answer.brokenPointers ?? [];
+    const unchecked = answer.uncheckedCheckBlocks ?? [];
     return {
       response: Response.json(answer.body, { status: answer.status, headers }),
       answered: true,
       ...(broken.length === 0 ? {} : { brokenPointers: broken }),
+      ...(unchecked.length === 0 ? {} : { uncheckedCheckBlocks: unchecked }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
     };
   }
@@ -973,7 +1032,8 @@ export class ReplayWrites {
     return new Answer(
       201,
       { ...this.#issueAnswer(key), ...this.#advice(key, askBlocks(seeded)) },
-      broken
+      broken,
+      this.#uncheckedCheckBlocks(undefined, seeded)
     );
   }
 
@@ -1248,7 +1308,8 @@ export class ReplayWrites {
           version: this.#version(version),
           ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
         },
-        broken
+        broken,
+        "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content)
       );
     }
     const artifact = holder.artifact;
@@ -1290,7 +1351,7 @@ export class ReplayWrites {
     // The replacement is parsed against the document it replaces once its token is checked, so a
     // block id the document already names twice is no refusal (docs/mutation.go ReplaceText,
     // pmdoc.ParseForWrite); one whose text the stand-in does not hold, or its parser does not read,
-    // is replaced as the most permissive replacement answers (docs.ReplacementRendering).
+    // is replaced as the most permissive replacement answers (docs.SkillScenariosReplacement).
     const live = parsedText(holder);
     const content =
       "markdown" in input.content
@@ -1310,7 +1371,8 @@ export class ReplayWrites {
         version: this.#version(version),
         ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
-      broken
+      broken,
+      "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content)
     );
   }
 
@@ -1376,7 +1438,8 @@ export class ReplayWrites {
         written: edited.written,
         ...this.#advice(doc.issueKey, askBlocks(edited.changed ? edited.text : live)),
       },
-      broken
+      broken,
+      edited.changed ? this.#uncheckedCheckBlocks(live, edited.text) : []
     );
   }
 

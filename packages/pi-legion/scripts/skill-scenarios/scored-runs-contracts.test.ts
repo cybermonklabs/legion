@@ -532,10 +532,11 @@ const OWNER_CASES_ROW = {
   commit: "a".repeat(40),
   parser: "a".repeat(40),
   glue: "writeHandlerError(w, r, err)",
-  between: null,
+  docsGlue: "SeedRendering and ReplacementRendering",
   ownerTextReads: [],
   brokenPointers: [],
   uncheckedFilings: 0,
+  uncheckedCheckBlockWrites: 0,
   capturedBlockReads: 0,
 };
 
@@ -917,10 +918,11 @@ test("the replay's read and write rows parse with and without the answered case'
     commit: "a".repeat(40),
     parser: "a".repeat(40),
     glue: "writeHandlerError(w, r, err)",
-    between: null,
+    docsGlue: "SeedRendering and ReplacementRendering",
     ownerTextReads: [],
     brokenPointers: [],
     uncheckedFilings: 0,
+    uncheckedCheckBlockWrites: 0,
     capturedBlockReads: 0,
   };
   const refused = { method: "POST", path: write.path, reason };
@@ -1002,17 +1004,14 @@ test("the replay's read and write rows parse with and without the answered case'
   ]);
 });
 
-// Catches: a record of a replayed run that does not name its parser as the rebuild built it taken:
-// a row or a case.json with no case's commit, no glue's form or no commits between; a glue's form
-// no build takes; commits between named for a parser of the case's own commit, a commit named
-// twice among them, or one that is no commit; a row with no count of the filings the stand-in
-// stored without Dispatch's near-copy check, or one that is no count; an owner-walk row that
-// carries either; a score whose records break the same rules; or a case's entry that names no
-// parser commit, not even null, or names one short.
-test("a replayed run names its parser's commits and glue as the rebuild built it, and counts the filings stored unchecked", () => {
-  const later = "b".repeat(40);
-  const between = [later, "c".repeat(40)];
-  const atLater = { parser: later, glue: "writeHandlerError(w, err)", between };
+// Catches: a replay record missing its case's commit or either glue form; an unknown form; missing,
+// negative or fractional counts of filings or check-block writes stored unchecked; plain scenarios
+// carrying replay fields; or a case entry still accepting a separate parser commit.
+test("a replayed run names both glue forms and counts writes stored unchecked", () => {
+  const older = {
+    glue: "writeHandlerError(w, err)",
+    docsGlue: "SeedText's and ReplaceText's steps",
+  };
   const score = {
     run: OWNER_CASES_ROW.run,
     clauses: [clause("read", true)],
@@ -1020,8 +1019,9 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
     reach: [],
     commit: OWNER_CASES_ROW.commit,
     parser: OWNER_CASES_ROW.parser,
-    between: null,
+    ...older,
     uncheckedFilings: 2,
+    uncheckedCheckBlockWrites: 3,
     capturedBlockReads: 1,
   };
   const caseRun = {
@@ -1035,7 +1035,7 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
     commit: OWNER_CASES_ROW.commit,
     parser: OWNER_CASES_ROW.parser,
     glue: OWNER_CASES_ROW.glue,
-    between: null,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
     fact: null,
   };
   const entry = {
@@ -1046,104 +1046,74 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
     plans: ["INFRA-5908", "INFRA-5909"],
     kind: "child",
     set: "twelve",
-    parser: null,
   };
   expect(
     parsing({
-      "a row of a parser at the case's commit": [RunRow, OWNER_CASES_ROW],
-      "a row of a parser at a later commit": [RunRow, { ...OWNER_CASES_ROW, ...atLater }],
-      "a row of a later parser with no commit between that touches its packages": [
-        RunRow,
-        { ...OWNER_CASES_ROW, ...atLater, between: [] },
-      ],
+      "a row": [RunRow, OWNER_CASES_ROW],
+      "a row with older forms": [RunRow, { ...OWNER_CASES_ROW, ...older }],
       "a row of filings stored unchecked": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 3 }],
+      "a row of check-block writes stored unchecked": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 2 },
+      ],
       "a row of captured blocks read": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: 2 }],
       "a score": [Score, score],
-      "a score of a later parser": [Score, { ...score, ...atLater }],
       "a case.json": [OwnerCasesRun, caseRun],
-      "a case.json of a later parser": [OwnerCasesRun, { ...caseRun, ...atLater }],
+      "a case.json with older forms": [OwnerCasesRun, { ...caseRun, ...older }],
       "an entry": [OwnerCase, entry],
-      "an entry naming its parser's commit": [OwnerCase, { ...entry, parser: later }],
     })
   ).toEqual([
-    "a row of a parser at the case's commit",
-    "a row of a parser at a later commit",
-    "a row of a later parser with no commit between that touches its packages",
+    "a row",
+    "a row with older forms",
     "a row of filings stored unchecked",
+    "a row of check-block writes stored unchecked",
     "a row of captured blocks read",
     "a score",
-    "a score of a later parser",
     "a case.json",
-    "a case.json of a later parser",
+    "a case.json with older forms",
     "an entry",
-    "an entry naming its parser's commit",
   ]);
   expect(
     parsing({
-      "a row with no case's commit": [RunRow, without(OWNER_CASES_ROW, "commit")],
-      "a row with no glue's form": [RunRow, without(OWNER_CASES_ROW, "glue")],
-      "a row with no commits between": [RunRow, without(OWNER_CASES_ROW, "between")],
-      "a row with another glue's form": [
+      "no case's commit": [RunRow, without(OWNER_CASES_ROW, "commit")],
+      "no api form": [RunRow, without(OWNER_CASES_ROW, "glue")],
+      "no docs form": [RunRow, without(OWNER_CASES_ROW, "docsGlue")],
+      "unknown api form": [RunRow, { ...OWNER_CASES_ROW, glue: "unknown" }],
+      "unknown docs form": [RunRow, { ...OWNER_CASES_ROW, docsGlue: "unknown" }],
+      "missing filing count": [RunRow, without(OWNER_CASES_ROW, "uncheckedFilings")],
+      "negative filing count": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: -1 }],
+      "fractional filing count": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 1.5 }],
+      "missing check-block write count": [
         RunRow,
-        { ...OWNER_CASES_ROW, glue: "writeHandlerError(w, r, err, status)" },
+        without(OWNER_CASES_ROW, "uncheckedCheckBlockWrites"),
       ],
-      "a row of a parser at the case's commit with commits between": [
+      "negative check-block write count": [
         RunRow,
-        { ...OWNER_CASES_ROW, between: [later] },
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: -1 },
       ],
-      "a row naming a commit between twice": [
+      "fractional check-block write count": [
         RunRow,
-        { ...OWNER_CASES_ROW, ...atLater, between: [later, later] },
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 0.5 },
       ],
-      "a row naming a commit between short": [
+      "missing captured block count": [RunRow, without(OWNER_CASES_ROW, "capturedBlockReads")],
+      "negative captured block count": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: -1 }],
+      "plain row with captured block count": [RunRow, { ...SCORED_ROW, capturedBlockReads: 0 }],
+      "plain row with filing count": [RunRow, { ...SCORED_ROW, uncheckedFilings: 0 }],
+      "plain row with check-block write count": [
         RunRow,
-        { ...OWNER_CASES_ROW, ...atLater, between: ["d25252d5b"] },
+        { ...SCORED_ROW, uncheckedCheckBlockWrites: 0 },
       ],
-      "a row with no count of filings stored unchecked": [
-        RunRow,
-        without(OWNER_CASES_ROW, "uncheckedFilings"),
-      ],
-      "a row with a negative count of filings": [
-        RunRow,
-        { ...OWNER_CASES_ROW, uncheckedFilings: -1 },
-      ],
-      "a row with a count of filings that is no whole number": [
-        RunRow,
-        { ...OWNER_CASES_ROW, uncheckedFilings: 1.5 },
-      ],
-      "a row with no count of captured blocks read": [
-        RunRow,
-        without(OWNER_CASES_ROW, "capturedBlockReads"),
-      ],
-      "a row with a negative count of captured blocks read": [
-        RunRow,
-        { ...OWNER_CASES_ROW, capturedBlockReads: -1 },
-      ],
-      "an owner-walk row with a count of captured blocks read": [
-        RunRow,
-        { ...SCORED_ROW, capturedBlockReads: 0 },
-      ],
-      "an owner-walk row with a count of filings": [RunRow, { ...SCORED_ROW, uncheckedFilings: 0 }],
-      "an owner-walk row with a glue's form": [
-        RunRow,
-        { ...SCORED_ROW, glue: OWNER_CASES_ROW.glue },
-      ],
-      "a score of a parser at the case's commit with commits between": [
+      "plain row with api form": [RunRow, { ...SCORED_ROW, glue: OWNER_CASES_ROW.glue }],
+      "plain row with docs form": [RunRow, { ...SCORED_ROW, docsGlue: OWNER_CASES_ROW.docsGlue }],
+      "fractional score filing count": [Score, { ...score, uncheckedFilings: 0.5 }],
+      "fractional score check-block write count": [
         Score,
-        { ...score, between: [later] },
+        { ...score, uncheckedCheckBlockWrites: 0.5 },
       ],
-      "a score with a count of filings that is no whole number": [
-        Score,
-        { ...score, uncheckedFilings: 0.5 },
-      ],
-      "a case.json with no glue's form": [OwnerCasesRun, without(caseRun, "glue")],
-      "a case.json with no commits between": [OwnerCasesRun, without(caseRun, "between")],
-      "a case.json of a parser at the case's commit with commits between": [
-        OwnerCasesRun,
-        { ...caseRun, between: [later] },
-      ],
-      "an entry with no parser": [OwnerCase, without(entry, "parser")],
-      "an entry naming its parser's commit short": [OwnerCase, { ...entry, parser: "d25252d5b" }],
+      "case.json missing api form": [OwnerCasesRun, without(caseRun, "glue")],
+      "case.json missing docs form": [OwnerCasesRun, without(caseRun, "docsGlue")],
+      "case.json with unknown docs form": [OwnerCasesRun, { ...caseRun, docsGlue: "unknown" }],
+      "entry naming a separate parser": [OwnerCase, { ...entry, parser: "b".repeat(40) }],
     })
   ).toEqual([]);
 });

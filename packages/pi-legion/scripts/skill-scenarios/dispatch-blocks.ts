@@ -1,18 +1,18 @@
 /**
  * The rig's reading of Dispatch's parser: `dispatch-blocks.go`, built with `go build -overlay` as a
  * main inside a checkout's envoy module, beside its files in Dispatch's docs and api packages
- * (dispatch-blocks-docs.go, dispatch-blocks-api.go, and the form of the glue that calls Dispatch's
- * mapping of an error to its answer as the checkout declares it, GLUE_SOURCES), which is how it
- * reaches the steps Dispatch keeps internal. The Dispatch replay stand-in (replay-writes.ts) asks
- * it for every read and write of a document's blocks rather than restating Dispatch's parser, so
- * the stand-in answers as the build it is compiled from answers. A run builds it at the case's
- * commit, the commit the case's block schema is staged from, so the case's schema and its parser
- * come from one commit, or, for a case whose commit lacks a name the program needs, at the later
- * commit the case's entry names, whose record names the commits between (rebuild.ts
- * runStagedCase); the tests build it from this repository's packages/envoy, at this repository's
- * commit (dispatch-fixtures.ts repositoryParser). A build is kept, one per commit and per digest
- * of the program's sources (keptDispatchBlocks), so the runs of one commit and the test processes
- * of one commit share one build.
+ * (dispatch-blocks-docs.go and the form of the docs glue whose names the checkout's docs package
+ * declares, DOCS_GLUE_SOURCES; dispatch-blocks-api.go and the form of the glue that calls
+ * Dispatch's mapping of an error to its answer as the checkout declares it, GLUE_SOURCES), which
+ * is how it reaches the steps Dispatch keeps internal. The Dispatch replay stand-in
+ * (replay-writes.ts) asks it for every read and write of a document's blocks rather than restating
+ * Dispatch's parser, so the stand-in answers as the build it is compiled from answers. A run builds
+ * it at the case's commit, the commit the case's block schema is staged from, so the case's schema
+ * and its parser come from one commit (rebuild.ts runStagedCase); the tests build it from this
+ * repository's packages/envoy, at this repository's commit (dispatch-fixtures.ts
+ * repositoryParser). A build is kept, one per commit and per digest of the program's sources
+ * (keptDispatchBlocks), so the runs of one commit and the test processes of one commit share one
+ * build.
  *
  * Each call runs the built program once, its request as JSON on stdin and its answer as JSON on
  * stdout: a call carries all the program reads (the held document's text and block ids), so the
@@ -30,7 +30,13 @@ import path from "node:path";
 import { z } from "zod";
 import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
-import { commitId, type ParserGlue, parserGlue } from "./scored-runs-contracts";
+import {
+  commitId,
+  type ParserDocsGlue,
+  type ParserGlue,
+  parserDocsGlue,
+  parserGlue,
+} from "./scored-runs-contracts";
 
 /** This repository's envoy module, the one the tests build the program in. */
 export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../../envoy");
@@ -39,12 +45,13 @@ export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../../envoy");
  *  and a run's that names none. */
 export const KEPT_PARSERS = path.join(os.tmpdir(), "skill-scenarios-parsers");
 
-/** The program and the two files it adds to Dispatch's packages whatever the commit, each with
- *  the path the overlay gives it in an envoy module. */
+/** The program and the files it adds to Dispatch's packages whatever the commit, each with the
+ *  path the overlay gives it in an envoy module. */
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
   ["internal/dispatch/docs/skill_scenarios_blocks.go", "dispatch-blocks-docs.go"],
   ["internal/dispatch/api/skill_scenarios_blocks.go", "dispatch-blocks-api.go"],
+  ["internal/dispatch/routes/skill_scenarios_blocks.go", "dispatch-blocks-routes.go"],
 ] as const;
 
 /** Where the glue's form goes in an envoy module, beside dispatch-blocks-api.go. */
@@ -72,10 +79,45 @@ const GLUE_SOURCES: Readonly<Record<ParserGlue, { source: string; declaration: R
 /** Each declaration of `writeHandlerError` a Go file holds, as a line of it. */
 const HANDLER_ERROR = /^func \(\w+ \*server\) writeHandlerError\(.*$/gm;
 
-/** The paths of the program's sources in this checkout, each form of its glue among them. */
+/** Where the docs glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
+const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
+
+/** The functions d25252d5b added to Dispatch's docs package that one form of the docs glue calls:
+ *  the steps of a new document's seed and of the most permissive replacement that read the text
+ *  alone, and the rule of a check block's own attributes apart from the database. */
+const DOCS_NAMES = [
+  "SeedRendering",
+  "ReplacementRendering",
+  "refuseCICheckText",
+  "introducedCIChecks",
+] as const;
+
+/** Each form of the docs glue (scored-runs-contracts.ts PARSER_DOCS_GLUE_FORMS), the program's
+ *  calls of the steps of a write that read the text alone whose functions changed at d25252d5b:
+ *  its source, which holds those calls alone (SkillScenariosSeed, SkillScenariosReplacement,
+ *  skillScenariosReplaceRefusal and refuseWrittenText, which dispatch-blocks-docs.go calls), and
+ *  whether it is the form for a docs package that declares DOCS_NAMES, every one of them, or for
+ *  one that declares none of them. A build takes the form that matches what the module's docs
+ *  package declares (docsGlueForm). Only the form that calls refuseCICheckText holds a write to
+ *  the rule of a check block's own attributes: before d25252d5b that rule sits inside
+ *  refuseCICheckBlocks, which reads the database (DispatchParser checksCheckBlocks). */
+const DOCS_GLUE_SOURCES: Readonly<Record<ParserDocsGlue, { source: string; declares: boolean }>> = {
+  "SeedRendering and ReplacementRendering": {
+    source: "dispatch-blocks-docs-with-renderings.go",
+    declares: true,
+  },
+  "SeedText's and ReplaceText's steps": {
+    source: "dispatch-blocks-docs-without-renderings.go",
+    declares: false,
+  },
+};
+
+/** The paths of the program's sources in this checkout, each form of its glue and of its docs
+ *  glue among them. */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(GLUE_SOURCES).map(({ source }) => source),
+  ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
 ].map((source) => path.join(import.meta.dir, source));
 
 /** How long a call waits for the build of a kept parser that another holds the lock of
@@ -181,6 +223,15 @@ const Edited = z.strictObject({
   written: z.string(),
 });
 export type ParsedEdit = z.infer<typeof Edited>;
+/** A round trip's answer as its own handler writes it: its status, each header it sets, and its
+ *  body. */
+const RoundTripAnswer = z.strictObject({
+  status: z.number().int(),
+  headers: z.record(z.string(), z.string()),
+  body: z.string(),
+});
+export type RoundTripAnswer = z.infer<typeof RoundTripAnswer>;
+const RoundTripped = z.strictObject({ response: RoundTripAnswer });
 
 /** A block of a captured read of a document's blocks, which `blocks` names the block that stands
  *  where it stands by. */
@@ -236,15 +287,44 @@ function entriesOf(directory: string): string[] {
 }
 
 /**
+ * The form of the docs glue (DOCS_GLUE_SOURCES) that `module`, a checkout's envoy module at
+ * `commit`, takes: the one for a docs package that declares every one of DOCS_NAMES where the Go
+ * files of its docs package declare them all, and the one for a docs package that declares none
+ * where they declare none. A module that declares some of them and not the others matches no form
+ * and throws, naming what it declares: a rig error, as a build that fails is, never a form chosen
+ * otherwise.
+ */
+export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
+  const docs = path.join(module, "internal", "dispatch", "docs");
+  const sources = entriesOf(docs)
+    .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
+    .map((file) => readFileSync(path.join(docs, file), "utf8"));
+  const declared = DOCS_NAMES.filter((name) =>
+    sources.some((source) => new RegExp(`^func ${name}\\(`, "m").test(source))
+  );
+  const forms = parserDocsGlue.options.filter(
+    (form) => declared.length === (DOCS_GLUE_SOURCES[form].declares ? DOCS_NAMES.length : 0)
+  );
+  const [form] = forms;
+  if (form === undefined || forms.length > 1) {
+    throw new Error(
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docs} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}, and not ${DOCS_NAMES.filter((name) => !declared.includes(name)).join(", ")}`
+    );
+  }
+  return form;
+}
+
+/**
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
  * stamped with that commit, with the form of its glue that calls `writeHandlerError` as the module
- * declares it (glueForm), which the program names (`dispatch-blocks built` prints both), with its
- * overlay file beside it until the build ends, and answers the parser it is. `-trimpath` keeps the
- * checkout's path out of the build, so Go's cache serves a build of the same sources in another
- * checkout. A module that declares the method in neither form's way, a missing one among them,
- * throws as glueForm does, and one the program does not build against with the form it takes
- * throws, naming the form and the build's error: a rig error, never a fall back to another parser
- * or another form.
+ * declares it (glueForm) and the form of its docs glue that matches what the module's docs package
+ * declares (docsGlueForm), which the program names (`dispatch-blocks built` prints all three),
+ * with its overlay file beside it until the build ends, and answers the parser it is. `-trimpath`
+ * keeps the checkout's path out of the build, so Go's cache serves a build of the same sources in
+ * another checkout. A module that matches no one form of either throws as glueForm and
+ * docsGlueForm do, and one the program does not build against with the forms it takes throws,
+ * naming the forms and the build's error: a rig error, never a fall back to another parser or
+ * another form.
  */
 export function buildDispatchBlocks(
   module: string,
@@ -252,12 +332,17 @@ export function buildDispatchBlocks(
   binary: string
 ): DispatchParser {
   const glue = glueForm(module, commit);
+  const docsGlue = docsGlueForm(module, commit);
   const replace = Object.fromEntries([
     ...SOURCES.map(([placed, source]) => [
       path.join(module, placed),
       path.join(import.meta.dir, source),
     ]),
     [path.join(module, GLUE_PLACED), path.join(import.meta.dir, GLUE_SOURCES[glue].source)],
+    [
+      path.join(module, DOCS_GLUE_PLACED),
+      path.join(import.meta.dir, DOCS_GLUE_SOURCES[docsGlue].source),
+    ],
   ]);
   const result = withGoOverlay(
     replace,
@@ -283,18 +368,18 @@ export function buildDispatchBlocks(
   );
   if (result.exitCode !== 0) {
     throw new Error(
-      `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${glue}: ${result.stderr.toString().trim()}`
+      `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${glue} and the docs glue's form ${docsGlue}: ${result.stderr.toString().trim()}`
     );
   }
-  return new DispatchParser(binary, commit, glue);
+  return new DispatchParser(binary, commit, glue, docsGlue);
 }
 
-/** What `dispatch-blocks built` prints: the commit the program was built from, and the form of
- *  its glue. */
-const Built = z.strictObject({ commit: commitId, glue: parserGlue });
+/** What `dispatch-blocks built` prints: the commit the program was built from, the form of its
+ *  glue and the form of its docs glue. */
+const Built = z.strictObject({ commit: commitId, glue: parserGlue, docsGlue: parserDocsGlue });
 
-/** The parser `binary` is, a dispatch-blocks.go built before, with the commit it was built from
- *  and the form of its glue, as it names them. */
+/** The parser `binary` is, a dispatch-blocks.go built before, with the commit it was built from,
+ *  the form of its glue and the form of its docs glue, as it names them. */
 export function openDispatchBlocks(binary: string): DispatchParser {
   const result = Bun.spawnSync([binary, "built"], {
     stdin: "ignore",
@@ -305,10 +390,10 @@ export function openDispatchBlocks(binary: string): DispatchParser {
   const built = Built.safeParse(parsedJson(printed));
   if (result.exitCode !== 0 || !built.success) {
     throw new Error(
-      `${binary} names no commit it was built from and no form of its glue: ${result.stderr.toString().trim() || printed}`
+      `${binary} names no commit it was built from and no form of its glue and its docs glue: ${result.stderr.toString().trim() || printed}`
     );
   }
-  return new DispatchParser(binary, built.data.commit, built.data.glue);
+  return new DispatchParser(binary, built.data.commit, built.data.glue, built.data.docsGlue);
 }
 
 let sourcesDigest: string | undefined;
@@ -388,12 +473,21 @@ export class DispatchParser {
     readonly commit: string,
     /** The form of the glue the program was built with (GLUE_SOURCES). */
     readonly glue: ParserGlue,
+    /** The form of the docs glue the program was built with (DOCS_GLUE_SOURCES). */
+    readonly docsGlue: ParserDocsGlue,
     readonly schema?: unknown
   ) {}
 
   /** This parser under `schema`. */
   withSchema(schema: unknown): DispatchParser {
-    return new DispatchParser(this.binary, this.commit, this.glue, schema);
+    return new DispatchParser(this.binary, this.commit, this.glue, this.docsGlue, schema);
+  }
+
+  /** Whether the program holds a write to the rule of a check block's own attributes: only the
+   *  form of its docs glue that calls refuseCICheckText does, since before d25252d5b that rule sits
+   *  inside refuseCICheckBlocks, which reads the database (DOCS_GLUE_SOURCES). */
+  get checksCheckBlocks(): boolean {
+    return DOCS_GLUE_SOURCES[this.docsGlue].declares;
   }
 
   /** The block schema the build embeds, as GET /api/v1/schema/blocks answers it. */
@@ -447,6 +541,15 @@ export class DispatchParser {
     const answer = this.#call("edit", { document: held(document), body, tokens });
     const refused = Refused.safeParse(answer);
     return refused.success ? refused.data.refusal : Edited.parse(answer);
+  }
+
+  /** What `route`, one of Dispatch's two round trips by its method and pattern (`POST
+   *  /api/v1/markdown/round-trip`, `POST /api/v1/markdown/file-round-trip`), answers `body` with:
+   *  the status, the headers and the body its own handler writes (dispatch-blocks.go
+   *  `round-trip`), a refusal of the text among them. A build whose api package declares no
+   *  handler of the route answers through its router's own fallback. */
+  roundTrip(route: string, body: string): RoundTripAnswer {
+    return RoundTripped.parse(this.#call("round-trip", { route, body })).response;
   }
 
   #text(answer: unknown): ParsedText | ParserRefusal {

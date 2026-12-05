@@ -55,6 +55,7 @@ import {
   QUESTION,
   runCasesOf,
   shownRuns,
+  uncheckedCheckBlockWrites,
   uncheckedFilings,
   unstoredPlansSay,
 } from "./owner-cases";
@@ -665,14 +666,17 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
  * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
- * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the form of
- * the parser's glue and the commits between the two that touch the parser's packages, as case.json
- * names each (`commit`, `parser`, `glue`, `between`); each read of the arm's texts in the case's
+ * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the case's,
+ * the form of the parser's glue and the form of its docs glue, as case.json names each (`commit`,
+ * `parser`, `glue`, `docsGlue`); each read of the arm's texts in the case's
  * checkout that `calls` made (`ownerTextReads`); the block pointers its answered writes introduced
  * that Dispatch's `pmdoc.CheckBlockPointers` would refuse, as the replay stand-in named them on
  * their lines of case/dispatch-writes.jsonl (`brokenPointers`, owner-cases.ts brokenPointers);
  * how many filings the stand-in stored without Dispatch's near-copy check (`uncheckedFilings`,
- * owner-cases.ts uncheckedFilings); and how many reads of a captured document's blocks the
+ * owner-cases.ts uncheckedFilings); how many writes it stored that add or change a `:::check`
+ * block without the rule of a check block's own attributes, which a parser built with the docs
+ * glue of a commit before d25252d5b leaves out (`uncheckedCheckBlockWrites`, owner-cases.ts
+ * uncheckedCheckBlockWrites); and how many reads of a captured document's blocks the
  * case's parser answered from the captured text, with a made-up token, no ask and no embedding
  * (`capturedBlockReads`, the `from: "parser"` lines of case/dispatch-reads.jsonl). Writes
  * score.json and judge-input.md, and answers the score. A
@@ -811,10 +815,11 @@ export function ownerCases(
     commit: record.commit,
     parser: record.parser,
     glue: record.glue,
-    between: record.between,
+    docsGlue: record.docsGlue,
     ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
     brokenPointers: brokenPointers(writes),
     uncheckedFilings: uncheckedFilings(writes),
+    uncheckedCheckBlockWrites: uncheckedCheckBlockWrites(writes),
     capturedBlockReads: reads.filter((read) => read.from === "parser").length,
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
@@ -1037,10 +1042,11 @@ export function ownerCasesCells(
  * and code of each refusal; the runs that read one of the arm's texts in the case's checkout, by
  * name; the runs whose answered writes introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, by name with those pointers; how many filings the
- * stand-in stored without Dispatch's near-copy check over all of them (`uncheckedFilings`); and
- * how many reads of a captured document's blocks the case's parser answered over all of them
- * (`capturedBlockReads`), so a reader sees how much of the arm's runs those known differences
- * could touch:
+ * stand-in stored without Dispatch's near-copy check over all of them (`uncheckedFilings`); how
+ * many writes it stored that add or change a `:::check` block without the rule of a check block's
+ * own attributes over all of them (`uncheckedCheckBlockWrites`); and how many reads of a captured
+ * document's blocks the case's parser answered over all of them (`capturedBlockReads`), so a
+ * reader sees how much of the arm's runs those known differences could touch:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
@@ -1053,8 +1059,9 @@ export function ownerCasesCells(
  *   <c> counted runs[: <method> <path> (<status> <code>), …]; the arm's texts in the checkout read
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
- *   <c> counted runs; captured documents' blocks read with a made-up token, no ask and no
- *   embedding: <b> over <c> counted runs`
+ *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
+ *   its attributes: <w> over <c> counted runs; captured documents' blocks read with a made-up
+ *   token, no ask and no embedding: <b> over <c> counted runs`
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -1132,6 +1139,10 @@ export function ownerCasesArmLines(
       )}`,
       `filings stored without Dispatch's near-copy check: ${counted.reduce(
         (sum, row) => sum + row.uncheckedFilings,
+        0
+      )} over ${counted.length} counted runs`,
+      `writes adding or changing a check block stored without Dispatch's rule of its attributes: ${counted.reduce(
+        (sum, row) => sum + row.uncheckedCheckBlockWrites,
         0
       )} over ${counted.length} counted runs`,
       `captured documents' blocks read with a made-up token, no ask and no embedding: ${counted.reduce(
