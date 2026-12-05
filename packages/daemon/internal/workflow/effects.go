@@ -1532,10 +1532,18 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	raised.EntryTask = sent
 	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
 	// A record key that is not an issue key names no claim for the step's agent (recordsSteps).
+	// The claim is the one the step runs on, which its start names (started's workerNamed): the
+	// agent the plan names for the step where claims go by task (taskWorker), else the role's own.
 	var token claim.Token
 	if worker && recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
+		var named bool
+		if token, named, err = taskWorker(issue, s.plan, role); err != nil {
 			return 0, "", err
+		}
+		if !named {
+			if token, err = stepClaim(issue, issue.Key, role); err != nil {
+				return 0, "", err
+			}
 		}
 		// Record the claim with the entry, before the worker reports anything, so readers
 		// reach the agent that the start names.
