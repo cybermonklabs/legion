@@ -109,7 +109,7 @@ test.each([
       // The first thread: in the front view, or in a view that never becomes the front one.
       const firstHost = view(first === "front");
       const firstTurn = turn(firstHost);
-      timings.startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
+      timings.startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
       runFrame(16);
       // The thread is drawn again: its first elements leave the page before Chromium reports them.
       firstTurn.remove();
