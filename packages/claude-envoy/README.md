@@ -424,6 +424,18 @@ Use `--no-trust` as a negative control: registration-dependent cases must fail w
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
 The `terminals`, `own-process`, `ended` and `resumed` cases also require tmux.
+
+Native case cleanup first runs `codex app-server daemon stop` normally.
+If the managed server remains alive after ten seconds, cleanup prints the elapsed time, server PID and observed live plugin PIDs and commands.
+It also handles a daemon-stop subprocess that still waits after the server exits.
+An empty plugin list is printed as `[]`.
+
+Cleanup verifies process ownership before stopping exact PIDs and waits for their exit with a bound.
+The daemon-stop subprocess has file-backed output and a bounded stop, so inherited output writers cannot hold cleanup open.
+Cleanup also stops the test-owned native updater from its PID record; native daemon stop leaves that updater running.
+This handles a native Codex shutdown hang reproduced without Envoy installed.
+It does not change Envoy's product shutdown or the conversation assertions and bounds.
+
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
 The smoke accepts three environment inputs:

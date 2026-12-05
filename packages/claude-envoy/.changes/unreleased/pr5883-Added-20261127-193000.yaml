@@ -19,6 +19,10 @@ body: |-
   With no failures, UNKNOWN exits 2. All versions passing exits 0.
   Permission-only fault tests skip as root. Missing and invalid-JSON record assertions still run.
   Terminal checks wait for the complete prompt in the active composer before submitting agent turns.
+  Native test cleanup stops the exact test-owned managed app-server PID if it remains alive ten seconds after daemon stop starts.
+  It prints elapsed time and live plugin PIDs and commands, bounds process waits, and uses file-backed daemon-stop output.
+  It also stops the test-owned native updater from its PID record.
+  This handles a native Codex hang reproduced without Envoy installed, not an Envoy product-shutdown defect.
 time: 2026-11-27T19:30:00Z
 custom:
     Issue: pr5883

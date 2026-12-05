@@ -571,6 +571,174 @@ function liveMcpLaunches() {
   })
 }
 
+interface TeardownProcess {
+  readonly pid: number
+  readonly started: string
+  readonly argv: readonly string[]
+  readonly command: string
+  readonly codexHome: string | undefined
+}
+
+// Cleanup cannot use until(): a failed model request must not prevent stopping owned processes.
+function teardownProcess(pid: number): TeardownProcess | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    if (fields[0] === "Z" || fields[0] === "X") return undefined
+    const started = fields[19]
+    if (!started) throw new Error(`missing start time for cleanup PID ${pid}`)
+    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return {
+      pid,
+      started,
+      argv,
+      command: argv.join(" ").trimEnd(),
+      codexHome: readFileSync(`/proc/${pid}/environ`, "utf8")
+        .split("\0")
+        .find((entry) => entry.startsWith("CODEX_HOME="))
+        ?.slice("CODEX_HOME=".length),
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ESRCH") return undefined
+    throw error
+  }
+}
+
+// These are real native processes. Fake timers cannot bound their exit or schedule their reap.
+async function teardownFinished(promise: Promise<unknown>, milliseconds: number) {
+  const expired = Promise.withResolvers<false>()
+  const timer = setTimeout(() => expired.resolve(false), milliseconds)
+  try {
+    return await Promise.race([promise.then(() => true), expired.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function stopTeardownProcess(known: TeardownProcess) {
+  if (teardownProcess(known.pid)?.started !== known.started) return
+  console.error(`native cleanup: SIGKILL PID ${known.pid}: ${known.command}`)
+  try {
+    process.kill(known.pid, "SIGKILL")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+  }
+  const deadline = Date.now() + 5_000
+  while (teardownProcess(known.pid)?.started === known.started) {
+    if (Date.now() >= deadline)
+      throw new Error(`cleanup PID ${known.pid} did not exit after SIGKILL`)
+    await Bun.sleep(20)
+  }
+}
+
+async function stopDaemon(home: Home) {
+  const argv = [home.codex, "app-server", "daemon", "stop"]
+  const stdout = join(home.codexHome, "test-daemon-stop.stdout")
+  const stderr = join(home.codexHome, "test-daemon-stop.stderr")
+  const failures: unknown[] = []
+  let managed: TeardownProcess | undefined
+  try {
+    // A native resume can replace home.mcp. Its earlier managed parent remains in the launch log.
+    const parents = new Set(launches().map((launch) => launch.parent))
+    const managedParents = [...parents].flatMap((pid) => {
+      const running = teardownProcess(pid)
+      return running?.codexHome === home.codexHome &&
+        basename(running.argv[0] ?? "") === "codex" &&
+        running.argv[1] === "app-server" &&
+        running.argv.includes("--managed-daemon")
+        ? [running]
+        : []
+    })
+    if (managedParents.length > 1)
+      throw new Error("multiple test-owned managed app servers for one home")
+    managed = managedParents[0]
+  } catch (error) {
+    failures.push(error)
+  }
+  const startedAt = Date.now()
+  // Files, not pipes: an inherited writer cannot keep an output reader waiting after exit.
+  const child = Bun.spawn(argv, {
+    cwd: home.cwd,
+    env: home.env,
+    stdin: "ignore",
+    stdout: Bun.file(stdout),
+    stderr: Bun.file(stderr),
+  })
+  let fallback = false
+  try {
+    const deadline = startedAt + 10_000
+    const pid = managed?.pid
+    const commandFinished = await teardownFinished(child.exited, Math.max(0, deadline - Date.now()))
+    // A successful stop command is not proof that its managed server has exited.
+    while (
+      managed !== undefined &&
+      teardownProcess(managed.pid)?.started === managed.started &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(20)
+    }
+    const managedRunning =
+      managed !== undefined && teardownProcess(managed.pid)?.started === managed.started
+    if (!commandFinished || managedRunning) {
+      fallback = true
+      const plugins = [...launches(), ...launches(true)].flatMap((launch) => {
+        const running = teardownProcess(launch.pid)
+        return running?.command.includes("envoy-channel.js")
+          ? [{ ...running, standby: launch.standby }]
+          : []
+      })
+      console.error(
+        `native cleanup: daemon shutdown incomplete after ${elapsed(startedAt)}s; ` +
+          `managed-app-server PID ${pid ?? "unknown"} (${managedRunning ? "running" : "not running"}); ` +
+          `plugin processes: ${JSON.stringify(plugins)}`,
+      )
+      if (managed === undefined)
+        throw new Error("no observed live managed app-server PID for cleanup")
+      const owned: TeardownProcess[] = []
+      if (managedRunning) {
+        // The native Codex hang also occurs without Envoy. This is test cleanup, not product shutdown.
+        owned.push(managed)
+      }
+      for (const plugin of plugins) {
+        if (plugin.codexHome === home.codexHome) owned.push(plugin)
+      }
+      await Promise.all(
+        owned.map(async (running) => {
+          try {
+            await stopTeardownProcess(running)
+          } catch (error) {
+            failures.push(error)
+          }
+        }),
+      )
+    }
+  } catch (error) {
+    failures.push(error)
+  }
+  try {
+    if (child.exitCode === null && child.signalCode === null) {
+      console.error(`native cleanup: SIGKILL daemon-stop subprocess PID ${child.pid}`)
+      child.kill("SIGKILL")
+    }
+    if (!(await teardownFinished(child.exited, 5_000))) {
+      throw new Error(`daemon-stop subprocess PID ${child.pid} did not exit after SIGKILL`)
+    }
+    const code = await child.exited
+    const output = `${readFileSync(stdout, "utf8")}${readFileSync(stderr, "utf8")}`
+    if (fallback || code !== 0) {
+      console.error(
+        `native cleanup: daemon-stop subprocess PID ${child.pid} exited ${code}, ` +
+          `signal ${child.signalCode ?? "none"} after ${elapsed(startedAt)}s\n${output}`,
+      )
+    }
+  } catch (error) {
+    failures.push(error)
+  }
+  if (failures.length > 0) throw new AggregateError(failures, "native daemon cleanup failed")
+}
+
 async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
   const response = await fetch(url, {
     ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
@@ -1740,20 +1908,72 @@ describe("the Envoy plugin on the real Codex binary", () => {
     afterAll(async () => {
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
-      for (const child of children) child.kill("SIGTERM")
-      for (const home of homes) {
-        if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
-        if (existsSync(join(home.codexHome, "app-server-control"))) {
-          await command([home.codex, "app-server", "daemon", "stop"], home)
+      const failures: unknown[] = []
+      const spawned = [...children]
+      for (const child of spawned) {
+        try {
+          child.kill("SIGTERM")
+        } catch (error) {
+          failures.push(error)
         }
       }
-      model?.stop(true)
-      await bus?.close()
-      try {
-        await dispatch?.stop()
-      } finally {
-        await envoy?.stop()
+      for (const home of homes) {
+        try {
+          if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
+          if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
+        } catch (error) {
+          failures.push(error)
+        }
+        try {
+          // Native daemon stop leaves its updater running. Its PID record belongs to this home.
+          const record = JSON.parse(
+            readFileSync(join(home.codexHome, "app-server-daemon", "daemon-updater.pid"), "utf8"),
+          ) as { pid: number }
+          const updater = teardownProcess(record.pid)
+          if (updater !== undefined) {
+            if (
+              updater.codexHome !== home.codexHome ||
+              basename(updater.argv[0] ?? "") !== "codex" ||
+              updater.argv[1] !== "app-server" ||
+              updater.argv[2] !== "daemon" ||
+              updater.argv[3] !== "pid-update-loop"
+            ) {
+              throw new Error(`unrecognized native updater PID ${record.pid}`)
+            }
+            await stopTeardownProcess(updater)
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error)
+        }
       }
+      await Promise.all(
+        spawned.map(async (child) => {
+          try {
+            if (child.exitCode === null && child.signalCode === null) {
+              console.error(`native cleanup: SIGKILL test-owned subprocess PID ${child.pid}`)
+              child.kill("SIGKILL")
+            }
+            if (!(await teardownFinished(child.exited, 5_000))) {
+              throw new Error(`test-owned subprocess PID ${child.pid} did not exit after SIGKILL`)
+            }
+          } catch (error) {
+            failures.push(error)
+          }
+        }),
+      )
+      for (const stop of [
+        () => model?.stop(true),
+        () => bus?.close(),
+        () => dispatch?.stop(),
+        () => envoy?.stop(),
+      ]) {
+        try {
+          await stop()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
