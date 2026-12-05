@@ -119,6 +119,14 @@ GOTESTSUM_REFUSED = ("--raw-command", "--watch")
 # GO_WRAPPER_OPTIONS are the options a wrapper takes before the command.
 GO_WRAPPERS = (".github/scripts/go-test.sh",)
 GO_WRAPPER_OPTIONS = ("--race-memory",)
+# The harness pool (.github/scripts/harness-pool.sh): a line that queues its command with
+# `harness-pool.sh start [--minutes <n>] <name> <command>` runs that command, which go_command
+# reads past the start, its bound and its name (one shell word, quoted or not), and the pool's
+# `wait` runs no test, so read_block passes it over.
+HARNESS_POOL = ".github/scripts/harness-pool.sh"
+POOL_WAIT = re.compile(r"(?:exec\s+)?\S*" + re.escape(HARNESS_POOL) + r"\s+wait(?:\s+--[\w-]+)*")
+POOL_MINUTES = re.compile(r"--minutes\s+[0-9]+\s+(.+)")
+POOL_NAME_THEN_COMMAND = re.compile(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+\s+(.+)""")
 # The expressions a step's text is read through before its lines are: a matrix value, and an input
 # the job that calls the workflow, or the step that uses the composite action, gives. Any other
 # expression is left as written.
@@ -595,7 +603,7 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
     while index < len(lines):
         line = lines[index].strip()
         index += 1
-        if not line or line.startswith("#") or line.startswith("set "):
+        if not line or line.startswith("#") or line.startswith("set ") or POOL_WAIT.fullmatch(line):
             continue
 
         loop = FOR_LINE.match(line)
@@ -690,11 +698,12 @@ def go_command(line: str) -> tuple[list[str], str]:
     --race-memory go test … -exec 'env GODEBUG=checkfinalizers=1' …`, which read_block hands here
     without its `env`. Neither the variables nor the wrapper changes which test functions the
     command runs, which is all the reader reads, so both are dropped and what is left is the go
-    command, or the gotestsum command that runs it. A
+    command, or the gotestsum command that runs it. A pool start (HARNESS_POOL) reads as the
+    command it queues. A
     value holding `$`, and a wrapper GO_WRAPPERS does not name, are left where they are, so the
-    caller refuses the line rather than guessing. The text is cut word by word off the line
-    itself, so the quoting of what is left - a `-run` pattern above all - is the line's own. The
-    variables themselves are line_env's.
+    caller refuses the line rather than guessing, and so is a pool start whose --minutes has no
+    number. The text is cut word by word off the line itself, so the quoting of what is left - a
+    `-run` pattern above all - is the line's own. The variables themselves are line_env's.
     """
     rest = line.strip()
     while True:
@@ -703,6 +712,17 @@ def go_command(line: str) -> tuple[list[str], str]:
             rest = head[1]
             continue
         break
+    head = rest.split(None, 2)
+    if len(head) == 3 and head[0].endswith(HARNESS_POOL) and head[1] == "start":
+        queued = head[2]
+        if queued.split(None, 1)[0] == "--minutes":
+            bounded = POOL_MINUTES.fullmatch(queued)
+            if not bounded:
+                return rest.split(), rest
+            queued = bounded[1]
+        named = POOL_NAME_THEN_COMMAND.fullmatch(queued)
+        if named:
+            return go_command(named[1])
     head = rest.split(None, 1)
     if len(head) == 2 and head[0].endswith(GO_WRAPPERS):
         behind = head[1]
