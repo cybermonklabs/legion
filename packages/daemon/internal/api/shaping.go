@@ -2700,6 +2700,20 @@ func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id Answ
 	at := s.contractsFor(r, claims)
 	shaped, took := shapeAnswer(id, body, at.restore, at.strip)
 	s.recordShaping(r, id, at, took)
+	switch refusal := shaped.(type) {
+	case claim.Refusal:
+		refusal.Message = ""
+		shaped = refusal
+	case Failure:
+		refusal.Error = ""
+		shaped = refusal
+	case PauseFailure:
+		refusal.Error = ""
+		shaped = refusal
+	case PlanRefusal:
+		refusal.Error = ""
+		shaped = refusal
+	}
 	encoded, err := json.Marshal(shaped)
 	if err != nil {
 		slog.Error("api: encode response", "error", err)
