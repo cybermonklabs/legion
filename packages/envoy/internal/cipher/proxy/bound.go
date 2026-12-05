@@ -673,6 +673,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
+	result := &boundResult{}
+	transport = &boundStatusTransport{base: transport, result: result}
+	if info.host == githubname.APIHost && r.Method == http.MethodGet {
+		result.cache = "none"
+		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -718,12 +724,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		},
-		// The one thing read of an answer is whether it has a body at all (statusWriter.whole).
-		// It is streamed back as it came otherwise: nothing of it is read, buffered or
-		// decompressed, because this design changes no answer from an API service - what it
-		// guards is what leaves, not what comes back. The one change is the two headers that
-		// say the answer is the service's and not the proxy's own (ownAnswer): the service's own
-		// Cipher-Proxy-Code goes, so a service cannot pass for the proxy.
+		// Answers stream to the command. The GitHub transport alone retains a bounded
+		// candidate while it streams, or replaces our 304 with the validated cached body.
+		// These headers distinguish the service's answer from the proxy's own refusal.
 		ModifyResponse: func(answer *http.Response) error {
 			if !toCommand.start() {
 				// The watcher ended the call between the service's answer and here, so
@@ -761,7 +764,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if refusedByCut {
 		return
 	}
-	s.log.Info(callMessage, s.callFields(id, info.callFor(chosen), r, served.status, "")...)
+	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+	if result.upstreamStatus != 0 {
+		fields = append(fields, "upstream_status", result.upstreamStatus)
+	}
+	if result.cache != "" {
+		fields = append(fields, "cache", result.cache)
+	}
+	s.log.Info(callMessage, fields...)
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well

@@ -1,0 +1,796 @@
+package proxy
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const conditionalHost = "api.github.com"
+
+func newGitHubConditionalRig(t *testing.T, options Options) *rig {
+	t.Helper()
+	rules := proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{conditionalHost, boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
+	}
+	return newServedRig(t, []string{conditionalHost}, rules, options)
+}
+
+// conditionalRead reuses the rig's request builder, including its context bound, and accepts
+// multiple values for a field. It waits for the body-copy goroutine to finish its call line
+// before another request can depend on the completed cache store.
+func conditionalRead(t *testing.T, r *rig, client *http.Client, method, target string, header http.Header) (*http.Response, string) {
+	t.Helper()
+	wantCalls := len(r.logs.calls()) + 1
+	request, err := newRequest(testwait.Context(t), method, target, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = header.Clone()
+	if request.Header == nil {
+		request.Header = make(http.Header)
+	}
+	if _, ok := request.Header["Authorization"]; !ok {
+		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	}
+	answer, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bodyOf(t, answer)
+	if answer.Header.Get(forwardedHeader) != "true" {
+		t.Fatalf("request was not forwarded: status %d, body %q", answer.StatusCode, body)
+	}
+	r.logs.callsAtLeast(t, wantCalls)
+	return answer, body
+}
+
+func conditionalGet(t *testing.T, r *rig, client *http.Client, path string, header http.Header) (*http.Response, string) {
+	t.Helper()
+	return conditionalRead(t, r, client, http.MethodGet, "https://"+conditionalHost+path, header)
+}
+
+func conditionalValidator(t *testing.T, r *rig, etag, modified string) {
+	t.Helper()
+	seen := r.requests()
+	last := seen[len(seen)-1]
+	if got := last.Header.Get("If-None-Match"); got != etag {
+		t.Errorf("%s?%s sent If-None-Match %q, want %q", last.Path, last.Query, got, etag)
+	}
+	if got := last.Header.Get("If-Modified-Since"); got != modified {
+		t.Errorf("%s?%s sent If-Modified-Since %q, want %q", last.Path, last.Query, got, modified)
+	}
+}
+
+func conditionalAnswer(status int, header http.Header, body string) proxyrulestest.Answer {
+	return func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+		for name, values := range header {
+			w.Header()[name] = append([]string(nil), values...)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+		return true
+	}
+}
+
+func TestGitHubConditionalRevalidate(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	// Exercise Connection-nominated response fields on HTTP/1 upstream. Other rows keep
+	// the rig's HTTP/2 upstream, and TestMain still exercises both caller protocols here.
+	var upstreamProtocols http.Protocols
+	upstreamProtocols.SetHTTP1(true)
+	r.proxy.upstream.Protocols = &upstreamProtocols
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{
+		"Etag": {`"first"`}, "Last-Modified": {"Wed, 04 Nov 2026 09:00:00 GMT"},
+		"X-Response": {"original"}, "X-Unchanged": {"kept"},
+	}, "first body"))
+	answer, body := conditionalGet(t, r, client, "/repos/acme/project", nil)
+	if answer.StatusCode != 200 || body != "first body" {
+		t.Fatalf("first answer = %d %q", answer.StatusCode, body)
+	}
+	conditionalValidator(t, r, "", "")
+	r.answerWith(conditionalAnswer(http.StatusNotModified, http.Header{
+		"Etag": {`"validated"`}, "X-Response": {"updated", "second value"},
+		"Content-Length": {"987"}, "Connection": {"X-Hop"}, "X-Hop": {"connection only"},
+	}, ""))
+	answer, body = conditionalGet(t, r, client, "/repos/acme/project", nil)
+	conditionalValidator(t, r, `"first"`, "")
+	if answer.StatusCode != 200 || body != "first body" || answer.Header.Get("X-Unchanged") != "kept" || !reflect.DeepEqual(answer.Header.Values("X-Response"), []string{"updated", "second value"}) {
+		t.Fatalf("revalidated answer = %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+	if answer.ContentLength != int64(len(body)) || answer.Header.Get("X-Hop") != "" {
+		t.Fatalf("replay retained connection metadata: length %d, headers %v", answer.ContentLength, answer.Header)
+	}
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"changed"`}}, "changed body"))
+	answer, body = conditionalGet(t, r, client, "/repos/acme/project", nil)
+	conditionalValidator(t, r, `"validated"`, "")
+	if answer.StatusCode != 200 || body != "changed body" {
+		t.Fatalf("changed answer = %d %q", answer.StatusCode, body)
+	}
+	r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
+	answer, body = conditionalGet(t, r, client, "/repos/acme/project", nil)
+	conditionalValidator(t, r, `"changed"`, "")
+	if answer.StatusCode != 200 || body != "changed body" {
+		t.Fatalf("replacement replay = %d %q", answer.StatusCode, body)
+	}
+	if len(r.requests()) != 4 {
+		t.Fatalf("upstream received %d requests, want all four", len(r.requests()))
+	}
+}
+
+func TestGitHubConditionalCallerValidators(t *testing.T) {
+	for _, field := range []string{"If-None-Match", "If-Modified-Since"} {
+		t.Run(field, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			own := `W/"caller", "other"`
+			if field == "If-Modified-Since" {
+				own = "Wed, 04 Nov 2026 09:00:00 GMT"
+			}
+			// Use a fresh path for each own-validator answer. Neither a 304 nor a
+			// storable-looking 200 from that path may create a cache entry.
+			for _, status := range []int{http.StatusNotModified, http.StatusOK} {
+				path := fmt.Sprintf("/caller/%d", status)
+				r.answerWith(conditionalAnswer(status, http.Header{"Etag": {`"upstream"`}}, "caller body"))
+				answer, _ := conditionalGet(t, r, client, path, http.Header{field: {own}})
+				seen := r.requests()
+				if got := seen[len(seen)-1].Header.Get(field); got != own || answer.StatusCode != status {
+					t.Fatalf("own validator = %q, status %d, want %q and %d", got, answer.StatusCode, own, status)
+				}
+				r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"new"`}}, "new body"))
+				conditionalGet(t, r, client, path, nil)
+				conditionalValidator(t, r, "", "")
+			}
+			// A caller's validator also bypasses an existing entry, without changing it.
+			r.answerWith(conditionalAnswer(http.StatusNotModified, http.Header{"Etag": {`"not-ours"`}}, ""))
+			answer, body := conditionalGet(t, r, client, "/caller/200", http.Header{field: {own}})
+			if answer.StatusCode != 304 || body != "" {
+				t.Fatalf("caller got a cached body: %d %q", answer.StatusCode, body)
+			}
+			conditionalGet(t, r, client, "/caller/200", nil)
+			conditionalValidator(t, r, `"new"`, "")
+		})
+	}
+}
+
+func TestGitHubConditionalKeyVariants(t *testing.T) {
+	for _, row := range []struct {
+		name, firstPath, nextPath string
+		first, next               http.Header
+		vary                      string
+	}{
+		{name: "exact query", firstPath: "/key?a=1&b=2", nextPath: "/key?b=2&a=1"},
+		{name: "query value", firstPath: "/key?a=1", nextPath: "/key?a=2"},
+		{name: "escaped path", firstPath: "/key/a%2Fb", nextPath: "/key/a/b"},
+		{name: "Accept", first: http.Header{"Accept": {"application/json"}}, next: http.Header{"Accept": {"application/vnd.github+json"}}},
+		{name: "Accept-Encoding", first: http.Header{"Accept-Encoding": {"identity"}}, next: http.Header{"Accept-Encoding": {"gzip"}}},
+		{name: "API version", first: http.Header{"X-Github-Api-Version": {"2022-11-28"}}, next: http.Header{"X-Github-Api-Version": {"2026-01-01"}}},
+		{name: "Vary requested with", vary: "Accept, Authorization, X-Requested-With", first: http.Header{"X-Requested-With": {"first"}}, next: http.Header{"X-Requested-With": {"second"}}},
+		{name: "Vary arbitrary", vary: "X-Custom-Representation", first: http.Header{"X-Custom-Representation": {"a", "bc"}}, next: http.Header{"X-Custom-Representation": {"ab", "c"}}},
+		{name: "Vary absent versus empty", vary: "X-Custom-Representation", next: http.Header{"X-Custom-Representation": {""}}},
+		{name: "ordered authorization", vary: "Authorization", first: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "aux-alpha", "aux-beta"}}, next: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "aux-beta", "aux-alpha"}}},
+		{name: "authorization boundaries", vary: "Authorization", first: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "abc", "def"}}, next: http.Header{"Authorization": {"Bearer " + workerPlaceholder, "abcd", "ef"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			first, next := row.firstPath, row.nextPath
+			if first == "" {
+				first = "/key"
+			}
+			if next == "" {
+				next = first
+			}
+			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"variant"`}, "Vary": {row.vary}}, "representation"))
+			conditionalGet(t, r, client, first, row.first)
+			conditionalGet(t, r, client, next, row.next)
+			conditionalValidator(t, r, "", "")
+			r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
+			answer, body := conditionalGet(t, r, client, first, row.first)
+			conditionalValidator(t, r, `"variant"`, "")
+			if answer.StatusCode != 200 || body != "representation" {
+				t.Fatalf("original variant = %d %q", answer.StatusCode, body)
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
+	const nextToken = "ghp-another-fixture-token"
+	otherPlaceholder := placeholder.Prefix + strings.Repeat("Z", 32)
+	r := newGitHubConditionalRig(t, Options{})
+	firstClient := r.client(workerPlaceholder)
+	second := testConnection()
+	second.GrantID = "another-grant"
+	second.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: otherPlaceholder}}}
+	r.grants.setConnection(otherPlaceholder, second)
+	r.grants.setValues(second.GrantID, storedValues(workerName, nextToken))
+	secondClient := r.client(otherPlaceholder)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"token-entry"`}, "Vary": {"Authorization, X-Credential-Context"}}, "safe body"))
+	header := http.Header{"X-Credential-Context": {"fixture context"}}
+	conditionalGet(t, r, firstClient, "/token?exact=1", header)
+	otherHeader := header.Clone()
+	otherHeader.Set("Authorization", "Bearer "+otherPlaceholder)
+	conditionalGet(t, r, secondClient, "/token?exact=1", otherHeader)
+	conditionalValidator(t, r, "", "")
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+	conditionalGet(t, r, firstClient, "/remint", nil)
+
+	// The same grant and placeholder now mint another token. Its old token's entry cannot
+	// match, even though neither the grant nor the request changed.
+	r.grants.setValues(testGrantID, storedValues(workerName, nextToken))
+	r.proxy.DropName(workerName)
+	conditionalGet(t, r, firstClient, "/remint", nil)
+	conditionalValidator(t, r, "", "")
+	last := r.requests()
+	if last[len(last)-1].Header.Get("Authorization") != "Bearer "+nextToken {
+		t.Fatal("DropName did not replace the grant's token")
+	}
+	r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
+	conditionalGet(t, r, firstClient, "/remint", nil)
+	conditionalValidator(t, r, `"token-entry"`, "")
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+
+	// After the re-mint the old fixture token is no longer the value the swap guards.
+	// It can exercise plaintext retention in a path, query and arbitrary Vary value.
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"hashed"`}, "Vary": {"X-Credential-Context"}}, "safe body"))
+	header.Set("X-Credential-Context", workerValue)
+	conditionalGet(t, r, firstClient, "/token/"+workerValue+"?context="+workerValue, header)
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+}
+
+func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, tokens ...string) {
+	t.Helper()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.lru.Len() == 0 {
+		t.Fatal("no cached data to inspect")
+	}
+	var inspect func(reflect.Value)
+	check := func(data []byte) {
+		for _, token := range tokens {
+			if bytes.Contains(data, []byte(token)) {
+				t.Errorf("cache retained fixture credential %q", token)
+			}
+		}
+	}
+	inspect = func(value reflect.Value) {
+		switch value.Kind() {
+		case reflect.String:
+			check([]byte(value.String()))
+		case reflect.Pointer:
+			if !value.IsNil() {
+				inspect(value.Elem())
+			}
+		case reflect.Struct:
+			// time.Time contains a location graph, not request data.
+			if value.Type() == reflect.TypeOf(time.Time{}) {
+				return
+			}
+			for i := range value.NumField() {
+				inspect(value.Field(i))
+			}
+		case reflect.Map:
+			iterator := value.MapRange()
+			for iterator.Next() {
+				inspect(iterator.Key())
+				inspect(iterator.Value())
+			}
+		case reflect.Slice, reflect.Array:
+			if value.Type().Elem().Kind() == reflect.Uint8 {
+				data := make([]byte, value.Len())
+				for i := range data {
+					data[i] = byte(value.Index(i).Uint())
+				}
+				check(data)
+				return
+			}
+			for i := range value.Len() {
+				inspect(value.Index(i))
+			}
+		}
+	}
+	for key, bucket := range cache.entries {
+		inspect(reflect.ValueOf(key))
+		for _, element := range bucket {
+			inspect(reflect.ValueOf(element.Value.(*githubEntry)))
+		}
+	}
+}
+
+func TestGitHubConditionalStorePolicy(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		status, size    int
+		path            string
+		header, request http.Header
+	}{
+		{name: "redirect", status: 302},
+		{name: "not found", status: 404},
+		{name: "no validator", status: 200, header: http.Header{}},
+		{name: "Set-Cookie", status: 200, header: http.Header{"Etag": {`"policy"`}, "Set-Cookie": {"session=value"}}},
+		{name: "response no-store", status: 200, header: http.Header{"Etag": {`"policy"`}, "Cache-Control": {"private", "max-age=60, No-StOrE"}}},
+		{name: "request no-store", status: 200, request: http.Header{"Cache-Control": {"private", "max-age=60, NO-STORE = yes"}}},
+		{name: "over body limit", status: 200, size: (2 << 20) + 1},
+		{name: "rate limit", status: 200, path: "/rate_limit"},
+		{name: "Vary star", status: 200, header: http.Header{"Etag": {`"policy"`}, "Vary": {"Accept", "X-Requested-With, *"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			path := row.path
+			if path == "" {
+				path = "/policy"
+			}
+			header := row.header
+			if header == nil {
+				header = http.Header{"Etag": {`"policy"`}}
+			}
+			body := strings.Repeat("x", max(1, row.size))
+			r.answerWith(conditionalAnswer(row.status, header, body))
+			answer, got := conditionalGet(t, r, client, path, row.request)
+			if answer.StatusCode != row.status || got != body {
+				t.Fatalf("upstream answer changed: %d, body length %d", answer.StatusCode, len(got))
+			}
+			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"next"`}}, "next"))
+			conditionalGet(t, r, client, path, nil)
+			conditionalValidator(t, r, "", "")
+		})
+	}
+}
+
+func TestGitHubConditionalStoreCallerNoStoreBypassesHit(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"held"`}}, "held body"))
+	conditionalGet(t, r, client, "/no-store", nil)
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	answer, body := conditionalGet(t, r, client, "/no-store", http.Header{"Cache-Control": {"private", "max-age=60, nO-sToRe"}})
+	conditionalValidator(t, r, "", "")
+	if answer.StatusCode != 304 || body != "" {
+		t.Fatalf("no-store request reused cached body: %d %q", answer.StatusCode, body)
+	}
+	conditionalGet(t, r, client, "/no-store", nil)
+	conditionalValidator(t, r, `"held"`, "")
+}
+
+func TestGitHubConditionalStoreLastModified(t *testing.T) {
+	const modified = "Wed, 04 Nov 2026 09:00:00 GMT"
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Last-Modified": {modified}}, "modified body"))
+	conditionalGet(t, r, client, "/last-modified", nil)
+	r.answerWith(conditionalAnswer(304, http.Header{"X-Validation": {"last-modified"}}, ""))
+	answer, body := conditionalGet(t, r, client, "/last-modified", nil)
+	conditionalValidator(t, r, "", modified)
+	if answer.StatusCode != 200 || body != "modified body" || answer.Header.Get("X-Validation") != "last-modified" {
+		t.Fatalf("Last-Modified replay = %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+}
+
+func TestGitHubConditionalStoreInvalidatesChangedAnswers(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		status int
+		header http.Header
+		size   int
+	}{
+		{"404", 404, nil, 1},
+		{"302", 302, nil, 1},
+		{"no validator", 200, nil, 1},
+		{"cookie", 200, http.Header{"Etag": {`"unusable"`}, "Set-Cookie": {"a=b"}}, 1},
+		{"no-store", 200, http.Header{"Etag": {`"unusable"`}, "Cache-Control": {"no-store"}}, 1},
+		{"oversize", 200, http.Header{"Etag": {`"unusable"`}}, (2 << 20) + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"old"`}}, "old body"))
+			conditionalGet(t, r, client, "/changed", nil)
+			body := strings.Repeat("x", row.size)
+			r.answerWith(conditionalAnswer(row.status, row.header, body))
+			answer, got := conditionalGet(t, r, client, "/changed", nil)
+			conditionalValidator(t, r, `"old"`, "")
+			if answer.StatusCode != row.status || got != body {
+				t.Fatal("changed answer was not transparent")
+			}
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"replacement"`}}, "replacement body"))
+			conditionalGet(t, r, client, "/changed", nil)
+			conditionalValidator(t, r, "", "")
+			r.answerWith(conditionalAnswer(304, nil, ""))
+			answer, got = conditionalGet(t, r, client, "/changed", nil)
+			conditionalValidator(t, r, `"replacement"`, "")
+			if answer.StatusCode != 200 || got != "replacement body" {
+				t.Fatal("replacement did not store")
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalStoreRejectsCredentialEcho(t *testing.T) {
+	for _, where := range []string{"body", "ETag", "header value", "header name", "Vary"} {
+		t.Run(where, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			header := http.Header{"Etag": {`"safe"`}}
+			body := "safe body"
+			switch where {
+			case "body":
+				body = strings.Repeat("x", (32<<10)-5) + workerValue
+			case "ETag":
+				header.Set("ETag", `"`+workerValue+`"`)
+			case "header value":
+				header.Set("X-Metadata", "prefix "+workerValue+" suffix")
+			case "header name":
+				header.Set("X-"+workerValue, "value")
+			case "Vary":
+				header.Set("Vary", "Authorization, X-"+workerValue)
+			}
+			r.answerWith(conditionalAnswer(200, header, body))
+			_, got := conditionalGet(t, r, client, "/echo", nil)
+			if got != body {
+				t.Fatal("credential echo was changed instead of passing through")
+			}
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"safe"`}}, "safe body"))
+			conditionalGet(t, r, client, "/echo", nil)
+			conditionalValidator(t, r, "", "")
+			conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, workerPlaceholder)
+		})
+	}
+}
+
+func TestGitHubConditionalStoreExpiry(t *testing.T) {
+	fake := fakeClock()
+	r := newGitHubConditionalRig(t, Options{Clock: fake})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"expiring"`}}, "stored body"))
+	conditionalGet(t, r, client, "/expires", nil)
+	fake.Advance(59 * time.Minute)
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	conditionalGet(t, r, client, "/expires", nil)
+	conditionalValidator(t, r, `"expiring"`, "")
+	fake.Advance(time.Minute)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"new-hour"`}}, "new body"))
+	conditionalGet(t, r, client, "/expires", nil)
+	conditionalValidator(t, r, "", "")
+}
+
+func TestGitHubConditionalStoreBodyBoundaryAndLRU(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	body := strings.Repeat("x", 2<<20)
+	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+		if request.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(304)
+			return true
+		}
+		w.Header().Set("ETag", `"large"`)
+		io.WriteString(w, body)
+		return true
+	})
+	for i := range 32 {
+		_, got := conditionalGet(t, r, client, "/lru/"+strconv.Itoa(i), nil)
+		if got != body {
+			t.Fatalf("body %d length %d", i, len(got))
+		}
+	}
+	// Touch the oldest entry, then exceed 64 MiB. Entry 1, not 0 or 31, must go.
+	conditionalGet(t, r, client, "/lru/0", nil)
+	conditionalValidator(t, r, `"large"`, "")
+	conditionalGet(t, r, client, "/lru/32", nil)
+	conditionalGet(t, r, client, "/lru/0", nil)
+	conditionalValidator(t, r, `"large"`, "")
+	conditionalGet(t, r, client, "/lru/31", nil)
+	conditionalValidator(t, r, `"large"`, "")
+	conditionalGet(t, r, client, "/lru/1", nil)
+	conditionalValidator(t, r, "", "")
+	r.proxy.githubCache.mu.Lock()
+	size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+	r.proxy.githubCache.mu.Unlock()
+	if size != 64<<20 || count != 32 {
+		t.Fatalf("cache holds %d bytes and %d entries", size, count)
+	}
+}
+
+func TestGitHubConditionalStoreStreamsPastBound(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	release := make(chan struct{})
+	defer close(release)
+	written := make(chan struct{})
+	prefix := strings.Repeat("x", (2<<20)+1)
+	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+		w.Header().Set("ETag", `"stream"`)
+		io.WriteString(w, prefix)
+		http.NewResponseController(w).Flush()
+		close(written)
+		select {
+		case <-release:
+		case <-request.Context().Done():
+			return true
+		}
+		io.WriteString(w, "tail")
+		return true
+	})
+	request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/stream", "", "Authorization", "Bearer "+workerPlaceholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	if n, err := io.CopyN(io.Discard, answer.Body, int64(len(prefix))); err != nil || n != int64(len(prefix)) {
+		t.Fatalf("stream stopped at %d before upstream completion: %v", n, err)
+	}
+	testwait.Receive(t, "upstream writes more than the cache bound before it completes", written)
+	r.proxy.githubCache.mu.Lock()
+	count := r.proxy.githubCache.lru.Len()
+	r.proxy.githubCache.mu.Unlock()
+	if count != 0 {
+		t.Fatal("incomplete large stream was cached")
+	}
+	// The entire prefix reached the caller while the upstream still waits for this signal.
+	release <- struct{}{}
+	if tail := bodyOf(t, answer); tail != "tail" {
+		t.Fatalf("stream tail = %q", tail)
+	}
+	r.logs.callsAtLeast(t, 1)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"after-stream"`}}, "complete"))
+	conditionalGet(t, r, client, "/stream", nil)
+	conditionalValidator(t, r, "", "")
+}
+
+func TestGitHubConditionalStorePartialBody(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+		w.Header().Set("ETag", `"partial"`)
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "partial")
+		http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/partial", "", "Authorization", "Bearer "+workerPlaceholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := client.Do(request)
+	if err == nil {
+		body, readErr := io.ReadAll(answer.Body)
+		answer.Body.Close()
+		if readErr == nil || string(body) != "partial" {
+			t.Fatalf("partial answer = %q, error %v", body, readErr)
+		}
+	}
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"complete"`}}, "complete"))
+	// An interrupted copy has no normal call line, so do not use conditionalRead's log wait.
+	r.get(client, "https://"+conditionalHost+"/partial", "Authorization", "Bearer "+workerPlaceholder)
+	conditionalValidator(t, r, "", "")
+}
+
+func TestGitHubConditionalStoreTrailers(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+		w.Header().Set("ETag", `"trailers"`)
+		w.Header().Set("Trailer", "X-Final")
+		http.NewResponseController(w).Flush()
+		io.WriteString(w, "body with trailer")
+		w.Header().Set("X-Final", workerValue)
+		return true
+	})
+	first, body := conditionalGet(t, r, client, "/trailers", nil)
+	if body != "body with trailer" || first.Trailer.Get("X-Final") != workerValue {
+		t.Fatalf("original trailers were not forwarded: body %q, trailers %v", body, first.Trailer)
+	}
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	replay, body := conditionalGet(t, r, client, "/trailers", nil)
+	if replay.StatusCode != 200 || body != "body with trailer" || replay.Header.Get("X-Final") != "" || len(replay.Trailer) != 0 {
+		t.Fatalf("stored trailers were promoted or replayed: status %d, headers %v, trailers %v", replay.StatusCode, replay.Header, replay.Trailer)
+	}
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, workerPlaceholder)
+}
+
+func TestGitHubConditionalKeyUpdatedVary(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"vary"`}}, "vary body"))
+	conditionalGet(t, r, client, "/updated-vary", http.Header{"X-Variant": {"original"}})
+	r.answerWith(conditionalAnswer(304, http.Header{"Vary": {"Authorization, X-Variant"}}, ""))
+	conditionalGet(t, r, client, "/updated-vary", http.Header{"X-Variant": {"validated"}})
+	conditionalValidator(t, r, `"vary"`, "")
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"new-vary"`}, "Vary": {"Authorization, X-Variant"}}, "new body"))
+	conditionalGet(t, r, client, "/updated-vary", http.Header{"X-Variant": {"original"}})
+	conditionalValidator(t, r, "", "")
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	answer, body := conditionalGet(t, r, client, "/updated-vary", http.Header{"X-Variant": {"validated"}})
+	conditionalValidator(t, r, `"vary"`, "")
+	if answer.StatusCode != 200 || body != "vary body" {
+		t.Fatalf("updated Vary lost the validated variant: %d %q", answer.StatusCode, body)
+	}
+}
+
+func TestGitHubConditionalStoreDecodedMetadata(t *testing.T) {
+	for _, encoding := range []string{"", "gzip"} {
+		t.Run("request-encoding-"+encoding, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			// Disable automatic decoding in the caller so only the proxy's transport can
+			// decode the omitted Accept-Encoding case.
+			if transport, ok := client.Transport.(*http.Transport); ok {
+				transport.DisableCompression = true
+			}
+			header := http.Header{}
+			if encoding != "" {
+				header.Set("Accept-Encoding", encoding)
+			}
+			compressed := gzipped(t, "decoded body")
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"gzip"`}, "Content-Encoding": {"gzip"}}, compressed))
+			first, body := conditionalGet(t, r, client, "/gzip", header)
+			r.answerWith(conditionalAnswer(304, http.Header{"Content-Encoding": {"gzip"}, "Content-Length": {strconv.Itoa(len(compressed))}}, ""))
+			second, replay := conditionalGet(t, r, client, "/gzip", header)
+			conditionalValidator(t, r, `"gzip"`, "")
+			if first.StatusCode != 200 || second.StatusCode != 200 || body != replay || first.Header.Get("Content-Encoding") != second.Header.Get("Content-Encoding") || second.ContentLength != int64(len(replay)) {
+				t.Fatalf("encoded metadata changed: first %v %q, second %v %q", first.Header, body, second.Header, replay)
+			}
+			if encoding == "" && body != "decoded body" {
+				t.Fatalf("proxy did not decode its automatic gzip: %q", body)
+			}
+			if encoding == "gzip" && body != compressed {
+				t.Fatal("explicit gzip representation was decoded")
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalStoreConcurrentRevalidation(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"old"`}}, "old body"))
+	conditionalGet(t, r, client, "/concurrent", nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var sequence atomic.Int64
+	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+		if sequence.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-request.Context().Done():
+				return true
+			}
+			w.Header().Set("X-Validation", "old snapshot")
+			w.WriteHeader(304)
+			return true
+		}
+		w.Header().Set("ETag", `"new"`)
+		io.WriteString(w, "new body")
+		return true
+	})
+	pending := r.callInBackground(client, http.MethodGet, "https://"+conditionalHost+"/concurrent", "", "Authorization", "Bearer "+workerPlaceholder)
+	testwait.Receive(t, "first conditional request holds an immutable snapshot", started)
+	conditionalGet(t, r, client, "/concurrent", nil)
+	conditionalValidator(t, r, `"old"`, "")
+	release <- struct{}{}
+	old := testwait.Receive(t, "old validation finishes after the changed response", pending)
+	if old.err != nil || old.answer.StatusCode != 200 || old.body != "old body" {
+		t.Fatalf("in-flight snapshot = %#v", old)
+	}
+	r.logs.callsAtLeast(t, 3)
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	answer, body := conditionalGet(t, r, client, "/concurrent", nil)
+	conditionalValidator(t, r, `"new"`, "")
+	if answer.StatusCode != 200 || body != "new body" {
+		t.Fatalf("late 304 replaced newer cache: %d %q", answer.StatusCode, body)
+	}
+}
+
+func TestGitHubConditionalLogOutcomes(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	for _, row := range []struct {
+		status     int
+		etag, body string
+		request    http.Header
+	}{
+		{200, `"first"`, "first", nil},
+		{304, `"first"`, "", nil},
+		{200, `"second"`, "second", nil},
+		{304, `"caller"`, "", http.Header{"If-None-Match": {`"caller"`}}},
+	} {
+		r.answerWith(conditionalAnswer(row.status, http.Header{"Etag": {row.etag}}, row.body))
+		conditionalGet(t, r, client, "/logs", row.request)
+	}
+	r.answerWith(conditionalAnswer(201, nil, "posted"))
+	conditionalRead(t, r, client, http.MethodPost, "https://"+conditionalHost+"/logs", nil)
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"not-github"`}}, "other host"))
+	for range 2 {
+		conditionalRead(t, r, client, http.MethodGet, "https://"+boundHost+"/logs", nil)
+		conditionalValidator(t, r, "", "")
+	}
+	lines := r.logs.callsAtLeast(t, 7)
+	for i, want := range []struct {
+		upstream, status int64
+		cache            string
+	}{
+		{200, 200, "stored"}, {304, 200, "revalidated"}, {200, 200, "changed"}, {304, 304, "none"},
+		{201, 201, ""}, {200, 200, ""}, {200, 200, ""},
+	} {
+		fields := lines[i].fields
+		if fields["upstream_status"] != want.upstream || fields["status"] != want.status {
+			t.Errorf("call %d statuses = %v, want upstream %d and caller %d", i, fields, want.upstream, want.status)
+		}
+		if want.cache == "" {
+			if _, ok := fields["cache"]; ok {
+				t.Errorf("call %d unexpectedly has cache: %v", i, fields)
+			}
+		} else if fields["cache"] != want.cache {
+			t.Errorf("call %d cache = %v, want %s", i, fields["cache"], want.cache)
+		}
+	}
+}
+
+func TestGitHubConditionalLogTransportError(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	r.dialTo[conditionalHost+":443"] = testport.Refused(t)
+	client := r.client(workerPlaceholder)
+	answer, _ := r.get(client, "https://"+conditionalHost+"/unreachable", "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != 502 {
+		t.Fatalf("dial failure status = %d", answer.StatusCode)
+	}
+	fields := r.logs.callsAtLeast(t, 1)[0].fields
+	if _, ok := fields["upstream_status"]; ok {
+		t.Fatalf("transport error invented an upstream status: %v", fields)
+	}
+	if fields["cache"] != "none" {
+		t.Fatalf("transport failure cache = %v", fields["cache"])
+	}
+}
+
+func TestGitHubConditionalStoreRetainedCapacity(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	body := strings.Repeat("x", (1<<20)+1)
+	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+		w.Header().Set("ETag", `"capacity"`)
+		// Flush the header so the transport does not know the body's length.
+		http.NewResponseController(w).Flush()
+		io.WriteString(w, body)
+		return true
+	})
+	for i := range 33 {
+		_, got := conditionalGet(t, r, client, "/capacity/"+strconv.Itoa(i), nil)
+		if got != body {
+			t.Fatalf("body %d changed: got %d bytes", i, len(got))
+		}
+	}
+	r.proxy.githubCache.mu.Lock()
+	defer r.proxy.githubCache.mu.Unlock()
+	retained := 0
+	for element := r.proxy.githubCache.lru.Front(); element != nil; element = element.Next() {
+		retained += cap(element.Value.(*githubEntry).body)
+	}
+	if retained > 64<<20 {
+		t.Fatalf("cache retained %d bytes of body buffers, above 64 MiB", retained)
+	}
+}
