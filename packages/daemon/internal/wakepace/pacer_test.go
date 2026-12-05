@@ -409,6 +409,50 @@ func TestALeaveCountsForEveryPlaceTheShareLetsOutAfterIt(t *testing.T) {
 	wantLeft(t, map[string]int{"f5": 2, "s2": 2}, places)
 }
 
+// A join counts a pass for every waiting place the share rule now lets out after it, and for none
+// it still lets out before it (dispatch://INFRA-8048 R2). s1 and s2 wait in the second queue, and
+// f1, f2 and f3 join the first queue after them: each goes ahead of both, so each counts a pass
+// for both. The order is then f1, f2, f3, s1, s2, and a fourth message place f4 goes in after s1,
+// which the share rule's turn in four still lets out first, and before s2: f4 passes s2 alone. A
+// pacer that counted a first-queue join as passing every second-queue place counts 2 for f4 and a
+// fourth pass for s1, which no turn of s1's moved. A Mark counts the same way: m, marked from the
+// back of the second queue, now goes before s2 and was behind it, so it passes s2 alone.
+func TestAJoinCountsAPassOnlyForThePlacesItNowGoesAheadOf(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second)
+	s1, s2 := p.Join(Second), p.Join(Second)
+	p.Join(First)
+	p.Join(First)
+	p.Join(First)
+	f4 := p.Join(First)
+	if got := f4.Passes(); got != 1 {
+		t.Errorf("f4 passes %d places, want 1: s1 still goes before it on the second queue's turn", got)
+	}
+	if passed, _ := s1.Waited(); passed != 3 {
+		t.Errorf("s1 counts %d wakes passing it, want 3, f1 to f3", passed)
+	}
+	if passed, _ := s2.Waited(); passed != 4 {
+		t.Errorf("s2 counts %d wakes passing it, want 4, f1 to f4", passed)
+	}
+
+	m := p.Join(Second)
+	if got := m.Passes(); got != 0 {
+		t.Errorf("m, joined at the back of the second queue after every message place, passes %d places, want 0", got)
+	}
+	if !m.Mark() {
+		t.Fatal("Mark of m, waiting in the second queue, = false")
+	}
+	if got := m.Passes(); got != 1 {
+		t.Errorf("m passes %d places after its mark, want 1, s2", got)
+	}
+	if passed, _ := s2.Waited(); passed != 5 {
+		t.Errorf("s2 counts %d wakes passing it, want 5, f1 to f4 and m", passed)
+	}
+	if passed, _ := s1.Waited(); passed != 3 {
+		t.Errorf("s1 counts %d wakes passing it, want 3: it is let out before m as before", passed)
+	}
+}
+
 // A mark moves a waiting other to the back of the message queue, behind the messages already
 // there and ahead of the others it waited with; it moves nothing else. A Mark that put the place
 // at the front would run it before the messages, and one that left it where it was would run it
