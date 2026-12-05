@@ -24,7 +24,7 @@ export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 /** How far the page has to have scrolled before the identity block draws its soft shadow under
  *  its lower line, in CSS pixels: the prototype's own `scrollY > 40` for `#hdr-sticky.stuck`. */
-const CONDENSED_AFTER = 40;
+export const CONDENSED_AFTER = 40;
 
 /** How tall the box at the foot of the screen is while it is drawn - the one place to write,
  *  which `IssueComposer.tsx` publishes under this name on the document element - so a target

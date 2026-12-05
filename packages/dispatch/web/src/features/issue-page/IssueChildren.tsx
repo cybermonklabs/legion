@@ -16,8 +16,9 @@ import { issueStatusWord } from "./page-words";
  * each child a row the reader focuses and moves through as any other, and no section above the
  * outline. The row's words are the child's title (`tree-drafts.ts`'s `addChildren`); after them,
  * in the margin's small grey, how it stands, what blocks it and who holds it
- * (`ChildIssueFacts`); and its key is the row's tag, a link to its own page (`ChildIssueTag`).
- * The header keeps the children's bar and both counts (R13).
+ * (`ChildIssueFacts`); and its key stands before the title, a link to its own page, in the unit
+ * `ChildIssueLead` draws (`[data-child-lead]`). The header keeps the children's bar and both
+ * counts (R13).
  *
  * Every colour is the page's own palette: the key in the child kind's colour, the keys that
  * block it in the ink with the bullets' grey under them, as a link in a node's words is drawn,
@@ -26,8 +27,9 @@ import { issueStatusWord } from "./page-words";
  * no tree's keys reach keeps them in it (R9).
  */
 
-/** The key of a child issue as its row's tag: the child's own page, in the child kind's colour
- *  (the prototype's `tagH`). */
+/** The key of a child issue, which stands before its title in `ChildIssueLead`
+ *  (`[data-child-lead]`): the child's own page, in the child kind's colour (the prototype's
+ *  `tagH`). */
 export function ChildIssueTag({
   child,
   tabStops = false,

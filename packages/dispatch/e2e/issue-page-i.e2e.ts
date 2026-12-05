@@ -98,8 +98,10 @@ import {
   branchMoreIndents,
   branchMoreRows,
   bulletBoxes,
+  type ChildKeys,
   caretInNode,
   caretInRowBlock,
+  childKeys,
   childRow,
   childRows,
   childrenSection,
@@ -385,13 +387,18 @@ const UNTYPED_KINDS: readonly string[] = ["comment", "message"];
 
 /**
  * Every row of a typed kind carries its kind's word and its kind's shape on its one tag, but a
- * child issue, whose tag is its key; a turn of the conversation carries neither, its author's
- * name and shape saying whose words it is; and every row its state word and its state's shape
- * where the model holds a state, and nothing where it holds none. Every word and token comes
- * from `page-words.ts`, so a type or state the page draws without declaring one fails here.
- * `tags` is each row's tag by its node's id (`rowTags`).
+ * child issue, which draws no tag and names itself by its key, once, before its title; a turn of
+ * the conversation carries neither, its author's name and shape saying whose words it is; and
+ * every row its state word and its state's shape where the model holds a state, and nothing
+ * where it holds none. Every word and token comes from `page-words.ts`, so a type or state the
+ * page draws without declaring one fails here. `tags` is each row's tag by its node's id
+ * (`rowTags`), and `children` what each child's row names it by (`childKeys`).
  */
-function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string, string>): void {
+function expectRowVocabulary(
+  rows: readonly DrawnRow[],
+  tags: ReadonlyMap<string, string>,
+  children: ReadonlyMap<string, ChildKeys>
+): void {
   for (const row of rows) {
     const type = row.type ?? "";
     expect(
@@ -407,12 +414,22 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
       ).not.toContain(typeGlyph);
       expect(row.author, `row ${row.id} is a ${typeName} and names no author`).not.toBeNull();
     } else if (type === "child_issue") {
-      // G draws the key alone, a link to the child's own page, with no shape beside it: how the
-      // child stands is its facts after its title (`NodeRow.tsx`'s `RowMargin`).
+      // G draws the key alone, a link to the child's own page, before the child's title, with
+      // its status mark and its status word as one unit (`IssueChildren.tsx`'s
+      // `ChildIssueLead`; the triage's item 54), and draws no tag in its margin, where the key
+      // stood as the row's tag before. How the child stands is its facts after its title.
       expect(
         tags.get(row.id ?? ""),
-        `row ${row.id} is a child issue whose tag is not its key`
-      ).toBe(row.id);
+        `row ${row.id} is a child issue and draws a tag in its margin beside its key`
+      ).toBeUndefined();
+      expect(
+        children.get(row.id ?? "")?.keys,
+        `row ${row.id} is a child issue that does not name its key once`
+      ).toEqual([row.id]);
+      expect(
+        children.get(row.id ?? "")?.lead,
+        `row ${row.id} is a child issue whose key does not stand before its title`
+      ).toBe(true);
     } else {
       expect(row.text.toLowerCase(), `row ${row.id} does not say it is a ${typeName}`).toContain(
         typeName
@@ -749,7 +766,7 @@ test("with no filter the page is the conversation, each node edited once, folded
       folded.filter((row) => row.role !== "treeitem").map((row) => row.id),
       "these rows of the tree are no treeitem"
     ).toEqual([]);
-    expectRowVocabulary(folded, await rowTags(page));
+    expectRowVocabulary(folded, await rowTags(page), await childKeys(page));
 
     // No row repeats the issue: the first row is the first node under it (row 2), and it starts
     // at most 15 px under the view row's foot - the prototype's 14 px gap under `#tabs`, and 1 px
@@ -3243,7 +3260,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // and the reading holds with the colours forced. A greyscale filter is not the test - today's
     // three muted states already differ in luminance and would pass one.
     const drawn = await drawnRows(page);
-    expectRowVocabulary(drawn, await rowTags(page));
+    expectRowVocabulary(drawn, await rowTags(page), await childKeys(page));
     const states = statesDrawn(drawn);
     expect(
       [...new Set(states.values())].length,
@@ -3266,7 +3283,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // colour they take away, such as a box's background.
     await page.emulateMedia({ forcedColors: "active" });
     const forced = await drawnRows(page);
-    expectRowVocabulary(forced, await rowTags(page));
+    expectRowVocabulary(forced, await rowTags(page), await childKeys(page));
     // The rows were drawn and read just above with the colours forced, and the assertion below
     // holds this read to those rows before the loop walks them.
     const painted = await shapesPainted(page);

@@ -218,7 +218,8 @@ async function pressOutOfTheEdit(
 // On the phone it reads what the 390 px viewport decides, a layout claim "Phone acceptance" in
 // `packages/dispatch/AGENTS.md` tags `@phone` for: the header's height limit there, the 24 px
 // targets, the page no wider than the window, the navigation's control first on row one and the
-// dialog it opens, and the 44 px buttons and 16 px type of the dialog a header control opens.
+// dialog it opens, and, with touch on, the 44 px buttons and 16 px type of the dialog a header
+// control opens.
 // SLOW(>=2s): 15,176 ms on chromium and 7,070 ms on iphone (one worker, Job e2e-rows-rdf2g at
 // 43949bc0): twelve loads of the issue on chromium and five on iphone, and at each of its widths
 // every part of the header read whole and Details opened and closed three times.
@@ -492,10 +493,12 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       ).toEqual([]);
       await assertPageFits(page);
       if (width === IPHONE_13.width) {
-        // A dialog a control of the page opens keeps the page's floors at 390 px: 16 px type in
-        // its fields, so a phone does not zoom into them, and, with touch on, 44 px buttons
-        // (`web/src/styles.css`). With a mouse its buttons take the size their own classes give
-        // them, so the iphone project reads the 44 px.
+        // A dialog a control of the page opens keeps the page's floors at 390 px with touch on:
+        // 16 px type in its fields, so a phone does not zoom into them, and 44 px buttons
+        // (`web/src/styles.css`, which holds both floors to `any-pointer: coarse`). With a mouse
+        // its fields and its buttons take the size their own classes give them: the design's
+        // 14 px for what a reader types into (its Part 5, 21.2 rule 4; the triage's item 62). So
+        // the iphone project reads the 16 px and the 44 px, and the chromium project the 14 px.
         await reviewGroup(page)
           .getByRole("button", { exact: true, name: "Request changes" })
           .click();
@@ -505,8 +508,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           await requestChanges
             .locator("textarea")
             .evaluate((reason) => getComputedStyle(reason).fontSize),
-          "the Request changes dialog's reason box is under 16 px at 390 px"
-        ).toBe("16px");
+          desktopProject
+            ? "the Request changes dialog's reason box is not the design's 14 px at 390 px with a mouse"
+            : "the Request changes dialog's reason box is under 16 px at 390 px with touch on"
+        ).toBe(desktopProject ? "14px" : "16px");
         const heights = await requestChanges
           .locator("button")
           .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
