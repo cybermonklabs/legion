@@ -584,7 +584,7 @@ request, not first in the merge queue.
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
-../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
+@legion/dispatch-e2e/api: the suite reaches it (rig-isolation.test.ts names
 e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
 typecheck compiles it, a program that holds six modules of this directory (api.ts,
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
@@ -1732,11 +1732,22 @@ own files.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read: envoy-go-build compares
-every migration it holds with this run's tree, the range the push landed. A dispatch on
-main without it fails that check, which cannot tell what the run lands. A dispatch on
-another branch without it compares with the branch's merge
-base with main (.github/scripts/edited-migrations-base.sh).
+The commit main pointed at before the push the bypass check read. It has two readers, and a
+change to the input's name or to what the bypass check passes changes both.
+
+- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
+  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
+  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
+  the run lands. A dispatch on another branch without it compares with the branch's merge base
+  with main.
+- The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
+  reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
+  ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
+  push that grew the baseline fails. A dispatch without it, on main or on a branch, compares
+  the head's baseline with itself and passes, printing that the head is its own base: a branch
+  reaches main only through a pull request and the merge queue, where the gate reads the real
+  base.
 
 ## What a newer push cancels, and what is never cancelled
 
@@ -3296,7 +3307,8 @@ the merge queue, where it costs under a second.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
-The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
+The dashboard's and the proof editor's lint, typecheck, unit tests, build, asset checks and clone
+gate.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
 the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
@@ -3306,7 +3318,8 @@ resolution reads contracts' built dist/ (the comment on the step "Build contract
 suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
 without it). tsc and
 bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build aliases its sources, so that spawn is the whole of what the build is for.
+Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
+build is for.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).
@@ -4878,8 +4891,10 @@ cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that r
 upload the report are main's, run on the pushed commit. A local path would run the branch's own
 copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
 the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
-where its one job has exactly the shape rule 27 (p) of .github/scripts/check-ci-filters.sh holds:
-the permission contents: read and the call, with no secrets:, with:, name: or if:. ci-results.yaml
+where its one job has the permission contents: read, the call and at most `with: {depth: ci |
+deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
+.github/scripts/check-ci-filters.sh holds main's own caller to that shape with no with:, so main's
+caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 

@@ -643,6 +643,13 @@ var (
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
 	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
+	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
+	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
+	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
+	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
+	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
+	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
@@ -815,8 +822,7 @@ var (
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
-	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
+	// run's commit does not have the shape delivery's callerShape documents.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact
 	// spec-report--<job id>--<attempt>.
