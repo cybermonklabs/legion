@@ -470,3 +470,94 @@ func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T
 		t.Fatalf("old check changed: %+v -> %+v", first, got)
 	}
 }
+
+// The read in verifying opens the check the close's production term counts beside a check of the
+// issue's merge that the term does not count: one of generation 0, which an older binary opened,
+// and one that names no merge commit (record.ProductionCheck.CountsFor). The opening and the term
+// read one rule (checkStands), so the close never waits on an opening that nothing makes.
+func TestTheReadInVerifyingOpensTheCheckTheTermCounts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		merge      string
+	}{
+		{"beside a check of generation 0", 0, waitRootMerge},
+		{"beside a check that names no merge commit", waitGeneration, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.seedCheck(waitRoot, tc.generation, tc.merge, record.CheckRecorded)
+			rig.now = rig.now.Add(time.Hour)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			if check := rig.check(waitRoot); !check.Open() || check.Generation != waitGeneration || check.MergeSHA != waitRootMerge {
+				t.Fatalf("the newest check after the read = %+v, want generation %d's open on %s, the check the term counts", check, waitGeneration, waitRootMerge)
+			}
+		})
+	}
+}
+
+// An open check with no generation, one an older binary opened that no boot gave one, reads as of
+// no earlier run (ofRunBefore), as a leave reads it (ranAgain): the opening of a later merge's
+// check, which closes an earlier run's checks, leaves it open.
+func TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Done, "done")
+	rig.seedCheck(waitRoot, 0, waitRootMerge, "")
+	unbound := rig.check(waitRoot)
+	rig.now = rig.now.Add(time.Hour)
+	issue := rig.issue(waitRoot)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.openCheck(ctx, tx, issue, record.Merge{Repo: waitRepo, Number: 44, SHA: waitLaterMerge}, false)
+	})
+	if got := readNamedCheck(t, rig, unbound); !got.Open() {
+		t.Fatalf("the check with no generation after a later merge's check opened = %+v, want it open: it is of no earlier run", got)
+	}
+	if check := rig.check(waitRoot); !check.Open() || check.MergeSHA != waitLaterMerge {
+		t.Fatalf("the newest check = %+v, want the later merge's open", check)
+	}
+}
+
+// A report that names no opening, as an older fact would, reads the issue's newest check, as a
+// bound and a claim failure that name none do (checkNamedOrNewest): one rule for the check a fact
+// names.
+func TestAReportThatNamesNoOpeningReadsTheNewestCheck(t *testing.T) {
+	t.Parallel()
+	rig, first, second := twoMergeChecks(t, phase.Done, "done")
+	var result intake.Result
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		result, err = rig.engine.checkReported(ctx, tx, intake.CheckReport{Issue: waitRoot, Look: 1, Verdict: "pass", Summary: "seen"})
+		return err
+	})
+	if result.Refusal != nil {
+		t.Fatalf("the report that names no opening was refused: %+v", result.Refusal)
+	}
+	if got := readNamedCheck(t, rig, second); got.Open() || got.Outcome != record.CheckRecorded {
+		t.Fatalf("the newest check after the report = %+v, want it recorded", got)
+	}
+	if got := readNamedCheck(t, rig, first); !got.Open() {
+		t.Fatalf("the first check after the report = %+v, want it still open", got)
+	}
+}
+
+// A report that names an opening at which the issue has no check is refused CHECK_NOT_OPEN, and
+// the refusal names the current look of the issue's newest open check in the one sentence the
+// route's refusal gives too (intake.AnotherCheckOpen).
+func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
+	t.Parallel()
+	rig, _, second := twoMergeChecks(t, phase.Done, "done")
+	var result intake.Result
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		result, err = rig.engine.checkReported(ctx, tx, intake.CheckReport{Issue: waitRoot, Look: 1, Verdict: "pass", Summary: "seen",
+			OpenedAt: second.OpenedAt.Add(time.Minute)})
+		return err
+	})
+	if result.Refusal == nil || result.Refusal.Code != "CHECK_NOT_OPEN" || !strings.Contains(result.Refusal.Message, intake.AnotherCheckOpen(second.Looks)) {
+		t.Fatalf("the report of no check = %+v, want CHECK_NOT_OPEN naming %q", result.Refusal, intake.AnotherCheckOpen(second.Looks))
+	}
+}

@@ -240,7 +240,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		} else {
 			merge := carriedMerge(issue, *path.carrier)
 			hasCheck := slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-				return e.checkOfMerge(check, issue.Generation, merge)
+				return e.checkStands(issue, check, merge)
 			})
 			podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 		}

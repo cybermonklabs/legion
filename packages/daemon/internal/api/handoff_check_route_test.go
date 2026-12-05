@@ -526,10 +526,11 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 	}
 }
 
-// A look of a production check a later merge of the same issue replaced is no look of the check
-// the issue holds now, whose looks count from one again: its report is refused CHECK_NOT_OPEN,
-// with nothing recorded, rather than taken for the new check's look of the same number. The
-// answer names the open check's current look and the rule, and holds neither look id.
+// A report that names an opening at which the issue has no check is no look of the check the issue
+// holds now, whose looks count from one: its report is refused CHECK_NOT_OPEN, with nothing
+// recorded, rather than taken for the open check's look of the same number. The answer names the
+// open check's current look and the rule in the one sentence the engine's refusal gives too
+// (intake.AnotherCheckOpen), and holds neither look id.
 func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -541,7 +542,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	const replacedLookID = "REPLACEDCHECKLOOKTWOABCDEF"
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &opened, LookID: replacedLookID}),
 		http.StatusConflict, "CHECK_NOT_OPEN")
-	for _, want := range []string{opened.UTC().Format(time.RFC3339Nano), "look 2", intake.LookIDRule} {
+	for _, want := range []string{opened.UTC().Format(time.RFC3339Nano), intake.AnotherCheckOpen(2)} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal is %q, want it to say %q", message, want)
 		}

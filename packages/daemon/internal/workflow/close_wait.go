@@ -503,11 +503,13 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
 // basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
 // reason of a next change waiting, a reported one or a check Dispatch computes as failed, and no
-// change open, where no check of the issue's generation and merge stands (checkOfMerge, openCheck). So the
-// bound never counts from a read that names an earlier merge, and a fail's next change opens the
-// check of its own merge. A merged root whose children still run opens its check at the read its
-// last child's leave queues, so its bound counts from that open. A project that runs no
-// production check opens nothing.
+// change open, where no check stands for the issue's merge (checkStands, openCheck): in verifying,
+// only a check the close's production term counts, of the issue's generation and merge
+// (record.ProductionCheck.CountsFor), since the opening and the term read one rule, or the close
+// would wait for an opening that nothing makes. So the bound never counts from a read that names an
+// earlier merge, and a fail's next change opens the check of its own merge. A merged root whose
+// children still run opens its check at the read its last child's leave queues, so its bound
+// counts from that open. A project that runs no production check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" {
 		return nil
@@ -524,7 +526,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	if slices.ContainsFunc(view.facts.Production, func(check record.ProductionCheck) bool {
-		return e.checkOfMerge(check, issue.Generation, issue.Merge)
+		return e.checkStands(issue, check, issue.Merge)
 	}) {
 		return nil
 	}

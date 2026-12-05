@@ -25,8 +25,9 @@ import (
 // the head a completion names against it, and the owed route reads it in merging, where a merged
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — the production check at the requested opening,
-// nil if no opening is requested or none is recorded there, and the newest open check read
-// separately for refusal text. The snapshot also holds the newest run with a retro opened after
+// nil if no opening is requested or none is recorded there, and, where an opening is requested or
+// the issue is done, the newest open check, which only a refusal's text reads (checkReport,
+// doneNotServed). The snapshot also holds the newest run with a retro opened after
 // the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route reads a
 // role's row where the task stands (roleRow).
 //
@@ -143,8 +144,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				return err
 			}
 		}
-		if checkOpenedAt == nil && issue.Phase == phase.Done ||
-			checkOpenedAt != nil && (pos.check == nil || !pos.check.Open() || !pos.check.OpenedAt.Equal(*checkOpenedAt)) {
+		if checkOpenedAt != nil || issue.Phase == phase.Done {
 			if pos.newestOpenCheck, err = s.records.NewestOpenProductionCheck(ctx, tx, key); err != nil {
 				return err
 			}

@@ -160,9 +160,12 @@ func (a *completionAnswer) answered() int {
 // otherwise. On the phase path, the claim supplies the run and entry, never the meaning of the
 // call. The phase completion is held to its commit, handoff record, role's verdict and entry
 // (intake.EntryFence); the engine takes a late report only where this run's role actually started
-// its step (workflow's ranUnreported). A completion of a done issue, which runs no phase, that
-// names no check and comes from a session working no retro after the close is none of the three:
-// CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
+// its step (workflow's ranUnreported). A completion that names no check from a claim that serves
+// a look of an issue in verifying is the look's report without its check: CHECK_LOOK_NOT_SERVED,
+// before any fact, whatever commit it carries, since only the checking role's claim serves a look
+// and a merger's owed completion serves none. A completion of a done issue, which runs no phase,
+// that names no check and comes from a session working no retro after the close is none of the
+// three: CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -224,6 +227,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.retroReport(w, r, grant, position.retro, run, req)
 		return
 	}
+	// Only the checking role's claim serves a look, and a merger serves none, so in verifying a
+	// served look's completion that names no check is that look's report without its check.
 	if position.recorded.Phase == phase.Verifying && c.ServingCheck().Look > 0 {
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
 			"This claim serves a look of %s's production check. A report on that look must name its check with checkOpenedAt (check_opened_at in the tool). Nothing was recorded.",
@@ -801,15 +806,15 @@ const handoffPullRequestCaller = "handoff_pull_request"
 // checkReport records a report on the current look of the check explicitly named by
 // CheckOpenedAt, the look the report's look id names. Before any fact, in this order, it refuses:
 //
-//   - CHECK_NOT_OPEN: no open check, or an open check that did not open at CheckOpenedAt (one a
-//     later merge replaced, or a time no check opened at).
+//   - CHECK_NOT_OPEN: no check at that opening, or one closed since, with the current look of
+//     another open check of the issue where one is open (intake.AnotherCheckOpen).
 //   - CHECK_ROLE_MISMATCH: another role's check.
 //   - CHECK_LOOK_ID_REQUIRED (400): a report that gives no lookId.
 //   - CHECK_LOOK_NOT_OPEN (409): a lookId that is not the current look's id
 //     (record.ProductionCheck.CurrentLookID): a made-up id, the id of a look a later look
-//     replaced, the id of a check a later merge replaced, the id a look held before the boot gave
-//     it a new id and a new task, or any id while the current look has none yet, which is a look
-//     an older daemon started, until the boot gives it one.
+//     replaced, the id of a look of another check of the issue, the id a look held before the boot
+//     gave it a new id and a new task, or any id while the current look has none yet, which is a
+//     look an older daemon started, until the boot gives it one.
 //
 // The id is compared in constant time (namesCurrentLook), so the time an answer takes says nothing
 // of how much of an id matched. The open check's other answer and the id's two answers name the
@@ -846,7 +851,7 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		message := fmt.Sprintf("%s has no open production check opened at %s; this completion changed nothing",
 			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano))
 		if newestOpen != nil {
-			message += fmt.Sprintf(". Another production check is open at look %d. %s", newestOpen.Looks, intake.LookIDRule)
+			message += ". " + intake.AnotherCheckOpen(newestOpen.Looks)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", message)
 		return

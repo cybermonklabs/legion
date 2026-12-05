@@ -2658,10 +2658,11 @@ type ProductionCheck struct {
 	LookID         string
 	LookIDLook     int
 	LookIDOpenedAt time.Time
-	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check.
-	// It tells a later leave of the issue whether it ran again after that merge. It is zero
-	// for a check an older binary opened or wrote, until RepairOpenChecks assigns a generation
-	// to an open check. A closed check from that older binary keeps zero.
+	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check. It is
+	// the fallback where Generation is 0: workflow's checkGeneration reads Generation first and
+	// this field only for a check with none, so after a hand-over that carried the run it still
+	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
+	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
 	OpenedGeneration uint64
 }
 
@@ -2674,6 +2675,16 @@ func (c ProductionCheck) OfMerge(merge Merge) bool {
 		return sameCommit(c.MergeSHA, merge.SHA)
 	}
 	return c.MergeSHA == merge.SHA && c.Number == merge.Number
+}
+
+// CountsFor says whether the check is the check of merge on run generation that the close's
+// production term counts (productionTerm): one of that generation, never 0, which binds none, and
+// of that merge (OfMerge). The workflow's opening of the check of an issue in verifying, whose
+// close waits on that term, passes over only such a check (workflow's checkStands). The two read
+// this one rule, so a check the opening passes over is one the term counts, and the close never
+// waits on an opening that nothing makes.
+func (c ProductionCheck) CountsFor(generation uint64, merge Merge) bool {
+	return c.Generation != 0 && c.Generation == generation && c.OfMerge(merge)
 }
 
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since

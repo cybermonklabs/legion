@@ -69,7 +69,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	now := e.now()
 	next := issue.Generation + 1
-	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next); err != nil {
+	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
 		return err
 	}
 	ids := make([]int64, 0, len(reasons))

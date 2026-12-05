@@ -471,15 +471,14 @@ func (r *stepRecordsRig) rollBackDeliveryBranch() {
 // merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun) and the delivery
 // branch's (rollBackDeliveryBranch) and before every other way back of the rollback, since they
 // stand above every other migration but those four (docs/kubernetes.md, "Rolling back the release
-// whose owner's plan picks the steps"): the
-// waited starts', in the header of the migration whose name ends
-// _waited_starts.up.sql, which drops the columns a step that waits for its agent keeps for its
-// start after the wait (plan_tasks.step_wait_from, start_report, start_task and start_moved_back)
-// and deletes its version row, then the step wait's, in the header of the one whose name ends
-// _step_wait.up.sql, which drops plan_tasks.step_wait, step_wait_since and start_reason with their
-// checks and deletes its version row. So the roll forward adds the columns again to the plan_tasks
-// it creates: left standing, either version row would keep its migration from running again, and
-// every read of the plan rows would fail.
+// whose owner's plan picks the steps"): the waited starts', in the header of the migration whose
+// name ends _waited_starts.up.sql, which drops the columns a step that waits for its agent keeps
+// for its start after the wait (plan_tasks.step_wait_from, start_report, start_task and
+// start_moved_back) and deletes its version row, then the step wait's, in the header of the one
+// whose name ends _step_wait.up.sql, which drops plan_tasks.step_wait, step_wait_since and
+// start_reason with their checks and deletes its version row. So the roll forward adds the
+// columns again to the plan_tasks it creates: left standing, either version row would keep its
+// migration from running again, and every read of the plan rows would fail.
 func (r *stepRecordsRig) rollBackStepWaits() {
 	r.t.Helper()
 	for _, suffix := range []string{"_waited_starts.up.sql", "_step_wait.up.sql"} {
@@ -544,9 +543,8 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // wait's two and the held task's, the newest of them, which run after the production check of each
 // merge's, the stacked merge snapshots' and the tree run's and before the older ways back of the
 // walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
-// this helper runs
-// is the way back of the outbox kinds, in the header of the migration whose name ends
-// _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
+// this helper runs is the way back of the outbox kinds, in the header of the migration whose name
+// ends _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
 // outbox_kind_check again from the table's rows, and drops the table and deletes its version row:
 // that migration stands above the task copies', whose way back writes the check again, and run
 // while the outbox kinds' version stayed recorded, that way back would leave the check and the

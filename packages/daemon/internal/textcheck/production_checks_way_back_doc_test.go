@@ -1,8 +1,12 @@
 package textcheck
 
-import "testing"
+// This test reads the production-check-of-each-merge migration through migrations.WayBack, as the
+// other ways back of this package do, and the guide and the rollback files under ../../../.., so
+// those are its rows.
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheProductionChecksWayBackMatchesTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheProductionChecksWayBackMatchesTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
 
-//ci:reads docs/kubernetes.md docs/rollbacks/20261205161145_production_check_of_each_merge.md TestTheProductionChecksWayBackMatchesTheGuide reads the operator's rollback block.
+import "testing"
 
 func TestTheProductionChecksWayBackMatchesTheGuide(t *testing.T) {
 	const version = 20261205161145

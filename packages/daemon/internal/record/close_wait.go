@@ -372,6 +372,9 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 // neither it nor a check of an earlier generation meets the term, even after a recorded pass.
 // Before the newest check opens the term is awaiting_change if a next change is open, opening
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
+// The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
+// opening of a check in verifying reads too, so the term never waits for an opening that passes
+// over it.
 func productionTerm(f CloseFacts) string {
 	if !f.ProductionOn {
 		return ""
@@ -382,7 +385,7 @@ func productionTerm(f CloseFacts) string {
 		if check.Generation == 0 || check.Generation != f.Generation {
 			continue
 		}
-		newest = newest || check.OfMerge(f.Merge)
+		newest = newest || check.CountsFor(f.Generation, f.Merge)
 		if holds == "" {
 			holds = ProductionCheckState(check)
 		}

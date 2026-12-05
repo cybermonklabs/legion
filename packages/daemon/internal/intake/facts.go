@@ -2290,13 +2290,13 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
-// OpenedAt names the check the route read, so a report cannot count against another merge.
-// A zero opening in an older fact can name only a check of generation zero.
+// OpenedAt names the check the route read, so a report cannot count against another merge's check.
+// An older fact with no opening reads as the issue's newest check (workflow's checkNamedOrNewest),
+// as a bound's and a claim failure's do.
 type CheckReport struct {
-	Issue string
-	Claim claim.Token
-	Look  int
-	// OpenedAt names the check the route read. Old facts have no check identity.
+	Issue    string
+	Claim    claim.Token
+	Look     int
 	OpenedAt time.Time `json:",omitzero"`
 	Verdict  string
 	Summary  string
@@ -3087,9 +3087,18 @@ func PlanRatingUnexpected(what string) *Refusal {
 // LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening
 // time, comes from the task of the look the report is of, the one text that gives it (workflow's
 // checkTask). The completion route's refusals give it (api's checkReport and answerCompletion),
-// and so do the engine's refusals of a report that a later merge or a new look overtook
+// and so do the engine's refusals of a report whose check closed or whose look a new look overtook
 // (workflow's checkReported), so an agent reads the same words from either.
 const LookIDRule = "A report gives check_opened_at and look_id from the task of its look."
+
+// AnotherCheckOpen is the sentence a refusal of a report that finds no open check at the opening
+// it names (CHECK_NOT_OPEN) adds where another check of the issue is open: that check's current
+// look, and the rule its report follows (LookIDRule). The route's refusal (api's checkReport) and
+// the engine's (workflow's checkReported) build it here, so an agent reads the same words from
+// either.
+func AnotherCheckOpen(look int) string {
+	return fmt.Sprintf("Another production check is open at look %d. %s", look, LookIDRule)
+}
 
 // LookIDLineOpen and LookIDLineClose are the text of a look-id line (LookIDLine) right before and
 // right after the look's id. The operator claim view finds each such line by them and withholds
