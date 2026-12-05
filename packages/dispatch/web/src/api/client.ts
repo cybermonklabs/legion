@@ -1293,8 +1293,7 @@ export class DispatchApiClient {
     );
   }
 
-  /** Removes one source of the project. `repo` is the source's stored name, as the server answers
-   *  it (`storedRepoParams`). */
+  /** `repo` is the source's stored name, as the server answers it (`storedRepoParams`). */
   async deleteArchitectureSource(
     project: string,
     repo: string,

@@ -394,6 +394,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
 // The server stores a typed `owner/x.git.git` as `owner/x.git`, and a route reads the name in its
 // path with one trailing `.git` trimmed, so the save, the refresh and the delete of that source
 // each address `x.git.git`.
+// SLOW(>=2s): A load of Settings, a save, the import a refresh runs, and a delete.
 test("an architecture source typed owner/x.git.git is listed as owner/x.git, and its refresh and delete reach that source", async ({
   browser,
 }) => {
