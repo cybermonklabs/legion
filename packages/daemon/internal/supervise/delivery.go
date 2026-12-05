@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -300,6 +301,14 @@ type Delivery struct {
 	// release before this one, an operator or a delivery the release before stored can be, is sent
 	// with the daemon's sentences naming no commit and no entry at its end.
 	RoundNamed bool
+	// Agent is the agent of the step the start that queued this task is a run of
+	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
+	// step's worker by (plan.Agent.ID). A running claim that records no agent of its session takes
+	// this agent as that session's once the agent has acknowledged the prompt of its task, or its
+	// result has reached the machine before that acknowledgement (Claim.SessionAgent, acked,
+	// promptResulted), so a send refused before then records nothing, and a task the issue
+	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
+	Agent plan.AgentID
 	// StartAt is where this task starts the working copy every role of its issue shares before it
 	// is sent: a task of a next change written before the generation's start at the branch ran,
 	// whose start row names the issue's branch and the base the branch moved to
@@ -833,7 +842,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, StartAt: StartAt{StartAt: request.StartAt}}
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -1180,8 +1189,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 		case dropPhaseLeft:
-			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
+			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent",
+				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase, "entry", p.Entry)
 		default:
 			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
@@ -1350,7 +1359,7 @@ const (
 	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
 	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
 	dropSpentRelaunch
-	// dropPhaseLeft is a task of a phase or a run its issue has left (phaseHolds).
+	// dropPhaseLeft is a task of a phase, a run or an entry its issue has left (phaseHolds).
 	dropPhaseLeft
 	// dropLookEnded is the task of a production check look that no longer holds (lookHolds).
 	dropLookEnded

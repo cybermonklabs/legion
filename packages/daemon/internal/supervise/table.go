@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -649,6 +650,11 @@ type RequestSuspend struct {
 	Deadline  time.Time
 	NeverHold bool
 	Pause     int64
+	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
+	// left behind for the agent of the step, or of the retro after a close, that the start the
+	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
+	// Claim.StepSuspended owns.
+	StepSuspend bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -738,7 +744,17 @@ type RequestStop struct {
 // the root's included. It is the workflow's own decision and is not put to TreeClosable — the
 // workflow still holds the issue record of the tree it is closing, which is the very record
 // TreeClosable refuses on, so asking would refuse exactly the closes it is entitled to make.
-type RequestTreeClose struct{ Claim claim.Token }
+type RequestTreeClose struct {
+	Claim claim.Token
+	// IfUnstarted holds the close to a claim no start has run against (Claim.Unstarted), judged
+	// under the machine's lock, so a claim that a start or a spawn launched after the closer read
+	// it is left alone. With it false the close retires the claim whatever its state.
+	IfUnstarted bool
+}
+
+// RequestSpawnRetire is the operator spawn's retire of a claim it stored but did not launch,
+// because the step it made the claim for moved. It reaches only a queued claim with no locator.
+type RequestSpawnRetire struct{ Claim claim.Token }
 
 // RequestIssueClose is the workflow closing a child issue as done (workflow's leave): the claim
 // ends as a tree close ends it, keeping its whole session - the id, which the volume reaping reads
@@ -939,6 +955,10 @@ type RequestDeliver struct {
 	// an operator made while the controller was launching, held until that ready and ended there
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
+	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
+	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
+	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
+	Agent plan.AgentID
 }
 
 // RequestExit is the agent reporting its own end.
@@ -1021,6 +1041,7 @@ func (RequestResume) isEvent()        {}
 func (RequestRuleResume) isEvent()    {}
 func (RequestStop) isEvent()          {}
 func (RequestTreeClose) isEvent()     {}
+func (RequestSpawnRetire) isEvent()   {}
 func (RequestIssueClose) isEvent()    {}
 func (RequestOperatorClose) isEvent() {}
 func (RequestRetry) isEvent()         {}
@@ -1080,6 +1101,7 @@ const (
 	onRuleResume    eventKind = "request_rule_resume"
 	onStop          eventKind = "request_stop"
 	onTreeClose     eventKind = "request_tree_close"
+	onSpawnRetire   eventKind = "request_spawn_retire"
 	onIssueClose    eventKind = "request_issue_close"
 	onOperatorClose eventKind = "request_operator_close"
 	onRetry         eventKind = "request_retry"
@@ -1169,6 +1191,8 @@ func kindOf(ev Event) eventKind {
 		return onStop
 	case RequestTreeClose:
 		return onTreeClose
+	case RequestSpawnRetire:
+		return onSpawnRetire
 	case RequestIssueClose:
 		return onIssueClose
 	case RequestOperatorClose:
@@ -1214,6 +1238,8 @@ func requestName(ev Event) (string, bool) {
 		return "stop", true
 	case RequestTreeClose, RequestOperatorClose, RequestIssueClose:
 		return "close", true
+	case RequestSpawnRetire:
+		return "retire unlaunched spawn", true
 	case RequestRetry, RequestAskedRetry:
 		return "retry", true
 	case RequestForgetSession:
@@ -1636,6 +1662,11 @@ func fillTable(t *builder) {
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
 
+	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
+	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
+		StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
+		StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired)
+
 	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and retire it, its session kept for a reopen", issueClose,
 		[]ClaimState{StateRetired}, stoppable...)
 	t.row(onIssueClose, "already retired, with its session kept for a reopen", nothingToDo, nil, StateRetired)
@@ -1912,8 +1943,9 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // acknowledges a prompt at its admission, before its pre-turn work, and its turn is the session's
 // next whenever it starts, so a late start confirms the task (turnStarted) and the prompt's own
 // result settles it (fence, promptResulted).
-// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the
-// delivery alone, as for every other prompt.
+// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the delivery
+// alone, as for every other prompt — the claim and the delivery together where it takes the
+// session's agent (recordSessionAgent).
 //
 // It does record what the prompt carried of news of the approved design, the pending delivery's
 // own news (PromptAcked says why that is the prompt's), with the prompt (awaitResult), and as the
@@ -1945,14 +1977,36 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 func acked(m *Machine, ctx context.Context, ev Event) error {
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
-		return nil
+		// The task's turn started and ended before this acknowledgement reached the machine, which
+		// kept the task pending with its confirmation (settle). The agent ran that turn, so a running
+		// claim that records no agent takes it here too; nothing else moves.
+		_, err := m.recordSessionAgent(ctx, p)
+		return err
 	}
 	m.markRead(p)
 	m.copyTurnNews(p)
 	if !m.processGone {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
+	if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
+		return err
+	}
 	return m.putPending(ctx)
+}
+
+// recordSessionAgent takes the agent the pending task names (Delivery.Agent) as the session's on a
+// running claim that records none (Claim.SessionAgent, the rule Delivery.Agent owns), once the agent
+// has acknowledged or run the task's prompt, and writes the claim with the delivery where it took it;
+// it reports whether it took the agent. acked and ackedInTurn call it at the acknowledgement, whether
+// it reaches the machine before the task's turn or after; promptResulted calls it where the prompt's
+// result reaches the machine before the acknowledgement, before its provider-error return. A task of
+// no agent, and a claim that records one already, leave it alone and write nothing.
+func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
+	if m.claim.SessionAgent != "" || p.Agent == "" {
+		return false, nil
+	}
+	m.claim.SessionAgent = p.Agent
+	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
@@ -1971,7 +2025,10 @@ func (m *Machine) takeAck(_ Event) *Delivery {
 // and it has started — but the prompt itself is still outstanding, and which of the turns that
 // follow is its own is still a question only its result answers, so it is recorded here too, with
 // the news it carried (takeAck). The copy the confirmation credits stays as that confirmation
-// fixed it (turnAnswers). Nothing else moves, and nothing is written.
+// fixed it (turnAnswers). The one thing that moves is the session's agent: a running claim that
+// records none takes the task's agent here too, as acked records it, since this acknowledgement is
+// the agent's whether it reached the machine before the task's turn or after (recordSessionAgent); a
+// task of no agent writes nothing.
 //
 // A claim working because its session is being compacted, and holding a task no turn has
 // confirmed, is working for no turn of that task: the compaction took the claim with the send in
@@ -1983,8 +2040,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 	if m.compacting != nil && m.claim.Pending.ConfirmedAt.IsZero() {
 		return acked(m, ctx, ev)
 	}
-	m.takeAck(ev)
-	return nil
+	p := m.takeAck(ev)
+	_, err := m.recordSessionAgent(ctx, p)
+	return err
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
@@ -2948,6 +3006,13 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	ran, acknowledged := m.promptNews(r.DeliveryID)
 	m.forgetOutstanding()
 	m.resulted = r.DeliveryID
+	// The prompt's result proves the agent read the task, so a running claim that records no agent
+	// takes it here too, before the provider-error return below, where the result reached the machine
+	// before the acknowledgement that would otherwise record it (recordSessionAgent, acked, which
+	// fenceOutcome then drops).
+	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
+		return err
+	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
 			return err
@@ -3662,7 +3727,23 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
 // workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
-func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ctx, noEnd) }
+func treeClose(m *Machine, ctx context.Context, ev Event) error {
+	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
+		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
+			"claim", m.claim.Token, "state", m.claim.State)
+		return nil
+	}
+	return m.end(ctx, noEnd)
+}
+
+// spawnRetire refuses a queued claim that already has a process locator.
+func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.Locator != nil {
+		name, _ := requestName(ev)
+		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
+	}
+	return m.end(ctx, noEnd)
+}
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
 // runtime, which ends at most this role's process and forgets the claim, and retires it (end). It

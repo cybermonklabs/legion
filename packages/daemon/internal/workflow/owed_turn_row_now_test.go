@@ -25,34 +25,40 @@ func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]record.PhaseR
 	return s.rows, nil
 }
 
-// The silence repair reads whether a worker is owed a turn off its role's row now
-// (record.PhaseRowOf), the row with the highest entry: a completion recorded on any other row of
-// the role is no completion of the entry the worker serves. Here the tester's row on entry 3 holds
-// no completion, between two rows on lower entries that hold one, so the worker is owed its turn,
-// and the row answered is the one on entry 3. A role with no row is answered the empty row naming
-// the issue and the role, and is owed its turn.
-func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
+// The silence repairs weigh whether a worker is owed a turn on its step's row (OpenStepWorkers,
+// the row of the step's role where its task stands), which for a run with no plan rows is the
+// role's row now (record.PhaseRowOf), the row with the highest entry: a completion recorded on any
+// other row of the role is no completion of the entry the worker serves. Here the tester's row on
+// entry 3 holds no completion, between two rows on lower entries that hold one, so the tester is
+// owed its turn on the row on entry 3. A role with no row is answered the empty row naming the
+// issue and the role, and is owed its turn.
+func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	t.Parallel()
-	issue := record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}
+	const key = "LEGION-208"
 	done := time.Date(2026, 11, 22, 7, 0, 0, 0, time.UTC)
-	store := phaseRowsStore{rows: []record.PhaseRow{
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 1, Entry: 1, CompletedAt: done},
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 3, Entry: 3},
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2, CompletedAt: done},
-	}}
-	row, owed, err := PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleTester)
-	if err != nil {
-		t.Fatalf("PhaseWorkerOwedTurn(tester): %v", err)
+	rows := []record.PhaseRow{
+		{Issue: key, Role: claim.RoleTester, StepTask: "a", StepPlace: 1, Entry: 1, CompletedAt: done},
+		{Issue: key, Role: claim.RoleTester, StepTask: "a", StepPlace: 3, Entry: 3},
+		{Issue: key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2, CompletedAt: done},
 	}
-	if !owed || row.Entry != 3 || row.StepPlace != 3 {
-		t.Fatalf("PhaseWorkerOwedTurn(tester) = the row on entry %d at place %d, owed %t; want the row on entry 3 at place 3, owed its turn",
-			row.Entry, row.StepPlace, owed)
-	}
-	row, owed, err = PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleReviewer)
-	if err != nil {
-		t.Fatalf("PhaseWorkerOwedTurn(reviewer): %v", err)
-	}
-	if !owed || !reflect.DeepEqual(row, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer}) {
-		t.Fatalf("PhaseWorkerOwedTurn(reviewer) = %+v, owed %t; want the empty row of %s's reviewer, owed its turn", row, owed, issue.Key)
+	for _, tc := range []struct {
+		at   phase.Phase
+		role claim.Role
+		want record.PhaseRow
+	}{
+		{phase.Testing, claim.RoleTester, rows[1]},
+		{phase.Reviewing, claim.RoleReviewer, record.PhaseRow{Issue: key, Role: claim.RoleReviewer}},
+	} {
+		issue := record.Issue{Key: key, Project: "LEGION", Phase: tc.at, Generation: 1}
+		issue.Running = record.RunningOf(issue, false, nil)
+		workers, err := OpenStepWorkers(issue, nil, rows)
+		if err != nil || len(workers) != 1 || workers[0].Step.Role != tc.role {
+			t.Fatalf("the open step workers of %s in %s = %+v, %v; want the %s's one", key, tc.at, workers, err, tc.role)
+		}
+		row := workers[0].Row
+		owed, err := PhaseWorkerOwedTurn(context.Background(), phaseRowsStore{rows: rows}, nil, issue, row)
+		if err != nil || !owed || !reflect.DeepEqual(row, tc.want) {
+			t.Fatalf("the %s's step's row = %+v, owed %t (%v); want %+v, owed its turn", tc.role, row, owed, err, tc.want)
+		}
 	}
 }

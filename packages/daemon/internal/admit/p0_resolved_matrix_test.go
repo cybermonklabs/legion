@@ -221,7 +221,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	var members []string
 	want := map[string]record.Priority{}
 	for r, rootPriority := range p0Priorities {
-		root := "LEGION-" + string(rune('A'+r))
+		root := "LEGION-47" + string(rune('0'+r))
 		p0Tree(t, pool, root, "C"+string(rune('a'+r)), rootPriority, true)
 		resolveAsOwn(t, pool, root)
 		for c, resolved := range p0Priorities {
@@ -230,8 +230,8 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 			members, want[member] = append(members, member), resolved
 		}
 	}
-	const ownP1 = "LEGION-A9"
-	matrixMember(t, pool, "LEGION-A", ownP1, "Ca9", phase.Admitted, "todo", func(issue *record.Issue) {
+	const ownP1 = "LEGION-4709"
+	matrixMember(t, pool, "LEGION-470", ownP1, "Ca9", phase.Admitted, "todo", func(issue *record.Issue) {
 		issue.Priority, issue.Resolved = record.P1, record.Resolved{Priority: record.P1, Known: true}
 	})
 	members, want[ownP1] = append(members, ownP1), record.P1
@@ -603,17 +603,17 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		admission.UseP0Bound(new(1))
 		p0Holder(t, pool, "LEGION-1", "A", record.P1)
 		seedSlottedInPhase(t, pool, testProject, "LEGION-2", "A2", phase.Admitted, inherited.shape)
-		p0Tree(t, pool, "LEGION-A", "B", record.P0, true)
-		matrixMember(t, pool, "LEGION-A", "LEGION-A1", "B1", phase.Admitted, "todo", nil)
+		p0Tree(t, pool, "LEGION-970", "B", record.P0, true)
+		matrixMember(t, pool, "LEGION-970", "LEGION-971", "B1", phase.Admitted, "todo", nil)
 		p0Queued(t, pool, "LEGION-9", "C", record.NoPriority, explicit.shape)
 
 		tick(t, pool, admission, "tick")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
-		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-A1", "LEGION-9"}; !reflect.DeepEqual(line, want) {
+		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-971", "LEGION-9"}; !reflect.DeepEqual(line, want) {
 			t.Fatalf("the waiting line is %v, want %v: both in the P0 band, by their tree roots' rank", line, want)
 		}
-		for _, key := range []string{"LEGION-A1", "LEGION-9"} {
+		for _, key := range []string{"LEGION-971", "LEGION-9"} {
 			if got := waitingView(t, pool, key)["priority"]; got != float64(0) {
 				t.Fatalf("%s waits at the line's priority %v, want 0", key, got)
 			}
@@ -622,7 +622,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		// A row of the cap comes free: the older Dispatch's member takes it as a holder the cap
 		// counts, while the explicit P0 issue still waits for the bound.
 		closeTree(t, pool, admission, "holder-closed", "LEGION-1", "A")
-		assertRowHolders(t, pool, "LEGION-2", "LEGION-A1")
+		assertRowHolders(t, pool, "LEGION-2", "LEGION-971")
 		if got := p0HoldersNow(t, pool); got != 1 {
 			t.Fatalf("%d P0 holders, want 1: the member placed in the P0 band by its tree root counts against the cap", got)
 		}

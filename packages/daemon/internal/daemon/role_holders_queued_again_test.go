@@ -193,7 +193,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 
 	want := []roleHoldersPublished{
 		{Issue: issue, Holders: []dispatch.RoleHolder{}},
-		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect"}}},
+		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect", Claim: heldClaim(t, issue, claim.RoleArchitect), WorksStep: true}}},
 	}
 	if landed := r.client.taken(); !reflect.DeepEqual(landed, want) {
 		t.Fatalf("Dispatch took %+v in that order, want %+v: the older set first and the newer one last", landed, want)

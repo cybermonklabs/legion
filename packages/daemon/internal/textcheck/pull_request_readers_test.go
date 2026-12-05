@@ -60,7 +60,7 @@ const (
 	// for a plan of one task and a run with no plan rows.
 	itsScope pullRequestClass = "the task its scope is read for"
 	// itsAgent is the pull request of the task whose running step the agent of a role holds
-	// (workflow's agentTask, record.Issue.StepOfAgent), read whole (PullRequestOfTask) or as its
+	// (workflow's agentTask, record.Issue.StepOfClaimAgent), read whole (PullRequestOfTask) or as its
 	// row alone among each task's rows (TaskPullRequestRows, or through the scope of the completion
 	// the agent sends, Engine.scopePullRequestRow); the issue's own for a plan of one task and a run
 	// with no plan rows.

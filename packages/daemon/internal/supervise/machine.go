@@ -218,6 +218,17 @@ type Claim struct {
 	// ran and no plan row names — whose session the next such start takes. The store keeps it in
 	// claims.session_agent.
 	SessionAgent plan.AgentID
+	// StepSuspended is whether the claim is suspended because the preparation of a step's start, or
+	// of the retro Legion runs after a close, suspended it as the daemon (RequestSuspend.StepSuspend,
+	// the daemon's prepareClaimForStep): its session is another agent's than the step's, and the
+	// suspension keeps that session for the agent that holds it while the step's own agent waits for
+	// a session of its own. A start that names no agent — a cancelled idle release's resume, or a
+	// retro wake — does not resume such a claim (the daemon's outbox): it leaves it suspended for the
+	// start of its step's agent, which forgets that session and begins a new one. The decision that
+	// brings the claim back clears it (revive), and every other suspension — a linger, a park, a
+	// hand-over, a close, a stopped task, an idle release — leaves it false. The store keeps it in
+	// claims.step_suspended.
+	StepSuspended bool
 	// Abandoned is the session this claim stopped resuming when it last forgot one
 	// (forgetStored), and why. The session itself stays in its store — nothing of it is deleted
 	// — so this is the one record of where it went, for the operator who may want to read it and
@@ -495,10 +506,13 @@ type Claim struct {
 	// SuspendedBy is who suspended the claim while it is suspended, and "" otherwise.
 	SuspendedBy SuspendSource
 	// SuspensionHeld is whether a suspension is held for the agent's turn (holdSuspension), and
-	// SuspensionHeldBy who asked for it. Both are memory only: Machine.Claim reports them, and the
-	// store never writes them.
-	SuspensionHeld   bool
-	SuspensionHeldBy SuspendSource
+	// SuspensionHeldBy who asked for it. SuspensionHeldStep is whether that held suspension is a step
+	// preparation's (RequestSuspend.StepSuspend), which the claim reads StepSuspended false for while
+	// its turn runs, since the mark lands with the suspension. All three are memory only:
+	// Machine.Claim reports them, and the store never writes them.
+	SuspensionHeld     bool
+	SuspensionHeldBy   SuspendSource
+	SuspensionHeldStep bool
 	// SessionLost is the cause of the forget that the launch this claim is being built a spec for
 	// follows (startFresh): the launch is one the machine keeps that cause for (Machine.lostCause,
 	// which says until when), and it is "" for every other launch. It is an argument of that one
@@ -1024,6 +1038,15 @@ func (c Claim) RuleHolds() bool {
 	return c.Holder().Holds()
 }
 
+// StepSuspends is whether a step preparation's suspension stands over this claim now: the claim is
+// suspended for its step's own agent with the mark (Claim.StepSuspended), or such a suspension is
+// held for its agent's turn (SuspensionHeldStep), which the claim reads StepSuspended false for
+// while the turn runs. A start that names no agent reads it from one snapshot to leave the claim for
+// its step's own agent rather than resuming the session another agent holds (the daemon's outbox).
+func (c Claim) StepSuspends() bool {
+	return c.StepSuspended && c.State == StateSuspended || c.SuspensionHeldStep
+}
+
 // HeldAgainst is the refusal of a request the project's controller asks (by) that the operator's
 // own suspension stands over, held for the agent's turn or landed: ErrOperatorHolds, since only
 // the operator lifts that suspension. Such a request would lift the hold (a resume), take it over
@@ -1337,14 +1360,14 @@ type Deps struct {
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
 	// PhaseHolds says whether d, a delivery queued for c, is still the work of c's issue: the
-	// workflow enqueues a task for the phase and run its issue was in, and the outbox refuses to
-	// start a role for a phase the issue has left (daemon/outbox.go), so a delivery queued before
-	// the phase or the run moved on is that same staleness one step later and is dropped rather
-	// than sent. The same answer judges a start's work before the claim is brought back for it
-	// (StartWork), as a delivery of that phase and run. It is asked only about a delivery or a
-	// start that names a phase; a task an operator delivered by hand names none and is never put
-	// to it, which the machine decides rather than this answer. d's generation is 0 for a task of
-	// no run. nil holds every delivery.
+	// workflow enqueues a task for the phase, run and entry its issue was in, and the outbox refuses
+	// to start a role for a phase or an entry the issue has left (daemon/outbox.go), so a delivery
+	// queued before the phase, the run or the entry moved on is that same staleness one step later
+	// and is dropped rather than sent. The same answer judges a start's work before the claim is
+	// brought back for it (StartWork), as a delivery of that phase and run. It is asked only about a
+	// delivery or a start that names a phase; a task an operator delivered by hand names none and is
+	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
+	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
@@ -2675,7 +2698,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
-		m.stopStart("a suspension of the claim is waiting for its start")
+		// A suspension cancels the start in flight before it takes the lock, so a request made on
+		// a reading of the record judges it first (Standing): a start is never cancelled for a
+		// suspension the record no longer asks for. The cancel is the request's first act, so it
+		// passes the request (startCancelled): a request refused for its standing cut no start.
+		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
+			return err
+		}
+		if m.stopStart("a suspension of the claim is waiting for its start") {
+			startCancelled(ctx)
+		}
 	}
 	m.mu.Lock()
 	defer m.unlock()
@@ -2717,9 +2749,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
-	// the memory that decision left: not the repair, not the settle, no row.
+	// the memory that decision left: not the repair, not the settle, no row. A request is answered
+	// a wait there with nothing of it done, so its standing is judged only once the read has landed,
+	// below, where an act of it can pass.
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return err
 	}
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
@@ -3074,6 +3111,14 @@ func (c Claim) ReleasedLaunch() bool {
 // generation (launchNow), and a claim is created at generation zero. A claim that never launched
 // has run no process and holds no session, so no agent's work is in it.
 func (c Claim) Launched() bool { return c.Generation > 0 }
+
+// Unstarted is whether no start has run against the claim since it was stored: queued, never
+// launched (Launched), and no start recorded against it (LastStartRow, StartedBy). A claim is
+// stored so and the start records itself against it before it brings the claim back, so a claim
+// still unstarted once the try that stored it has ended is one that try failed to bring back.
+func (c Claim) Unstarted() bool {
+	return c.State == StateQueued && !c.Launched() && c.LastStartRow == 0
+}
 
 // UnfinishedLaunch is whether a stored claim names a launch no process carries: live with no
 // process recorded, or a released launch (ReleasedLaunch). It is the one reading of that shape:
@@ -3502,7 +3547,7 @@ func (m *Machine) decide(ev Event) {
 func (m *Machine) current() Claim {
 	c := copyClaim(m.claim)
 	if m.held != nil {
-		c.SuspensionHeld, c.SuspensionHeldBy = true, m.held.By
+		c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep = true, m.held.By, m.held.StepSuspend
 	}
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
@@ -3516,7 +3561,7 @@ func (m *Machine) current() Claim {
 
 // StoredClaim is c in the form a claim write hands the store. A pending delivery has a table of
 // its own, and the store holds none of the fields current overlays on the claim the machine
-// reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy), a compaction in
+// reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy, SuspensionHeldStep), a compaction in
 // flight (Compacting), a process the runtime reported gone (ProcessGone), the pod a launch waits
 // on and since when (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in
 // (RegisteredPods). Only the
@@ -3530,8 +3575,8 @@ func (m *Machine) current() Claim {
 // hands it the claim one of those writes built (internal/daemon's projectPause.stopTx). Call
 // NormalizeClaim before this when c will also construct a machine.
 func StoredClaim(c Claim) Claim {
-	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
-		nil, false, "", false, false, nil, time.Time{}, RegisteredPods{}
+	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
+		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
 	return c
 }
 
@@ -5912,6 +5957,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	// A retired claim leaves its step suspension: it is no longer suspended for a step's own agent,
+	// so a start that names no agent acts on it (Claim.StepSuspended).
+	m.claim.StepSuspended = false
 	drops := m.dropsUpdateTask()
 	if drops {
 		m.log.Info("supervise: the claim retires holding its round's ask, which nothing of it will answer; the ask goes with the round",
@@ -6719,16 +6767,16 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // settles. It marks nothing owed: the callers that owe their claim write say so themselves
 // (confirmCarrying, repair, writeCleared).
 //
-// Its eight callers are the decisions that write both of memory's own rows: confirmCarrying,
-// refused where the confirmation it takes back takes its telling back with it (moveTelling),
-// settle's write of a delivery an earlier write left unsaved, repair's branch for a claim that
-// holds a pending delivery, retirePending's write of a project pause's stop it owes before the
-// retirement, writeCleared's write of what a verdict that found the process running cleared
-// where it changed the pending delivery's marks (reportedProcess), and putClaim and writeCarried
-// while a take-back obliges a claim write to carry the delivery (carriesPending). Each has a
-// pending delivery by the time it calls, which is what this reads. While a pause's stop is owed,
-// the two rows go through that stop's transaction instead (putStops, Deps.PauseStopped), the
-// delivery carried on the claim it is handed.
+// Its callers are the decisions that write both of memory's own rows: confirmCarrying, refused where
+// the confirmation it takes back takes its telling back with it (moveTelling), settle's write of a
+// delivery an earlier write left unsaved, repair's branch for a claim that holds a pending delivery,
+// retirePending's write of a project pause's stop it owes before the retirement, writeCleared's
+// write of what a verdict that found the process running cleared where it changed the pending
+// delivery's marks (reportedProcess), putClaim and writeCarried while a take-back obliges a claim
+// write to carry the delivery (carriesPending), and acked, ackedInTurn and promptResulted where one
+// takes the session's agent (recordSessionAgent). Each has a pending delivery by the time it calls,
+// which is what this reads. While a pause's stop is owed, the two rows go through that stop's
+// transaction instead (putStops, Deps.PauseStopped), the delivery carried on the claim it is handed.
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees
@@ -6879,6 +6927,11 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true
+	}
+	// The step-suspension mark holds only while the claim is suspended by the step preparation, so a
+	// claim the store shows left suspended clears it, beside the suspender (Claim.StepSuspended).
+	if c.State != StateSuspended && c.StepSuspended {
+		c.StepSuspended, changed = false, true
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		// A rollback that did not run the way back of migration 20261130114611 (its header) keeps
@@ -7060,6 +7113,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestStop:
 		return ev.Claim
 	case RequestTreeClose:
+		return ev.Claim
+	case RequestSpawnRetire:
 		return ev.Claim
 	case RequestIssueClose:
 		return ev.Claim

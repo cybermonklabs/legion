@@ -327,6 +327,73 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 	}
 }
 
+// Two claims of one issue can hold one role: the agent implementer's claim on the tester's step,
+// beside the tester's own claim of an earlier version of the plan. An ask of the round still
+// queued for the one is no ask of the other, so the sweep asks the tester's own claim while the
+// keyed claim's ask, which names that claim (record.UpdateAsk.Claim), waits in the outbox (store's
+// QueuedUpdateAsks, read by the claim each row is for). A row that names no claim, as the sweep
+// writes the tester's own claim's and as the release before wrote every row, is that claim's own
+// ask, so the sweep asks the tester's own claim nothing more while it waits.
+//
+// A row is read by the role it was queued for, never by the role its claim holds now. The
+// implementer's own claim took the tester's role after its ask was queued, so that row names no
+// claim and the implementer's role, and the outbox delivers it to that claim (record.ClaimOrOwn
+// with the row's role): the sweep asks the claim nothing more while it waits. Read by the claim's
+// role now, the row would be the tester's own claim's, and each sweep would queue this claim
+// another ask.
+func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.T) {
+	t.Parallel()
+	keyed := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
+	for _, tc := range []struct {
+		name string
+		// agent is the role whose own token the asked claim holds, the tester's where it is "". The
+		// claim holds the tester's role in every case.
+		agent claim.Role
+		// role is the role the row already queued is for, and queued the claim it names, "" for
+		// that role's own claim.
+		role   claim.Role
+		queued claim.Token
+		// asked is how many asks the sweep writes the asked claim.
+		asked int
+	}{
+		{name: "a row naming the keyed claim", role: claim.RoleTester, queued: keyed, asked: 1},
+		{name: "a row naming no claim", role: claim.RoleTester, asked: 0},
+		{name: "a row of the role the claim held when its ask was queued", agent: claim.RoleImplementer, role: claim.RoleImplementer, asked: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := readyWorker(claim.RoleTester)
+			worker.agent = tc.agent
+			rig := newPodUpdateRig(t, worker)
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(claim.RoleTester, podUpdateRound)
+			text := supervise.UpdateTask(claim.RoleTester, podUpdateRound, podUpdateDrift, podUpdateBound)
+			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
+				Role: tc.role, Claim: tc.queued, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
+			}); err != nil || !written {
+				t.Fatalf("queue the ask of the round = %t, %v; want it written", written, err)
+			}
+			own := rig.tokens[claim.RoleTester]
+			ownAsks := func() int {
+				n := 0
+				for _, ask := range rig.asks() {
+					if to, err := record.ClaimOrOwn(podUpdateProject, podUpdateIssue, ask.Role, ask.Claim); err == nil && to == own {
+						n++
+					}
+				}
+				return n
+			}
+			before := ownAsks()
+			rig.tick()
+
+			if n := ownAsks() - before; n != tc.asked {
+				t.Fatalf("the sweep wrote %d asks of the round to the claim %s while an ask of the %s naming %q waited, want %d",
+					n, own, tc.role, tc.queued, tc.asked)
+			}
+		})
+	}
+}
+
 // The ask is published and marked under the claim's own lock, and that lock is taken without
 // waiting (supervise's Machine.PublishUpdateAsk). An issue's role-message lane runs one row at a
 // time (record.LaneKey), and a Sandbox relaunch holds a claim's lock for minutes while the runtime

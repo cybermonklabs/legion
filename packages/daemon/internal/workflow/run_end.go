@@ -602,7 +602,7 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 // at place, so of two steps that run as step, each its own.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
 	for at, p := range w.Line {
-		if step, _, _, ok := placeOnWalk(w, placeNamed(placeAt(w.Line, at), p)); ok && step == place {
+		if s, ok := placeOnWalk(w, placeNamed(placeAt(w.Line, at), p)); ok && s.place == place {
 			return p, true
 		}
 	}

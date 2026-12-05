@@ -25,12 +25,19 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
   A change of `size` alone changes no task.
 
+- To record that one agent works several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
+  A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.
+  That rule is yours to keep: Legion does not check it.
+  A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+  Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+  A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role (`skill://legion-architect/references/plan-changes.md` says what that refuses).
+
 - List the repository guides the task's change matches by name in `skills` and the agent files of the directories it touches by path in `docs`, as `skill://legion-worker/references/repository-guides.md` says.
   Read the release's block schema with `curl -fsS "$DISPATCH_URL/api/v1/schema/blocks" | jq '.types[] | select(.name == "plan_task") | .attributes'`.
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
+- This release stores each step's key and the name of its agent, but still runs each step in the agent of its role: one agent of each role for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order

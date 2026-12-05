@@ -19,7 +19,9 @@ const treeRunVersion = 20261204000400
 const treeRunRelease = "the release that reads the tree's run"
 
 // runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back from
-// the tree run's down to the task copies', as a rollback past them runs them. The tree run's runs
+// the tree run's down to the task copies', as a rollback past them runs them, the three of the
+// release that marks a release's claims by their tokens, the release that keys a pod resume by its
+// claim and the release that marks a claim's step suspension among them. The tree run's runs
 // before every way back below it: the done-by-checks way back's block B drops
 // issues.tree_generation, which the functions the tree run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
@@ -34,6 +36,9 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		{waitedStartsVersion, waitedStartsRelease},
 		{stepWaitVersion, stepWaitRelease},
 		{taskHeldVersion, taskHeldRelease},
+		{releaseSuspendsClaimsVersion, releaseSuspendsClaimsRelease},
+		{podResumeClaimVersion, podResumeClaimRelease},
+		{stepSuspensionVersion, stepSuspensionRelease},
 		{claimSessionAgentVersion, claimSessionAgentRelease},
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},

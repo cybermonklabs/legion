@@ -235,7 +235,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
-// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
 func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
@@ -382,20 +382,20 @@ type IdleView struct {
 	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
 	// has none. The worker of a role's step is read from it as every reader of a role's worker
 	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
+	// (record.WorkerClaim), and only one of them works the role's step. This package sits below
 	// record, so the view carries the row's fields rather than the rule.
 	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
-	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
-	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
-	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads
-	// only whether there is one, so the store reads only that.
+	// message whose claim is no claim this pod answers, the claim the daemon's executor delivers
+	// it to: the claim the row names, else its role's own (record.ClaimOrOwn). Such a claim comes
+	// back only by a start or a resume, the operator's or the controller's, which brings a pod of
+	// its own (store's idleWaitingRow). A start that waits for the pod, built before its role or
+	// unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery either: the pod
+	// cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads only whether
+	// there is one, so the store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
 	// start waits for the issue's pod, built before the deployment defined them or, for a start on

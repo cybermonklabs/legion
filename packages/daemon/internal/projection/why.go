@@ -234,17 +234,21 @@ func treeStopped(reason record.HeldReason) bool {
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
 // where the issue's work stands, which claim stopped and the state it stopped in, and that
 // nothing will take it up again. The two fills are the two kinds of claim the stranded set
-// reports — the worker of the issue's phase, named by its role, and the tree's architect, whose
-// claim is the tree's rather than this issue's — and each names the state the set carries with
-// the claim rather than one read of its own: the set is the daemon's judgement, and a claim at
-// suspended, failed or retired that is not in it is waiting for a start the daemon has queued.
+// reports — the worker of the issue's phase and the tree's architect, whose claim is the tree's
+// rather than this issue's — and each names the state the set carries with the claim rather than
+// one read of its own: the set is the daemon's judgement, and a claim at suspended, failed or
+// retired that is not in it is waiting for a start the daemon has queued.
+//
+// The worker is named by api.ClaimNameInIssue: by its role where its token's agent is the role, and
+// by its role with its token beside it for any other claim of the role, such as a second agent
+// `implementer-2`.
 func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 	if stopped.Role == claim.RoleArchitect {
 		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
 			issue.Phase, stopped.State)
 	}
-	return fmt.Sprintf("Its phase is %s and the %s's claim is stranded at %s, so nothing will wake it.",
-		issue.Phase, stopped.Role, stopped.State)
+	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
+		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
 }
 
 // nextChangeStartWaitReason is the sentence of an issue whose next change's start waits for the
