@@ -23,7 +23,7 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
@@ -33,12 +33,14 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
  *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
  *  and out of the markdown where the answer carried no reading of it (`markdownBodyBlocks`, as
  *  the Decisions tab's renderer splits it). The passage is a record of the issue's
- *  `decisions.md` (`source`). */
+ *  `decisions.md` (`source`), whose every decision is a passage, so its tables are keyed by the
+ *  card's item too (`item`). */
 function MarginDecisionText({
+  item,
   markdown,
   source,
   tree,
-}: DecisionText & { source: TextSource | undefined }): ReactNode {
+}: DecisionText & { item: string; source: TextSource | undefined }): ReactNode {
   const body = useMemo(() => {
     if (tree === undefined) {
       return { markdown: markdownBodyBlocks(markdown).join("\n\n"), tree };
@@ -59,6 +61,7 @@ function MarginDecisionText({
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
+      tableKey={source === undefined ? undefined : `${sourceTableKey(source)}:${item}`}
       tree={body.tree}
     />
   );
@@ -129,7 +132,12 @@ export function DecisionCard({
     // no spec document (`specBlockPath`).
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
-      <MarginDecisionText markdown={text.markdown} source={source} tree={text.tree} />
+      <MarginDecisionText
+        item={item.id}
+        markdown={text.markdown}
+        source={source}
+        tree={text.tree}
+      />
     ),
   };
   return (

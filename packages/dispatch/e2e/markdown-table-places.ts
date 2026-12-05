@@ -27,7 +27,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
@@ -67,7 +67,19 @@ type OpenPlace = () => Promise<Locator>;
 type AlternatePostHost = { name: string; open: OpenPlace };
 
 type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
-export type TablePlaceGroup = "editors" | PostPlaceGroup;
+export type TablePlaceGroup = "control-posts" | "editors" | PostPlaceGroup;
+
+/** The six post places the frame is read in, in this order: a comment in the margin,
+ *  a reply in the reading pane of the Inbox, an ask's card, a message in the Conversation tab,
+ *  a handoff in the Conversation tab, and an agent's turn in the live view. */
+export const CONTROL_POST_SURFACES: readonly DispatchReadingSurface[] = [
+  "margin-comment-body",
+  "inbox-thread-turn",
+  "ask-card-question",
+  "conversation-message",
+  "conversation-handoff-body",
+  "agent-turn-text",
+];
 
 interface PostPlace {
   alternate?: AlternatePostHost;
@@ -305,10 +317,11 @@ export async function visitTablePlaces(
         AGENT
       );
     }
-    if (group === "conversation") {
+    if (group === "conversation" || group === "control-posts") {
       // The legacy Conversation and new History read the same stored handoff field.
       await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
     }
+    let askCardId: string | undefined;
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
       "activity-event-body": turns(async () => {
         await createComment(key, { body: markdown }, AGENT);
@@ -429,6 +442,7 @@ export async function visitTablePlaces(
       }),
       "ask-card-question": inbox(async () => {
         const asked = await ask(markdown);
+        askCardId = asked.id;
         return openAsk(asked.id);
       }),
       "ask-edit-history": inbox(async () => {
@@ -640,6 +654,26 @@ export async function visitTablePlaces(
         return record;
       }),
     };
+    if (group === "control-posts") {
+      for (const surface of CONTROL_POST_SURFACES) {
+        const route = routes[surface];
+        if (route === undefined) {
+          throw new Error(`${surface}: missing route for a framed post`);
+        }
+        await test.step(surface, async () => {
+          await visit(surface, (await route.open()).locator(POST_TABLE));
+          if (surface === "ask-card-question" && askCardId !== undefined) {
+            // inbox-ask-row is listed in noBlockTable as MarkdownPreview: one-line draws no frame.
+            const row = inboxRow(page, askCardId);
+            await expect(row, "inbox-ask-row is drawn beside the ask card").toBeVisible();
+            await expect(
+              row.locator("[data-markdown-table-frame]"),
+              "inbox-ask-row (one-line MarkdownPreview) draws no table frame"
+            ).toHaveCount(0);
+          }
+        });
+      }
+    }
     const visitPost = (place: string, open: OpenPlace) =>
       test.step(place, async () => {
         const viewport = page.viewportSize();

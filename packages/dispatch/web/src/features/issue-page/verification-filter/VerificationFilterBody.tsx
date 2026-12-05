@@ -1178,7 +1178,13 @@ function Statement({
           tabStops
           whole={false}
         >
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          <RowText
+            markdown={node.text}
+            row={node.id}
+            source={node.source}
+            tabStops
+            tree={node.tree}
+          />
         </CutWords>
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />
@@ -1346,7 +1352,13 @@ function Check({
             className={`mt-1.5 block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
           />
           <div className="min-w-0 break-words" data-node-words="">
-            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+            <RowText
+              markdown={node.text}
+              row={node.id}
+              source={node.source}
+              tabStops
+              tree={node.tree}
+            />
           </div>
         </div>
         {surface === "" ? null : (
@@ -1632,7 +1644,13 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       </p>
       <div className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          <RowText
+            markdown={node.text}
+            row={node.id}
+            source={node.source}
+            tabStops
+            tree={node.tree}
+          />
         ) : (
           <p className="break-words" {...authorText}>
             <DeletedLine deleted={deleted} />

@@ -1,8 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import {
+  frameTableElement,
+  serializerMarkingTables,
+} from "../../components/markdown-table-dom-host";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -77,7 +82,32 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
   }
 };
 
-/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
+/**
+ * Each table the Markdown table node painted - the engine's `table > tbody > tr` - rebuilt into
+ * the frame its controls are drawn into once the paint is complete (`frameTableElement`,
+ * `useRenderedMarkdown`). Only a table that carries the mark of its node, which the paint wrote
+ * on it (`serializerMarkingTables`), is framed: any other is reported and left as it was painted,
+ * so no frame stands without a node to draw its controls from. A table a frame holds already is
+ * left as it is, and so is anything that is no such table.
+ */
+function frameTables(element: HTMLElement): void {
+  for (const table of element.querySelectorAll("table")) {
+    if (
+      table.querySelector(":scope > tbody > tr") === null ||
+      table.closest(`[${TABLE_FRAME_MARKS.frame}]`) !== null
+    ) {
+      continue;
+    }
+    if (table.hasAttribute(TABLE_FRAME_MARKS.node)) {
+      frameTableElement(table);
+    } else {
+      console.error("Framing a painted table, it is no table node of the document painted", table);
+    }
+  }
+}
+
+/** Draw task checkboxes, unwrap tight list paragraphs and put each table in its frame
+ *  (`frameTables`), on either paint path. */
 function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
@@ -86,10 +116,13 @@ function finishBlock(element: HTMLElement): void {
       paragraph.replaceWith(...paragraph.childNodes);
     }
   }
+  frameTables(element);
 }
 
 const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren(serializer.serializeFragment(parsed.content));
+  element.replaceChildren(
+    serializerMarkingTables(serializer, parsed).serializeFragment(parsed.content)
+  );
   finishBlock(element);
 };
 
@@ -142,14 +175,16 @@ function* appendNode(
   }
 }
 
-/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces: each table
+ *  marked with its node's place (`serializerMarkingTables`) and framed (`finishBlock`) as there. */
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
+  const marking = { ...engine, serializer: serializerMarkingTables(engine.serializer, parsed) };
   for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(element, parsed.child(block), engine);
+    yield* appendNode(element, parsed.child(block), marking);
   }
   finishBlock(element);
   return element;
@@ -241,6 +276,15 @@ interface MarkdownBodyProps {
    *  draws nothing from it: it names the surface a mount draws, which is how the list's unit
    *  test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
+  /** The key of this body's tables in the page's store of their views
+   *  (`components/markdown-table-state.ts`): the n-th table of the body is `${tableKey}:${n}`,
+   *  so its widths, its sort, its search and its filters stay while the body paints again. By
+   *  default `${source.kind}:${source.id}`, the record this text is, and for a text of no record
+   *  a key of this mounted body alone, whose views then live while it is mounted. A surface that
+   *  paints a text of no record again - a handoff, an agent's turn - names its own; one that
+   *  draws one field of a record as several bodies - a document's rows, a decision's blocks -
+   *  adds the row or the block, so two bodies drawn at once never share a view. */
+  tableKey?: string;
   /** The reading Go made of this stored text, which the body draws rather than parsing the
    *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
    *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored
@@ -313,10 +357,29 @@ interface MarkdownBodyProps {
  * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
  * a selection that starts outside every body, in a turn's head, or that runs from one body into
  * the next, keeps the address of each reference in each body it crosses.
+ *
+ * In `block`, each Markdown table is drawn in its frame (`components/MarkdownTableFrame.tsx`):
+ * the line above it with the count of its rows, the Columns menu and **Search and filter**, a
+ * sort control and an edge to drag in each header, and the box that scrolls it sideways. The
+ * paint puts each table in its frame (`finishBlock`, on the whole paint and the sliced one
+ * alike, whatever route the parsed document came by), and the controls are drawn once the paint
+ * is complete, under the view the store keeps for each table (`tableKey`), so a sort or a width
+ * stays while the body paints again. A paint that keeps its nodes (`preservePaintedNodes`) keeps
+ * each frame it keeps with the controls drawn into it, and patches the frame's rows as any other
+ * node. A copy of a selection that covers a framed table writes the rows that show, in the order
+ * they show (`components/markdown-table-copy.ts`). `inline` draws a table's cells on one line,
+ * with no frame.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+}
+
+/** The key of a record's tables in the page's store of their views (`MarkdownBody`'s
+ *  `tableKey`): `${source.kind}:${source.id}`, which a surface that draws one field of a record
+ *  as several bodies follows with the row, the block or the place of each. */
+export function sourceTableKey(source: TextSource): string {
+  return `${source.kind}:${source.id}`;
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
@@ -328,6 +391,7 @@ function PaintedBody({
   referenceText = markdown,
   softBreaks = "space",
   source,
+  tableKey,
   tree,
   variant = "block",
 }: MarkdownBodyProps): ReactNode {
@@ -342,6 +406,8 @@ function PaintedBody({
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
+  const mounted = useId();
+  const tables = tableKey ?? (source === undefined ? `body${mounted}` : sourceTableKey(source));
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
@@ -354,6 +420,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      tableKey: inline ? undefined : tables,
     }
   );
   // Each reference drawn in the body reads its role by the issue the record is on, and by no

@@ -142,6 +142,19 @@ import type { EditorReferencePicker, ReferenceInsertion } from './reference-pick
 import { configureListTab, listTabPlugin } from './list-tab';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
+import {
+  asHostLoad,
+  dispatchingHostLoads,
+  FROZEN_FRAME,
+  selectionIsElsewhere,
+  shownTop,
+  tableFrameNodeViews,
+  tableFramePlugin,
+  type EditorTableFrame,
+  type TableFrameHeaderSlot,
+  type TableFrameNodeViews,
+  type TableFrameOptions,
+} from './table-frame-view';
 
 export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
 export type { ProofEditorAccess } from './dispatch-action-bar';
@@ -168,6 +181,13 @@ export type {
   TypedBlockCommands,
   TypedBlockMenuItem,
 } from './typed-block-commands';
+export { tableFrameNodeViews };
+export type {
+  EditorTableFrame,
+  TableFrameHeaderSlot,
+  TableFrameNodeViews,
+  TableFrameOptions,
+};
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -271,6 +291,11 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** The host's Markdown table frames: when given, the editor draws each GFM table in the
+   *  frame's DOM, reports mounted tables through `onTablesChange`, and refuses local edits to
+   *  tables the host freezes (`./table-frame-view.ts`). Without it, tables keep ProseMirror's
+   *  default view. */
+  tableFrame?: TableFrameOptions;
 }
 
 /**
@@ -327,9 +352,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   /** Starts a comment on the current selection exactly as the selection bar's Comment button
    *  does, `onMarkAction` included, and answers whether it did: false for an empty selection,
-   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
-   *  in an editor built with `proofMarks: false`, which has no bar. */
+   *  while the document is read-only and takes no comments, where the bar offers no Comment, in
+   *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
+   *  stands elsewhere (`selectionIsElsewhere`). */
   commentOnSelection(): boolean;
+  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
+   *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
+   *  then not the one the reader sees, and a command on it does nothing. */
+  selectionIsElsewhere(): boolean;
   /** Scrolls a mark's anchor into view and pulses it. Works for both the
    *  unified marks system and dispatchAsk marks: both render `data-id`. */
   focusMark(markId: string): void;
@@ -690,6 +720,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(opts.tableFrame ? tableFramePlugin(opts.tableFrame) : [])
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -812,7 +843,7 @@ async function theConstruction(
       if (opts.blockSchema && currentAccess === 'edit')
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
+      view.dispatch(asHostLoad(state.tr.replaceWith(0, state.doc.content.size, parsed.content)));
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -821,14 +852,16 @@ async function theConstruction(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content));
+      view.dispatch(asHostLoad(state.tr.replaceWith(0, state.doc.content.size, document.content)));
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
+      const frozen = view.dom.querySelector(FROZEN_FRAME) !== null;
       for (const span of view.dom.querySelectorAll<HTMLElement>('[data-id]')) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, (frozen ? shownTop(span) : span.getBoundingClientRect().top) - rootTop);
       }
       return offsets;
     },
@@ -838,7 +871,7 @@ async function theConstruction(
     },
     applyRemoteMarks(metadata: Record<string, StoredMark>, options?: { hydrateAnchors?: boolean }): void {
       if (view.isDestroyed) return;
-      applyRemoteMarksMutation(view, metadata, options);
+      dispatchingHostLoads(view, () => applyRemoteMarksMutation(view, metadata, options));
     },
     removeMark(markId: string): void {
       if (view.isDestroyed) return;
@@ -860,8 +893,11 @@ async function theConstruction(
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
     },
     commentOnSelection(): boolean {
-      if (view.isDestroyed) return false;
+      if (view.isDestroyed || selectionIsElsewhere(view)) return false;
       return commentOnSelection(view);
+    },
+    selectionIsElsewhere(): boolean {
+      return !view.isDestroyed && selectionIsElsewhere(view);
     },
     focusMark(markId: string): void {
       const escaped = cssEscapeAttrValue(markId);

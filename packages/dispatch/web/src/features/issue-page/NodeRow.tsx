@@ -382,6 +382,7 @@ export function NodeRow({
                   focused={focused}
                   markdown={node.text}
                   onRedrawn={redrawn}
+                  row={node.id}
                   source={node.source}
                   tabStops={tabStops}
                   tree={node.tree}
@@ -1160,6 +1161,7 @@ export function AskAnswer({
           <RowText
             focused={focused}
             markdown={answer.text}
+            row={`${node.id}:answer`}
             source={node.source}
             tabStops={tabStops}
             tree={answer.textTree}

@@ -747,6 +747,8 @@ const parallelProjects = [
  * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
  * `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
  * conversation's wake after exercising the pane and subscription budget.
+ * `markdown-table-speed.e2e.ts` also runs only in `chromium-alone`. Its row times the first draw
+ * of twenty framed tables.
  *
  * These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
  * their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it

@@ -68,6 +68,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
+import { type EditorRowTables, useEditorTableFrames } from "./editor-table-frames";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -245,6 +246,10 @@ export interface ProofDocumentProps {
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
+  /** The block of the document a row of the new issue page is edited in, where this is that
+   *  row's editor (`issue-page/StagedDocument.tsx`): each table inside it keeps the view the
+   *  row's words keep it under (`useEditorTableFrames`'s `row`). */
+  rowTables?: EditorRowTables;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -302,6 +307,7 @@ export function ProofDocument({
   onToolbarChange,
   onUnavailable,
   onVersionChange,
+  rowTables,
   showDiff,
   surface = "page",
   user,
@@ -421,6 +427,15 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  // Each table in the frame of its controls, its view kept by the table's block id, which the
+  // document's collaborative blocks keep across a build of the editor, or, inside the block of
+  // the row this editor is drawn for, by its place among that block's tables (`rowTables`).
+  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+    row: rowTables,
+    stableBlockIds: true,
+    stateKeyPrefix: `artifact:${artifact.id}:live`,
+    takesEdits: editorAccess(page, isClosed, schemaReadOnly) === "edit",
+  });
   useEffect(() => {
     if (page || admission === undefined) {
       return;
@@ -589,8 +604,12 @@ export function ProofDocument({
     [blockAsks]
   );
 
+  // The block of the editor's selection, while the page's selection is that one: with the page's
+  // caret in a frozen table's copied rows or bar, the editor's stays where it was, elsewhere
+  // (`selectionIsElsewhere`), and no link is copied.
   const copyBlockLink = useCallback(async (): Promise<boolean> => {
-    const blockId = editorRef.current?.blockIdAtSelection();
+    const editor = editorRef.current;
+    const blockId = editor?.selectionIsElsewhere() === false ? editor.blockIdAtSelection() : null;
     if (blockId === null || blockId === undefined) {
       return false;
     }
@@ -690,12 +709,14 @@ export function ProofDocument({
     return () => window.removeEventListener("hashchange", follow);
   }, [followBlockHash, page, routedHash]);
   // Google Docs' chord for the selection bar's Comment button, on the button's own path. It is
-  // offered while this editor has focus, holds a selection and takes edits; anywhere else - a
-  // comment composer, an ask card's field, a read-only or historical document, which cannot hold
-  // focus - the chord does nothing. `inEditable` because the editor is where it is pressed. A
-  // document is its own scope, since the issue page and a project's document page both render
-  // one. A pane pushes no scope and registers no binding: the scope stack belongs to the page the
-  // reader is on, and a pane's editor takes no edits, so it would never offer Comment.
+  // offered while this editor has focus, holds a selection and takes edits, and while that
+  // selection is the page's: with the page's caret in a frozen table's copied rows or bar, the
+  // editor's own stays where it was, elsewhere (`selectionIsElsewhere`). Anywhere else - a comment
+  // composer, an ask card's field, a read-only or historical document, which cannot hold focus -
+  // the chord does nothing. `inEditable` because the editor is where it is pressed. A document is
+  // its own scope, since the issue page and a project's document page both render one. A pane
+  // pushes no scope and registers no binding: the scope stack belongs to the page the reader is
+  // on, and a pane's editor takes no edits, so it would never offer Comment.
   useKeymapScope(page ? "document" : null);
   useKeymap(
     "document",
@@ -709,8 +730,14 @@ export function ProofDocument({
             label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
             when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+              const editor = editorRef.current;
+              const view = editor?.view;
+              return (
+                view?.editable === true &&
+                view.hasFocus() &&
+                !view.state.selection.empty &&
+                !editor?.selectionIsElsewhere()
+              );
             },
           },
         ]
@@ -1131,6 +1158,7 @@ export function ProofDocument({
                   );
                 },
                 ydoc: connection.doc,
+                ...tableFrameOptions(),
               })
                 .then((handle) => {
                   // An editor created for a connection a refusal has since torn down, or for an
@@ -1176,6 +1204,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    tableFrameOptions,
     whenSent,
   ]);
 
@@ -1396,6 +1425,7 @@ export function ProofDocument({
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}
         <DocumentReferences editor={editorHandle} source={textSource} />
+        {tableFrames}
         <DocumentRefPicker
           editor={editorHandle}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

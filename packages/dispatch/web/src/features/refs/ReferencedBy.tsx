@@ -273,6 +273,7 @@ function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
 function Excerpt({
   rendered,
   source,
+  tableKey,
   text,
   tokens,
   tree,
@@ -283,6 +284,9 @@ function Excerpt({
   source: TextSource | undefined;
   text: string;
   tokens: { readonly excerpt: string; readonly link: string };
+  /** The key of the excerpt's tables (`MarkdownBody`'s `tableKey`): its edge's, since several
+   *  excerpts of one record - its blocks that each cite the target - are drawn at once. */
+  tableKey: string;
   /** The server's reading of the head as it cut it, so the page parses none of it. */
   tree: DisplayTree | undefined;
   /** Whether the excerpt is drawn whole, as the new page's Details draws each one (`page`): with
@@ -294,7 +298,13 @@ function Excerpt({
   if (whole) {
     return rendered ? (
       <div className={`mt-1 text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`} data-node-words="">
-        <MarkdownBody markdown={text} source={source} surface="referenced-by-excerpt" tree={tree} />
+        <MarkdownBody
+          markdown={text}
+          source={source}
+          surface="referenced-by-excerpt"
+          tableKey={tableKey}
+          tree={tree}
+        />
       </div>
     ) : (
       <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
@@ -329,6 +339,7 @@ function Excerpt({
               markdown={text}
               source={source}
               surface="referenced-by-excerpt"
+              tableKey={tableKey}
               tree={tree}
             />
           </div>
@@ -604,6 +615,7 @@ export function ReferencedBy({
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
+                          tableKey={`referenced-by:${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`}
                           text={edge.excerpt.text}
                           tokens={tokens}
                           tree={edge.excerpt.text_tree}

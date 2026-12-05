@@ -71,13 +71,14 @@ export const editorAttributes = {
 // them after the editor existed would parse a quarter of a megabyte of the editor's library
 // before its first paint - which is the very thing this `import()` is here to prevent.
 export const createEditor: CreateEditor = async (root, options) => {
-  const [{ constructProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
-    Promise.all([
-      import("@legion/proof-editor"),
-      import("./ask-block"),
-      import("@legion/proof-editor/style.css"),
-    ])
-  );
+  const [{ constructProofEditor, tableFrameNodeViews }, { installTypedBlocks }] =
+    await importWhenOnline(() =>
+      Promise.all([
+        import("@legion/proof-editor"),
+        import("./ask-block"),
+        import("@legion/proof-editor/style.css"),
+      ])
+    );
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
@@ -89,7 +90,10 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.onAskBlockHosts,
         options.watchPicture,
         options.anchoredBlock,
-        options.askStateOf
+        options.askStateOf,
+        // The table frames' views go in the same direct map, so no view of the pane's thread
+        // takes their place (`installTypedBlocks`).
+        options.tableFrame === undefined ? undefined : { views: tableFrameNodeViews(view) }
       );
       options.beforeBuild?.(view);
     },

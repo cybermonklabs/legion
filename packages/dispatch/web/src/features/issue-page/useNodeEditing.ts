@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import type { Artifact, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import type { EditorRowTables } from "../doc/editor-table-frames";
 import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode, type NodeDocument } from "./issue-artifacts";
@@ -22,6 +23,7 @@ import {
 } from "./node-caret";
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
+import { rowTableKey } from "./RowText";
 import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
@@ -44,17 +46,22 @@ export interface RowEditorHandlers {
 }
 
 /** How the tree tells the page which document a row is being edited in - `undefined` while none
- *  is - so the page draws that document's one editor, and how the page hands the row that editor
- *  (`RowEditorHandlers`). */
-export type OnEditing = (artifactId: string | undefined, handlers?: RowEditorHandlers) => void;
+ *  is - and the block and table-view key of that row (`EditorRowTables`), so the page draws that
+ *  document's one editor and hands it to the row (`RowEditorHandlers`). */
+export type OnEditing = (
+  artifactId: string | undefined,
+  handlers?: RowEditorHandlers,
+  rowTables?: EditorRowTables
+) => void;
 
 /** One row the reader is editing in: the document its node's text lives in, the block of that
- *  document the node is, and the key of the row holding the editor (`rowKeyOf`), which is what
- *  tells one placement of a node from another. */
+ *  document the node is, the key of the row holding the editor (`rowKeyOf`), which is what tells
+ *  one placement of a node from another, and the view key of the row's tables (`rowTableKey`). */
 export interface EditedRow {
   readonly artifactId: string;
   readonly blockId: string;
   readonly row: string;
+  readonly tableKey: string;
 }
 
 export interface NodeEditing {
@@ -205,7 +212,12 @@ export function useNodeEditing({
       // Enter on the row already edited before the editor's hold is on leaves the first Enter's
       // look for the caret under way.
       if (editing?.row === row && hold.current !== "on") return;
-      setEditing({ artifactId: place.artifact.id, blockId: place.blockId, row });
+      setEditing({
+        artifactId: place.artifact.id,
+        blockId: place.blockId,
+        row,
+        tableKey: rowTableKey(node.id, node.source),
+      });
     },
     [artifacts, editing, onReport]
   );
@@ -218,6 +230,16 @@ export function useNodeEditing({
 
   const editingArtifact = editing?.artifactId;
   const editingBlock = editing?.blockId;
+  const editingTableKey = editing?.tableKey;
+  // One object while the row's block and table-view key stay, so re-asking for the caret
+  // (`setEditing({ ...held })`) draws the editor's frames no more.
+  const editingRowTables = useMemo<EditorRowTables | undefined>(
+    () =>
+      editingBlock === undefined || editingTableKey === undefined
+        ? undefined
+        : { blockId: editingBlock, tableKey: editingTableKey },
+    [editingBlock, editingTableKey]
+  );
   // The row the caret went into, not the node it holds: one node may be drawn under two
   // parents, so its id answers with whichever copy the fold drew first, which is the wrong row
   // whenever the reader is editing the second. The row's key is the one thing that tells two
@@ -308,11 +330,11 @@ export function useNodeEditing({
         holdChanged.current?.();
       });
     }
-    onEditing(editingArtifact, handlers);
+    onEditing(editingArtifact, handlers, editingRowTables);
     // The outline going - a document opened in its place - takes the row's editing with it, so
     // the page holds no editor for a row that is no longer drawn.
     return () => onEditing(undefined);
-  }, [editingArtifact, handlers, onEditing]);
+  }, [editingArtifact, editingRowTables, handlers, onEditing]);
 
   // The tree going takes the hold off the editor with it, whatever the page does with that editor.
   useEffect(

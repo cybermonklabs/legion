@@ -232,6 +232,7 @@ export function DecisionsRow({
               <RowText
                 focused={focused}
                 markdown={node.text}
+                row={node.id}
                 source={node.source}
                 tree={node.tree}
               />

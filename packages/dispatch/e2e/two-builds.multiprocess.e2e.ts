@@ -210,8 +210,10 @@ async function seedEveryRoute(): Promise<Seeded> {
     content: `# Rollout notes\n\n${shown.issueArtifact}\n`,
     name: "rollout-notes.md",
   });
+  // The handbook holds a table, so its editor draws a table's frame, whose controls load the
+  // table's model part (`markdown-table-model`).
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\n| Step | Owner |\n| --- | --- |\n| Canary | alice |\n`,
     name: "handbook.md",
   });
   // The priorities page draws its table only where a priority is written, and a priority's own
@@ -284,6 +286,10 @@ interface Visit {
   readonly loads?: readonly LazyPiece[];
   /** Runs before the visit's `goto`, and what it sets stays on the walk's one context. */
   readonly prepare?: (page: Page) => Promise<void>;
+  /** An asset the page asks for only after what `shows` finds is drawn - a chunk a control loads
+   *  as it mounts - which the visit waits to see answered before it ends, so no next `goto`
+   *  cancels its request. */
+  readonly answers?: RegExp;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -301,6 +307,16 @@ function issueHeading(page: Page, name: string): Locator {
 /** A document open in the editor and connected: the editor chunk ran and the Yjs stack synced. */
 function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
+}
+
+/** A header's sort control of a Markdown table in the editor: drawn once the table's frame has
+ *  mounted its controls, which it does when the page is idle, and loads the table's model part
+ *  as it does. */
+function tableSortControl(page: Page): Locator {
+  return documentEditor(page)
+    .locator("[data-markdown-table-header-controls]")
+    .getByRole("button", { name: /^Sort by / })
+    .first();
 }
 
 /** The timeline fixture's day (`seedDeliveryFixture`). */
@@ -508,9 +524,10 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
-      loads: ["editor"],
+      answers: /^\/assets\/markdown-table-model-parts-[^/]+\.js$/,
+      loads: ["editor", "markdown-table-model"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => [...openDocument(page, shown.document), tableSortControl(page)],
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
@@ -663,6 +680,18 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          const answered = visit.answers;
+          if (answered !== undefined) {
+            await expect
+              .poll(
+                () =>
+                  [...answers].some(
+                    ([path, statuses]) => answered.test(path) && statuses.includes(200)
+                  ),
+                { message: `${answered} was answered 200 by ${assetsFrom}` }
+              )
+              .toBe(true);
+          }
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {

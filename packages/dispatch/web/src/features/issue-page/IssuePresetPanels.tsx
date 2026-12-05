@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../api/types";
+import type { EditorRowTables } from "../doc/editor-table-frames";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/page-routes";
 import { StagedDocument } from "./StagedDocument";
@@ -26,12 +27,17 @@ export function useOutlineEditing(issue: IssueDetails): {
   const navigate = useNavigate();
   const toolbarSink = useToolbarSink();
   const [editing, setEditing] = useState<
-    { readonly artifactId: string; readonly handlers?: RowEditorHandlers } | undefined
+    | {
+        readonly artifactId: string;
+        readonly handlers?: RowEditorHandlers;
+        readonly rowTables?: EditorRowTables;
+      }
+    | undefined
   >(undefined);
   // Stable: the rows call it from an effect that depends on it.
   const onEditing = useCallback<OnEditing>(
-    (artifactId, handlers) =>
-      setEditing(artifactId === undefined ? undefined : { artifactId, handlers }),
+    (artifactId, handlers, rowTables) =>
+      setEditing(artifactId === undefined ? undefined : { artifactId, handlers, rowTables }),
     []
   );
   const edited =
@@ -42,6 +48,7 @@ export function useOutlineEditing(issue: IssueDetails): {
     onEditing,
     panels: (
       <IssuePresetPanels
+        rowTables={editing?.rowTables}
         editedDocument={edited}
         handlers={editing?.handlers}
         isClosed={issue.closed_at !== null}
@@ -76,6 +83,7 @@ export function IssuePresetPanels({
   issueKey,
   onToolbarSink,
   onVersionChange,
+  rowTables,
 }: {
   /** The document a row of the outline is being edited in. */
   editedDocument: Artifact | undefined;
@@ -86,6 +94,8 @@ export function IssuePresetPanels({
   issueKey: string;
   onToolbarSink: (artifactId: string) => (next: DocumentToolbar | undefined) => void;
   onVersionChange: (artifact: Artifact, version: number | null) => void;
+  /** The block and table-view key of the row being edited in `editedDocument`. */
+  rowTables: EditorRowTables | undefined;
 }): ReactNode {
   // One editor per document, so the row takes this one onto its own stage. It rests nowhere
   // while no row holds it.
@@ -98,6 +108,7 @@ export function IssuePresetPanels({
       onEditorHandle={handlers?.handle}
       onToolbarChange={onToolbarSink(editedDocument.id)}
       onVersionChange={(version) => onVersionChange(editedDocument, version)}
+      rowTables={rowTables}
       showDiff={false}
     />
   );

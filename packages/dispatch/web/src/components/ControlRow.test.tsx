@@ -1118,6 +1118,41 @@ test("the bar draws no Clear filters without clear, chips or no chips", () => {
   }
 });
 
+test("clearLabel names Clear filters, which is its name by default, and a bar with no Filter draws it showing that name at every width", async () => {
+  const user = userEvent.setup();
+  const clear = mock(() => {});
+  const view = render(<Bar clear={clear} clearLabel="Clear" />);
+  try {
+    // Beside Filter, the × button is named by the label.
+    expect(screen.getByRole("button", { name: "Filter · 1" }).nextElementSibling).toBe(
+      screen.getByRole("button", { name: "Clear" })
+    );
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    // With no Filter it stands in Filter's place and shows its name.
+    view.rerender(<Bar clear={clear} clearLabel="Clear" trigger={undefined} />);
+    const button = screen.getByRole("button", { name: "Clear" });
+    expect(button.textContent).toBe("Clear");
+    await user.click(button);
+    expect(clear).toHaveBeenCalledTimes(1);
+
+    view.rerender(<Bar clear={clear} trigger={undefined} />);
+    expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+  // Below 640 px too, since no Filter's panel takes the narrowings off there.
+  const restore = layOutBar({ width: 390 });
+  const narrow = render(<Bar clear={clear} clearLabel="Clear" trigger={undefined} />);
+  try {
+    expect(screen.getByRole("button", { name: "Clear" })).toBeInTheDocument();
+  } finally {
+    narrow.unmount();
+    restore();
+  }
+});
+
 // --- The chips' focus hand-off --------------------------------------------------------------------
 
 /**

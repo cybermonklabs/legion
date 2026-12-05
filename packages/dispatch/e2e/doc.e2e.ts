@@ -90,10 +90,12 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(borderWidth).toBeGreaterThan(0);
     expect(paddingLeft).toBeGreaterThan(0);
     // A cell holding an unbreakable token wraps instead of pushing the table into a horizontal
-    // scroll, and on a wide desktop the editor is the column's width (the library's `prose` class
-    // would cap it at 65ch, about 600px).
+    // scroll of its frame's box, the one that scrolls, and on a wide desktop the editor is the
+    // column's width (the library's `prose` class would cap it at 65ch, about 600px).
+    const scrollBox = table.locator("xpath=ancestor::*[@data-markdown-table-scroll][1]");
+    await expect(scrollBox).toHaveCount(1);
     expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
+      await scrollBox.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1800, height: 1000 });
     const [editorWidth, articleWidth] = await Promise.all([

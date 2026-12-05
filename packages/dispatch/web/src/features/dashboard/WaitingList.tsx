@@ -147,18 +147,34 @@ function DecisionItem({
       })),
     [decision, names]
   );
+  // Every decision is a part of the one decisions document, so each keys its tables' views by its
+  // block id (`RowText`'s `row`), apart from every other decision's on the list.
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
     heading: {
-      node: <RowText markdown={decision.heading} source={source} tabStops tree={headingTree} />,
+      node: (
+        <RowText
+          markdown={decision.heading}
+          row={`${decision.block_id}:heading`}
+          source={source}
+          tabStops
+          tree={headingTree}
+        />
+      ),
       words: name,
     },
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
     renderText: (text) => (
-      <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
+      <RowText
+        markdown={text.markdown}
+        row={decision.block_id}
+        source={source}
+        tabStops
+        tree={text.tree}
+      />
     ),
   };
   return (

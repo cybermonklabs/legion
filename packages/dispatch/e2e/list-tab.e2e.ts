@@ -518,6 +518,9 @@ for (const [edge, expected] of [
 
 const nestedTable =
   "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
+// A framed header holds its words in its text slot, beside its sort control; a body cell holds
+// them itself.
+const cellWords = "[data-markdown-table-header-text] > p, td";
 for (const [text, key, next] of [
   ["Left header", "Tab", "Right header"],
   ["Right cell", "Shift+Tab", "Left cell"],
@@ -530,13 +533,14 @@ for (const [text, key, next] of [
     await page.keyboard.press(key);
     expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
     await expect
-      .soft(editor.locator("th, td"))
+      .soft(editor.locator(cellWords))
       .toHaveText(["Left header", "Right header", "Left cell", "Right cell"]);
     if (next === null) await expect(editor).not.toBeFocused();
     else {
       await expect(editor).toBeFocused();
       const cell = await page.evaluate(
-        () => window.getSelection()?.anchorNode?.parentElement?.closest("th, td")?.textContent
+        (words) => window.getSelection()?.anchorNode?.parentElement?.closest(words)?.textContent,
+        cellWords
       );
       expect(cell).toBe(next);
     }

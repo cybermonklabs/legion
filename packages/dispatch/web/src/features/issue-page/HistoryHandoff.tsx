@@ -259,6 +259,7 @@ function HandoffFields({
         <MarkdownBody
           markdown={body.body}
           surface="issue-page-history-handoff-body"
+          tableKey={`handoff:${handoffId}`}
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
         />
       </div>
@@ -295,6 +296,7 @@ function HandoffFields({
                   <MarkdownBody
                     markdown={row.text}
                     surface="issue-page-history-handoff-body"
+                    tableKey={`handoff:${handoffId}:${path}`}
                     tree={
                       trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
                     }

@@ -325,8 +325,13 @@ export interface ControlRowProps<TData = unknown> {
   readonly className?: string;
   /** What **Clear filters** does: sets the narrowings back to the page's own. Given only while
    *  something its press sets back differs from the page's own, and drawn only where the bar is
-   *  640 px wide or wider. */
+   *  640 px wide or wider. A bar with no **Filter** (`trigger`) draws it at every width, in
+   *  **Filter**'s place, as a quiet button that shows its name: nothing else in it takes every
+   *  narrowing off at once. */
   readonly clear?: () => void;
+  /** The name of the control `clear` draws, **Clear filters** by default: **Clear** on a
+   *  Markdown table's frame, whose press takes its sort off too (`MarkdownTableFrame.tsx`). */
+  readonly clearLabel?: string;
   /** A table's columns menu. */
   readonly columns?: ColumnsMenuProps<TData>;
   /** The display menu, under the label its page gives it (**View**, **Group by**), which marks
@@ -498,6 +503,7 @@ export function ControlRow<TData = unknown>({
   chips,
   className,
   clear,
+  clearLabel = "Clear filters",
   columns,
   display,
   hint,
@@ -789,18 +795,35 @@ export function ControlRow<TData = unknown>({
           // **Clear filters**: a × button beside the trigger, which hands the focus to the
           // trigger once its press has committed.
           <button
-            aria-label="Clear filters"
+            aria-label={clearLabel}
             className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
             onClick={(event) => {
               handOff.current = { from: event.currentTarget, index: -1, panelPlace: null };
               clear();
             }}
-            title="Clear filters"
+            title={clearLabel}
             type="button"
           >
             <span aria-hidden="true">×</span>
           </button>
         ) : null}
+      </div>
+    );
+  } else if (clear !== undefined) {
+    // With no **Filter**, **Clear filters** stands in its place at every width, showing its name,
+    // and hands the focus to the search box once its press has committed.
+    triggerSlot = (
+      <div className="flex shrink-0 items-stretch" data-row-slot="">
+        <button
+          className={barButton(size, "quiet")}
+          onClick={(event) => {
+            handOff.current = { from: event.currentTarget, index: -1, panelPlace: null };
+            clear();
+          }}
+          type="button"
+        >
+          {clearLabel}
+        </button>
       </div>
     );
   }

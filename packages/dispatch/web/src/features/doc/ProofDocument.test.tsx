@@ -1271,6 +1271,13 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
     expect(pressCommentChord(editor.root)).toBe(true);
     expect(editor.commented).toBe(1);
 
+    // The page's caret in a frozen table's copied rows: the editor's selection stays where it was,
+    // over words the reader no longer sees selected, so the chord does nothing.
+    editor.selectionElsewhere = true;
+    expect(pressCommentChord(editor.root)).toBe(false);
+    expect(editor.commented).toBe(1);
+    editor.selectionElsewhere = false;
+
     // Focus in a comment composer: the key is the composer's, and the chord does nothing.
     composer.focus();
     expect(pressCommentChord(composer)).toBe(false);
