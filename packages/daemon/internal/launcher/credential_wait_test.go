@@ -32,11 +32,8 @@ import (
 // and no case reads the clock against a span of its own: each waits for an answer, or for a read
 // the start made, under the test binary's deadline (testwait) and reads what the answer says.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
-	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
-	// its cases run beside each other.
-	saved := credentialPoll
-	credentialPoll = testwait.Poll
-	t.Cleanup(func() { credentialPoll = saved })
+	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.credentialPoll = testwait.Poll })
 
 	t.Run("a start whose context ends first", func(t *testing.T) {
 		t.Parallel()
@@ -566,7 +563,7 @@ type credentialCase struct {
 
 func newCredentialCase(t *testing.T, cfg Config) *credentialCase {
 	t.Helper()
-	m := &manager{cfg: cfg, role: "controller", private: t.TempDir(), requests: map[string]request{}}
+	m := &manager{cfg: launcherFor(t, cfg), role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	t.Cleanup(m.stopActive)
 	return &credentialCase{m: m, marker: filepath.Join(t.TempDir(), "started")}
 }

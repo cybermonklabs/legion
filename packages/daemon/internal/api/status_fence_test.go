@@ -81,6 +81,7 @@ var fencedRows = []fencedRow{
 // outbox take nothing. The wire row goes through the real client, so the sequence is the member
 // Dispatch reads, expected_sequence.
 func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	for _, row := range fencedRows {
 		t.Run(row.name, func(t *testing.T) {
 			d := row.serve(t)
@@ -118,6 +119,7 @@ func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *tes
 // The same write with no move between the reading and the write lands at the reading's sequence,
 // and the record takes it in the request, at the sequence of the write's own event.
 func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
+	t.Parallel()
 	for _, row := range fencedRows {
 		t.Run(row.name, func(t *testing.T) {
 			d := row.serve(t)
@@ -153,6 +155,7 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 // no sequence of the issue, and nothing is written: Dispatch shows the issue as before the call,
 // and the record and the outbox take nothing of it.
 func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		sequence int64
@@ -197,6 +200,7 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 // read or written. Go's int64 cannot tell an absent member from 0, and Dispatch takes a write with
 // no expected_sequence as unfenced, so neither may reach the write.
 func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, grant := range controllerGrantMints {
 		for _, sequence := range []struct {
 			name  string
@@ -227,6 +231,7 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 // writer is called directly for it and for rerun_child; release_children reaches the writer with
 // the reading its own Dispatch read answered, which here carries no sequence.
 func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
+	t.Parallel()
 	// unfenced holds the answer, Dispatch and the log to a write the writer refused unfenced.
 	unfenced := func(t *testing.T, h *harness, statuses *statusRecorder, answer *httptest.ResponseRecorder, want statusCall, shown dispatch.Issue) {
 		t.Helper()
@@ -298,6 +303,7 @@ const (
 // todo, and an adoption. The record takes nothing from the refused write. The same wave with no
 // move writes both children at their own readings.
 func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	// refusedSecond releases the wave of the two children, whose second a person moves to icebox
 	// as its write begins, and holds the release to the refusal of that write, answering its text.
 	refusedSecond := func(t *testing.T, h *harness, statuses *statusRecorder, architect liveClaim) string {
@@ -424,6 +430,7 @@ func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Is
 // answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
 // which withholds the record's Dispatch status.
 func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.moved(statusChild, "icebox")
 
@@ -450,6 +457,7 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 // lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
 // naming the child, and the record takes nothing from the refused write.
 func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "icebox") }}
 
@@ -474,6 +482,7 @@ func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 // sequence and starts the child's next run. A fence on the record's sequence would refuse it with
 // no retry that clears it.
 func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
+	t.Parallel()
 	h, statuses, architect, _ := rerunHarness(t)
 	statuses.eventWithoutStatus(statusChild)
 	statuses.eventWithoutStatus(statusChild)

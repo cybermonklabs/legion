@@ -46,6 +46,7 @@ func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 // issue on to merging (TriggerRetroCompleted), so a late one finds the implementer's retro
 // standing and is refused HANDOFF_NOT_CURRENT_PHASE (TestARatedRetroSentAgainKeepsItsFirstRating).
 func TestTheRetrosAgentGivesTheRating(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -81,6 +82,7 @@ func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 // the fact unspent, so the same completion without the rating is taken under the same key: the
 // rating is what the refusal is about.
 func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -133,6 +135,7 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 // rating on it PLAN_RATING_UNEXPECTED, whatever the rating's form, before anything is read or
 // recorded, and the same report without the rating is taken.
 func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -172,6 +175,7 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 // is recorded under the completion's key, which leaves the rating out, so the unrated completion
 // names a commit of its own.
 func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
+	t.Parallel()
 	if of := phase.Of(claim.RoleArchitect, phase.Retro); of != "" {
 		t.Fatalf("the architect's completion at retro is of %q, want none: this case proves nothing", of)
 	}
@@ -198,6 +202,7 @@ func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
 // of an issue of its own, since the workflow moves an issue on to merging at its retro's first
 // completion taken.
 func TestARatingIsOneToFiveWithAReason(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -260,6 +265,7 @@ func TestARatingIsOneToFiveWithAReason(t *testing.T) {
 // alone is written by hand, since HandoffCompleteRequest leaves a nil member out rather than
 // writing it null. A refusal records nothing, and the completion each case corrects to is taken.
 func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
+	t.Parallel()
 	type rating struct {
 		rating *int
 		reason *string
@@ -344,6 +350,7 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 // refuses a NUL in any string of any body (decodeJSON): 400 naming planReason and where in it the
 // NUL stands, with nothing recorded, so the agent sends it again corrected.
 func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -389,6 +396,7 @@ func mustRate(t *testing.T, h *harness, unrated, rated string, score int, reason
 // refused PLAN_RATING_REQUIRED, which says how to rate, with nothing recorded, and the same
 // completion with a rating is taken (mustRate).
 func TestANewPluginMustRate(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -411,6 +419,7 @@ func TestANewPluginMustRate(t *testing.T) {
 // retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing recorded, and
 // the same completion with a rating is taken (mustRate).
 func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -434,6 +443,7 @@ func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 // recorded, and the same completion with a rating is taken (mustRate); the rule read as `>` fails
 // it.
 func TestAPluginAtTheRatingContractMustRate(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -473,6 +483,7 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 // retro's record keeps the first rating alone: the step records stand as the first completion
 // wrote them, its reason in one of them and no retry's reason in any.
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -524,6 +535,7 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 // it holds (staleClaim) — its retro's completion is taken with no rating, and the fact carries
 // none and says the claim need not rate, which is what lets the workflow end its retro unrated.
 func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -544,6 +556,7 @@ func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
 // is not served at all, and its completion is refused STALE_PLUGIN_CONTRACT before any rule of the
 // rating is read.
 func TestAnOldPluginOutsideATurnIsRefusedStale(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -569,6 +582,7 @@ func TestAnOldPluginOutsideATurnIsRefusedStale(t *testing.T) {
 // fails there. The rating and its reason are values no default and no other field of the body
 // holds.
 func TestHandoffCompleteRequestRatedGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "handoff-complete-request-rated.json", HandoffCompleteRequest{
 		GrantID: "grant-for-one-command", Summary: "Retro done.", Commit: "c0ffee5a1d2b3c4d5e6f708192a3b4c5d6e7f809",
 		PlanRating: new(3), PlanReason: new("The tester found the bug the plan had left out."),
@@ -598,6 +612,7 @@ type planRatingCase struct {
 // down as a verdict, and an accepted case's fact is its issue's and carries the rating and the
 // reason as they were sent.
 func TestPlanRatingCasesGolden(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 
 	rated := func(name string, rating int, reason string) planRatingCase {
@@ -731,6 +746,7 @@ func completionSpent(t *testing.T, h *harness, key string) bool {
 //   - A rated completion read held and judged in implementing: PLAN_RATING_UNEXPECTED, naming
 //     implementing, the phase the workflow read, with nothing recorded.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
+	t.Parallel()
 	// standing is how the issue stands when its completion is sent: in its phase, held from it, or
 	// held from it and retried inside the fact's transaction before the workflow reads it.
 	type standing int
@@ -846,6 +862,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 // recorded. The same completion without the rating is then taken on the reviewer's row, and the
 // issue stays in retro unrated.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	seedApproval(t, h, "LEGION-208", "ccddee")

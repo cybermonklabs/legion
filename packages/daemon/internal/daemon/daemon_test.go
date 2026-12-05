@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,7 +106,16 @@ func shortTempDir(t *testing.T) string {
 // records are its own, its port is one nothing else holds, and its state directory is its alone.
 // Every limit and timeout is the shipped default, `review_round_cap` among them: a pane's `legion`
 // tool reads GET /legion/v1/state through the daemon API contract, which takes a positive cap alone.
+// Its database is the test's clone (testDSN).
 func testConfig(t *testing.T) config.Config {
+	t.Helper()
+	return testConfigWithDSN(t, testDSN(t))
+}
+
+// testConfigWithDSN is testConfig on dsn, a database the caller holds itself (a clone of its own,
+// a store of an earlier release, an address nothing serves), in place of testDSN's: the test then
+// clones no database it would not use. testConfig is this on testDSN.
+func testConfigWithDSN(t *testing.T, dsn string) config.Config {
 	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
@@ -126,7 +136,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -147,6 +157,82 @@ func testConfig(t *testing.T) config.Config {
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
 	}
+}
+
+// testConfigWithDSN and workflowConfigWithDSN configure the database their caller names and clone
+// none: testDSN records no clone for the test, and every other field is the one testConfig and
+// workflowConfig give, but for those each call makes its own (the project, the port, the state
+// directory, the token files and the Dispatch board). testDSN keeps its two rules: two calls with
+// one t answer the one clone, and a test that sets LEGION_TEST_PG_DSN itself is handed what it set,
+// with no clone either. The caller's database here is an address nothing serves, which no daemon
+// in this test opens.
+func TestTestConfigWithDSNAvoidsDuplicateCloneAndPreservesOverrides(t *testing.T) {
+	// Not parallel: its last case calls t.Setenv on LEGION_TEST_PG_DSN, the variable testDSN reads.
+	const (
+		own  = "postgres://legion@127.0.0.1:1/own?sslmode=disable"
+		nats = "nats://127.0.0.1:1"
+	)
+	cloned := func(t *testing.T) string {
+		t.Helper()
+		if clone, ok := testClones.Load(t); ok {
+			return clone.(string)
+		}
+		return ""
+	}
+	t.Run("testConfigWithDSN", func(t *testing.T) {
+		cfg := testConfigWithDSN(t, own)
+		if cfg.PostgresDSN != own {
+			t.Errorf("testConfigWithDSN configured the database %q, want the caller's %q", cfg.PostgresDSN, own)
+		}
+		if clone := cloned(t); clone != "" {
+			t.Fatalf("testConfigWithDSN cloned a database of its own beside the caller's: testDSN holds %q for the test", clone)
+		}
+		base := testConfig(t)
+		if clone := cloned(t); clone == "" || base.PostgresDSN != clone || testConfig(t).PostgresDSN != clone || testDSN(t) != clone {
+			t.Fatalf("testConfig configured %q and testDSN holds %q for the test, want the one clone on every call", base.PostgresDSN, clone)
+		}
+		cfg.Project, cfg.Port, cfg.DaemonURL, cfg.StateDir, cfg.OperatorTokenFile, cfg.PostgresDSN =
+			base.Project, base.Port, base.DaemonURL, base.StateDir, base.OperatorTokenFile, base.PostgresDSN
+		if !reflect.DeepEqual(cfg, base) {
+			t.Fatalf("testConfigWithDSN's configuration differs from testConfig's past the fields each call makes its own:\n%+v\nwant\n%+v", cfg, base)
+		}
+	})
+	t.Run("workflowConfigWithDSN", func(t *testing.T) {
+		cfg := workflowConfigWithDSN(t, nats, own)
+		if cfg.PostgresDSN != own {
+			t.Errorf("workflowConfigWithDSN configured the database %q, want the caller's %q", cfg.PostgresDSN, own)
+		}
+		if clone := cloned(t); clone != "" {
+			t.Fatalf("workflowConfigWithDSN cloned a database of its own beside the caller's: testDSN holds %q for the test", clone)
+		}
+		if !slices.Equal(cfg.NatsURLs, []string{nats}) || cfg.DispatchURL == "" || cfg.DispatchTokenFile == "" || len(cfg.Projects) != 1 {
+			t.Fatalf("workflowConfigWithDSN configured NATS %v, Dispatch %q with the token file %q and the projects %v, want the workflow's",
+				cfg.NatsURLs, cfg.DispatchURL, cfg.DispatchTokenFile, cfg.Projects)
+		}
+		base := workflowConfig(t, nats)
+		if clone := cloned(t); clone == "" || base.PostgresDSN != clone {
+			t.Fatalf("workflowConfig configured %q and testDSN holds %q for the test, want its clone", base.PostgresDSN, clone)
+		}
+		cfg.Project, cfg.Port, cfg.DaemonURL, cfg.StateDir, cfg.OperatorTokenFile, cfg.PostgresDSN =
+			base.Project, base.Port, base.DaemonURL, base.StateDir, base.OperatorTokenFile, base.PostgresDSN
+		cfg.DispatchURL, cfg.DispatchTokenFile, cfg.Projects = base.DispatchURL, base.DispatchTokenFile, base.Projects
+		if !reflect.DeepEqual(cfg, base) {
+			t.Fatalf("workflowConfigWithDSN's configuration differs from workflowConfig's past the fields each call makes its own:\n%+v\nwant\n%+v", cfg, base)
+		}
+	})
+	t.Run("a LEGION_TEST_PG_DSN the test sets", func(t *testing.T) {
+		const set = "postgres://legion@127.0.0.1:1/set?sslmode=disable"
+		t.Setenv("LEGION_TEST_PG_DSN", set)
+		if got := testConfig(t).PostgresDSN; got != set {
+			t.Errorf("testConfig configured %q under the test's own LEGION_TEST_PG_DSN, want %q", got, set)
+		}
+		if got := workflowConfig(t, nats).PostgresDSN; got != set {
+			t.Errorf("workflowConfig configured %q under the test's own LEGION_TEST_PG_DSN, want %q", got, set)
+		}
+		if clone := cloned(t); clone != "" {
+			t.Errorf("testDSN cloned %q under the test's own LEGION_TEST_PG_DSN, want none", clone)
+		}
+	})
 }
 
 // copyDir copies the tree under source to destination.
@@ -478,8 +564,7 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 // attempts is the production policy's.
 func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig(t)
-	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
+	cfg := testConfigWithDSN(t, secretDSN("127.0.0.1:1"))
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeOpenRetry = &bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: storeOpenRetry.Attempts}
 	var logs syncBuffer
@@ -611,8 +696,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	t.Parallel()
 	address, connections := refusingPostgres(t, "28P01", `password authentication failed for user "legion"`)
-	cfg := testConfig(t)
-	cfg.PostgresDSN = secretDSN(address)
+	cfg := testConfigWithDSN(t, secretDSN(address))
 	var logs syncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -2403,12 +2487,26 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 	return workflowConfigOn(t, natsURL, workflowDispatch)
 }
 
+// workflowConfigWithDSN is workflowConfig on dsn, a database the caller holds itself
+// (testConfigWithDSN).
+func workflowConfigWithDSN(t *testing.T, natsURL, dsn string) config.Config {
+	t.Helper()
+	return workflowConfigOnWithDSN(t, natsURL, dsn, workflowDispatch)
+}
+
 // workflowConfigOn is workflowConfig over the Dispatch board that board starts for the
 // configuration's project, in place of workflowConfig's own: a test that passes its own board here
 // starts no second one.
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
-	cfg := testConfig(t)
+	return workflowConfigOnWithDSN(t, natsURL, testDSN(t), board)
+}
+
+// workflowConfigOnWithDSN is workflowConfigOn on dsn, a database the caller holds itself
+// (testConfigWithDSN). workflowConfigOn is this on testDSN.
+func workflowConfigOnWithDSN(t *testing.T, natsURL, dsn string, board func(t *testing.T, project string) string) config.Config {
+	t.Helper()
+	cfg := testConfigWithDSN(t, dsn)
 	// Boot reads this process's environment for the real gh, which TestMain names once for every
 	// test (LEGION_GH_PATH): the first gh on a machine's PATH may be a script, which boot refuses
 	// (RefuseScriptGH).

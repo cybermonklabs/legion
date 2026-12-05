@@ -33,7 +33,10 @@ const copyRefillLine = "workflow: the first boot on this release refilled the co
 func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	t.Parallel()
 	var listing atomic.Pointer[[]map[string]any]
-	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+	// The database as the release before dispatchValueSequencesMigration leaves it, so the boot's
+	// own Store.Migrate applies that one over the rows seeded here.
+	st, dsn := storeWithholding(t, "legion_copy_refill", dispatchValueSequencesMigration)
+	cfg := workflowConfigOnWithDSN(t, workflowNATS(t), dsn, func(t *testing.T, project string) string {
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case servedBootCall(t, w, r, project):
@@ -47,10 +50,6 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 			}
 		})
 	})
-	// The database as the release before dispatchValueSequencesMigration leaves it, so the boot's
-	// own Store.Migrate applies that one over the rows seeded here.
-	st, dsn := storeWithholding(t, "legion_copy_refill", dispatchValueSequencesMigration)
-	cfg.PostgresDSN = dsn
 	pool := st.Pool()
 	project := cfg.Project
 	first, second, third := project+"-1", project+"-2", project+"-3"
