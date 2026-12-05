@@ -957,8 +957,8 @@ export function createLegionTool(deps: {
         "A `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
         "holds, since an agent passes no work that it wrote. This release stores " +
         "each key and the name of its agent, a key keeping the name it held, any other agent taking the name of its first step's role, " +
-        "and an agent of a key whose role's name another agent holds, or a second agent with no key of a role whose name another " +
-        "agent with no key holds, taking that name with a number, as " +
+        "and an agent whose role's name another agent of the version took, or an agent of a key whose role's name another key " +
+        "held, taking that name with a number, as " +
         "`implementer-2`. In a plan of several tasks it runs each step on the claim of the agent its plan names, and in a plan " +
         "of one task it runs each step in the agent of its role. A " +
         "task that names none runs the project's default steps. A task's `needs` names each task it needs, each as a reference " +
@@ -974,7 +974,7 @@ export function createLegionTool(deps: {
         "that kind (PLAN_REFUSED, which also refuses a need of no task of the plan or of another issue, a task that needs itself, " +
         "more than one task that no task needs, a version that removes a running task, changes more of it than its text, moves the " +
         "base of its pull request or makes another task need the running task that no task needs: stop it with stop_task first; " +
-        "a version in which an agent with no key would take a name a key of this version or an earlier one holds; " +
+        "a version in which an agent with no key would take a name a key held in an earlier version; " +
         "and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
