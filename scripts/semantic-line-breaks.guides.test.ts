@@ -1,4 +1,6 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of docs/rollbacks and the checker it spawns.
+// Checks guide layout on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI's
+// guide-layout step, behind the guide_layout filter that names the guides below, every Markdown
+// file of docs/rollbacks and the checker it spawns.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,22 +8,23 @@ import { join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { STUBBED, splitGuide } from "./kubernetes-rollback-layout.ts";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
 /** The root guide, the contributing guide, the e2e README and the Kubernetes doc. */
 const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/kubernetes.md"];
-/**
- * The directory of the rollback files, which carry on the Kubernetes doc's list of migrations, each
- * with its release's rollback section, beside their README.
- */
+/** The rollback directory holds migration entries and a directory for section-only pages. */
 const ROLLBACKS = "docs/rollbacks";
 
-/** Every Markdown file of ROLLBACKS, the README among them, read from the directory as it stands. */
+/** The migration pages, section-only pages, and rollback README. */
 function rollbackFiles() {
-  return readdirSync(resolve(REPO_ROOT, ROLLBACKS), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${ROLLBACKS}/${entry.name}`)
+  return [ROLLBACKS, `${ROLLBACKS}/sections`]
+    .flatMap((directory) =>
+      readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+        .map((entry) => `${directory}/${entry.name}`)
+    )
     .sort();
 }
 
@@ -61,6 +64,61 @@ test("the rollback files keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
+});
+
+test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  const layout = splitGuide(guide);
+  expect(
+    [...layout.files.keys()],
+    "run `bun scripts/kubernetes-guide-entries.ts` to move an inline section"
+  ).toEqual([]);
+  expect(layout.guide).toBe(guide);
+});
+
+test("the Kubernetes doc refuses migration entries outside the rollback files", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  const waysBack = "A rollback of a store that #9999's release migrated runs its way back first.";
+  const entry = "20990101000009_ninth is named here in passing.";
+  const planted = guide
+    .replace(/^A later release whose rollback runs a way back .*$/m, `$&\n\n${waysBack}`)
+    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
+  expect(planted).not.toBe(guide);
+  expect(() => splitGuide(planted)).toThrow(waysBack);
+  expect(() => splitGuide(planted)).toThrow(entry);
+});
+
+test("historical guide anchors retain their checked-in procedure destinations", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  const pointers = Array.from(
+    guide.matchAll(
+      /^#### (.+)\n\nThis section is a file of its own: \[`[^`]+`\]\((rollbacks\/[^#]+)#([^)]+)\)\.$/gm
+    )
+  );
+  expect(pointers).toHaveLength(STUBBED.size);
+  const links = new Map<string, { file: string; fragment: string }>();
+  for (const pointer of pointers) {
+    const heading = pointer[1];
+    const file = pointer[2];
+    const fragment = pointer[3];
+    if (heading === undefined || file === undefined || fragment === undefined) {
+      throw new Error("A historical guide anchor must include a heading, file, and fragment");
+    }
+    links.set(heading, { file, fragment });
+  }
+  for (const heading of STUBBED) {
+    const link = links.get(heading);
+    if (link === undefined) throw new Error(`The guide no longer links to ${heading}`);
+    expect(readFileSync(resolve(REPO_ROOT, "docs", link.file), "utf8").split("\n")).toContain(
+      `# ${heading}`
+    );
+    expect(link.fragment).toBe(
+      heading
+        .toLowerCase()
+        .replaceAll(" ", "-")
+        .replaceAll(/[^\p{L}\p{N}_-]/gu, "")
+    );
+  }
 });
 
 interface MarkdownNode {

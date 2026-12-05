@@ -443,14 +443,12 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: Guides and rollback pages
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The step checks semantic line breaks in the six guides, the rollback pages, and the rollback README.
+It also runs the rollback layout tests and the Git tests of the carry command.
+The `guide_layout` filter names the three test files, their shared fixtures, the line-break checker, the layout module, and the carry command.
+The `tooling_checks` filter selects their parent job so this step can run for those changes.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -524,11 +522,10 @@ The guide-layout step's own files: its gate is the guide_layout filter, and a gu
 change has to select this job for it, since a job's `if:` tests one changes output and a
 step gate decides nothing in a job that was not selected.
 
-## guide_layout: The guides' layout step of the tooling-checks job (ci-job-test.yaml's
+## guide_layout: Guide layout and rollback carry tests
 
-The guides' layout step of the tooling-checks job (ci-job-test.yaml's
-"Check the guides' semantic line breaks"), gated on exactly the files that step
-reads, which the guide_layout_files group holds and the job's own filter names too.
+The tooling-checks job's guide layout and rollback carry tests run in `ci-job-test.yaml`.
+The `guide_layout_files` group lists the files the step reads and the job's filter selects them.
 The job's other steps read none of the guides, so a run that changed none of them skips
 that step.
 
