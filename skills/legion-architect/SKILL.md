@@ -97,8 +97,8 @@ Wait for a `ci_check` run still going; a name no run answers is yours to correct
 
 ## 7. Close
 
-The issue closes once its pull request has merged, it is in `merging` and every issue beneath it has left the workflow.
-Nothing after that close is yours (`skill://legion-architect/references/acceptance.md`, "The close").
+The merge puts the issue in `verifying`, and its checks close it;
+nothing after it is yours (`skill://legion-architect/references/acceptance.md`, "The close").
 
 ## Escalation judgment
 

@@ -42,16 +42,12 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
-	searchItems, err := r.schemaCarriesSearchItems(ctx)
-	if err != nil {
-		return err
-	}
-	if searchItems {
+	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
 			return err
 		}
 	}
-	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
+	if err := r.checkNoOwedWork(ctx); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
@@ -75,21 +71,6 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	}
 	fmt.Fprintf(r.out, "  document_search fill rows %d in %s\n", written, time.Since(started).Round(time.Millisecond))
 	return nil
-}
-
-// searchItemsQueueTable answers whether the schema carries search_items_queue (20261201082432),
-// read once from the catalogue as buildEverySearchTermStats reads its schema: the measurement
-// protocol seeds with --no-migrate a database migrated from the release before, and one before
-// 20261201082432 has neither the queue nor the search table it feeds, so nothing is owed there.
-const searchItemsQueueTable = `select to_regclass('search_items_queue') is not null`
-
-// schemaCarriesSearchItems answers searchItemsQueueTable.
-func (r *seedRun) schemaCarriesSearchItems(ctx context.Context) (bool, error) {
-	var present bool
-	if err := r.database.Pool.QueryRow(ctx, searchItemsQueueTable).Scan(&present); err != nil {
-		return false, fmt.Errorf("look for the search items queue: %w", err)
-	}
-	return present, nil
 }
 
 // settleSearchItems drains search_items_queue, which 20261201082432's triggers filled with a row
@@ -120,20 +101,18 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 }
 
-// owedWorkCounts is the six counts that must all be zero for the data set to be settled: the
+// owedWorkCounts is five of the counts that must all be zero for the data set to be settled: the
 // documents owed a block index, the bodies owed a grammar pass, the items owed a block index,
-// the mentions owed an excerpt, the mentions holding an excerpt older than their document's
-// latest version, and the document_search fill records not done. The third reads the three state
-// tables the block index reconciliation reads (docs/block_index.go), an ask's parts among them,
-// since every ask is written owed its parts and the seed's own index of them is what clears the
-// mark. The fifth is the one a seed has to be told about: a mention whose excerpt_version is
-// below its document's highest version number is one refs.MarkStaleExcerpts re-owes, and the
-// documents with 28 versions make that the common case for a seed that wrote 1. The sixth is
-// 20261101182501's progress row: a server whose boot reads that record not done rewrites every
-// document's document_search row, which queues each document for the search table again. The
-// items owed a search table row are counted beside these (searchItemsOwed), on a schema that
-// carries the search table's queue, and what the block index's window arm is owed with that
-// arm's own reads (checkNoOwedWindows).
+// the mentions owed an excerpt, and the document_search fill records not done. The third reads
+// the three state tables the block index reconciliation reads (docs/block_index.go), an ask's
+// parts among them, since every ask is written owed its parts and the seed's own index of them
+// is what clears the mark. The fifth is 20261101182501's progress row: a server whose boot reads
+// that record not done rewrites every document's document_search row, which queues each document
+// for the search table again. The excerpts a server would owe again are counted beside these, by
+// the rule of the schema the database carries (staleExcerptCounts,
+// staleExcerptCountsBeforeFreshness), the items owed a search table row on a schema that carries
+// the search table's queue (searchItemsOwed), and what the block index's window arm is owed with
+// that arm's own reads (checkNoOwedWindows).
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
@@ -141,34 +120,75 @@ const owedWorkCounts = `
 	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
-	       (select count(*) from refs r
+	       (select count(*) from document_search_backfill where not done)`
+
+// staleExcerptCounts is the excerpt work refs.MarkStaleExcerpts would do on a schema that carries
+// reference_excerpt_freshness (20261204150510), the two counts a seed has to be told about: the
+// mentions stamped below their document's latest version whose document's freshness is missing or
+// below that version too, which it would owe again, and the documents holding a mention whose
+// freshness is missing or below their latest version (its staleExcerptDocumentsQuery), whose
+// freshness row it would write. The documents with 28 versions make the first the common case for
+// a seed that stamped its excerpts at version 1, and the second is the one a seed that stamped
+// them at the latest version but recorded no freshness fails on: such a seed owes no mention, and
+// a server's first pass would still write the freshness row of every document holding one.
+// Each document's latest version and freshness are read through their keys, as
+// MarkStaleExcerpts reads them.
+const staleExcerptCounts = `
+	select (select count(*) from refs r
+	         cross join lateral (select coalesce(max(v.number), 0) as number from artifact_versions v
+	                              where v.artifact_id = r.from_id::uuid) latest
+	         where r.from_kind = 'artifact'
+	           and r.excerpt_version < latest.number
+	           and coalesce((select f.version from reference_excerpt_freshness f
+	                          where f.artifact_id = r.from_id::uuid), 0) < latest.number),
+	       (select count(*) from artifacts a
+	         where exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
+	           and coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0)
+	               < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id))`
+
+// staleExcerptCountsBeforeFreshness is staleExcerptCounts on a schema before 20261204150510, which
+// has no reference_excerpt_freshness and so names none (a statement that names a table that is not
+// there fails whole): by the rule of that release's refs.MarkStaleExcerpts, every mention stamped
+// below its document's latest version is owed again, and no document is owed a freshness row,
+// since that release keeps none.
+const staleExcerptCountsBeforeFreshness = `
+	select (select count(*) from refs r
 	         where r.from_kind = 'artifact'
 	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
 	                                     where v.artifact_id = r.from_id::uuid)),
-	       (select count(*) from document_search_backfill where not done)`
+	       0`
 
 // searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
 // which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
-// statement of its own rather than a seventh count of owedWorkCounts because a schema migrated
-// from the release before has no such table (searchItemsQueueTable), and a statement that names a
-// table that is not there fails whole.
+// statement of its own rather than a count of owedWorkCounts because a schema migrated from the
+// release before has no such table (seedRun.searchItems), and a statement that names a table that
+// is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-// checkNoOwedWork holds the database to the counts of owedWorkCounts, and to searchItemsOwed where
-// searchItems says the schema carries the search table's queue.
-func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
-	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
-	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
+// checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
+// where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
+// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems).
+func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
-	if searchItems {
+	staleCounts := staleExcerptCountsBeforeFreshness
+	if r.excerptFreshness {
+		staleCounts = staleExcerptCounts
+	}
+	if err := r.database.Pool.QueryRow(ctx, staleCounts).Scan(&stale, &staleDocuments); err != nil {
+		return fmt.Errorf("count the stale excerpts: %w", err)
+	}
+	if r.searchItems {
 		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|stale|docSearchFill|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version, %d document_search fills not finished and %d items owed a search table row",
-			blocks, grammar, items, excerpts, stale, docSearchFill, search)
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
 	}
 	return nil
 }

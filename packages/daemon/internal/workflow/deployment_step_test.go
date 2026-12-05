@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1308,20 +1309,26 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 }
 
 // A close reaches every claim its issue may hold, the claim of a role the deployment defines
-// among them, read from the roles the issue's phases rows name: a merged child's close retires the
-// checker's claim with the six (and leaves out the tester that works a production check); a child
-// moved to backlog suspends it; and a root's close suspends it as its tree lingers.
+// among them, read from the roles the issue's phases rows name. A merge stands the issue in
+// verifying and retires nobody (TestAMergedChildWaitsInVerifyingAndRetiresNobody), so each close
+// below comes after the merge: a merged child's close on its checks retires the checker's claim
+// with the six; a person's done of a merged child whose production check is still to open retires
+// it with the six but the tester, whose claim that check spares; a child moved to backlog suspends
+// it; and a root's close, a person's done after its merge, suspends it as its tree lingers.
 func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
 	t.Run("a merged child", func(t *testing.T) {
 		pool := migratedPool(t)
-		applyRefusingNothing(t, pool, closingTree(t, pool, ""), merged)
+		engine := closingTree(t, pool, "")
+		applyRefusingNothing(t, pool, engine, merged)
+		readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
 		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", "")
 	})
 	t.Run("a merged child with a production check", func(t *testing.T) {
 		pool := migratedPool(t)
-		applyRefusingNothing(t, pool, closingTree(t, pool, claim.RoleTester), merged)
+		applyRefusingNothing(t, pool, closingTree(t, pool, claim.RoleTester), merged, intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
+			Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", claim.RoleTester)
 	})
 	t.Run("a child moved to backlog", func(t *testing.T) {
@@ -1338,7 +1345,8 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 		root := stepRoot(t, pool, phase.Merging)
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-		applyRefusingNothing(t, pool, deploymentEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+		applyRefusingNothing(t, pool, deploymentEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
+			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
@@ -1346,8 +1354,9 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	})
 }
 
-// The claim of a role of a task a later version of the plan removed is reached too: its phases row
-// stays when the plan in force names the role no more.
+// The claim of a role of a task a later version of the plan removed is reached too, at the close
+// on the checks after the merge: its phases row stays when the plan in force names the role no
+// more.
 func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1358,6 +1367,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	})
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
 
 	if closed := superviseRequests(t, pool, "issue_close"); closed["LEGION-209/checker"] != 1 {
 		t.Fatalf("issue_close rows %v, want one for the checker, whose task the plan in force no longer holds", closed)
@@ -1365,6 +1375,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 }
 
 // A linger's end closes the claim of a role the deployment defines of each member, beside the six.
+// The root's close on its checks after its merge begins the linger.
 func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1374,11 +1385,21 @@ func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	// No production check, which would hold the tree's close open past the linger.
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
 		Clock: func() time.Time { return stepClock }}, nil)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
+		passingRead(root.Key, root.Generation))
 
 	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
 
 	wantEachRole(t, superviseRequests(t, pool, "tree_close"), root.Key, "")
+}
+
+// passingRead is the outbox's read of key's checks at generation a second after stepClock, and so
+// after the entry into verifying of an engine on that clock: as for readPassing, its Verification
+// document holds no check and Dispatch lists no child, so the close waits for nothing the read
+// decides.
+func passingRead(key string, generation uint64) intake.CloseChecksRead {
+	return intake.CloseChecksRead{Issue: key, Generation: generation, ReadAt: stepClock.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}
 }
 
 // The owner's stop_task while a role the deployment defines runs stops that role's process and
