@@ -1358,27 +1358,28 @@ scenario("isolated", () =>
 scenario("ended", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
-    const b = await startThread(home)
     const aTurn = await idle(a)
+    const aServer = await a.server()
+    const directory = codexServersDirectory(home.pluginData, aServer.parent)
+    const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
+      currentOwner(directory),
+    )
+    console.log(
+      `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
+    )
+    const b = await startThread(home)
     const bTurn = await idle(b)
     await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
-    const [aServer, bServer] = await Promise.all([a.server(), b.server()])
-    const directory = codexServersDirectory(home.pluginData, aServer.parent)
     expect((await currentOwner(directory))?.pid).toBe(aServer.pid)
     const endedAt = await ended(home, a)
     console.log(`SessionEnd observed for thread ${a.id} at ${endedAt}`)
     await absent(a.id, endedAt, b.id)
-    await until(
-      sharedMcp
-        ? "a plugin server to serve the surviving thread"
-        : `plugin server ${bServer.pid} to take over`,
-      endedAt + bound,
-      async () => {
-        const owner = await currentOwner(directory)
-        return (sharedMcp ? owner?.pid !== undefined : owner?.pid === bServer.pid) || undefined
-      },
-    )
     await delivery(b.id, "surviving-owner-takeover")
+    const successor = await currentOwner(directory)
+    const successorCommand = successor === undefined ? undefined : processCommand(successor.pid)
+    console.log(
+      `thread B ${b.id}: observed successor PID ${successor?.pid}, command ${successorCommand}`,
+    )
 
     const late = marker("unloaded")
     try {

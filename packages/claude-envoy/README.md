@@ -417,6 +417,10 @@ With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
 It exits 0 only when all versions pass.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
+The `ended` case starts B only after A's first turn ends and an owner entry is published.
+It requires A's plugin server to be the owner before A unloads.
+After that unload, it checks B's listing and nonce delivery, not the successor's identity.
+It prints the observed successor PID and command.
 The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
