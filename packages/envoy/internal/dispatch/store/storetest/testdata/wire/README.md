@@ -14,16 +14,17 @@ Each line is one write of the client (`"dir":"C"`) or one read of the server's a
 
 ## Capturing again
 
-While `CAPTURE_PG_WIRE_DIR` names a directory, `captureWire` (`sent_wire_test.go`) captures each connection of a test that passes it to `SentStore`, as `TestSentStatementsEndsARoundTripAtEachSync` does.
-Run from `packages/envoy`, against the test server that `DISPATCH_TEST_DATABASE_URL` names:
+While `CAPTURE_PG_WIRE_DIR` names a directory, `captureWire` (`sent_wire_test.go`) captures each pool connection of a test that passes it to `SentStore`, as `TestSentStatementsEndsARoundTripAtEachSync` does.
+Run from `packages/envoy`, against the test server that `DISPATCH_TEST_DATABASE_URL` names, with `PGAPPNAME=wire-capture`:
+every exchange of a fixture row must name the `application_name` `wire-capture` (`TestSentStatementsReadsTheCapturedWire`), and `captureWire` sets none itself.
 
 ```sh
-CAPTURE_PG_WIRE_DIR="$TMPDIR/question-map-wire" go test ./internal/dispatch/store/storetest -run '^TestSentStatementsEndsARoundTripAtEachSync$' -count=1 -v
-CAPTURE_PG_WIRE_DIR="$TMPDIR/question-map-wire" go test ./internal/dispatch/store/storetest -run '^TestSentStatementsReadsTheCapturedWire$' -count=1 -v
+export CAPTURE_PG_WIRE_DIR="${TMPDIR:-/tmp}/wire-capture" PGAPPNAME=wire-capture
+go test ./internal/dispatch/store/storetest -run '^TestSentStatementsEndsARoundTripAtEachSync$' -count=1 -v
+go test ./internal/dispatch/store/storetest -run '^TestSentStatementsReadsTheCapturedWire$' -count=1 -v
 ```
 
-The first command writes `<test>.<connection>.jsonl` for each connection, and `<test>.<connection>.trips.json` with the exchanges that the recorder read live.
+The first command writes `<test>-<subtest>.<connection>.jsonl` for each connection (the subtest's name with its spaces as `_`), and `<test>-<subtest>.<connection>.trips.json` with the exchanges that the recorder read live.
 The second command replays each capture in that directory, cut at every offset.
 It fails unless the replay reads those exchanges again, with nothing that the recorder could not read and no incomplete message.
-The capture mode was checked against a server that answered `show server_version` with `18.7 (Debian 18.7-1.pgdg13+5)`, the same version that the fixtures report, with pgx v5.13.0.
-A capture copied into this directory becomes a fixture only when it gets its own row in `TestSentStatementsReadsTheCapturedWire`.
+A capture copied into this directory becomes a fixture only when it gets its own row in `TestSentStatementsReadsTheCapturedWire`, and `readWire` reads `<row name>.jsonl`, so the file is renamed to the row's name.
