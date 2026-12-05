@@ -862,6 +862,39 @@ run_tool "$root" retries
 check "passes a loop that runs each test once, a fetch's retry, and a loop that only names a test" \
   "$(is "$status|$(has_text "$out" FAIL)" '0|false')"
 
+echo "case: a test retry written on a step's one-line run fails retries"
+# The same loops as above, but as a workflow step's or a composite action step's `run:` value on
+# the key's own line, the form a short step takes.
+root=$(fixture retry-one-line-run)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Test
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Flaky loop
+        run: until bun test; do sleep 1; done
+      - run: for retry in 1 2 3; do go test ./... && break; done
+YAML
+mkdir -p "$root/.github/actions/check"
+cat > "$root/.github/actions/check/action.yml" <<'YAML'
+name: Check
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: while ! .github/scripts/x.test.sh; do sleep 1; done
+YAML
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the workflow step's until loop" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}8	")"
+check "flags the workflow step's for loop that breaks when go test passes" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/workflows/ci\.yaml${colon}9	")"
+check "flags the action step's while loop" \
+  "$(contains "$out" "^FAIL:test-retry	[^	]*	\.github/actions/check/action\.yml${colon}6	")"
+
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
 # ---------------------------------------------------------------------------
