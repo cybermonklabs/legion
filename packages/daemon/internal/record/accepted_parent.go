@@ -46,8 +46,8 @@ func OpenBeneath(chains *Chains, key string) []string {
 // WorkBeneath is the issues beneath key whose work has still to happen: OpenBeneath less the
 // issues whose close waits in verifying, whose work merged and is on the base already (D10). It
 // is what the acceptance of an issue waits for — the architect's sign-off (workflow's
-// acceptanceHeldOver) and a parent's hold before its retro (HoldForChildren's Beneath, and
-// acceptanceHeldOver in the workflow) — where its close waits for OpenBeneath whole, a child in
+// acceptanceHeldOn) and a parent's hold before its retro (HoldForChildren's Beneath, and
+// acceptanceHeldOn in the workflow) — where its close waits for OpenBeneath whole, a child in
 // verifying included: the parent's head should carry that child's fix, and its own close waits
 // until the child closes.
 func WorkBeneath(chains *Chains, key string) []string {

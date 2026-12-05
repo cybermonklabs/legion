@@ -223,8 +223,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   awaiting its merge to `verifying`, where its close waits for its checks, for the issues beneath
   it and for each direct Dispatch child to be done, parked children included
   ([the close](/legion/legion/concepts/#the-close)).
-  The daemon tells the architect `pr-merged` if the issue is out of Legion's work, is not
-  awaiting its merge or has a child that is not done.
+  The daemon tells the architect `pr-merged` if the issue is out of Legion's work or is not
+  awaiting its merge, and `close-waits` when the merge moves it to `verifying`, naming each
+  issue beneath it and each child that is not done.
   A close without merging tells the architect `pr-closed-unmerged`.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.

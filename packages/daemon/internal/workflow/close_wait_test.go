@@ -567,7 +567,7 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 // dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da; INFRA-5580's design: a
 // child in verifying holds the close of its parent). The control is the same child done, which
 // holds nothing.
-func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
+func TestAChildTheChainDoesNotLinkHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	const own = "LEGION-301"
 	for _, tc := range []struct {

@@ -397,7 +397,7 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 // retired claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) architectComing(ctx context.Context, route noticeRoute, key string, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if !record.ClaimEnded(state) || r.pool == nil || r.records == nil || route.chains == nil {
+	if r.pool == nil || r.records == nil || route.chains == nil {
 		return false, nil
 	}
 	for _, at := range append([]string{key}, route.chains.Above(key)...) {

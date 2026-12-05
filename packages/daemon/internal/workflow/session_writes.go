@@ -79,13 +79,15 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	}
 	// The owning architect's done on a child whose work merged is set back like any other
 	// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
+	// The chains the write was judged on hold the child's chain still: the writes since are the
+	// child's own record and its status row, and no link of its chain or record above it.
 	if agent && write.Status == record.DoneStatus {
-		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		byChecks, err := e.closesByChecks(ctx, tx, chains.Chains, issue)
 		if err != nil {
 			return false, err
 		}
 		if byChecks {
-			return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
+			return true, e.architectsDoneSetBack(ctx, tx, chains.Chains, issue.Key, fact.ActorSession)
 		}
 	}
 	return true, e.tellSetBack(ctx, tx, issue, write, agent)
@@ -231,7 +233,7 @@ func (e *Engine) architectAbovesMove(ctx context.Context, tx pgx.Tx, chains *rec
 		return false, nil
 	}
 	if write.Status == record.DoneStatus {
-		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		byChecks, err := e.closesByChecks(ctx, tx, chains, issue)
 		if err != nil || byChecks {
 			return false, err
 		}
@@ -425,9 +427,14 @@ func (e *Engine) setBackQueued(ctx context.Context, tx pgx.Tx, key string, setBa
 // taken moves the record as a person's move of that status does (applyStatus): it leaves the
 // workflow, or comes back to it, over every status write the daemon queued. A write set back
 // leaves the record at the status the writes before it left it, and an outside session's set-back
-// is told as at its event (tellSetBack). A write of the status the record already holds moves
-// nothing, as its event would not. On a chain no issue of which carries the legion label every
-// write is anyone's to make, so judgeSessionWrite takes each.
+// is told as at its event (tellSetBack). An agent's done on a child whose work merged is set back
+// as at its event too (sessionStatusWrite): its writer is told and the child's close is judged
+// (architectsDoneSetBack), after the one status write the list queues, as the event's set-back
+// queues its own status write first, so the close the judgement may queue comes after it. A write
+// taken later supersedes that set-back, as it does every status write the daemon queued. A write
+// of the status the record already holds moves nothing, as its event would not. On a chain no
+// issue of which carries the legion label every write is anyone's to make, so judgeSessionWrite
+// takes each.
 //
 // Dispatch shows the last write, or the daemon's own echo after it, which the record holds
 // (DispatchStatus), so the daemon queues at most one write for the whole list: the record's final
@@ -446,6 +453,10 @@ func (e *Engine) judgeHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	// is taken, which moves records (applyStatus); a set-back writes none, so the next write reads
 	// what it read.
 	var chains writeChains
+	// doneSetBack is the session of each agent's done on a merged child set back since the last
+	// write taken, whose set-back is told and judged once the list's status write is queued, on the
+	// reading it was judged on: the writes since are the issue's own record and its status row.
+	var doneSetBack []string
 	for _, write := range writes {
 		if write.Status == current.Status {
 			continue
@@ -464,6 +475,16 @@ func (e *Engine) judgeHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 		if verdict == writeSetBack {
 			e.logOnCommit(ctx, "workflow: a held session write is set back", "issue", current.Key,
 				"session", write.Session, "claims_tree", agent, "wrote", write.Status, "status", current.Status)
+			if agent && write.Status == record.DoneStatus {
+				byChecks, err := e.closesByChecks(ctx, tx, chains.Chains, current)
+				if err != nil {
+					return err
+				}
+				if byChecks {
+					doneSetBack = append(doneSetBack, write.Session)
+					continue
+				}
+			}
 			if err := e.tellSetBack(ctx, tx, current, write, agent); err != nil {
 				return err
 			}
@@ -478,7 +499,7 @@ func (e *Engine) judgeHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 		if err != nil {
 			return err
 		}
-		current, chains = *moved, writeChains{}
+		current, chains, doneSetBack = *moved, writeChains{}, nil
 	}
 	// A move in work reads the held write as Dispatch's latest status (observedIssue); the record
 	// keeps what Dispatch shows now.
@@ -488,10 +509,17 @@ func (e *Engine) judgeHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 			return err
 		}
 	}
-	if current.Status == shown {
-		return nil
+	if current.Status != shown {
+		if err := e.enqueue(ctx, tx, current.Key, record.ReassertStatusWrite(current.Status, shown, writes[len(writes)-1].Seq)); err != nil {
+			return err
+		}
 	}
-	return e.enqueue(ctx, tx, current.Key, record.ReassertStatusWrite(current.Status, shown, writes[len(writes)-1].Seq))
+	for _, session := range doneSetBack {
+		if err := e.architectsDoneSetBack(ctx, tx, chains.Chains, current.Key, session); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // legionOnChain says whether an issue on key's Dispatch chain as chains hold it carries the

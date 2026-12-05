@@ -5276,7 +5276,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
 // committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
-// None of the six holds back any row but the ones it names. A row that is merely unclaimable
+// None of the seven holds back any row but the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
 // worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
@@ -5573,18 +5573,6 @@ func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds [
 		return time.Time{}, false, nil
 	}
 	return *next, true, nil
-}
-
-// OutboxQueued says whether the outbox still holds a row of kind for issue — due, running or
-// backing off — so the row a lane runs now counts, as an issue_branch row whose branch may not
-// exist on GitHub yet while the row is running does.
-func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
-		issue, string(kind)).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a %s row of %s is still queued: %w", kind, issue, err)
-	}
-	return queued, nil
 }
 
 // OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:

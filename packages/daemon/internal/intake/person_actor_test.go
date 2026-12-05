@@ -17,7 +17,7 @@ import (
 
 // A route's own status write says who asked for it (Requester), and the person who asked through
 // the operator's grant (PersonActor), on the event OwnStatusWrite makes. Both reach the handlers
-// when the fact api's recordOwnStatusWrite builds applies to a recorded issue, where the event the
+// when the fact of the daemon's own write (OwnWriteFact) applies to a recorded issue, where the event the
 // view was prepared in place of is what applies.
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()

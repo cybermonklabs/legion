@@ -854,8 +854,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			if first, err = r.records.RefuseBranch(ctx, tx, refusal); err != nil || !first {
 				return err
 			}
-			// The notice names the run and the phase entry the issue stands at (record.Fence), as
-			// every notice row does.
 			return record.EnqueueFenced(ctx, tx, r.records, row.Issue, branchRefusedNotice(refusal), r.now().UTC())
 		}
 		told = func() {
@@ -4873,12 +4871,11 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the issue takes the wake no more.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(role claim.Role, run store.IssueRun, wake store.DroppedWake) (store.IdleReleaseRow, error) {
-		read := record.Issue{Key: issue, Generation: run.Generation, TreeGeneration: run.TreeGeneration, HoldsGate: run.HoldsGate}
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
 		}
-		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: read.GenerationOf("start", role), Task: task,
+		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: run.StartOf(role), Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
@@ -6525,7 +6522,6 @@ func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payl
 		if err != nil || !fresh {
 			return err
 		}
-		// The notice names the run and the phase entry the issue stands at (record.Fence).
 		return record.EnqueueFenced(ctx, tx, r.records, issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	}); err != nil {
 		return fmt.Errorf("queue the notice that %s's next change starts no role at %s for want of a merged head: %w", issue.Key, branch, err)

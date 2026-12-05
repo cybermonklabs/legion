@@ -639,7 +639,6 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	var keys []record.RoleRunKey
-	var roles []claim.Role
 	for _, role := range claim.Roles {
 		if slices.Contains(skip, role) {
 			continue
@@ -650,18 +649,17 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return nil
 		}
 		keys = append(keys, record.RunKey(token, issue, role))
-		roles = append(roles, role)
 	}
 	runs, err := e.store.RoleRuns(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
-	for i, key := range keys {
+	for _, key := range keys {
 		if runs[key.Token()].Claim == nil {
 			continue
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: roles[i],
-			Generation: issue.GenerationOf("start", roles[i]), Phase: issue.Phase}); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: key.Role(),
+			Generation: issue.GenerationOf("start", key.Role()), Phase: issue.Phase}); err != nil {
 			return err
 		}
 	}

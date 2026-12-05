@@ -1095,7 +1095,7 @@ func lookWaitsWhileTheChildRuns(t *testing.T, rig checkRig) {
 func reenterChild(t *testing.T, rig checkRig) {
 	t.Helper()
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	// On this branch a person's done keeps the phase the child stood in (R20), and a todo would
+	// A person's done keeps the phase the child stood in (R20), and a todo would
 	// take it back to verifying at the same run (ReturnToWork). The record at phase done is the one
 	// the release before left at a person's done, which a todo takes into a new run (decision 8).
 	leave(t, rig.pool, "LEGION-209", phase.Done, "done")

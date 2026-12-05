@@ -242,7 +242,7 @@ func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 
 // ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and release_children
 // make: the route writes todo on the child in Dispatch and applies the event its own write makes
-// in the request (api's recordOwnStatusWrite), through the daemon's handlers, the copy of
+// in the request (intake.ApplyOwnStatusWrite), through the daemon's handlers, the copy of
 // Dispatch's issues first (blockers.Mirror): an unrecorded child's chain is read from its row there.
 func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
 	t.Helper()

@@ -209,7 +209,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		}
 	}
 	// The issues above this one on its Dispatch chain are its own chain's: the read walks it alone
-	// (ReadChainsOf), so a leave costs the same whatever the number of other issues at work.
+	// (ReadChainsOf).
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
 	if err != nil {
 		return err

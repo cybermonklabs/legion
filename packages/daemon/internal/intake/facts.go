@@ -80,8 +80,8 @@ type DispatchIssue struct {
 	At          time.Time
 	DaemonActor bool
 	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
-	// nonempty id as decoded, or the operator's own write through its grant (api's
-	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
+	// nonempty id as decoded, or the operator's own write through its grant (OwnWriteFact,
+	// StatusRowAsker). It is empty for a session, for Dispatch's own system actor, for an
 	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
 	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
 	PersonActor string

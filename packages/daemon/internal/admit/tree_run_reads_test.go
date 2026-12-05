@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tests of this file are main's of the tree's run (#5975), ported to this release, which
-// stores no tree (dispatch://INFRA-4730): the architect of an issue that holds its own design gate
-// runs on the gate's run, issues.tree_generation, which the issue's next change leaves
-// (record.Issue.ArchitectGeneration, claim.StartGeneration).
+// The tests of this file hold the run of the architect of an issue that holds its own design gate,
+// in a release that stores no tree (dispatch://INFRA-4730): that architect runs on the gate's run,
+// issues.tree_generation, which the issue's next change leaves (record.Issue.ArchitectGeneration,
+// claim.StartGeneration).
 
 // seedGateRootArchitect seeds f's root as seedArchitectWakeRoot does and marks it, and its
 // architect's claim where it has one, as holding its own design gate, as the daemon marks a root
@@ -36,19 +36,6 @@ func seedGateRootArchitect(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	if root := readRoot(t, pool, f.key); !root.HoldsGate {
 		t.Fatalf("%s after the mark holds no gate", f.key)
 	}
-}
-
-// architectStartsOf is every architect start the outbox holds for root, oldest first.
-func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.SuperviseRequest {
-	t.Helper()
-	var starts []record.SuperviseRequest
-	for _, effect := range effects(t, pool) {
-		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == root &&
-			start.Op == "start" && start.Role == claim.RoleArchitect {
-			starts = append(starts, start)
-		}
-	}
-	return starts
 }
 
 // rootsNextChange raises root's own generation as its next change does, and leaves its gate's run
@@ -149,7 +136,7 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheGatesRunIsQu
 	raised := rootsNextChange(t, pool, root)
 
 	applySweep(t, pool, admission, "after-the-next-change")
-	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
+	if starts := roleStarts(t, pool, root, claim.RoleArchitect); len(starts) != 1 {
 		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the gate's run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
 			root, startsAt(starts), raised.ArchitectGeneration(), raised.Generation)

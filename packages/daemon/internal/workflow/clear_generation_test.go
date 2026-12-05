@@ -289,8 +289,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 // it would read as the person's word again, and the new run's architect start, which names what
 // is kept, would send its architect to revise a spec the person approved. A changes request made
 // after that approval is still the person's word, and the new run keeps it for the architect that
-// now owes it. (Ported from main's adoption case, whose path this branch removed: the clear of a
-// new run is the route that remains.)
+// now owes it.
 //
 // Negative control, run when this was written: with NewRun clearing through the record's own
 // clear and a forget that deletes nothing, the changes request the approval came after is kept.
@@ -353,10 +352,8 @@ func TestANewRunForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded(t *testin
 // A todo on an issue at done during a next change opens a new run (NewRun), and the change it
 // leaves was of the generation before: the new run takes NextChange and MergerCompletionOwed with
 // that generation, as it takes the hold and the wait on a person, and raises the run of the issue's
-// gate with its generation (ruling option B on dispatch://INFRA-4730). Left set, the record named a
-// change no merge of the new generation could end, so the close waited on it for good. (Ported
-// from main's readmission case, TestReadmissionDuringANextChangeLeavesNoChangeOpen, whose path
-// this branch removed: the new run is the route that remains.)
+// gate with its generation (ruling option B on dispatch://INFRA-4730). Left set, the record would
+// name a change no merge of the new generation can end, so the close would wait on it for good.
 //
 // Negative control, run when this was written: with NewRun leaving NextChange and
 // MergerCompletionOwed as they stood, the new run keeps change 3 open and the merger owed.

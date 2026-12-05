@@ -806,8 +806,8 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 
 // closedIssue says whether issue closed: its status is done, or its phase is. An issue's own
 // status says whether it left Legion's work (R20 of dispatch://INFRA-3320), and a done that is
-// not the daemon's own close keeps the phase the issue stood in (leave), where main's release parks
-// every closed issue's phase at done. The stacked merge notice, the check a close waits for
+// not the daemon's own close keeps the phase the issue stood in (leave), while the daemon's own
+// close moves the phase to done (closeLanded). The stacked merge notice, the check a close waits for
 // (openStackedChecks), and the parent's return task (mergedChildren) all read it.
 func closedIssue(issue record.Issue) bool {
 	return issue.Status == record.DoneStatus || issue.Phase == phase.Done
@@ -870,8 +870,8 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // claim, an escalation, a stopped task's or the upgrade's data move's), on its merged pull request
 // pr, the issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task
 // another task needs never reaches it: its copy never stands in merging. The move is the table's:
-// the merge's row into verifying, where the close waits, which is every merge, since no read of
-// the checks made before it counts (transition, enterVerifying). The issues beneath it on its
+// the merge's row into verifying, which every merge takes, since no read of the checks made
+// before it counts (enterVerifying). The issues beneath it on its
 // Dispatch chain are a term of what the close waits for (record.CloseFacts.Beneath, which reads
 // record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
 // waits in verifying is among them, though it holds neither the sign-off nor a parent's hold before
@@ -891,10 +891,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
 	// keeps too (moveTask), and the move below writes the move to verifying.
 	s.issue.Phase, s.issue.Hold = phase.Merging, nil
-	if err := e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, ""); err != nil {
-		return err
-	}
-	return nil
+	return e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 }
 
 // closeMergedOn is closeMerged of issue, read by a pass that holds no scope of it: the decision

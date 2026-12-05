@@ -146,7 +146,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
 // what its version showed). Every writer of the wait goes through this, the entry into verifying
-// and a lingering tree's merge among them, so a withdrawal made before a merge reaches the first
+// among them, so a withdrawal made before a merge reaches the first
 // version written after it. A caller with one to add appends it to this.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
@@ -378,8 +378,8 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
 // view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
 // change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
-// time of its merge snapshot (GitHub's merged_at). Both entries into verifying from a merge write
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged).
+// time of its merge snapshot (GitHub's merged_at). The entry into verifying from a merge
+// (enterVerifying) writes it.
 func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	old, err := storedWaitOf(*issue)
 	if err != nil {
@@ -422,7 +422,7 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // closeWaitsReason is the close-waits notice of an entry into verifying: the merge, that the issue
 // waits there with the status testing, each issue beneath it and each child of it that is not done
-// (children, waitingChildren) that the close waits for, and where the wait is read.
+// (children) that the close waits for, and where the wait is read.
 func closeWaitsReason(issue record.Issue, number int, wait record.CloseWait, children []string) string {
 	reason := fmt.Sprintf("Pull request #%d of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", number, issue.Key, issue.Key)
 	var lists []string
@@ -432,10 +432,7 @@ func closeWaitsReason(issue record.Issue, number int, wait record.CloseWait, chi
 	if len(children) > 0 {
 		lists = append(lists, "Its close also waits for these children of it that are not done:"+bulleted(children))
 	}
-	if len(lists) == 0 {
-		return reason + " Read what the close waits for in close-wait.md and in legion state."
-	}
-	return reason + " " + strings.Join(lists, "\n") + "\nRead what the close waits for in close-wait.md and in legion state."
+	return reason + " " + strings.Join(append(lists, "Read what the close waits for in close-wait.md and in legion state."), "\n")
 }
 
 // bulleted is items one to a line, each after a dash, so a notice that names many items keeps each
@@ -663,9 +660,10 @@ func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.
 
 // askAncestorsRead queues a read of the checks of each issue above issue on its Dispatch chain
 // that stands in verifying: a change of what stands beneath an issue changes what its close waits
-// for, and the read is what reads its children from Dispatch after the change.
+// for, and the read is what reads its children from Dispatch after the change. It asks no child of
+// issue, so it reads none (record.ReadLinksOf).
 func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
+	chains, err := record.ReadLinksOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
 	if err != nil {
 		return err
 	}
@@ -962,8 +960,8 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 
 // standingTerms is one sentence for each term of stored, the issue's stored wait, that holds its
 // close, with its cause and since when it stands (D11): the read that does not count, the checks
-// changed without approval, each issue beneath and each open child, each check without a pass,
-// the production check where it holds the close with its way out, and each reported reason.
+// changed without approval, each issue beneath and each child not done, each check without a
+// pass, the production check where it holds the close with its way out, and each reported reason.
 func standingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
@@ -1017,7 +1015,7 @@ func waitedFor(issue record.Issue) []string {
 		items = append(items, fmt.Sprintf("%s beneath it (%s)", beneath.Key, beneath.Status))
 	}
 	for _, child := range stored.OpenChildren {
-		items = append(items, fmt.Sprintf("its open child %s (%s)", child.Key, child.Status))
+		items = append(items, fmt.Sprintf("its child %s, not done (%s)", child.Key, child.Status))
 	}
 	for _, defect := range stored.Defects {
 		items = append(items, fmt.Sprintf("defect %d", defect.ID))
@@ -1079,13 +1077,9 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 // closesByChecks says whether issue, a child, closes by its checks and not by its owning
 // architect's done: the work of its current generation merged (mergedThisGeneration), so its
 // checks or a person close it (D16, door 7). An issue that holds its own design gate on its
-// Dispatch chain is answered false: its own architect closes it through close_root, which asks
-// the same rule.
-func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
-	if err != nil {
-		return false, err
-	}
+// Dispatch chain, as chains, the caller's reading of it, holds it, is answered false: its own
+// architect closes it through close_root, which asks the same rule.
+func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, chains *record.Chains, issue record.Issue) (bool, error) {
 	if chains.HoldsOwnGate(issue.Key) {
 		return false, nil
 	}
@@ -1119,15 +1113,15 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that
 // the done was set back, and judges the child's close, which its checks decide. The notice is told
 // on that architect's own issue, the nearest of the issue and the issues above it on its Dispatch
-// chain whose architect claim the session holds (record.Store.ArchitectIssueOfSession), whose
-// notices reach it. A session that holds no such claim is named to the architect that the child's
-// notices reach.
-func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, session string) error {
+// chain, as chains, the caller's reading of it, holds them, whose architect claim the session holds
+// (record.Store.ArchitectIssueOfSession), whose notices reach it. A session that holds no such
+// claim is named to the architect that the child's notices reach.
+func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, chains *record.Chains, key, session string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held, err := e.architectOfSession(ctx, tx, *issue, session)
+	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, append([]string{issue.Key}, chains.Above(issue.Key)...), session)
 	if err != nil {
 		return err
 	}
@@ -1140,17 +1134,6 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 		return err
 	}
 	return e.judgeClose(ctx, tx, *issue)
-}
-
-// architectOfSession is the issue of the architect claim that session holds on issue or on an
-// issue above it on its Dispatch chain, nearest first (record.Store.ArchitectIssueOfSession), and
-// false where it holds none.
-func (e *Engine) architectOfSession(ctx context.Context, tx pgx.Tx, issue record.Issue, session string) (string, bool, error) {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
-	if err != nil {
-		return "", false, err
-	}
-	return e.store.ArchitectIssueOfSession(ctx, tx, append([]string{issue.Key}, chains.Above(issue.Key)...), session)
 }
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)

@@ -15,17 +15,18 @@
 -- tree_generation as the issue's run too, since the daemon renders that item at the gate's run
 -- (daemon's newsRun), as 20261204000400_tree_run's design_news_current does for a tree root's
 -- architect. An item rendered by a daemon before this one named the generations of its issue and
--- root, which equal their tree_generation on every row a release of this branch wrote and on every
--- row 20261204000400_tree_run set, so no item counted before counts for nothing after.
+-- root, which equal their tree_generation on every row this release wrote and on every row
+-- 20261204000400_tree_run set, so no item counted before counts for nothing after.
 -- design_news_credits_under and design_news_openings_under are written again to pass the audience,
 -- and the four-argument design_news_counts is dropped, so no reader judges an item by the old rule.
 --
--- This version is the newest of this release and stands above main's newest,
--- 20261204000500_stacked_merge_snapshots. The first boot announces it, so Dispatch reads the
--- daemon whole and sees the tree the Dispatch chain gives instead of the one the daemon stored
+-- This version is the newest of this release and stands above 20261204000500_stacked_merge_snapshots
+-- and 20261204000400_tree_run. The first boot announces it, so Dispatch reads the daemon whole and
+-- sees the tree the Dispatch chain gives instead of the one the daemon stored
 -- (record.ObservedTrees, INFRA-3320 R22). Both orders end in the same schema: a fresh database
--- applies this file after both of main's, and a database main migrated applies this branch's
--- older-numbered migrations and then this one.
+-- applies this file after 20261204000400_tree_run and 20261204000500_stacked_merge_snapshots, and a
+-- database a release with those two migrated applies this release's older-numbered migrations and
+-- then this one.
 --
 -- There is no down file. To roll back the whole database, run the last paragraph of this header
 -- with every daemon of the database stopped, before any older migration's way back. It writes

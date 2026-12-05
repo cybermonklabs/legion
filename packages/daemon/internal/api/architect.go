@@ -2130,7 +2130,7 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 
 // writeBack writes the status Dispatch showed before the act's own write (shown) back in Dispatch
 // once the act's fact did not take, and applies that write to the record as the daemon's own
-// (recordOwnStatusWrite): the record then stands at the write back's sequence, so the event of the
+// (intake.ApplyOwnStatusWrite): the record then stands at the write back's sequence, so the event of the
 // act's own write, which is older, changes nothing when the consumer delivers it, where it would
 // otherwise take the issue to retro, or out of the workflow at done. It answers a sentence the
 // refusal carries where the write back could not be made or recorded, and "" otherwise.

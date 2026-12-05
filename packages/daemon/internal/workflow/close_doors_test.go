@@ -29,7 +29,7 @@ func TestEachDoorToDone(t *testing.T) {
 		{"3/the last child leaves, and the root closes", TestTheLastChildsLeaveQueuesARead},
 		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
 		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
-		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
+		{"5/TestAMergeUnderAParkedParentWaitsForItsChecks", TestAMergeUnderAParkedParentWaitsForItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
 		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
 		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
@@ -63,7 +63,7 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 // A merge under a parent a person parked stands the child in verifying: each issue acts on its own
 // status, so the parent's backlog takes only the parent out of Legion's work, the child has not
 // closed, nobody is told child-closed, and its checks are read as under a parent at work.
-func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
+func TestAMergeUnderAParkedParentWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
@@ -95,7 +95,7 @@ func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	// A person's done leaves its own phase in place on this branch; the status ends its work.
+	// A person's done leaves the issue's phase in place; the status ends its work.
 	leftIn(t, rig.pool, waitRoot, "done", phase.Verifying)
 	messages := messageBodies(t, rig.pool)
 	if len(messages) != 1 || !strings.Contains(messages[0], "c-after") || !strings.Contains(messages[0], "production check") {

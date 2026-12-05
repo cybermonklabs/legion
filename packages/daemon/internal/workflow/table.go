@@ -8,8 +8,8 @@ import (
 )
 
 // TriggerKind names the observation that can advance a workflow phase. TriggerPullRequestMerged
-// moves no row: the merge queues the close (closeMerged), and the issue leaves merging only when
-// Dispatch shows it done (closeLanded), where the name ends the merge step.
+// moves the issue out of merging into verifying (the merge's row, closeMerged), and no row moves it
+// out of verifying: closeOnChecks, then writeClose, then closeLanded end it.
 type TriggerKind string
 
 const (
@@ -27,7 +27,8 @@ const (
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
 	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
 	// TriggerChecksPassed is the judge's answer that a merged issue's close waits for nothing
-	// (record.CloseWait.Done, judgeClose): the one trigger out of verifying.
+	// (record.CloseWait.Done, judgeClose). No row reads it: closeOnChecks, then writeClose, then
+	// closeLanded end verifying, and closeLanded names it as the end of the wait.
 	TriggerChecksPassed TriggerKind = "checks_passed"
 	TriggerSignOff      TriggerKind = "sign_off"
 	TriggerBackward     TriggerKind = "backward"
@@ -47,23 +48,19 @@ const (
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
 // counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
 // completion never moves an issue on a pull request closed without merging, nor with none recorded.
-// CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
-// by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and the
-// merge's row reads it (closeWaits).
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
 	GateOpen          bool
-	CloseWaits        bool
 }
 
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
 // FromPlace and ToPlace are where the task stands before and after the move, by the positions of
 // the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
 // place 0, admitted at no place, and done where the task stays: at the merge, or at the last step
-// of a line with no merge. Verifying, which the merge enters where the close waits, is keyed at
-// the merge too, while the task in verifying stays where it stands, done: at its merge after a
-// merge, or where the end of a next change with no pull request left it (endChange), and Walk.row
+// of a line with no merge. Verifying, which every merge enters, is keyed at the merge too, while
+// the task in verifying stays where it stands, done: at its merge after a merge, or where the end
+// of a next change with no pull request left it (endChange), and Walk.row
 // reads verifying's row at the merge whatever place the task stays at. A walk takes the row whose
 // FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
 // ToPlace, so two steps that run as one phase are two rows; verifying's close moves a task that is
@@ -83,10 +80,6 @@ func allow(Snapshot) bool { return true }
 // hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
-
-// closeWaits is the guard of the merge's row: a merge whose close waits for anything enters
-// verifying, and a merge whose close waits for nothing takes no row (TableOf).
-func closeWaits(s Snapshot) bool { return s.CloseWaits }
 
 // Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
 // (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an
@@ -123,12 +116,12 @@ var stepRows = []struct {
 // phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
 // of the line; each phase's rows on its role's trigger (stepRows), at each position of the line
 // that phase stands at, the last step of a line with no retro moving to done, since its task is
-// done there; where the line holds the merge, the merge's row out of merging into verifying where
-// the close waits; and a backward row from each position of the line to each position before it
-// (backwardRows). No row moves an issue into done at its merge or out of verifying: where the
-// close waits for nothing the merge queues the close (closeMerged), the judge of the close queues
-// it once the checks of the goal pass (closeOnChecks), and the issue leaves merging or verifying
-// when Dispatch shows it done (closeLanded). A head that conflicts with its base moves no phase
+// done there; where the line holds the merge, the merge's row out of merging into verifying; and a
+// backward row from each position of the line to each position before it
+// (backwardRows). No row moves an issue into done at its merge or out of verifying: a merge moves
+// the issue into verifying, and closeOnChecks, then writeClose, then closeLanded end it, the judge
+// of the close queuing the close once the checks of its goal pass and the issue leaving verifying
+// when Dispatch shows it done. A head that conflicts with its base moves no phase
 // (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
 // implementation before it (Walk.returnTarget), or to the earlier step its completion names
 // (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
@@ -169,17 +162,17 @@ func TableOf(line []phase.Phase) []Row {
 		}
 	}
 	// The merger merges, and the merge is what ends merging where the line holds it: the line of
-	// the task that merges. Where the close waits (closeWaits) the merge moves the issue into
-	// verifying, on no slot and with no role, until the judge finds that the checks of its goal
-	// passed (judgeClose), which queues its close (closeOnChecks). Where the close waits for nothing
-	// the merge queues the close itself (closeMerged), and no row moves the issue. A line with no
-	// merge never reaches verifying. The row is from the merge and to it, where the merge leaves the
+	// the task that merges. Every merge moves the issue into verifying (closeMerged), on no slot and
+	// with no role, since no read of the checks made before the merge counts (D4, "A merge is not
+	// sufficient by itself"), and closeOnChecks, then writeClose, then closeLanded end it: the
+	// judge finds that the checks of its goal passed (judgeClose) and queues the close. A line with
+	// no merge never reaches verifying. The row is from the merge and to it, where the merge leaves the
 	// task done. In verifying the task stays where it stands, done: at its merge after a merge, or
 	// where the end of a next change with no pull request left it (endChange); Walk.row reads an
 	// issue in verifying at the merge it waits on, whatever place the task stays at.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
-		rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
+		rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Verifying,
 			FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}})
 	}
 	return append(rows, backwardRows(line)...)

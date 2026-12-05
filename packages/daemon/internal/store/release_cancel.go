@@ -60,9 +60,9 @@ type ReleaseWokenRow func(role claim.Role, run IssueRun, wake DroppedWake) (Idle
 
 // IssueRun is what a cancel reads of its issue's record for the resumes it queues: the issue's own
 // generation, the run of its design gate (issues.tree_generation, which its next change leaves),
-// and whether it holds its own gate, from which the row's builder takes the generation each role's
-// start serves (record.Issue.GenerationOf), and the cancel the one it looks for among the starts
-// already queued (StartOf).
+// and whether it holds its own gate, from which StartOf gives the generation each role's start
+// serves: the one the row's builder queues, and the one the cancel looks for among the starts
+// already queued.
 type IssueRun struct {
 	Generation     uint64
 	TreeGeneration uint64

@@ -52,8 +52,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // tree runs (record.RunningRoots), since the claims of an issue out of Legion's work wait for its
 // return and a queued root's issues for its promotion, each of which starts every mid-phase member (admit's
 // promotion); its phase is not finished (PhaseFinished), since a merged pull request's
-// merge takes the issue out of merging — into `verifying`, where its close waits for its checks,
-// or into `done` where nothing holds that close — and leaves the merger nothing to do, as a merge
+// merge takes the issue out of merging — into `verifying`, where its close waits for its checks —
+// and leaves the merger nothing to do, as a merge
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase) does too, though it moves
 // nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
 // selects each merger the old build left so, by all of these:

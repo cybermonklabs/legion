@@ -614,11 +614,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// of each issue above it in verifying waits for, whoever wrote it: the echo of the daemon's own
 	// status write among them, since a read made before that write reached Dispatch saw the old
 	// status (D15). The read reads the children from Dispatch after the change.
-	recordedParent := ""
-	if issue.Parent != nil {
-		recordedParent = *issue.Parent
-	}
-	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
+	if fact.Status != issue.DispatchStatus || fact.Parent != intake.ParentKey(issue.Parent) {
 		if err := e.askAncestorsRead(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
@@ -3291,7 +3287,8 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 // acceptanceHeldOn is acceptanceHeld on chains, the Dispatch chains of issue's project read with
 // issue named (record.ReadChains), for a caller that read them for a judgement of its own: the
 // release of a parent held before its retro (StartHeldRetro), why it still waits
-// (heldParentWaitOf), and close_root (closeRootRefusal), so each reads the chains once.
+// (heldParentWaitOf), and close_root (closeRootRefusal), so none reads them again for the issues
+// beneath; the open children are judged on a read of their own (childrenOpen).
 func (e *Engine) acceptanceHeldOn(ctx context.Context, tx pgx.Tx, issue record.Issue, chains *record.Chains) (acceptanceHold, error) {
 	if open := record.WorkBeneath(chains, issue.Key); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
@@ -3471,9 +3468,7 @@ func signOffAccepts(issue record.Issue, w Walk, pr *record.PullRequest) bool {
 
 // transitionSnapshot is the snapshot a transition of issue, a task's copy, looks its walk's row up
 // with, pr that task's pull-request row: the one builder transition and signOffAccepts share, so
-// the judgement of whether a sign-off accepts reads the row the transition takes. transition adds
-// to it whether the close waits (Snapshot.CloseWaits) for a merge alone, which no sign-off's row
-// reads.
+// the judgement of whether a sign-off accepts reads the row the transition takes.
 func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -3525,16 +3520,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// another task's step at the same phase.
 	ended := w.endingRole(issue.Phase)
 	snapshot := transitionSnapshot(issue, pr)
-	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
-	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
-		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
-		if err != nil {
-			return err
-		}
-		snapshot.CloseWaits = !view.wait.Done()
-	}
+	// The merge's row moves every merge into verifying: no read of the checks made before the merge
+	// counts, so a merge alone closes nothing (D4, "A merge is not sufficient by itself"), and
+	// closeOnChecks, then writeClose, then closeLanded end the wait.
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work

@@ -770,8 +770,8 @@ func TestEveryOutboxKindNamesItsRunOrSaysWhyNot(t *testing.T) {
 		OutboxKindStateChange:    {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
 		OutboxKindStateAdmission: {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
 		OutboxKindStateBoot:      {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
-		// #5975's close: the read of an issue's checks and children carries them back as a fact the
-		// close is judged on, against the record where that fact commits (workflow's
+		// The close on the checks: the read of an issue's checks and children carries them back as a
+		// fact the close is judged on, against the record where that fact commits (workflow's
 		// closeChecksRead); the publish of close-wait.md renders the wait the record holds when the
 		// row runs (the daemon's closeWaitPublish). The generation each names is the run it read or
 		// wrote for, not a fence.

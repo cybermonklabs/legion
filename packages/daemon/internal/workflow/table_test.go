@@ -37,9 +37,9 @@ var testLines = [][]phase.Phase{
 }
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
-// out row by row as it stood, with the merge's two rows and verifying's close in place of the one
-// merge row: the control that TableOf(phase.Order) changes nothing else for an issue with no plan
-// rows.
+// out row by row as it stood, with the merge's row into verifying, which every merge takes, in
+// place of the one merge row: the control that TableOf(phase.Order) changes nothing else for an
+// issue with no plan rows.
 func todaysTable() []Row {
 	rows := []Row{
 		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -51,7 +51,7 @@ func todaysTable() []Row {
 		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)
@@ -70,7 +70,7 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
@@ -87,12 +87,11 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	}
 }
 
-// The merge has one row, on every line that merges: into verifying, where the close waits, which
-// is every merge (closeMerged). A merge whose close waits for nothing takes no row, and no row moves
-// an issue out of verifying: the close is the counted close row queued outside the table
-// (closeOnChecks), and Dispatch's done ends the run (closeLanded; R24 of dispatch://INFRA-3320).
-// A line with no merge holds no merge row (TableOf), so of it the test holds only the last rule:
-// no row moves an issue out of verifying.
+// The merge has one row, on every line that merges: into verifying, which every merge takes
+// whatever the snapshot (closeMerged). No row moves an issue out of verifying: the close is the
+// counted close row queued outside the table (closeOnChecks, writeClose), and Dispatch's done ends
+// the run (closeLanded; R24 of dispatch://INFRA-3320). A line with no merge holds no merge row
+// (TableOf), so of it the test holds only the last rule: no row moves an issue out of verifying.
 func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -112,11 +111,10 @@ func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 			return to, rows
 		}
 		if slices.Contains(line, phase.Merging) {
-			if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != "" || rows != 1 {
-				t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want no move over one: its close is queued outside the table", line, to, rows)
-			}
-			if to, _ := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging, CloseWaits: true}); to != phase.Verifying {
-				t.Fatalf("line %v: a merge whose close waits moves to %q, want verifying", line, to)
+			for _, snapshot := range []Snapshot{{Phase: phase.Merging}, {Phase: phase.Merging, HasOpenOrMergedPR: true}} {
+				if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, snapshot); to != phase.Verifying || rows != 1 {
+					t.Fatalf("line %v: a merge read with %+v moves to %q over %d merge rows, want verifying over one", line, snapshot, to, rows)
+				}
 			}
 		}
 		for _, row := range table {

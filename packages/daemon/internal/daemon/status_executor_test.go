@@ -53,7 +53,9 @@ func capturedRoleHoldersRefusal(t *testing.T) error {
 }
 
 // capturedServer is an httptest server, stopped at the test's end, that answers every request with
-// name, one whole answer of Dispatch's saved under internal/dispatch/testdata.
+// name, one whole answer of Dispatch's saved under internal/dispatch/testdata, but for the key the
+// saved answer names back, which names the request's own key, as Dispatch's keyed layer names
+// every keyed request's key back.
 func capturedServer(t *testing.T, name string) *httptest.Server {
 	t.Helper()
 	path := filepath.Join("..", "dispatch", "testdata", name)
@@ -72,9 +74,12 @@ func capturedServer(t *testing.T, name string) *httptest.Server {
 	}
 	header := saved.Header
 	header.Del("Content-Length")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for key, values := range header {
 			w.Header()[key] = values
+		}
+		if sent := r.Header.Get(dispatch.IdempotencyKeyHeader); sent != "" && header.Get(dispatch.IdempotencyKeyHeader) != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, sent)
 		}
 		w.WriteHeader(saved.StatusCode)
 		_, _ = w.Write(body)

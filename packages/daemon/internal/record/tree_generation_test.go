@@ -39,10 +39,9 @@ func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 // generation that leaves the record's gate run, a next change's (workflow's StartNextChange),
 // leaves the column, and a new run, whose record raises the gate run with its generation
 // (workflow's NewRun), raises it. A write of one issue moves no other issue's gate run: the member
-// keeps its own while the root's next change and new run write the root. (Ported from main's
-// TestAWholeTreeRerunRaisesTheTreeGeneration, whose clear of the whole tree and whose member's
-// idle release fenced on the tree's run this release has not: a release is fenced on its issue's
-// own generation, store.IssueReleased.)
+// keeps its own while the root's next change and new run write the root. No new run clears a
+// whole tree, and a member's idle release is fenced on its issue's own generation
+// (store.IssueReleased), not on a tree's run.
 //
 // Negative control, run when this was written: with PutIssue writing tree_generation from the
 // record's generation, the root's next change raised its gate run to 2.

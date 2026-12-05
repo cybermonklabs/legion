@@ -607,6 +607,10 @@ func TestChangeStatusPostsItsOptionsUnderTheDaemonSessionAndItsKey(t *testing.T)
 		var body map[string]any
 		decodeJSON(t, r, &body)
 		calls = append(calls, sent{keys: r.Header.Values("Idempotency-Key"), body: body})
+		// Dispatch's keyed layer names a keyed request's key back.
+		if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
+			w.Header().Set(IdempotencyKeyHeader, key)
+		}
 		writeJSON(t, w, map[string]any{"issue": map[string]any{"key": "LEGION-1", "status": "backlog", "last_seq": 9}, "changed": []any{}})
 	}))
 	defer server.Close()
@@ -866,7 +870,8 @@ func TestChangeStatusReadsEachSavedAnswerOfDispatch(t *testing.T) {
 // replayingDispatch is a server that answers every request with the saved answer name of
 // testdata, one whole answer as `curl --include --raw` printed it (or Go's
 // httputil.DumpResponse, which writes the same): the status line, every header and the body as
-// it went on the wire.
+// it went on the wire, but for the key a saved answer names back, which names the request's own
+// key, as Dispatch's keyed layer names every keyed request's key back.
 func replayingDispatch(t *testing.T, name string) *httptest.Server {
 	t.Helper()
 	path := filepath.Join("testdata", name)
@@ -891,6 +896,9 @@ func replayingDispatch(t *testing.T, name string) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for key, values := range header {
 			w.Header()[key] = values
+		}
+		if sent := r.Header.Get(IdempotencyKeyHeader); sent != "" && header.Get(IdempotencyKeyHeader) != "" {
+			w.Header().Set(IdempotencyKeyHeader, sent)
 		}
 		w.WriteHeader(saved.StatusCode)
 		_, _ = w.Write(body)

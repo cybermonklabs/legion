@@ -4522,9 +4522,6 @@ type Store interface {
 	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
 	// false is none. Kinds nil is every kind.
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
-	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
-	// or its next_at, the row a lane runs now among them.
-	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
 	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
 	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
 	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
@@ -4762,6 +4759,9 @@ func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
 
 // Token is the claim token whose run the key reads.
 func (k RoleRunKey) Token() claim.Token { return k.token }
+
+// Role is the role whose run the key reads.
+func (k RoleRunKey) Role() claim.Role { return k.role }
 
 // RoleRun is what the store holds of one role's run of an issue (RoleRunKey): the role's supervise
 // rows of the run still queued, oldest first (finishing deletes a row, so each is one the outbox

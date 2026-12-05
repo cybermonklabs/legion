@@ -1125,8 +1125,8 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }
 
-// requestKeyed sends the request under key, or with no key if it is empty. An acceptance
-// requires Dispatch to echo its key even on success.
+// requestKeyed sends the request under key, or with no key if it is empty. A keyed answer names its
+// key back, a 2xx among them, or it is no answer of the keyed layer (callKeyed).
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	payload, err := c.callKeyed(ctx, method, path, key, body)
 	if err != nil {
@@ -1201,7 +1201,7 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 		}
 		return payload, refusal
 	}
-	if method == http.MethodPatch && key != "" && !echoed {
+	if key != "" && !echoed {
 		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
 	}
 	return payload, nil

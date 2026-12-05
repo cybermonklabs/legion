@@ -126,10 +126,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
 		return refusal.Refusal, nil
 	}
-	open, err := e.childrenNotDoneOf(ctx, tx, root)
-	if err != nil {
-		return nil, err
-	}
+	open := childrenNotDone(chains, root.Key)
 	if len(open) > 0 {
 		return childrenNotDoneRefusal("close_root", root.Key, open).Refusal, nil
 	}

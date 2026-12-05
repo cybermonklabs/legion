@@ -260,11 +260,7 @@ func OwnerWalkOver(ctx context.Context, store Store, tx pgx.Tx, dispatchProject 
 // reads a child of a key, so it reads none, nor its record (ReadChainsOf's Store.DispatchChildren):
 // what it reads grows with the chains of keys alone, which Dispatch bounds (MaxChainLinks).
 func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, dispatchProject string, keys []string) (OwnerWalk, error) {
-	rows, err := store.ChainRowsOf(ctx, tx, keys)
-	if err != nil {
-		return OwnerWalk{}, err
-	}
-	chains, err := chainsOfRows(ctx, tx, store, dispatchProject, rows, nil)
+	chains, err := ReadLinksOf(ctx, tx, store, dispatchProject, keys)
 	if err != nil {
 		return OwnerWalk{}, err
 	}

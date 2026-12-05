@@ -20,9 +20,9 @@ import (
 // door of this release that opens a new run of an issue whose change was carrying a reason: an
 // architect's rerun_child of a child a person moved to backlog (workflow's countOwnWrite, NewRun).
 // Each new run raises the issue's generation past the change that carried the reason, and that
-// change never merged it. (Ported from main's re-admission cases: a person's backlog and todo of a
-// root, and the hand-over of a child whose tree closed, are no new run on this release: the first
-// returns the issue to its phase at the same generation, and there is no hand-over.)
+// change never merged it. A person's backlog and then todo of a root opens no new run: the issue
+// returns to its phase at the same generation. Nor does a child's hand-over, since the daemon hands
+// no child over.
 
 const (
 	// rcRoot is the root of each case, and rcChild the child the check's case hands over.
@@ -87,22 +87,15 @@ func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	merging := issue(t, pool, key)
 	merging.Phase, merging.Status, merging.DispatchStatus = phase.Merging, "retro", "retro"
 	putIssue(t, pool, merging)
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2`, key, merging.Generation)
-		if err != nil {
-			t.Fatalf("read the tasks of %s: %v", key, err)
-		}
-		tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the tasks of %s: %v", key, err)
-		}
-		for _, task := range tasks {
-			if err := record.NewStore().MoveTask(ctx, tx, key, merging.Generation, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
-				t.Fatalf("stand %s's task %s at its merge: %v", key, task, err)
+	if stored := storedPlanAt(t, pool, key, merging.Generation); stored != nil {
+		inTx(t, pool, func(tx pgx.Tx) {
+			for _, task := range stored.Tasks {
+				if err := record.NewStore().MoveTask(context.Background(), tx, key, merging.Generation, task.Task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+					t.Fatalf("stand %s's task %s at its merge: %v", key, task.Task, err)
+				}
 			}
-		}
-	})
+		})
+	}
 	rcPullRequest(t, pool, key, number)
 }
 

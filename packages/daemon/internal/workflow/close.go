@@ -35,17 +35,6 @@ func childrenNotDone(chains *record.Chains, key string) []string {
 	return open
 }
 
-// childrenNotDoneOf is childrenNotDone over the Dispatch chain of issue, read from issue alone
-// (record.ReadChainsOf: its children are the walk's start's), so a close costs the same whatever
-// the number of other issues at work.
-func (e *Engine) childrenNotDoneOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]string, error) {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
-	return childrenNotDone(chains, issue.Key), nil
-}
-
 // childrenNotDoneRefusal is the refusal of a close the caller asked for while a Dispatch child of
 // issue is not done: CHILDREN_NOT_DONE, naming each child with its status (R24 of
 // dispatch://INFRA-3320), which close_root answers after R8's codes.
@@ -97,10 +86,11 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	if err != nil {
 		return err
 	}
-	if kind == closeKindMerge || kind == closeKindChecks {
+	merged := kind == closeKindMerge || kind == closeKindChecks
+	if merged {
 		// The merge step ends with the merge's close, as the merge's transition ended it
-		// (nameMoveEnd), and the wait in verifying with the close on the checks, as the table's row
-		// out of verifying ended it on main's release.
+		// (nameMoveEnd), and the wait in verifying with the close on the checks, as a row out of
+		// verifying ends a wait.
 		ending := TriggerPullRequestMerged
 		if kind == closeKindChecks {
 			ending = TriggerChecksPassed
@@ -115,7 +105,7 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 		}
 	}
 	issue.PendingClose, issue.Status = nil, "done"
-	if err := e.endTaskWithLeave(ctx, tx, &issue, kind == closeKindMerge || kind == closeKindChecks); err != nil {
+	if err := e.endTaskWithLeave(ctx, tx, &issue, merged); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -204,7 +194,7 @@ func (e *Engine) WriteDueCloses(ctx context.Context, tx pgx.Tx, issues []record.
 		if found, recorded := prs[issue.Key]; recorded {
 			pr = &found
 		}
-		queued, err := e.writeDueClose(ctx, tx, issue, chains, pr)
+		queued, err := e.writeDueClose(ctx, tx, issue, pr)
 		if err != nil {
 			return wrote, fmt.Errorf("queue the close %s owes: %w", issue.Key, err)
 		}
@@ -213,9 +203,10 @@ func (e *Engine) WriteDueCloses(ctx context.Context, tx pgx.Tx, issues []record.
 	return wrote, nil
 }
 
-// writeDueClose is WriteDueCloses of one issue in Legion's work whose children chains shows done,
-// with pr its pull request, nil for none.
-func (e *Engine) writeDueClose(ctx context.Context, tx pgx.Tx, issue record.Issue, chains *record.Chains, pr *record.PullRequest) (bool, error) {
+// writeDueClose is WriteDueCloses of one issue in Legion's work: a close it queued whose children
+// the pass's copy shows done, or a merged issue that awaits its merge, with pr its pull request, nil
+// for none.
+func (e *Engine) writeDueClose(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (bool, error) {
 	if pending := issue.PendingClose; pending != nil {
 		fence, err := record.ReadFence(ctx, tx, e.store, issue.Key, false)
 		if err != nil {

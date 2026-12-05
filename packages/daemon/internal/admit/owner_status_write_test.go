@@ -798,6 +798,43 @@ func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testi
 	})
 }
 
+// The owning architect's done on a child whose pull request merged, held while the copy cannot
+// read the child's chain to its top, is set back at the pass that knows the chain as at its event
+// (workflow's judgeHeld, sessionStatusWrite): the child stays in verifying at testing, and the
+// architect that wrote it is told close-waits on its own issue, the root, while the child's close is
+// judged (architectsDoneSetBack). A set-back of an agent's other write tells no one.
+func TestTheOwningArchitectsHeldDoneOnAChildWhosePullRequestMergedIsToldCloseWaits(t *testing.T) {
+	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
+		child := issues[ownerChild]
+		child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
+		delete(issues, ownerGrandchild)
+	})
+	rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
+	rig.merge(ownerChild, 42)
+	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
+		t.Fatalf("%s after its merge = phase %s, want verifying: this test proves nothing", ownerChild, got.Phase)
+	}
+	rig.loseChainTop()
+	done := rig.write(ownerChild, record.DoneStatus, rootArchitect)
+	if held := issue(t, rig.pool, ownerChild).HeldSessionWrites; len(held) != 1 || held[0].Seq != done.Seq {
+		t.Fatalf("session writes %s holds = %+v, want the done alone: this test proves nothing", ownerChild, held)
+	}
+	rig.applyEvent("the-missing-top", intake.DispatchIssue{Key: missingTop, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
+		Status: "backlog", Title: missingTop, Rank: "Z"})
+	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying || got.Status != "testing" || len(got.HeldSessionWrites) != 0 {
+		t.Fatalf("%s once its held done is judged = phase %s, status %s, held %+v; want it kept in verifying at testing with none held",
+			ownerChild, got.Phase, got.Status, got.HeldSessionWrites)
+	}
+	want := "The daemon set your done on " + ownerChild + " back."
+	told := slices.ContainsFunc(payloadsOf[record.Notice](rowsFor(rig.sinceSettle(), ownerRoot)), func(notice record.Notice) bool {
+		return notice.Kind == "close-waits" && strings.HasPrefix(notice.Reason, want)
+	})
+	if !told {
+		t.Fatalf("the notices of %s once the held done of %s is judged hold no close-waits starting %q, want the architect told its done was set back",
+			ownerRoot, ownerChild, want)
+	}
+}
+
 // A move of a child ends the child alone. Each recorded issue under it stays as it is: the one
 // still in the workflow runs on, with its claims, its pod and its slot, and the ones already out
 // of the workflow stay out. The notice to the architect above names each one that is not done,

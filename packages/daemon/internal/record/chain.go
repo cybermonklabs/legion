@@ -138,6 +138,18 @@ func ReadChainsOf(ctx context.Context, tx pgx.Tx, store Store, project string, k
 	return readChainsFrom(ctx, tx, store, project, rows)
 }
 
+// ReadLinksOf is ReadChainsOf for a decision that asks no child of keys: the same walk from keys
+// (Store.ChainRowsOf) and the daemon's record of each issue it reached, with no child of a key
+// read, nor its record (chainsOfRows). Its Chains answer Chain, Above, IsRoot, HoldsOwnGate and
+// Record of keys and of their links as ReadChainsOf's do, and Children of none.
+func ReadLinksOf(ctx context.Context, tx pgx.Tx, store Store, project string, keys []string) (*Chains, error) {
+	rows, err := store.ChainRowsOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	return chainsOfRows(ctx, tx, store, project, rows, nil)
+}
+
 // readChainsFrom is the rest of a chain read once its walk has read rows: the copy's children of
 // each key the walk started from, and the daemon's record of every key those two name
 // (chainsOfRows).
@@ -157,7 +169,7 @@ func readChainsFrom(ctx context.Context, tx pgx.Tx, store Store, project string,
 
 // chainsOfRows is the chains of one read of project from what it read of the copy: rows, the rows
 // its walk reached, and children, the copy's children of each key the walk started from, nil for a
-// read that asks no child of a key (ObservedTrees, ReadOwnerWalk). It reads the daemon's record of
+// read that asks no child of a key (ObservedTrees, ReadLinksOf). It reads the daemon's record of
 // every key those two name (Store.IssuesByKey), once each.
 func chainsOfRows(ctx context.Context, tx pgx.Tx, store Store, project string, rows []ChainRow,
 	children map[string][]DispatchIssueRow,
