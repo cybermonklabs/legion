@@ -49,8 +49,12 @@ import {
   logReadRefusedReason,
   lookEnv,
   mergeSha,
+  nonce,
   type Printed,
   printed,
+  probeLine,
+  probeLogAnswer,
+  probeOf,
   recorded,
   requestLine,
   requiredInputs,
@@ -63,15 +67,6 @@ import {
 
 type Form = "page" | "open" | "whole";
 const forms: readonly Form[] = ["page", "open", "whole"];
-
-/** The 16 hex digits of a probe id a replay row makes up. */
-const nonce = "0123456789abcdef";
-
-/** The inputs every look requires: both looks' own, and the bearer, which is made up. */
-const required: Readonly<Record<string, string>> = {
-  ...requiredInputs,
-  DISPATCH_TOKEN: "not-a-real-bearer",
-};
 
 /** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
  *  issues, 609, counted over every status of `work.by_status`. */
@@ -140,30 +135,11 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
-  // The probe id the filter names, a commit's 40 hex digits, a slash and 16 hex digits, is read
-  // with a glob and not a regular expression, which would set the script's own BASH_REMATCH. The
-  // log is read whole and written back with the probe id in it, its last newline or the lack of one
-  // kept, the bytes `sed` wrote.
-  const agent = "user_agent=priority-list-production/";
-  const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
   const gcloud = [
-    `local dir='${dir}' calls=0 probe='' argument='' text=''`,
     gcloudRecord(dir),
     `printf 'gcloud %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
     ...announcementAnswer(production.announcement),
-    'read -r calls 2>/dev/null <"$dir/gcloud-count" || calls=0',
-    "calls=$((calls + 1))",
-    `printf '%s\\n' "$calls" >"$dir/gcloud-count"`,
-    `((calls > ${production.lateReads ?? 0})) || return 0`,
-    'for argument in "$@"; do',
-    `  if [[ $argument == *${agent}${probeId}/* ]]; then`,
-    `    probe=\${argument#*${agent}}`,
-    `    probe=\${probe:0:57}`,
-    "  fi",
-    "done",
-    "[[ -n $probe ]] || return 0",
-    `IFS= read -r -d '' text <"$dir/log" || true`,
-    `printf '%s' "\${text//@PROBE@/"$probe"}"`,
+    ...probeLogAnswer(dir, "priority-list-production", production.lateReads),
   ];
   const sleep = [
     `printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`,
@@ -207,7 +183,7 @@ async function look(
     argv: ["bash", "e2e/acceptance/priority-list-production.sh"],
     bound: "short",
     cwd: dispatchPackage,
-    env: lookEnv(label, functions, { ...required, ...inputs }),
+    env: lookEnv(label, functions, { ...requiredInputs, ...inputs }),
     from: import.meta.url,
   });
   return {
@@ -277,14 +253,6 @@ const passingLines = [
   /^the whole list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
   /^the page of 50: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
-
-/** The line that ends a probe, and the values it names. */
-const probeLine = /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+)$/;
-function probeOf(run: Look): { id: string; at: string; stopped: string } {
-  const match = run.lines.map((line) => probeLine.exec(line)).find((found) => found !== null);
-  if (match === undefined) throw new Error(`no PROBE_ID line.${said(run)}`);
-  return { id: match[1] ?? "", at: match[2] ?? "", stopped: match[3] ?? "" };
-}
 
 /** The lines of the verdict a look reads from the log, one or two for each form. */
 function verdict(run: Look): string[] {

@@ -1,11 +1,12 @@
 /** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
  *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
- *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
- *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
- *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
- *  look runs, the reads of what the stand-ins recorded, and the environment a look runs in. It
- *  starts no process; each test file runs its look itself, through `runBounded`, so
- *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that
+ *  the Dispatch every row names, the inputs both looks require, the stand-in `gh` and the parts of
+ *  the stand-ins of `curl` and `gcloud` both files write alike, the answer of the stand-in `gcloud`
+ *  to a read of a probe's lines, the bash functions every stand-in runs as, an access log line, the
+ *  entry of the fleet's announcement and the message it carries, the `gcloud logging read` a look
+ *  runs, the line that ends a probe, the reads of what the stand-ins recorded, and the environment
+ *  a look runs in. It starts no process; each test file runs its look itself, through
+ *  `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
  *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -27,12 +28,16 @@ export const fleetCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}.
 /** LOGGING_PROJECT in every row, a made-up project. */
 const loggingProject = "example-logging-project";
 
-/** The inputs both looks require. */
+/** The inputs both looks require, the bearer made up. */
 export const requiredInputs: Readonly<Record<string, string>> = {
   DISPATCH_URL: dispatchUrl,
+  DISPATCH_TOKEN: "not-a-real-bearer",
   MERGE_SHA: mergeSha,
   LOGGING_PROJECT: loggingProject,
 };
+
+/** The 16 hex digits of a probe id a row that replays a probe makes up. */
+export const nonce = "0123456789abcdef";
 
 /** What one look printed: its exit code and output, and the lines of its stdout but the empty
  *  ones. */
@@ -60,6 +65,15 @@ export function printed(run: {
 /** What a row's failure says of a look: its exit code and all it printed. */
 export function said({ code, stdout, stderr }: Printed): string {
   return ` The script exited ${code}. Its stdout read:\n${stdout || "(nothing)"}\nIts stderr read:\n${masked(stderr) || "(nothing)"}`;
+}
+
+/** The line that ends a probe, and the values it names. */
+export const probeLine =
+  /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+)$/;
+export function probeOf(run: Printed): { id: string; at: string; stopped: string } {
+  const match = run.lines.map((line) => probeLine.exec(line)).find((found) => found !== null);
+  if (match === undefined) throw new Error(`no PROBE_ID line.${said(run)}`);
+  return { id: match[1] ?? "", at: match[2] ?? "", stopped: match[3] ?? "" };
 }
 
 /** The environment of one look: the stand-ins `standIns` carries (`standInFunctions`), this
@@ -126,6 +140,37 @@ export function gh(
  *  then each argument, each ended by a NUL, which `gcloudCalls` reads back. */
 export function gcloudRecord(dir: string): string {
   return `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>'${join(dir, "gcloud-calls")}'`;
+}
+
+/** The lines of a stand-in `gcloud` that answer a read of a probe's lines, one whose filter names
+ *  the User-Agent `<agent>/<probe id>/`, with the text of `dir`/`log` with that probe id in place
+ *  of each `@PROBE@`, and return; the first `lateReads` such reads answer nothing, as a log the
+ *  lines have not reached yet does. A read whose filter names no probe goes on past these lines.
+ *  The probe id, a commit's 40 hex digits, a slash and 16 hex digits, is read with a glob and not
+ *  a regular expression, which would set the script's own BASH_REMATCH. The log is read whole and
+ *  written back with the probe id in it, its last newline or the lack of one kept. */
+export function probeLogAnswer(dir: string, agent: string, lateReads = 0, log = "log"): string[] {
+  const field = `user_agent=${agent}/`;
+  const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
+  const count = join(dir, "probe-reads");
+  return [
+    "local reads=0 probe='' argument='' text=''",
+    'for argument in "$@"; do',
+    `  if [[ $argument == *${field}${probeId}/* ]]; then`,
+    `    probe=\${argument#*${field}}`,
+    `    probe=\${probe:0:57}`,
+    "  fi",
+    "done",
+    "if [[ -n $probe ]]; then",
+    `  read -r reads 2>/dev/null <'${count}' || reads=0`,
+    "  reads=$((reads + 1))",
+    `  printf '%s\\n' "$reads" >'${count}'`,
+    `  ((reads > ${lateReads})) || return 0`,
+    `  IFS= read -r -d '' text <'${join(dir, log)}' || true`,
+    `  printf '%s' "\${text//@PROBE@/"$probe"}"`,
+    "  return 0",
+    "fi",
+  ];
 }
 
 /** Writes `log` into `dir`/log, a line each, and answers the environment that carries each
