@@ -45,12 +45,15 @@ export interface LiveFollowControl {
 }
 
 /**
- * A transcript that fits the viewport is at its live end. Otherwise the browser can stop up
- * to one CSS pixel short of the end from the rounded heights. A reader scroll leaves the live
- * end only if it stops farther away. Returning to this range resumes following.
+ * The live end is the first content child's bounding-box height minus the viewport's
+ * bounding-box height. This keeps fractional CSS pixels and excludes the reserved scroll range.
+ * Fitting content is at its live end. Otherwise, the reader is at the live end if they are
+ * no more than one CSS pixel short of it.
  */
 export function atLiveEnd(element: HTMLElement, top = element.scrollTop): boolean {
-  const end = element.scrollHeight - element.clientHeight;
+  const content = element.firstElementChild;
+  if (content === null) return true;
+  const end = content.getBoundingClientRect().height - element.getBoundingClientRect().height;
   return end <= 0 || end - top <= END_TOLERANCE_PX;
 }
 
@@ -330,7 +333,7 @@ export function useLiveFollow({
         return true;
       }
 
-      // Drop the reservation before measuring the live end, so it cannot count as content.
+      // Drop the reservation before reading where the browser clamps the position.
       if (wasFollowing) setScrollFloor(element, 0);
       const top = wasFollowing ? element.scrollTop : observedTop;
       if (atLiveEnd(element, top)) {

@@ -17,7 +17,7 @@ import {
 // happy-dom has no layout engine, no ResizeObserver and no hit testing, so the harness is the
 // geometry: the viewport starts `VIEWPORT_HEIGHT` tall with its top edge at `VIEWPORT_TOP`,
 // every turn is `TURN_HEIGHT` tall, and `extraHeight` models growth or shrinkage of the content.
-// The viewport's scroll range, unlike the wrapper's height, includes the CSS reservation.
+// The viewport's rounded scroll metrics include the CSS reservation; the wrapper's box does not.
 const TURN_HEIGHT = 100;
 const TURN_SELECTOR = "[data-message-id]";
 const VIEWPORT_HEIGHT = 300;
@@ -25,6 +25,8 @@ const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
 
 interface Geometry {
+  /** The fractional fixtures model the browser's limit at the last whole device pixel. */
+  deviceScale?: number;
   /** Content beyond the rendered turns: the text a turn is streaming, or a fold collapsing when
    *  negative. */
   extraHeight: number;
@@ -78,17 +80,25 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   // Every element starts at the top of its content, so a node that replaces another carries
   // none of its position - which is the whole difficulty a replaced viewport makes.
   geometry.scrollTop = 0;
-  const scrollHeight = () => {
-    const floor = Number.parseFloat(node.style.getPropertyValue(LIVE_SCROLL_FLOOR)) || 0;
-    return Math.max(transcriptHeight(node, geometry), geometry.viewportHeight + floor);
+  const floor = () => Number.parseFloat(node.style.getPropertyValue(LIVE_SCROLL_FLOOR)) || 0;
+  const clamp = (top: number) => {
+    let end = transcriptHeight(node, geometry) - geometry.viewportHeight;
+    const scale = geometry.deviceScale;
+    if (scale !== undefined) {
+      // Chromium reports the device-pixel limit as a single-precision CSS-pixel offset.
+      end = Math.fround(Math.floor(end * scale) / scale);
+    }
+    return Math.max(0, Math.min(top, Math.max(end, floor())));
   };
-  const clamp = (top: number) =>
-    Math.max(0, Math.min(top, scrollHeight() - geometry.viewportHeight));
   Object.defineProperty(node, "clientHeight", {
     configurable: true,
-    get: () => geometry.viewportHeight,
+    get: () => Math.round(geometry.viewportHeight),
   });
-  Object.defineProperty(node, "scrollHeight", { configurable: true, get: scrollHeight });
+  Object.defineProperty(node, "scrollHeight", {
+    configurable: true,
+    get: () =>
+      Math.round(Math.max(transcriptHeight(node, geometry), geometry.viewportHeight + floor())),
+  });
   Object.defineProperty(node, "scrollTop", {
     configurable: true,
     get: () => clamp(geometry.scrollTop),
@@ -377,28 +387,6 @@ test.each([100, 0])(
   }
 );
 
-test.each(["content shrinks", "viewport grows"] as const)(
-  "an intermediate layout that %s cannot clamp the viewport before growth",
-  (change) => {
-    const live = startHarness([...SIX]);
-
-    try {
-      live.layout(change === "content shrinks" ? { extraHeight: -36 } : { viewportHeight: 336 });
-      expect(live.position()).toBe(300);
-
-      // Neither layout has been reported to the hook yet.
-      live.layout({ extraHeight: 10, viewportHeight: VIEWPORT_HEIGHT });
-      expect(live.position()).toBe(300);
-      live.resize();
-
-      expect(live.position()).toBe(310);
-      expect(live.atEnd()).toBe(true);
-    } finally {
-      live.stop();
-    }
-  }
-);
-
 test("the live viewport keeps its position while a Send becomes stored", () => {
   const live = startHarness([...SIX]);
   const held = [...SIX, "send:k1"];
@@ -432,30 +420,6 @@ test("the live viewport keeps its position while a Send becomes stored", () => {
     live.stop();
   }
 });
-
-test.each(["before scroll", "after scroll", "with resize before scroll"] as const)(
-  "a programmatic scroll to an older turn stays put when growth arrives %s",
-  (order) => {
-    const live = startHarness([...SIX]);
-
-    try {
-      expect(live.atEnd()).toBe(true);
-      // A real scroll can precede the observer as well as its own scroll event.
-      live.viewport().scrollTop = 264;
-      if (order !== "after scroll") live.layout({ extraHeight: 10 });
-      if (order === "with resize before scroll") live.resize();
-      live.scroll();
-      if (order === "after scroll") live.layout({ extraHeight: 10 });
-      live.resize();
-
-      expect(live.position()).toBe(264);
-      expect(live.atEnd()).toBe(false);
-      expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
-    } finally {
-      live.stop();
-    }
-  }
-);
 
 test.each(["scroll first", "resize first"] as const)(
   "opening the keyboard follows the final end after the overlay moved to an intermediate end: %s",
@@ -537,57 +501,16 @@ test("a scroll past the old live end stays put when it stops above the new end",
   }
 });
 
-test.each(["scroll first", "resize first"] as const)(
-  "a programmatic scroll to the exact smaller live end resumes following: %s",
-  (order) => {
-    const live = startHarness([...SIX]);
-
-    try {
-      live.layout({ extraHeight: -36 });
-      // The reservation still holds the old range. This scroll lands at the real end.
-      const viewport = live.viewport();
-      viewport.scrollTop = 264;
-      if (order === "scroll first") live.scroll();
-      else live.resize();
-
-      expect(live.position()).toBe(264);
-      expect(live.atEnd()).toBe(true);
-      expect(live.reported().at(-1)).toBeNull();
-      expect(thePageLeftItThere(viewport)).toBe(false);
-
-      if (order === "scroll first") live.resize();
-      else live.scroll();
-
-      live.update({ contentIds: [...SIX, "g"] });
-      expect(live.position()).toBe(364);
-      live.layout({ extraHeight: 10 });
-      live.resize();
-
-      expect(live.position()).toBe(410);
-      expect(live.atEnd()).toBe(true);
-      expect(live.count()).toBe(0);
-    } finally {
-      live.stop();
-    }
-  }
-);
-
 test.each([
   ...[
-    { name: "the integer end", top: 300, extraHeight: 0 },
-    { name: "one CSS pixel short after End at scale 1", top: 299, extraHeight: 0 },
-    { name: "a fractional end at scale 1.25", top: 1_069.6, extraHeight: 770 },
-    { name: "a fractional end at scale 1.5", top: 449 / 1.5, extraHeight: 0 },
-    { name: "a fractional end at scale 2", top: 299.5, extraHeight: 0 },
-  ].map(({ name, top, extraHeight }) => ({
+    { name: "the integer end", top: 300 },
+    { name: "one CSS pixel short after End at scale 1", top: 299 },
+    { name: "a fractional end at scale 2", top: 299.5 },
+  ].map(({ name, top }) => ({
     name,
-    top: 310 + extraHeight,
+    top: 310,
     following: true,
     observe(live: LiveFollowHarness) {
-      if (extraHeight !== 0) {
-        live.layout({ extraHeight });
-        live.resize();
-      }
       live.scroll({ scrollTop: top });
       expect(live.atEnd()).toBe(true);
       live.scroll({ scrollTop: 100 });
@@ -595,10 +518,66 @@ test.each([
       live.scroll({ scrollTop: top });
       expect(live.atEnd()).toBe(true);
       expect(live.position()).toBe(top);
-      live.layout({ extraHeight: extraHeight + 10 });
+      live.layout({ extraHeight: 10 });
       live.resize();
     },
   })),
+  // One browser probe sample per scale: the rounded end is over a pixel past the limit,
+  // but the gap from the two boxes is less than a pixel.
+  ...[
+    {
+      scale: 1.25,
+      viewportHeight: 400.411,
+      boxEnd: 2_325.1500549316406,
+      integerEnd: 2_326,
+      top: 2_324.800048828125,
+    },
+    {
+      scale: 1.5,
+      viewportHeight: 400.411,
+      boxEnd: 2_323.125,
+      integerEnd: 2_324,
+      top: 2_322.666748046875,
+    },
+    {
+      scale: 1.75,
+      viewportHeight: 400.411,
+      boxEnd: 2_323.2589416503906,
+      integerEnd: 2_324,
+      top: 2_322.857177734375,
+    },
+    {
+      scale: 2.25,
+      viewportHeight: 402.466,
+      boxEnd: 2_321.0554809570312,
+      integerEnd: 2_322,
+      top: 2_320.888916015625,
+    },
+  ].map(({ scale, viewportHeight, boxEnd, integerEnd, top }) => {
+    const extraHeight = viewportHeight + boxEnd - SIX.length * TURN_HEIGHT;
+    const growth = 120;
+    return {
+      name: `a return to the fractional end at scale ${scale}`,
+      top: top + growth,
+      following: true,
+      observe(live: LiveFollowHarness) {
+        live.layout({ deviceScale: scale, extraHeight, viewportHeight });
+        live.resize();
+        live.scroll({ scrollTop: top - 300 });
+        expect(live.atEnd()).toBe(false);
+
+        const viewport = live.viewport();
+        expect(viewport.scrollHeight - viewport.clientHeight).toBe(integerEnd);
+        live.scroll({ scrollTop: viewport.scrollHeight });
+        expect(live.position()).toBe(top);
+        expect(live.atEnd()).toBe(true);
+
+        live.layout({ extraHeight: extraHeight + growth });
+        expect(live.position()).toBe(top);
+        live.resize();
+      },
+    };
+  }),
   ...[
     { name: "more than one CSS pixel short without a height change", top: 298.5, extraHeight: 0 },
     { name: "more than one CSS pixel short after content shrinks", top: 262.5, extraHeight: -36 },
@@ -644,19 +623,23 @@ test.each([
       live.resize(viewport);
     },
   },
-  {
-    name: "a shrink and growth in the same task",
+  ...[
+    { name: "a shrink and growth in the same task", change: { extraHeight: -36 }, commit: true },
+    { name: "content shrinks and then grows before resize", change: { extraHeight: -36 } },
+    { name: "viewport grows before content grows", change: { viewportHeight: 336 } },
+  ].map(({ name, change, commit }) => ({
+    name,
     top: 310,
     following: true,
     observe(live: LiveFollowHarness) {
-      live.layout({ extraHeight: -36 });
-      live.update({ contentIds: [...SIX] });
+      live.layout(change);
+      if (commit) live.update({ contentIds: [...SIX] });
       expect(live.position()).toBe(300);
-      live.layout({ extraHeight: 10 });
+      live.layout({ extraHeight: 10, viewportHeight: VIEWPORT_HEIGHT });
       expect(live.position()).toBe(300);
       live.resize();
     },
-  },
+  })),
   {
     name: "a shrink while following",
     top: 264,
@@ -670,29 +653,52 @@ test.each([
       expect(viewport.scrollHeight - viewport.clientHeight).toBe(264);
     },
   },
-  {
-    name: "a programmatic scroll to an older turn before growth",
+  ...(["before scroll", "after scroll", "with resize before scroll"] as const).map((order) => ({
+    name: `a programmatic scroll to an older turn: growth ${order}`,
     top: 264,
     following: false,
     observe(live: LiveFollowHarness) {
+      expect(live.atEnd()).toBe(true);
+      // A real scroll can precede the observer as well as its own scroll event.
       live.viewport().scrollTop = 264;
+      if (order !== "after scroll") live.layout({ extraHeight: 10 });
+      if (order === "with resize before scroll") live.resize();
       live.scroll();
       expect(live.atEnd()).toBe(false);
-      live.layout({ extraHeight: 10 });
+      if (order === "after scroll") live.layout({ extraHeight: 10 });
       live.resize();
       expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
     },
-  },
-  {
-    name: "a scroll landing exactly at the smaller end before resize",
-    top: 264,
+  })),
+  ...(["scroll first", "resize first"] as const).map((order) => ({
+    name: `a programmatic scroll to the exact smaller end: ${order}`,
+    top: 410,
     following: true,
     observe(live: LiveFollowHarness) {
       live.layout({ extraHeight: -36 });
       expect(live.position()).toBe(300);
-      live.scroll({ scrollTop: 264 });
+      // The reservation still holds the old range. This scroll lands at the real end.
+      const viewport = live.viewport();
+      viewport.scrollTop = 264;
+      if (order === "scroll first") live.scroll();
+      else live.resize();
+
+      expect(live.position()).toBe(264);
+      expect(live.atEnd()).toBe(true);
+      expect(atLiveEnd(viewport)).toBe(true);
+      expect(live.reported().at(-1)).toBeNull();
+      expect(thePageLeftItThere(viewport)).toBe(false);
+
+      if (order === "scroll first") live.resize();
+      else live.scroll();
+
+      live.update({ contentIds: [...SIX, "g"] });
+      expect(live.position()).toBe(364);
+      live.layout({ extraHeight: 10 });
+      live.resize();
+      expect(live.count()).toBe(0);
     },
-  },
+  })),
 ])("the live-end rule: $name", ({ top, following, observe }) => {
   const live = startHarness([...SIX]);
 
