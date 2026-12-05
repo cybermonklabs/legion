@@ -7142,10 +7142,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
 
 // The same withdrawal in the other order the two reads can land in: the question's own read says
 // it is closed first, and the reader's `j` comes before the Inbox's read that takes its row away.
-// The step from inside the column hands the focus to no row of a question the server has closed:
-// a row holding the focus is kept where the reader saw it until the focus leaves it, so a focus
-// handed to that row would keep it in the list once the read without it lands. As when that read
-// lands first, the row leaves the list once it does.
+// As when that read lands first, the row leaves the list once that read lands.
 test("in the reading column, a j taken before the Inbox's read drops a withdrawn question leaves its row to go when that read lands", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -7194,6 +7191,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
     // The reader steps on before the Inbox's read has been asked again.
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(document.activeElement?.closest("[data-inbox-row]") ?? null).toBeNull();
 
