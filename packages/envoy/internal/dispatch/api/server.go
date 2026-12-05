@@ -1621,7 +1621,14 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 //
 // A broker-issued token's check that has no answer from the broker by its deadline answers
 // identity.ErrCredentialExpired too (callerStillResolves), so its socket closes for a reopen in
-// the same way, and the reopened upgrade asks the broker afresh.
+// the same way, and the reopened upgrade asks the broker afresh. Such a socket's first check is
+// armed only once the upgrade's own verification has returned (brokerSocketKept.verified), at the
+// end of the kept answer that verification left or CredentialCheck after it returned, whichever
+// is first. A check armed before would join the introspection the upgrade waits on and, at its
+// deadline, cancel this context, the parent of the upgrade's own, so a slow broker would refuse
+// the upgrade the check was there to keep. The upgrade, a reopened one included, is admitted or
+// refused by its own verification alone, which waits for the broker as long as the
+// introspection's own bound allows (ciphertoken's introspectTimeout).
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1631,13 +1638,14 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
-			var (
-				next   time.Time
-				seeded <-chan struct{}
-			)
+			var next time.Time
 			if kept != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-kept.verified:
+				}
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
-				seeded = kept.seeded
 			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
@@ -1654,13 +1662,11 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					checks.ResetAt(until)
 				}
 			}
+			wakeAtKeptEnd()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-seeded:
-					seeded = nil
-					wakeAtKeptEnd()
 				case <-checks.C():
 					if kept != nil {
 						next = s.clock().Now().Add(s.deps.CredentialCheck)
