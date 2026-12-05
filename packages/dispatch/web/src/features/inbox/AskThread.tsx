@@ -35,6 +35,7 @@ import { ASK_THREAD_WORDS, repliesCount } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -76,6 +77,7 @@ function AskReply({
   current = false,
   markRef,
   owner,
+  pictureRuns,
   threadOn,
   unread = false,
 }: {
@@ -85,6 +87,8 @@ function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  /** How a run of pictures in the reply's words stands (`AskThreadProps.pictureRuns`). */
+  pictureRuns?: PictureRuns;
   /** What the thread is on, which this reply's head names after its author (`ThreadOn`). */
   threadOn?: OpenAskOwner | null;
   /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
@@ -156,6 +160,7 @@ function AskReply({
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
+          pictureRuns={pictureRuns}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
           tree={comment.body_tree}
@@ -526,6 +531,11 @@ export interface AskThreadProps {
   /** The project document that owns an ask with no issue, so each reply can name its own
    *  `dispatch://` reference (`AskReply`, `itemRoute`). */
   owner?: DocumentOwner;
+  /** How a run of pictures in a reply's words stands (`MarkdownBody`'s `pictureRuns`): each
+   *  under the last where unset, as every host draws it, or `side-by-side`, in rows, which the
+   *  card hands for Threads' opened record (`AskCardProps.pictureRuns`, dispatch://INFRA-6935,
+   *  content O2). */
+  pictureRuns?: PictureRuns;
   /** Whether the card's host pins what answers the ask at the foot of its column, in view while
    *  the document the card holds scrolls above it (the design's Part 4, 9.6 row 4): with no
    *  reply the box and the controls stand there, and with replies the jump to them does, until
@@ -572,6 +582,7 @@ export function AskThread({
   markNewest,
   currentReplyId,
   owner,
+  pictureRuns,
   pinAnswer = false,
   order,
   onOrderChange,
@@ -602,6 +613,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            pictureRuns={pictureRuns}
             threadOn={threadOn}
             unread={unread?.has(comment.id) ?? false}
           />
@@ -623,6 +635,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              pictureRuns={pictureRuns}
               threadOn={threadOn}
               unread={unread?.has(comment.id) ?? false}
             />

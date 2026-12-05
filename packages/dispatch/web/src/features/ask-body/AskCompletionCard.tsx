@@ -20,6 +20,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -304,6 +305,7 @@ function AnsweredAsk({
   markRef,
   onChangeAnswer,
   palette,
+  pictureRuns,
   renderText,
   sourceLine,
 }: {
@@ -318,6 +320,7 @@ function AnsweredAsk({
   markRef?: DwellRef;
   onChangeAnswer?: () => void;
   palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
@@ -348,6 +351,7 @@ function AnsweredAsk({
           <div className={`${RECORD_QUESTION} ${tones.ink}`}>
             {renderText({
               markdown: ask.question,
+              pictureRuns,
               source: textSourceOf("ask", ask.id, ask.issue_key),
               surface: "answered-ask",
               tree: ask.question_tree,
@@ -477,6 +481,7 @@ function ResolvedAsk({
   edits,
   frame,
   palette,
+  pictureRuns,
   renderText,
   sourceLine,
 }: {
@@ -486,6 +491,7 @@ function ResolvedAsk({
   edits: AskEditWithTrees[];
   frame: AskFrame;
   palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
@@ -504,6 +510,7 @@ function ResolvedAsk({
           <div className={`${RECORD_QUESTION} ${tones.ink}`}>
             {renderText({
               markdown: ask.question,
+              pictureRuns,
               source: textSourceOf("ask", ask.id, ask.issue_key),
               surface: "resolved-ask",
               tree: ask.question_tree,
@@ -599,6 +606,10 @@ interface AskCompletionCardProps {
   /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
    *  draws it, unless the ask body it stands in hands the page's (`AskBodyProps.palette`). */
   palette?: AskPalette;
+  /** How a run of pictures in the question stands, answered or resolved (`AskText`'s
+   *  `pictureRuns`): each under the last, as every surface draws it, unless the ask body it
+   *  stands in hands `side-by-side` (`AskBodyProps.pictureRuns`, dispatch://INFRA-6935, O2). */
+  pictureRuns?: PictureRuns;
   /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
@@ -619,6 +630,7 @@ export function AskCompletionCard({
   markRef,
   onChangeAnswer,
   palette = "main",
+  pictureRuns,
   renderText = markdownText,
   sourceLine,
 }: AskCompletionCardProps): ReactNode {
@@ -634,6 +646,7 @@ export function AskCompletionCard({
         edits={edits}
         frame={frame}
         palette={palette}
+        pictureRuns={pictureRuns}
         renderText={renderText}
         sourceLine={sourceLine}
       />
@@ -652,6 +665,7 @@ export function AskCompletionCard({
       markRef={markRef}
       onChangeAnswer={onChangeAnswer}
       palette={palette}
+      pictureRuns={pictureRuns}
       renderText={renderText}
       sourceLine={sourceLine}
     />

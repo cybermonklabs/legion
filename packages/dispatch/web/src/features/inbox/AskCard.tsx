@@ -17,6 +17,7 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useThreadOrder } from "../threads/thread-order";
@@ -111,6 +112,12 @@ export interface AskCardProps {
   /** The test id on the question's own words (`AskBodyProps.questionTestId`): the Inbox's
    *  reading column marks an approval request's question. */
   questionTestId?: string;
+  /** How a run of pictures stands in the ask's words - its question, open, answered or
+   *  resolved, and its replies (`MarkdownBody`'s `pictureRuns`): each under the last where
+   *  unset, as every host of today draws it, or `side-by-side`, in rows, which Threads' opened
+   *  record alone hands (dispatch://INFRA-6935, content REC-19 and O2). The inline thread takes
+   *  it; the collapsed one draws its replies as ever. */
+  pictureRuns?: PictureRuns;
 }
 
 /**
@@ -165,6 +172,7 @@ export function AskCard({
   approvalAwaits,
   documentPanel,
   questionTestId,
+  pictureRuns,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -309,6 +317,7 @@ export function AskCard({
         onOrderChange={setThreadOrder}
         order={threadOrder}
         owner={askOwner}
+        pictureRuns={pictureRuns}
         // The card that holds a document pins what answers it at the foot of its column, so a
         // reader at the top of a long document reaches it without scrolling (the design's Part
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
@@ -341,6 +350,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={askOwner}
       palette={palette}
+      pictureRuns={pictureRuns}
       questionTestId={questionTestId}
       recipients={recipients}
       renderText={markdownText}

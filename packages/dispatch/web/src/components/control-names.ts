@@ -103,6 +103,25 @@ export const controlPadding: Record<ControlSize, string> = {
   toolbar: `min-h-11 ${controlSidePadding.toolbar} py-1 ${toolbarHeight}`,
 };
 
+/** A size beside `ControlSize`'s that a shared control outside the control bar may take:
+ *  `page`, the new issue page's control height, the one `ControlRow` gives every control of its
+ *  bar (`styles.css`'s `bar-control` rule) - 28 px with a fine pointer and 36 px with a coarse
+ *  one - with a 44 px press square under a coarse pointer that draws nothing and takes no room
+ *  (`ds-control`). `MultiSelect`, `StepButton` and `Pager` take it, none by default; Threads
+ *  passes it (dispatch://INFRA-6935, content U8, O6 and O13). */
+export type PageControlSize = ControlSize | "page";
+
+/** The page size's height and padding (`PageControlSize`): Tailwind's `pointer-fine` variant
+ *  sets the fine pointer's 28 px over the coarse pointer's 36 px, and `ds-control` gives back the
+ *  44 px floor `styles.css` sets below 1280 px for a coarse pointer, as the ask card's controls
+ *  do, drawing its press square instead. */
+export const pageControlPadding = `ds-control min-h-9 pointer-fine:min-h-7 ${controlSidePadding.comfortable} py-1`;
+
+/** The height and padding of a control at `size`: `controlPadding`'s, or the page size's. */
+export function paddingOf(size: PageControlSize): string {
+  return size === "page" ? pageControlPadding : controlPadding[size];
+}
+
 /** A glyph's touch target at each size, a chip's link and a table column's funnel: 44 px each
  *  way, which the compact size keeps wherever a finger is the pointer and gives up only from
  *  `md`, where a mouse is, for 32 px. */

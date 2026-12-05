@@ -37,7 +37,12 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
-import { type ControlName, type ControlSize, controlPadding } from "./control-names";
+import {
+  type ControlName,
+  type PageControlSize,
+  paddingOf,
+  pageControlPadding,
+} from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
@@ -116,6 +121,8 @@ const ON_PAGE = {
   panel: `${pageHairBorder} ${pagePaperBg}`,
   search: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
+  /** The trigger at the page's control height (`size="page"`), which `pageControlPadding` sizes. */
+  pageTrigger: `rounded-lg border text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
 interface SharedProps {
@@ -190,6 +197,13 @@ interface SharedProps {
    *  for a row with no detail at all. The row's accessible name reads it after the label and a
    *  comma ("api, 3"), never run together. */
   readonly optionDetail?: (value: string) => string | undefined;
+  /** An avatar for a value - the agent's square or emoji a host draws - at the start of its row,
+   *  on the trigger's edge, and on the trigger itself before a single pick's picked words. A
+   *  single pick that draws avatars draws no mark column; its pick is the row `aria-selected`,
+   *  the row it opens on. Each avatar is hidden from a screen reader, which reads the row's and
+   *  the trigger's words. None by default: Threads' New thread chooser draws its agents' avatars
+   *  (dispatch://INFRA-6935, content NEW-9 and O7). */
+  readonly optionAvatar?: (value: string) => ReactNode;
   /** What the row's accessible name says in place of `optionDetail`'s text, such as "3 PRs" for
    *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
    *  both answer `undefined` for draws no detail and is named by its label alone. */
@@ -199,12 +213,19 @@ interface SharedProps {
   readonly searchLabel: string;
   /** Visible hint when the search label does not describe the format of a typed value. */
   readonly searchPlaceholder?: string;
+  /** The open panel's width from its host: as wide as the trigger, at most `max` px, and never
+   *  wider than the window less 16 px. None by default, where the panel is 256 px wide. Threads'
+   *  New thread chooser passes 560 (dispatch://INFRA-6935, content NEW-4 and O5). */
+  readonly panelWidth?: { readonly max: number };
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
    *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
    *  host's trigger is sized as the page's other controls are; one passed without a size keeps
-   *  the room it writes itself. */
-  readonly size?: ControlSize;
+   *  the room it writes itself. The new issue page's control height (`page`, `PageControlSize`)
+   *  sizes the trigger inside `NoTooltips` too, and the text box and the rows with it: 28 px with
+   *  a fine pointer and 36 px with a coarse one, each with its 44 px press square, which Threads'
+   *  New thread chooser takes (dispatch://INFRA-6935, content U8, O6 and O13). */
+  readonly size?: PageControlSize;
   /** A multi-select trigger's accessible name in place of its text; a single pick's trigger's
    *  name starts with it in place of `label`, before what the trigger shows. */
   readonly triggerAriaLabel?: string;
@@ -300,9 +321,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     onTriggerFocus,
     open,
     options,
+    optionAvatar,
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
+    panelWidth,
     searchInvalid,
     searchLabel,
     searchPlaceholder = searchLabel,
@@ -320,17 +343,22 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const id = useId();
   const panelId = `${id}-panel`;
   const tooltips = useTooltips();
+  // The page's control height (`size="page"`), for the trigger, the text box and the rows.
+  const atPageHeight = size === "page";
   const trigger =
     triggerClassName === undefined
       ? tooltips
-        ? `rounded-lg border text-sm font-semibold ${controlPadding[size ?? "comfortable"]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`
-        : ON_PAGE.trigger
+        ? `rounded-lg border text-sm font-semibold ${paddingOf(size ?? "comfortable")} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`
+        : atPageHeight
+          ? `${pageControlPadding} ${ON_PAGE.pageTrigger}`
+          : ON_PAGE.trigger
       : size === undefined
         ? triggerClassName
-        : `${controlPadding[size]} ${triggerClassName}`;
+        : `${paddingOf(size)} ${triggerClassName}`;
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
+  const searchId = `${id}-search`;
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const [query, setQuery] = useState("");
@@ -740,27 +768,41 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
 
-  const rowBaseClassName = `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? borderDefault : pageLineBorder}`;
+  const rowBaseClassName = atPageHeight
+    ? `flex w-full items-center gap-2 border-b text-left text-sm last:border-b-0 ${pageControlPadding} ${tooltips ? borderDefault : pageLineBorder}`
+    : `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? borderDefault : pageLineBorder}`;
   const rowClassName = (active: boolean) =>
     tooltips
       ? `${rowBaseClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
           active ? `${selectedCardBg} ${selectedCardBorder}` : ""
         }`
       : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
-  // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
-  // ticked where its value is picked, and then its words.
-  const rowWords = (picked: boolean, words: string) => (
-    <>
-      <span
-        aria-hidden="true"
-        className={
-          single
-            ? "w-4 shrink-0 text-center"
-            : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
-        }
-      >
-        {picked ? "✓" : ""}
+  // A value's avatar (`optionAvatar`), hidden from a screen reader, which reads the words beside
+  // it; null where the host draws none.
+  const avatarOf = (value: string) =>
+    optionAvatar === undefined ? null : (
+      <span aria-hidden="true" className="flex shrink-0 items-center">
+        {optionAvatar(value)}
       </span>
+    );
+  // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
+  // ticked where its value is picked, then the value's avatar where the host draws one, and then
+  // its words. A single pick that draws avatars draws no mark.
+  const rowWords = (picked: boolean, words: string, value: string) => (
+    <>
+      {single && optionAvatar !== undefined ? null : (
+        <span
+          aria-hidden="true"
+          className={
+            single
+              ? "w-4 shrink-0 text-center"
+              : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
+          }
+        >
+          {picked ? "✓" : ""}
+        </span>
+      )}
+      {avatarOf(value)}
       {tooltips ? (
         <TruncatedText className="min-w-0 flex-1" title={words}>
           {words}
@@ -778,6 +820,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const triggerText = single
     ? (children ?? pickedLabel ?? label)
     : (children ?? (selected.length === 0 ? label : `${label} · ${selected.length}`));
+  // A single pick's picked value's avatar, on the trigger's edge before its words.
+  const triggerAvatar = single && selected[0] !== undefined ? avatarOf(selected[0]) : null;
   // A single pick's trigger is named for its list and then for what it shows - "Assignee of
   // CORE-1 alice", "Merge into another epic Choose an epic…" - so the words on it, the ones a
   // sighted reader reads and a speech-input reader says to press it, are in its name (WCAG 2.5.3,
@@ -792,6 +836,56 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     : triggerText === triggerName
       ? nameId
       : `${nameId} ${shownId}`;
+  // The text box, at the page's control height (`size="page"`) or at its own 44 px. At the page's
+  // height it stands in a `label` that carries its 44 px press square (`ds-control`), as a text
+  // box of the ask card takes it: a field draws no square of its own.
+  const searchField = (
+    <input
+      aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
+      aria-autocomplete="list"
+      aria-controls={listboxId}
+      aria-describedby={error === null ? undefined : errorId}
+      aria-expanded="true"
+      aria-invalid={searchInvalid || undefined}
+      aria-label={searchLabel}
+      {...marks?.search}
+      className={
+        atPageHeight
+          ? `block w-full rounded-lg text-sm outline-none ${pageControlPadding} ${tooltips ? inputClasses(true) : ON_PAGE.search}`
+          : `block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`
+      }
+      disabled={disabled}
+      id={atPageHeight ? searchId : undefined}
+      onChange={(event) => {
+        // A word typed moves the reader on from the option the list opened on, which is no
+        // longer kept shown (`letGo`), even once the search is back where it began, and the
+        // option it marks active is shown whole once its search is drawn (`awaiting`).
+        letGo(opening);
+        awaiting.current = { query: event.target.value };
+        setQuery(event.target.value);
+        setActiveValue(undefined);
+        onQueryChange?.(event.target.value);
+      }}
+      onKeyDown={handleKeyDown}
+      placeholder={searchPlaceholder}
+      ref={inputRef}
+      role="combobox"
+      type="search"
+      value={query}
+    />
+  );
+  // The panel as wide as its trigger, at most `panelWidth.max` px: set on the panel as its head
+  // is attached, which comes before the panel places itself in a layout effect of its own (a
+  // child's ref is attached before its parent's layout effects run), so the panel is placed at
+  // the width it is drawn at. A trigger laid out nowhere, as in a test DOM, leaves the panel's
+  // own 256 px.
+  const sizeHead = (head: HTMLDivElement | null) => {
+    headRef.current = head;
+    const panel = head?.parentElement;
+    const width = triggerRef.current?.getBoundingClientRect().width ?? 0;
+    if (panelWidth === undefined || panel === null || panel === undefined || width <= 0) return;
+    panel.style.width = `${Math.min(width, panelWidth.max)}px`;
+  };
 
   return (
     <>
@@ -836,6 +930,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           // issue page) no `title` can give back what an
           // ellipsis cut, so the text wraps there instead and is read whole.
           <span className="flex min-w-0 grow items-center gap-1" id={single ? shownId : undefined}>
+            {triggerAvatar}
             {tooltips ? (
               <TruncatedText
                 className={`min-w-0 grow ${triggerTextClassName}`}
@@ -851,7 +946,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             <ChevronIcon expanded={open} />
           </span>
         ) : single ? (
-          <span id={shownId}>{triggerText}</span>
+          <span id={shownId}>
+            {triggerAvatar}
+            {triggerText}
+          </span>
         ) : (
           triggerText
         )}
@@ -869,36 +967,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         >
           <div
             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
-            ref={headRef}
+            ref={panelWidth === undefined ? headRef : sizeHead}
           >
-            <input
-              aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
-              aria-autocomplete="list"
-              aria-controls={listboxId}
-              aria-describedby={error === null ? undefined : errorId}
-              aria-expanded="true"
-              aria-invalid={searchInvalid || undefined}
-              aria-label={searchLabel}
-              {...marks?.search}
-              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
-              disabled={disabled}
-              onChange={(event) => {
-                // A word typed moves the reader on from the option the list opened on, which is
-                // no longer kept shown (`letGo`), even once the search is back where it began, and
-                // the option it marks active is shown whole once its search is drawn (`awaiting`).
-                letGo(opening);
-                awaiting.current = { query: event.target.value };
-                setQuery(event.target.value);
-                setActiveValue(undefined);
-                onQueryChange?.(event.target.value);
-              }}
-              onKeyDown={handleKeyDown}
-              placeholder={searchPlaceholder}
-              ref={inputRef}
-              role="combobox"
-              type="search"
-              value={query}
-            />
+            {atPageHeight ? (
+              <label className="ds-control block" htmlFor={searchId}>
+                {searchField}
+              </label>
+            ) : (
+              searchField
+            )}
           </div>
           <div
             aria-label={`${label} options`}
@@ -918,7 +995,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 role="option"
                 type="button"
               >
-                {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
+                {rowWords(
+                  isPicked(visibleDisabledOption.value),
+                  visibleDisabledOption.label,
+                  visibleDisabledOption.value
+                )}
               </button>
             )}
             {visibleOptions.map((option) => {
@@ -942,7 +1023,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   role="option"
                   type="button"
                 >
-                  {rowWords(isSelected, label)}
+                  {rowWords(isSelected, label, option)}
                   {detail === undefined ? null : (
                     <span
                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}

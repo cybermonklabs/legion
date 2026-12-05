@@ -18,7 +18,13 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
-import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import {
+  collectPictureAnchors,
+  DispatchPicture,
+  layOutPictureRuns,
+  type PictureAnchor,
+  type PictureRuns,
+} from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -242,6 +248,10 @@ export type RenderedMarkdownOptions = {
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
    *  column's width, `inline` as a thumbnail beside its caption. */
   pictures?: "block" | "inline";
+  /** How a `block` body draws a run of pictures (`PictureRuns`): `stacked` (the default), each
+   *  under the last, or `side-by-side`, in rows (`layOutPictureRuns`), which Threads' records
+   *  take (dispatch://INFRA-6935, content REC-19 and O3). An `inline` body draws thumbnails. */
+  pictureRuns?: PictureRuns;
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
@@ -312,17 +322,21 @@ function inertLinks(
 }
 
 /** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
- *  over a freshly painted element, in that order, and answers what the portals mount into. */
+ *  over a freshly painted element, in that order, and answers what the portals mount into. The
+ *  picture pass lays runs of pictures side by side first where the surface asks it to
+ *  (`sideBySide`), so each placeholder is found where it then stands. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
   references: ReferenceLinking,
-  host: ReferenceHost
+  host: ReferenceHost,
+  sideBySide: boolean
 ): PortalAnchors {
   linkifyDispatchRefs(element, references);
   const found = collectReferenceAnchors(element);
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
+  if (sideBySide) layOutPictureRuns(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
@@ -538,8 +552,9 @@ class PreservingPaintRunner {
  * resolved title.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
- * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
- * portal-mounted `DispatchPicture` in the shape `pictures` names. Where the app provides a
+ * Dispatch picture's placeholder is found after it, wherever the paint left one - in a row of
+ * its run first where a `block` body's `pictureRuns` is `side-by-side` (`layOutPictureRuns`) -
+ * and gets a portal-mounted `DispatchPicture` in the shape `pictures` names. Where the app provides a
  * decision card (`TextAskCard`), each `ask` shell a parsed `paint` drew gets one, mounted in the
  * same commit (`collectAskHosts`); the card is a dependency, so a new provider value renders
  * again. On a painted body, each fenced `mermaid` block then draws as its diagram
@@ -606,6 +621,7 @@ export function useRenderedMarkdown(
   paint: PaintMarkdown,
   {
     pictures = "block",
+    pictureRuns = "stacked",
     decorate,
     onRendered,
     paintInSlices,
@@ -616,6 +632,8 @@ export function useRenderedMarkdown(
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
+  // Runs of pictures side by side, which only a `block` body's full-size pictures stand in.
+  const sideBySide = pictures === "block" && pictureRuns === "side-by-side";
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
@@ -699,7 +717,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      setAnchors(portalAnchors(element, decorate, references, host, sideBySide));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -750,7 +768,7 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        setAnchors(prepared ?? portalAnchors(element, decorate, references, host, sideBySide));
         drawing.current = drawMermaidDiagrams(
           element,
           parsed,
@@ -819,7 +837,7 @@ export function useRenderedMarkdown(
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, references, host),
+          ...portalAnchors(draft, decorate, references, host, sideBySide),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -909,6 +927,7 @@ export function useRenderedMarkdown(
     rawHtml,
     references,
     root,
+    sideBySide,
     softBreaks,
     tree,
   ]);

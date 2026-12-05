@@ -19,6 +19,8 @@ export type UserPreference =
   /** Which of the new issue page's Details sections this reader has closed. */
   | "issue.margin-sections"
   | "issue.page"
+  /** How wide Threads' list beside its opened record is (`PaneDivider`, dispatch://INFRA-6935). */
+  | "issue.threads-list-width"
   | "project.board-edges"
   | "project.board-lanes"
   | "project.issue-filters"

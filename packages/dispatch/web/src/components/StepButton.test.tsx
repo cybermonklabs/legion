@@ -31,3 +31,37 @@ test("a step takes the page's size: the comfortable padding and 44 px by default
     view.unmount();
   }
 });
+
+test("a step at the page's size stands at 36 px with a finger and 28 px with a mouse, with its press square, and says busy only while its host reads", () => {
+  const view = render(
+    <StepButton ariaDisabled={false} onClick={() => undefined} size="page">
+      Next ›
+    </StepButton>
+  );
+  const step = () => screen.getByRole("button", { name: "Next ›" });
+  // Tailwind's `min-h-9`, then `pointer-fine:min-h-7` as a fine pointer applies it, written
+  // without the media query happy-dom does not read, as `MOUSE_CSS` writes `md:`.
+  const finger = `${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
+  const mouse = `${finger}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
+  try {
+    expect(sizeUnder(step(), finger)).toMatchObject({
+      minHeight: "36px",
+      padding: "4px 12px 4px 12px",
+    });
+    expect(sizeUnder(step(), mouse)).toMatchObject({
+      minHeight: "28px",
+      padding: "4px 12px 4px 12px",
+    });
+    expect(step()).toHaveClass("ds-control");
+    expect(step()).not.toHaveAttribute("aria-busy");
+    view.rerender(
+      <StepButton ariaDisabled busy onClick={() => undefined} size="page">
+        Next ›
+      </StepButton>
+    );
+    expect(step()).toHaveAttribute("aria-busy", "true");
+    expect(step()).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+  }
+});

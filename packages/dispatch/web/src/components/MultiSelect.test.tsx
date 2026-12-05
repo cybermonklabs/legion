@@ -2,14 +2,16 @@ import { expect, spyOn, test } from "bun:test";
 // fireEvent also gives one row's press below a click with no pointer press before it, and a turn
 // of the wheel over a list below, which user-event has no form for either.
 // biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
+import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
-import { panelOf, pickNamed } from "../__tests__/list-picks";
+import { panelOf, pickNamed, rows } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import type { PageControlSize } from "./control-names";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
@@ -2362,5 +2364,202 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
     expect(arrivals).toEqual(["Elsewhere", "Elsewhere"]);
   } finally {
     view.unmount();
+  }
+});
+
+// --- Another host's options: Threads' New thread chooser (dispatch://INFRA-6935, O5, O6, O7) ----
+
+/** A host's avatar for an agent: its initial, marked with the value it stands for. */
+function avatar(value: string): ReactNode {
+  return <span data-avatar={value}>{value.charAt(0).toUpperCase()}</span>;
+}
+
+/** A single pick of agents, holding `tester`, as a host draws one with the options it passes:
+ *  avatars (`avatars`), a panel width (`panelWidth`) and a size (`size`). */
+function Chooser({
+  avatars = false,
+  panelWidth,
+  size,
+}: {
+  avatars?: boolean;
+  panelWidth?: { readonly max: number };
+  size?: PageControlSize;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("tester");
+  return (
+    <MultiSelect
+      emptyMessage="No agent matches."
+      label="Agent"
+      mode="single"
+      onOpenChange={setOpen}
+      onPick={setValue}
+      open={open}
+      optionAvatar={avatars ? avatar : undefined}
+      options={["planner", "tester"]}
+      panelWidth={panelWidth}
+      searchLabel="Filter agents"
+      size={size}
+      value={value}
+    />
+  );
+}
+
+/** Tailwind's `min-h-9`, and then `pointer-fine:min-h-7` as a fine pointer applies it, written
+ *  without the media query happy-dom does not read, as `control-size.ts`'s `MOUSE_CSS` writes
+ *  `md:`. */
+const PAGE_FINGER_CSS = `${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
+const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
+
+test("with none of the new options the trigger, the panel, the text box and the rows draw the classes they draw today", async () => {
+  const user = userEvent.setup();
+  for (const page of [false, true]) {
+    const view = render(page ? <NoTooltips>{<Chooser />}</NoTooltips> : <Chooser />);
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Agent") });
+      for (const name of ["min-h-11", "px-3", "py-2", "rounded-lg", "border", "font-semibold"]) {
+        expect(trigger).toHaveClass(name);
+      }
+      expect(trigger).not.toHaveClass("ds-control");
+      await user.click(trigger);
+      const panel = panelOf(trigger);
+      for (const name of ["max-h-72", "w-64", "max-w-[calc(100vw-1rem)]", "overflow-auto"]) {
+        expect(panel).toHaveClass(name);
+      }
+      expect(panel.style.width).toBe("");
+      const search = screen.getByRole("combobox", { name: "Filter agents" });
+      expect(search).toHaveClass("min-h-11", "px-3", "py-2");
+      expect(search.closest("label")).toBeNull();
+      expect(search).not.toHaveAttribute("id");
+      const list = screen.getByRole("listbox", { name: "Agent options" });
+      // The mark column, ticked on the picked row.
+      expect(rows(list)).toEqual(["planner", "✓tester"]);
+      for (const option of within(list).getAllByRole("option")) {
+        expect(option).toHaveClass("min-h-11", "px-3", "py-2");
+        expect(option).not.toHaveClass("ds-control");
+        expect(option.firstElementChild).toHaveClass("w-4");
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a host's panel width sets the open panel as wide as its trigger, never past the host's most", async () => {
+  const user = userEvent.setup();
+  const trigger = { width: 700 };
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("aria-haspopup") === "listbox"
+      ? new DOMRect(0, 0, trigger.width, 36)
+      : new DOMRect(0, 0, 0, 0);
+  });
+  try {
+    for (const [width, drawn] of [
+      [700, "560px"],
+      [300, "300px"],
+    ] as const) {
+      trigger.width = width;
+      const view = render(<Chooser panelWidth={{ max: 560 }} />);
+      try {
+        const button = screen.getByRole("button", { name: pickNamed("Agent") });
+        await user.click(button);
+        expect(panelOf(button).style.width).toBe(drawn);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    boxes.mockRestore();
+  }
+});
+
+test("the page's size draws the trigger, the text box and the rows at 36 px with a finger and 28 px with a mouse, each with its press square", async () => {
+  const user = userEvent.setup();
+  for (const page of [true, false]) {
+    const view = render(
+      page ? <NoTooltips>{<Chooser size="page" />}</NoTooltips> : <Chooser size="page" />
+    );
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Agent") });
+      await user.click(trigger);
+      const search = screen.getByRole("combobox", { name: "Filter agents" });
+      const options = within(screen.getByRole("listbox", { name: "Agent options" })).getAllByRole(
+        "option"
+      );
+      for (const control of [trigger, search, ...options]) {
+        expect(sizeUnder(control, PAGE_FINGER_CSS)).toMatchObject({
+          minHeight: "36px",
+          padding: "4px 12px 4px 12px",
+        });
+        expect(sizeUnder(control, PAGE_MOUSE_CSS)).toMatchObject({
+          minHeight: "28px",
+          padding: "4px 12px 4px 12px",
+        });
+      }
+      // A button carries its own press square; the text box takes it from the label around it.
+      for (const button of [trigger, ...options]) expect(button).toHaveClass("ds-control");
+      const label = search.closest("label");
+      expect(label).toHaveClass("ds-control");
+      expect(label?.htmlFor).toBe(search.id);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a host's avatars stand on each row and on a single pick's trigger before its words, with no mark column, and change no name", async () => {
+  const user = userEvent.setup();
+  const view = render(<Chooser avatars />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    const shown = trigger.querySelector("[data-avatar]");
+    expect(shown?.getAttribute("data-avatar")).toBe("tester");
+    expect(shown?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(trigger).toHaveTextContent(/^Ttester$/);
+    await user.click(trigger);
+    const list = screen.getByRole("listbox", { name: "Agent options" });
+    for (const name of ["planner", "tester"]) {
+      const option = within(list).getByRole("option", { name });
+      // The avatar first, where the mark column stood, and no mark.
+      expect(option.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+      expect(option.firstElementChild?.querySelector("[data-avatar]")).toHaveAttribute(
+        "data-avatar",
+        name
+      );
+      expect(option.textContent).not.toContain("✓");
+    }
+    expect(within(list).getByRole("option", { name: "tester" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+
+  // A multi-select keeps its checkbox, and the avatar stands after it.
+  const many = render(
+    <MultiSelect
+      emptyMessage="No agent matches."
+      label="Agents"
+      onChange={() => undefined}
+      onOpenChange={() => undefined}
+      open
+      optionAvatar={avatar}
+      options={["planner"]}
+      searchLabel="Filter agents"
+      selected={["planner"]}
+    />
+  );
+  try {
+    const option = screen.getByRole("option", { name: "planner" });
+    expect(option.children[0]).toHaveTextContent("✓");
+    expect(option.children[1]?.querySelector("[data-avatar]")).toHaveAttribute(
+      "data-avatar",
+      "planner"
+    );
+  } finally {
+    many.unmount();
   }
 });

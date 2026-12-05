@@ -13,6 +13,7 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
 import { type AskTextRenderer, markdownText } from "./ask-text";
@@ -66,12 +67,14 @@ function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  pictureRuns,
   renderText = markdownText,
   urgencyWord = false,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
+  pictureRuns?: PictureRuns;
   renderText?: AskTextRenderer;
   urgencyWord?: boolean;
 }): ReactNode {
@@ -90,6 +93,7 @@ function Body({
       documentLink
       form={form}
       frame={frame}
+      pictureRuns={pictureRuns}
       renderText={renderText}
       urgencyWord={urgencyWord}
     />
@@ -564,4 +568,77 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   } finally {
     med.unmount();
   }
+});
+
+// --- Runs of pictures in a question (dispatch://INFRA-6935, content REC-19 and O2) ------------
+
+/** A question of four pictures, one under the other in its source: a run. */
+const PICTURE_RUN = ["one", "two", "three", "four"]
+  .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
+  .join("  \n");
+
+/** Each run of pictures `root` lays side by side, as the captions of its pictures in order. */
+function runsIn(root: Element): string[][] {
+  return Array.from(root.querySelectorAll("[data-picture-run]"), (run) =>
+    Array.from(run.children, (picture) => picture.getAttribute("data-picture-caption") ?? "")
+  );
+}
+
+/** The question's run as each setting draws it: none laid side by side where the body hands no
+ *  setting, the four in one row where it hands `side-by-side`. */
+const RUN_CASES: [PictureRuns | undefined, string[][]][] = [
+  [undefined, []],
+  ["side-by-side", [["one.png", "two.png", "three.png", "four.png"]]],
+];
+
+/** Draws `ask` with each setting of `RUN_CASES`, and checks the run its question draws inside
+ *  the element `questionOf` finds. */
+async function expectQuestionRuns(
+  ask: Ask,
+  questionOf: (container: HTMLElement) => Element | null
+): Promise<void> {
+  for (const [pictureRuns, runs] of RUN_CASES) {
+    const view = draw(<Body ask={ask} pictureRuns={pictureRuns} />);
+    try {
+      await waitFor(() => {
+        const question = questionOf(view.container);
+        expect(question?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
+      });
+      const question = questionOf(view.container);
+      if (question === null) throw new Error("the body drew no question");
+      expect(runsIn(question)).toEqual(runs);
+    } finally {
+      view.unmount();
+    }
+  }
+}
+
+test("an open question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(openAsk({ question: PICTURE_RUN }), (container) =>
+    container.querySelector("[data-ask-question]")
+  );
+});
+
+test("an answered question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  // The record's first text is its question (`AskCompletionCard`'s `AnsweredAsk`).
+  await expectQuestionRuns(answeredAsk({ author: ASKER, question: PICTURE_RUN }), (container) =>
+    container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
+});
+
+test("a resolved question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(
+    openAsk({
+      question: PICTURE_RUN,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "declined",
+        reason: "Not mine to answer.",
+      },
+      state: "resolved",
+    }),
+    (container) =>
+      container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
 });

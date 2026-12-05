@@ -14,6 +14,7 @@ import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -100,6 +101,7 @@ export function RowText({
   focused = false,
   markdown,
   onRedrawn,
+  pictureRuns,
   source,
   tabStops = false,
   tree,
@@ -114,6 +116,9 @@ export function RowText({
    *  takes the name that came to it - so the row measures its cut again, as it does for words of
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
+  /** How a run of pictures in the words stands (`MarkdownBody`'s `pictureRuns`): each under the
+   *  last by default, or in rows, which Threads' records pass (dispatch://INFRA-6935, O3). */
+  pictureRuns?: PictureRuns;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -127,6 +132,7 @@ export function RowText({
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
+      pictureRuns={pictureRuns}
       source={source}
       tabStops={tabStops}
     />
@@ -135,6 +141,7 @@ export function RowText({
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
+      pictureRuns={pictureRuns}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -155,12 +162,14 @@ function ParsedText({
   focused,
   markdown,
   onRedrawn,
+  pictureRuns,
   source,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
+  pictureRuns: PictureRuns | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
 }): ReactNode {
@@ -174,6 +183,7 @@ function ParsedText({
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
+      pictureRuns={pictureRuns}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -552,6 +562,7 @@ function DrawnText({
   focused,
   markdown,
   onRedrawn,
+  pictureRuns,
   source,
   tabStops,
   tree,
@@ -559,6 +570,7 @@ function DrawnText({
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
+  pictureRuns: PictureRuns | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
@@ -620,6 +632,7 @@ function DrawnText({
           <MarkdownBody
             markdown={markdown}
             onRendered={link}
+            pictureRuns={pictureRuns}
             referenceText=""
             source={source}
             surface="node-row-words"

@@ -45,6 +45,7 @@ import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -165,6 +166,11 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
+  /** How a run of pictures in the question stands, open or settled (`AskText`'s `pictureRuns`):
+   *  each under the last where unset, as every surface draws it, or `side-by-side`, in rows,
+   *  which the card hands for Threads' opened record (`AskCardProps.pictureRuns`,
+   *  dispatch://INFRA-6935, content O2). */
+  pictureRuns?: PictureRuns;
   /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
@@ -275,6 +281,7 @@ export function AskBody({
   onAnswered,
   owner,
   palette = "main",
+  pictureRuns,
   questionTestId,
   recipients,
   renderText,
@@ -805,6 +812,7 @@ export function AskBody({
           markRef={markRecord}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           palette={palette}
+          pictureRuns={pictureRuns}
           renderText={renderText}
           sourceLine={framed ? sourceLine : undefined}
         />
@@ -1153,6 +1161,7 @@ export function AskBody({
           >
             {renderText({
               markdown: displayedAsk.question,
+              pictureRuns,
               source,
               surface: "ask-card-question",
               tree: displayedAsk.question_tree,

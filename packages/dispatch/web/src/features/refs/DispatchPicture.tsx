@@ -61,6 +61,68 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   return pictures;
 }
 
+/** How a body draws a run of pictures (`layOutPictureRuns`): two or more pictures of one
+ *  paragraph with nothing but line breaks between them. `stacked`, every surface's default, each
+ *  under the last, as their line breaks put them; `side-by-side`, which Threads' records take,
+ *  in rows (dispatch://INFRA-6935, content REC-19 and O3). */
+export type PictureRuns = "side-by-side" | "stacked";
+
+/** A run of pictures laid side by side: each at its own size, as many to a row as the column
+ *  holds and the rest on the rows under them, 8 px apart; one wider than the column alone on its
+ *  row, scaled down to the column as every picture is (`pictureClassName`). */
+const PICTURE_RUN_CLASS = "flex flex-wrap items-end gap-2";
+
+/** Whether `node` is a Dispatch picture's placeholder (`collectPictureAnchors`). */
+function isPicture(node: Node | null): node is HTMLElement {
+  return node instanceof HTMLElement && node.hasAttribute("data-dispatch-picture");
+}
+
+/** Whether `node` stands between two pictures of one run: a line break, or white space. */
+function isRunBreak(node: Node): boolean {
+  return (
+    node.nodeName === "BR" || (node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === "")
+  );
+}
+
+/**
+ * Lays every run of pictures in `root` side by side (`PictureRuns`): two or more picture
+ * placeholders of one parent with nothing but line breaks and white space between them go into a
+ * box of their own (`PICTURE_RUN_CLASS`, marked `data-picture-run`), in their order, and the
+ * breaks between them go, as does the line break right after the run's last picture, since the
+ * box ends its own line. A placeholder stays the element it is, so the picture its portal draws
+ * into it is the same. A lone picture, and a picture with words beside it, stand as they are.
+ */
+export function layOutPictureRuns(root: HTMLElement): void {
+  for (const first of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    if (first.parentElement?.hasAttribute("data-picture-run") === true) continue;
+    let before = first.previousSibling;
+    while (before !== null && isRunBreak(before)) before = before.previousSibling;
+    if (isPicture(before)) continue;
+    const run = [first];
+    const between: Node[] = [];
+    let gap: Node[] = [];
+    for (let next = first.nextSibling; next !== null; next = next.nextSibling) {
+      if (isRunBreak(next)) {
+        gap.push(next);
+      } else if (isPicture(next)) {
+        run.push(next);
+        between.push(...gap);
+        gap = [];
+      } else {
+        break;
+      }
+    }
+    if (run.length < 2) continue;
+    const box = root.ownerDocument.createElement("span");
+    box.className = PICTURE_RUN_CLASS;
+    box.setAttribute("data-picture-run", "");
+    first.before(box);
+    for (const node of between) node.remove();
+    box.append(...run);
+    gap.find((node) => node.nodeName === "BR")?.remove();
+  }
+}
+
 /** The block variant's `<img>`. A plain click opens it at full size; the listener is the
  *  element's own, so it runs before anything listening above the placeholder link (the browser's
  *  navigation, the body's link handling) and keeps the click from them. A modified click is the

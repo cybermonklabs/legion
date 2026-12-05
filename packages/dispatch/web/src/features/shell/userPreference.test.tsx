@@ -179,6 +179,7 @@ const ALICE_KEYS: Record<UserPreference, string> = {
   "issue.details": "dispatch.issue.details:alice",
   "issue.margin-sections": "dispatch.issue.margin-sections:alice",
   "issue.page": "dispatch.issue.page:alice",
+  "issue.threads-list-width": "dispatch.issue.threads-list-width:alice",
   "project.board-edges": "dispatch.project.board-edges:alice",
   "project.board-lanes": "dispatch.project.board-lanes:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",

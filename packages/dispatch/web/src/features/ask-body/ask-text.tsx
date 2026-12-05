@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import type { TextSource } from "../refs/text-references";
 
@@ -28,6 +29,11 @@ export type AskTextSurface =
  */
 export interface AskText {
   readonly markdown: string;
+  /** How a run of pictures in the text stands (`MarkdownBody`'s `pictureRuns`): handed for a
+   *  question alone, open or settled, and only by a card whose host asks for runs side by side
+   *  (`AskCardProps.pictureRuns`, dispatch://INFRA-6935, content O2); each under the last where
+   *  unset. */
+  readonly pictureRuns?: PictureRuns;
   readonly source?: TextSource;
   /** The row of the reading list this text is drawn on (`MarkdownBody`'s `surface`). */
   readonly surface: AskTextSurface;

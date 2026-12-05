@@ -727,6 +727,24 @@ export interface HostDraft {
   readonly onSend?: () => void;
 }
 
+/** The ask card's settled reply box, in its host's words (`MentionComposerProps.cardReply`): what
+ *  a host hands the composer to draw its box as that box is drawn (`inbox/AskThread.tsx`'s
+ *  `AskReplyComposer`). */
+export interface CardReplyLook {
+  /** Why the send refuses an empty draft, said once the reader presses it: "Write something
+   *  first." */
+  readonly empty: string;
+  /** The key that sends, in the field's corner from 768 px and under it below, while the field
+   *  is empty: "Ctrl/⌘+Enter sends". */
+  readonly keySends: string;
+  /** The line a send the server refused draws, with Retry: "Could not post your reply." */
+  readonly refused: string;
+  /** The send's words: "Reply". */
+  readonly send: string;
+  /** The send's words while its send is out: "Replying…". */
+  readonly sending: string;
+}
+
 interface MentionComposerProps {
   readonly agents?: readonly Agent[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
@@ -747,6 +765,15 @@ interface MentionComposerProps {
    *  reads that box's row for the write the composer is making (`DISPATCH_WRITING_BOXES`). The
    *  host names it, since one composer serves several boxes. */
   readonly box: DispatchWritingBox;
+  /** Draws the box as the ask card's settled reply box, in its host's words (`CardReplyLook`): its
+   *  send at the right end of a line of its own, the field two rows and 96 px tall with no fit to
+   *  its words, the key that sends in the field while it is empty, why an empty draft is refused
+   *  said once the reader presses the send, and a refused send's line in the host's words. While
+   *  that line and its Retry stand, the send is held, so one press sends once: Retry sends the same
+   *  words, and a new word the reader writes lifts the hold. None by default: Threads' comment box
+   *  passes it (dispatch://INFRA-6935, content O16, BOX-1 to BOX-12), and every other host draws
+   *  the composer's own look and words, with Send live beside a refusal. */
+  readonly cardReply?: CardReplyLook;
   /** The owner's issue is closed. A closed issue takes comments and message replies, so a comment
    *  composer shows and sends as ever; its Suggest and Ask kinds are hidden, since a closed issue
    *  refuses both. A suggestion or ask composer stays mounted, so a send of its own still out and
@@ -890,6 +917,7 @@ export function MentionComposer({
   anchorRefusal,
   autoFocus = false,
   box,
+  cardReply,
   closed = false,
   docked = false,
   finishing = false,
@@ -1046,9 +1074,14 @@ export function MentionComposer({
    *  what the composer's own words (`COMPOSER_WORDS`) and the parts it draws would, and what
    *  Dispatch's refusal would. */
   const answers = outline?.answers;
+  // In the card's reply look (`cardReply`) an empty draft is refused in its host's words.
+  const ownRefusals =
+    cardReply === undefined
+      ? COMPOSER_WORDS.refusals
+      : { ...COMPOSER_WORDS.refusals, empty: cardReply.empty };
   /** Why Send refuses, and what a send to the mentioned sessions would do: the box's own
    *  `answers` where its host gives them, the composer's own words everywhere else. */
-  const refusalWords = answers?.refusals ?? COMPOSER_WORDS.refusals;
+  const refusalWords = answers?.refusals ?? ownRefusals;
   const deliveryWords = answers?.delivery ?? COMPOSER_WORDS.delivery;
   /** The whole draft, gone - the body, a suggestion's replacement and an ask's options - on a
    *  successful send and on Discard alike, in every host, leaving what a fresh
@@ -1555,6 +1588,14 @@ export function MentionComposer({
       draftRefusal(kind, body, replacement, outbound, refusalWords));
   const footId = useId();
   const canSubmit = canSubmitComposer(submitReason, sending, upload.pending);
+  // In the card's reply look the send is held while a refused send's line stands over the very
+  // words it refused: Retry is the one way to send them again, and a new word lifts the hold.
+  const sendHeld =
+    cardReply !== undefined &&
+    refusal !== undefined &&
+    !sending &&
+    outgoing.held !== undefined &&
+    body === outgoing.held.draft.draft.body;
   // What the issue page's line says under it of why Send refuses, before any press, in the order
   // Send says it: a reply to a post deleted since, or a refusal written for an address the line
   // has moved from.
@@ -1579,7 +1620,11 @@ export function MentionComposer({
   const pressedReason = pressed?.said;
   const pressedReasonId = useId();
   const refusedPress = () => {
-    if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
+    if (
+      (outlined || cardReply !== undefined) &&
+      submitReason !== undefined &&
+      submitReason !== outlineReason
+    ) {
       setPressed({ at: pressedAt, said: submitReason });
     }
   };
@@ -1622,7 +1667,7 @@ export function MentionComposer({
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (canSubmit) send();
+    if (canSubmit && !sendHeld) send();
     // Enter on the issue page's line is a press of its Send (`sendOnEnter`).
     else refusedPress();
   };
@@ -1964,7 +2009,13 @@ export function MentionComposer({
             />
           ) : (
             <QueryError
-              message={refusalMessage(refusal, anchor, anchorRefusal)}
+              message={
+                // The card's reply look says a refusal in its host's words, and a send the
+                // reader stopped as every composer says it.
+                cardReply === undefined || refusal instanceof SendStoppedError
+                  ? refusalMessage(refusal, anchor, anchorRefusal)
+                  : cardReply.refused
+              }
               onRetry={retry}
               retrying={sending}
             />
@@ -2001,7 +2052,7 @@ export function MentionComposer({
   // Send's busy word: the page's own in the issue page's look (`OutlineLook`), the composer's
   // everywhere else.
   const sendBusy = sending
-    ? (outline?.sending ?? "Sending…")
+    ? (outline?.sending ?? cardReply?.sending ?? "Sending…")
     : upload.pending > 0
       ? (outline?.uploading ?? "Uploading file…")
       : undefined;
@@ -2129,6 +2180,33 @@ export function MentionComposer({
       {sendState}
     </fieldset>
   ) : null;
+  // The body's field: the composer's own, or in the card's reply look the card's reply field, two
+  // rows and 96 px tall with no fit to its words, `MentionField` with no look and not inline, as
+  // the card draws it (`inbox/AskThread.tsx`'s `AskReplyComposer`).
+  const bodyField = (
+    <MentionField
+      body={body}
+      fieldClassName={tones.field}
+      fieldRef={field}
+      held={sending}
+      inline={inline && cardReply === undefined}
+      issueKey={pickerIssue}
+      label={bodyLabel}
+      labelClassName={tones.label}
+      labelHidden={compact}
+      onChange={onBodyChange}
+      onDrop={homes.drop}
+      onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
+        submitOnModifiedEnter(event, { disabled: upload.pending > 0 })
+      }
+      onPaste={homes.paste}
+      onPickerOpenChange={setPickerOpen}
+      project={pickerProject}
+      readOnly={changed !== undefined || offered !== undefined}
+      rows={cardReply === undefined ? undefined : 2}
+      writing={dispatchWritingBox(box, writes)}
+    />
+  );
   const composerControls = outlined ? null : (
     <fieldset
       className={
@@ -2243,27 +2321,23 @@ export function MentionComposer({
           writing={dispatchWritingBox("suggestion-replacement", "suggestion")}
         />
       ) : null}
-      <MentionField
-        body={body}
-        fieldClassName={tones.field}
-        fieldRef={field}
-        held={sending}
-        inline={inline}
-        issueKey={pickerIssue}
-        label={bodyLabel}
-        labelClassName={tones.label}
-        labelHidden={compact}
-        onChange={onBodyChange}
-        onDrop={homes.drop}
-        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
-          submitOnModifiedEnter(event, { disabled: upload.pending > 0 })
-        }
-        onPaste={homes.paste}
-        onPickerOpenChange={setPickerOpen}
-        project={pickerProject}
-        readOnly={changed !== undefined || offered !== undefined}
-        writing={dispatchWritingBox(box, writes)}
-      />
+      {cardReply === undefined ? (
+        bodyField
+      ) : (
+        // The card's reply field, and in its corner while it is empty the key that sends it:
+        // from 768 px up at its foot inside its border, below that under it
+        // (`inbox/AskAnswerArea.tsx`).
+        <div className="relative">
+          {bodyField}
+          {body === "" ? (
+            <span
+              className={`pointer-events-none block text-end text-xs max-md:mt-1 max-md:-mb-2 md:absolute md:right-3 md:bottom-2 ${tones.foot}`}
+            >
+              {cardReply.keySends}
+            </span>
+          ) : null}
+        </div>
+      )}
       {keptOffers}
       {deliveryNotices}
       {/* An ask's options and settings are its draft's as much as its question is, and taking an
@@ -2385,20 +2459,49 @@ export function MentionComposer({
           gives a design control under a finger - where this send stood 36 px tall on a desktop
           (the design's Part 5, 21.2 rule 3; the triage's item 29; INFRA-6758's architect,
           2026-12-04, on the touch floor). */}
-      <RefusableButton
-        busy={sendBusy}
-        look="card"
-        refusal={submitReason ?? null}
-        refusalShownBy={footId}
-        type="submit"
-      >
-        {title}
-      </RefusableButton>
-      {/* While Send refuses, the line under it says why - on screen, for a reader with no
-          pointer to hover it - and once the draft can go, how to send it. */}
-      <p className={`text-xs ${textMutedOnSurfaceMuted}`} id={footId}>
-        {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
-      </p>
+      {cardReply === undefined ? (
+        <>
+          <RefusableButton
+            busy={sendBusy}
+            look="card"
+            refusal={submitReason ?? null}
+            refusalShownBy={footId}
+            type="submit"
+          >
+            {title}
+          </RefusableButton>
+          {/* While Send refuses, the line under it says why - on screen, for a reader with no
+              pointer to hover it - and once the draft can go, how to send it. */}
+          <p className={`text-xs ${textMutedOnSurfaceMuted}`} id={footId}>
+            {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+          </p>
+        </>
+      ) : (
+        <>
+          {/* The card's send, alone at the right end of its own line, held while a refused
+              send's line stands over the words it refused (`sendHeld`). Why it refuses is said
+              once the reader presses it, under the line. */}
+          <div className="flex">
+            <RefusableButton
+              busy={sendBusy}
+              className="ml-auto"
+              held={sendHeld}
+              look="card"
+              onRefusedPress={refusedPress}
+              refusal={submitReason ?? null}
+              refusalShownBy={pressedReason === undefined ? undefined : footId}
+              type="submit"
+            >
+              {cardReply.send}
+            </RefusableButton>
+          </div>
+          {pressedReason === undefined ? null : (
+            <p className={`text-xs ${tones.foot}`} id={footId}>
+              {pressedReason}
+            </p>
+          )}
+        </>
+      )}
     </fieldset>
   );
   // A composer closed to its kind, or a finishing one, stays mounted, keeping its draft, and shows
