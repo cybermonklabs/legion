@@ -278,6 +278,8 @@ var familyTable = []struct {
 		"GET /api/v1/agents",
 		"GET /api/v2/agents",
 		"GET /api/v1/agents/known",
+		"POST /api/v1/agents/{session_id}/interrupts",
+		"POST /api/v2/agents/{session_id}/interrupts",
 		"GET /api/v1/agents/{session_id}/messages",
 		"GET /api/v2/agents/{session_id}/messages",
 		"POST /api/v1/agents/{session_id}/messages",

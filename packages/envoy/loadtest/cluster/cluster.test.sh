@@ -538,11 +538,12 @@ case $verb in
         exit 1
       fi
       printf '%s\n' "$input" >"$FAKE_DIR/lock.json"
-    elif grep -q '^kind: Job$' <<<"$input"; then
-      # The drive's Job (manifests/drive.yaml): kept in created.yaml, and its one pod, drive-x7k2p,
-      # running until the Job is deleted. AlreadyExists when a previous drive Job was left behind.
-      # drive-job.log holds "create LINE SECONDS": the call's line in kubectl.log and its epoch
-      # second, with its fraction.
+    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: drive$' <<<"$input"; then
+      # The drive's Job (manifests/drive.yaml), told from the runner's, which is a Job too, by its
+      # role label: kept in created.yaml, and its one pod, drive-x7k2p, running until the Job is
+      # deleted. AlreadyExists when a previous drive Job was left behind. drive-job.log holds
+      # "create LINE SECONDS": the call's line in kubectl.log and its epoch second, with its
+      # fraction.
       if [ -f "$FAKE_DIR/pods.role.drive.json" ]; then
         echo 'Error from server (AlreadyExists): jobs.batch "drive" already exists' >&2
         exit 1
@@ -553,8 +554,8 @@ case $verb in
         status: {phase: "Running", containerStatuses: [{name: "drive", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.drive.json"
       printf 'create %s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$EPOCHREALTIME" >>"$FAKE_DIR/drive-job.log"
     else
-      # Every other create is the runner pod's (apply_manifest runner.yaml create -f -), kept as
-      # an apply's render is kept in applied.yaml.
+      # Every other create is the runner Job's (apply_manifest runner.yaml create -f -), kept as an
+      # apply's render is kept in applied.yaml.
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
     fi
     ;;
