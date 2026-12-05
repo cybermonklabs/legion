@@ -4848,11 +4848,13 @@ the fuzz corpus. It refuses too a check that names it with a runner other than m
 check and its runner, since such a check gives it no model to run. The job restores the newest
 Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
 it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
-branch's deep call saves to that branch's cache scope, which no run of main reads. Its timeout is
-one number per depth, twice the time the job took on the measured runs, rounded up to the next
-10 minutes and at most 360 minutes, GitHub's cap, and the last line of its step summary names the
-minutes and seconds the job had run, its timeout and the depth, so each run shows how near its
-limit it came.
+branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
+an entry: each goes after 7 days unread, by GitHub's eviction. A deep run saves at most one entry:
+the deep probe's run saved one of 53,399 bytes. Its timeout is one number per depth, twice the time
+the job took on a probe run of the workflow's own copy, rounded up to the next 10 minutes and at
+most 360 minutes, GitHub's cap: 70 minutes at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
+runs named in the comment above it. The last line of its step summary names the minutes and
+seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet

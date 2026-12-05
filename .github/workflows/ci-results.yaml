@@ -162,12 +162,17 @@ jobs:
   # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
   formal-models:
     runs-on: ubuntu-24.04-arm
-    # Measured on no run yet: the probe runs of this pull request set both numbers.
-    timeout-minutes: ${{ (inputs.depth || 'deep') == 'deep' && 360 || 30 }}
+    # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
+    # deep 70, from probe run 47549771866 (32 min 21 s, 2026-12-05), and ci 10, from probe run
+    # 47549729959 (4 min 5 s, 2026-12-05), each a run of this file's own copy on a branch with the
+    # 15 checks of fixture and airlock. Measure a depth again when the manifest's models or their
+    # bounds at that depth change, or when a run takes more than half of its timeout, which the
+    # last line of the run's step summary shows.
+    timeout-minutes: ${{ (inputs.depth || 'deep') == 'deep' && 70 || 10 }}
     permissions:
       contents: read
     env:
-      JOB_TIMEOUT_MINUTES: ${{ (inputs.depth || 'deep') == 'deep' && 360 || 30 }}
+      JOB_TIMEOUT_MINUTES: ${{ (inputs.depth || 'deep') == 'deep' && 70 || 10 }}
       MODELS_DEPTH: ${{ inputs.depth || 'deep' }}
     steps:
       # The start of the job, which step tests reads to name the job's time in the summary.
