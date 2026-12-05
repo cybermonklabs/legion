@@ -481,6 +481,13 @@ Each item below names a script, then what it proves.
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
+- `merge-order.sh`
+
+  the merge window holds a pull request until each explicit predecessor (`merge_after`) has completed its merge, lends rank along the order, and reads whether GitHub enforces the window (dispatch://INFRA-7889's checks `c-merge-order` and `c-guidance-order`, and dispatch://INFRA-6534's `c-explicit-order` and `c-order-grouping`, each picking its cases through `MERGE_ORDER_CASES`), driven on the rig [`live-rig-smoke.sh`](#live-rig-smokesh) proves, with a scratch Dispatch and the conflict worker each built from the checkout with its commit stamped, Dispatch's merge window running for the repository of the driver's GitHub stand-in, whose merge queue takes a pull request only on a success of the `merge-window` check of the App its rules bind:
+  every run first holds that the stand-in's rules make the window's coverage enforced, so Dispatch takes a `merge_after` write, and that a check run reaches the stand-in for an approved pull request, which then enters the queue and lands;
+  each case then runs as one subtest and prints its checkpoint, and the script prints `checkpoint order-<case> pass` for each case that passed.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`, and for the cases with a model turn the model gateway and its key; no cluster, no container, no GitHub and no tmux, so a Legion pod runs it
+
 - `handoff-records.sh`
 
   a phase's handoff is a record on its Dispatch issue (sjawhar/legion#2354), driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, through the real `dispatch` CLI and `POST /legion/v1/handoff/complete`:
@@ -3301,6 +3308,96 @@ GitHub is the REST stand-in the whole-daemon drivers share, the daemon's own Dis
 The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the listener, the nats-server with its grants, and the scratch Dispatch are the real ones.
 `LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
+
+## merge-order.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  MERGE_ORDER_CASES='^(merge-order|merge-completion|remove-order|read-gap)$' \
+  [LEGION_E2E_MODEL_KEY_FILE=<file>] [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/merge-order.sh
+# → checkpoint order-merge-order pass   (one line, alone, for each picked case that passed)
+# → "merge order e2e: PASS in <n>s (<the cases that passed>; evidence: <dir>)", exit 0
+```
+
+The live proof of the merge order in the merge window: the merge window holds a pull request until each explicit predecessor (`merge_after`) has completed its merge, lends rank along the order, and reads whether GitHub enforces the window.
+Four checks run it, each picking its cases through `MERGE_ORDER_CASES`: dispatch://INFRA-7889's `c-merge-order` and `c-guidance-order`, and dispatch://INFRA-6534's `c-explicit-order` and `c-order-grouping`.
+No wrapper runs it: the script is the entry each check's run calls.
+
+The driver is `TestMergeOrderLive` (`internal/daemon/merge_order_live_test.go`, `-tags e2e`), on the rig [`live-rig-smoke.sh`](#live-rig-smokesh) proves ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)), through [`lib/live-rig.sh`](#liblive-rigsh).
+What is real: the daemon (`run`) on its store; the scratch Dispatch, which the driver builds from the checkout with its commit stamped (`-X github.com/sjawhar/envoy/internal/buildversion.commit=<HEAD>`), so the merge window's evaluator names a build and the window's coverage can be enforced; that Dispatch's merge window, with `DISPATCH_MERGE_WINDOW_REPOS` naming the stand-in's repository, and its real reconcile, rules observation, evaluator, receipts and API; the conflict worker, built from `packages/envoy/cmd/merge-window` the same way, which fetches the stand-in's git origin (`MERGE_WINDOW_ORIGIN`, a `file://` origin under the run's temporary directory); and the rig's `nats-server` and pinned Envoy listener.
+The cases with a model turn (`architect-order`, `fold-order`, `merger-waits`) run real Oh My Pi sessions with this checkout's plugins and prompts on the model gateway; every other case acts as each role itself, and no pane of it works.
+
+What stands in is GitHub, as one Go stand-in in the driver (`internal/daemon/merge_order_github_live_test.go`), for one repository, `acme/widgets`:
+Dispatch's App (an App key the run makes, `GET /app`, its installation and its token mint, the window's scoped tokens among them);
+the window reconcile's reads (the merge queue, the search of approved pull requests, the direct read of numbered ones, and the branch's rules, which require `ci-ok` bound to GitHub Actions and `merge-window` bound to the stand-in's App), in the shapes of `packages/envoy/internal/dispatch/mergewindow/mergewindowtest`'s fake and of the captured fixtures under `packages/envoy/internal/dispatch/delivery/testdata`;
+the check runs Dispatch posts and reads back;
+and a git origin of real commits.
+Its merge queue refuses a pull request that is not approved at its head by an account with write access, or whose newest `merge-window` run of the bound App at that head is not a success, in GitHub's words (`Pull request is not mergeable: …`).
+It takes any other: it makes the merge group's commit on `main`, sends the `merge_group` envelope, and once the window posts its success on that commit it moves `main` there and sends the push of `main` and the close of the pull request, merged.
+Every fact reaches Dispatch and the daemon as production's do: an Envoy envelope on the rig's NATS (`notifications.github.acme.widgets.…`) in the fields the listener's normalizer gives each GitHub event, and, for a head's CI, the listener's CI record in its bucket (`envoy_ci_state`) beside the settlement it publishes.
+The pinned listener takes no GitHub webhook and so opens no CI store, so the driver makes that bucket as the listener's store makes it (file storage, one replica, a week's TTL).
+The stand-in can answer no read of the reconcile's for a set time (`silence`), which the `read-gap` case sets to 16 minutes, past Dispatch's own 15-minute bound.
+The driver can also open a pull request at a head another one is at already (a shared head), or over another pull request's head and based on its branch (a stack's upper layer); report pull requests as the layers of one GitHub stack on `main`, which the reconcile reads (`stack{number baseRefName}`) and each `pr` envelope carries (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`); push a pull request's branch on, retarget it and close it; and hold the land of a queued pull request's merge group after the window passes it, until it releases the land (`holdLand`, `releaseLand`).
+
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without it), `awk`, `tar`, `python3` and `bun`, after `bun install --frozen-lockfile` at the checkout's root: no Docker, no cluster, no GitHub and no tmux.
+In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names.
+The builds are stamped with the clone's `HEAD`, so the clone must be a git repository standing at a commit; a planted fault is committed there before the run, so the build names it.
+
+Its inputs:
+
+- `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon and the scratch Dispatch migrate and run on, on a loopback host; refused with exit 2 when unset, before anything is built.
+
+- `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs.
+  A Legion pod's own, its installation wrapper `/opt/omp/bin/omp`, is read as the `omp.real` beside it, which the wrapper runs (`omp_binary`, the rule the launcher's `resolveSessionAgent` reads): the rig maps the executable to fill its natives cache, and finds no native in a shell script.
+
+- `MERGE_ORDER_CASES`: the cases, a Go regular expression over their names, matched unanchored; unset or empty picks every case.
+  A pattern that picks no case is refused with exit 2 in the `plan` check, naming the pattern and every case.
+
+- `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`, with `LEGION_E2E_MODEL_BASE_URL` (an issue pod's `ANTHROPIC_BASE_URL` when unset) and `LEGION_E2E_MODEL`: required when a picked case runs a model, where the run takes the gateway (`live_rig_model`'s `gateway`) and refuses a run that names no key or no base URL with exit 2.
+  A run that picks no such case takes `either`.
+
+- `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when unset, the run installs [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s pin with `go install`.
+
+- `MERGE_ORDER_EVIDENCE_DIR`, optional: the evidence directory, kept and printed (default a fresh one under `TMPDIR`): the script's transcript, and in a fresh `rig.*` directory what [`lib/live-rig.sh`](#liblive-rigsh) lists, with `dispatch.log` and `worker.log` beside `daemon.log`.
+
+- `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`; by default the minutes the plan gives each picked case, and 20 more for the rig's setup.
+
+| check | what it holds |
+| :--- | :--- |
+| `arguments` | no argument; `LEGION_TEST_PG_DSN` set; `LEGION_OMP_PATH` an executable, the pod's wrapper read as its `omp.real`; the jj the daemon runs 0.38 or later (`check_jj`); anything else refused with exit 2 |
+| `plan` | the driver, built from the checkout with `-tags e2e` (`build_daemon_driver`), prints the plan of the cases `MERGE_ORDER_CASES` picks under `-merge-order-plan`, with no `LEGION_TEST_PG_DSN`, so it makes no database: one `plan case <case> <standin\|gateway> <minutes>` line for each, in the order it runs them; `plan refused: …` is refused with exit 2 in the driver's words |
+| `prerequisites`, `pinned-listener`, `driver`, `proof`, `teardown` | [`lib/live-rig.sh`](#liblive-rigsh)'s, in a subshell of the script's own under the label `merge order runs`, with `EXPECT` `pass` and the model the plan asks for; a refusal of the lib's, exit 2, is the script's exit 2 |
+| `cases` | the driver reads its own output back under `-merge-order-verdict`: for each picked case whose checkpoint passed it prints `checkpoint order-<case> pass`, which the script prints alone on its line; each other picked case is named, failed with the first step that failed, stopped inside, or never reached, and fails the check; a run whose cases all passed fails it too where the rig's run failed in a check of its own |
+
+Every run first makes the step every case stands on, `the-window-is-enforced`:
+an issue's pull request, its CI passed and approved at its head, gets the `merge-window` check run Dispatch posts to the stand-in, a success;
+`GET /api/v1/merge-window/rules` answers the stand-in's repository enforced, its observation reading `refs/heads/main`, `merge-window` required, bound to the stand-in's App, written by that App at the clone's `HEAD`;
+Dispatch takes a `merge_after` write naming another issue (200), which reads back, and is then cleared;
+and the pull request enters the stand-in's queue on that success and lands once the window passes its merge group.
+Each picked case then runs as one subtest of the driver, between `== order-<case>` and `ok order-<case>`, or `FAIL order-<case>: <the first step that failed>`; its steps each print `== <case>.<step>`, what it read, and `ok <case>.<step> (<s>s)`, or `FAIL <case>.<step> at <assertion> (<s>s)`, and the next step runs.
+A case the driver has no entry for fails at once, naming itself.
+`TestExplicitOrderCasesCoverEveryCheckCase` (`internal/daemon/merge_order_cases_test.go`, which carries no build tag, so CI's `daemon-go` runs it) lists every case of the four checks and fails for one the driver does not run; `TestMergeOrderSelectedCases` and `TestMergeOrderCheckpoints` hold the case selection and the reading of the checkpoints.
+
+| check | its cases |
+| :--- | :--- |
+| `c-merge-order` | `merge-order`, `merge-completion`, `remove-order`, `read-gap` |
+| `c-guidance-order` | `architect-order`, `fold-order`, `merger-waits` |
+| `c-explicit-order` | `three-pr-cycle`, `two-pr-cycle`, `chain`, `unread-predecessor`, `late-order`, `board-kept` |
+| `c-order-grouping` | `shared-head-order`, `different-orders`, `shared-head-unread`, `stack-run-order`, `inside-run`, `unsatisfiable-head`, `queued-alias` |
+
+Each case of `c-explicit-order` and `c-order-grouping` (`internal/daemon/merge_order_root_cases_live_test.go`) puts on the rig the snapshot of one row of `packages/envoy/internal/dispatch/mergewindow/merge_order_test.go`, the row its comment names.
+Each issue has its priority in Dispatch, the first key of the window's delivery rank.
+Each conflict is real: two pull requests write one path over `main`, and the conflict worker finds the conflict in the stand-in's git.
+A predecessor whose merge a case completes is a root seeded in `merging`, and the daemon moves it on once its pull request merges; every other predecessor is an issue Legion does not run, whose merge stays pending.
+Dispatch's store keeps every `merge_after` target as an issue (the foreign key of `issue_links`), so a live Dispatch reads a predecessor's merge as unread only when the read of merge completions fails.
+The `unread-predecessor` and `shared-head-unread` cases make that read fail: while the case needs it, the driver holds an `ACCESS EXCLUSIVE` lock on `legion_settings` in the scratch Dispatch's database (that read uses the table, and no other read of the window does) and cancels each completion read that waits on the lock.
+The window then reads the order as not read: `Not judged: merge order not read`.
+Each case closes the pull requests it leaves open and moves its issues to `backlog`, so the next case's window holds none of them.
+Each case's comment names its planted fault, the line of the window to break, and the step and assertion where the case then fails.
+
+Exit 0 is a run in which every picked case passed; exit 2 an input of the caller's the run refuses; exit 1 every other failure.
+The last line reads `merge order e2e: PASS in <n>s (…)`, or `merge order e2e: FAIL at <check> after <n>s (evidence: <dir>)`, and PASS only for a run that reached the script's last statement, `run_end` ([`lib/run-verdict.sh`](#librun-verdictsh)).
 
 ## handoff-records.sh
 
