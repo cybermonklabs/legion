@@ -379,7 +379,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	scope := c.server.ciRepoScope(check)
+	scope := ciRepoScope(check)
 	key := [3]string{check.IssueKey, check.When, scope}
 	for {
 		if c.headGeneration != c.fills.generation {

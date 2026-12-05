@@ -161,7 +161,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
+			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
 			names[attributes.CICheck] = struct{}{}
 		}
 	}
@@ -507,25 +507,25 @@ type provedCI struct {
 // and "" for every other check. The read sets check.CI for exactly the checks CI proves
 // (deriveCIResults), so the `ci_repo` of an ordinary check, one whose `ci_check` is missing or
 // breaks a rule of a check CI proves, scopes nothing.
-func (s *server) ciRepoScope(check model.CheckBlock) string {
+func ciRepoScope(check model.CheckBlock) string {
 	if check.CI == nil {
 		return ""
 	}
-	return s.ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
+	return ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
 }
 
 // ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
 // the form Dispatch stores one it reads (refs.ParseExternalRepo: lower-cased, one trailing `.git`
-// trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo),
-// lower-cased, since rows are compared with it without case (repositoryHeads); and "" where it
-// names none. A value refs.ParseExternalRepo refuses, such as one with a second `/`, whitespace
-// inside or a `#` in its name, breaks the repository rule of `ci_repo`, and reaches here all the
-// same: validCICheck holds a check CI proves to the rules of `ci_check` alone, and a write from the
-// browser keeps such a `ci_repo` until settlement deletes it. It keeps its trimmed form,
-// lower-cased, so it names no stored row and the check reads no head (ciCaseNoHead). It never
-// scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is
-// made here, so a check is read at the heads its comparison names.
-func (s *server) ciRepoScopeOf(repo string) string {
+// trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), since
+// rows are compared with it without case (repositoryHeads); and "" where it names none. A value
+// refs.ParseExternalRepo refuses, such as one with a second `/`, whitespace inside or a `#` in its
+// name, breaks the repository rule of `ci_repo`, and reaches here all the same: validCICheck holds
+// a check CI proves to the rules of `ci_check` alone, and a write from the browser keeps such a
+// `ci_repo` until settlement deletes it. It keeps its trimmed form, lower-cased, so it names no
+// stored row and the check reads no head (ciCaseNoHead). It never scopes to "", which is every
+// repository (R4). Every key of a scope's heads and comparison is made here, so a check is read at
+// the heads its comparison names.
+func ciRepoScopeOf(repo string) string {
 	if repo == "" {
 		return ""
 	}
