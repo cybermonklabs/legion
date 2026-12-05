@@ -630,33 +630,35 @@ export function useKeptDrafts({
   // send keeps at its own address is that send's, one the reader's Cancel reply handed to the host
   // is wherever the host put it, and an edit waiting beside a newer body stays kept as it was
   // until the reader takes it back or drops it. It answers whether it kept a draft.
+  //
+  // An empty field forgets nothing, here or as the host moves the composer on (below): the
+  // composer took any draft kept at an address as it arrived, and `takeBack` undoes its own keep,
+  // so a draft kept there is another composer's. A margin compose that a newer one at the same
+  // quote replaced (a closed issue's document) keeps its text here as it unmounts, after the newer
+  // one opened empty.
   const keepAway = useRef((): boolean => false);
   keepAway.current = () => {
     if (
       awayName === undefined ||
       keepsNothing.current ||
       changed !== undefined ||
-      (holdsSend && !refusedElsewhere)
+      (holdsSend && !refusedElsewhere) ||
+      !wroteOver(freshBody)
     ) {
       return false;
     }
-    const kept = wroteOver(freshBody);
-    if (kept) {
-      unsent.keepAway(awayName, {
-        anchor,
-        ask: { multiple, options: submittedAskOptions(askOptions), urgency },
-        base: edit?.body,
-        draft: { body, replacement },
-        kind,
-        owner,
-        replyTo,
-        ...seedsField(),
-        statement,
-      });
-    } else {
-      unsent.forgetAway(awayName, here);
-    }
-    return kept;
+    unsent.keepAway(awayName, {
+      anchor,
+      ask: { multiple, options: submittedAskOptions(askOptions), urgency },
+      base: edit?.body,
+      draft: { body, replacement },
+      kind,
+      owner,
+      replyTo,
+      ...seedsField(),
+      statement,
+    });
+    return true;
   };
   useEffect(() => () => void keepAway.current(), []);
   const takeBack = useRef(() => {});
@@ -831,21 +833,17 @@ export function useKeptDrafts({
       // Written now, since the debounced write reads the address the composer shows by then, and
       // with the mentions of the address it leaves, which the box holds until it arrives.
       outgoing.keep({ ask, draft: leaving, ...seedsField() });
-    } else if (awayName !== undefined) {
-      if (wroteOver(before.fresh)) {
-        unsent.keepAway(awayName, {
-          anchor: before.address.anchor,
-          ask,
-          draft: leaving,
-          kind,
-          owner: before.address.owner,
-          replyTo: before.address.replyTo,
-          ...seedsField(),
-          statement: before.address.statement,
-        });
-      } else {
-        unsent.forgetAway(awayName, before.address);
-      }
+    } else if (awayName !== undefined && wroteOver(before.fresh)) {
+      unsent.keepAway(awayName, {
+        anchor: before.address.anchor,
+        ask,
+        draft: leaving,
+        kind,
+        owner: before.address.owner,
+        replyTo: before.address.replyTo,
+        ...seedsField(),
+        statement: before.address.statement,
+      });
     }
     if (awayName === undefined) return;
     if (kept !== undefined) unsent.forgetAway(awayName, here);
