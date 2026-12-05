@@ -343,9 +343,9 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 // steps of the task before the acceptance, as the walk's backward rows reach them (backwardRows).
 // So the answer of the news (acceptingAnswer) names no phase a move would be refused for, where
 // the task has no step for it, and leaves out none a move reaches. A line that holds no accepting,
-// or no step before it, is an error: an issue stands in accepting only on a task with an
-// acceptance after its implementer step (plan.Supported), so such a line is a record the news
-// cannot answer.
+// or no step before it, is an error: plan.Supported refuses an acceptance before its task's
+// implementer, but takes a task that needs other tasks and runs `acceptance:owner` alone, whose
+// line holds no step before it, so the news of such a task in accepting is this error.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
 	at := slices.Index(line, phase.Accepting)
 	if at < 1 {
