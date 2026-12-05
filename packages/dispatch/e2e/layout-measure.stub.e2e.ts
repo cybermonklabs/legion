@@ -457,28 +457,6 @@ const allowed = [
   entries(120),
 ].join("");
 
-test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
-  page,
-}) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
-});
-
-test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
-  const reading = await measure(page, allowed);
-  expect(
-    reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
-  ).toEqual([]);
-  expect([...reading.groups].sort()).toEqual(["components", "labels"]);
-});
-
 /** The rules of the built sheets that set a font stack the pin does not open, each with why the
  *  page never draws in it: the stack is overridden, or it is a face the build ships itself. */
 const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: string }[] = [
@@ -545,53 +523,6 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
   return found;
 }
 
-// Every font stack the app's built sheets set opens with a family the layout rows declare a
-// pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
-// included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
-// reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
-// `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
-// shows that a sheet that adds an unpinned stack fails it.
-test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
-  const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
-  const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
-  expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
-  await page.setContent(
-    '<!doctype html><html><body><p data-font="root">words</p>' +
-      '<p class="font-mono" data-font="font-mono">mono</p><code data-font="code">code</code>' +
-      '<p class="font-sans" data-font="font-sans">sans</p>' +
-      '<div class="milkdown"><code data-font="editor code">code</code></div>' +
-      '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
-      "</body></html>"
-  );
-  for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
-  await page.addStyleTag({ content: PINNED_FACE_SHEET });
-  const overridden = OVERRIDDEN_STACKS.map(
-    ({ selector, property }) => `${selector} { ${property}: `
-  );
-  const unexplained = (found: readonly string[]) =>
-    found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
-  const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
-  expect(unexplained(found)).toEqual([]);
-  // Each overridden rule named above is still in the sheets: one that left them goes from the list.
-  expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
-  const firsts = await page.evaluate(() =>
-    [...document.querySelectorAll("[data-font]")].map((element) => [
-      element.getAttribute("data-font"),
-      getComputedStyle(element).fontFamily.split(",")[0]?.trim().replace(/^"|"$/g, ""),
-    ])
-  );
-  expect(firsts).toHaveLength(6);
-  expect(firsts.filter(([, first]) => !PINNED_FAMILIES.includes(first ?? ""))).toEqual([]);
-  // A sheet that adds a stack of its own, as a new library's would, is read and refused.
-  await page.addStyleTag({
-    content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
-  });
-  expect(unexplained(await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]))).toEqual([
-    ".new-stack { font-family: Georgia, serif }",
-  ]);
-});
-
 /** These controls take no `scene` and need no replay routes. Give each a clean page, and
  *  report its failure without stopping the other controls in the row. */
 function layoutStepRunner(context: BrowserContext, failures: string[]) {
@@ -611,7 +542,7 @@ function layoutStepRunner(context: BrowserContext, failures: string[]) {
   };
 }
 
-// SLOW(>=2s): five self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+// SLOW(>=2s): ten self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
 test("a layout reading reports each breach once and fails where it must @pr", async ({
   context,
 }) => {
@@ -755,6 +686,212 @@ test("a layout reading reports each breach once and fails where it must @pr", as
       await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
         "still closed"
       );
+    }
+  );
+
+  await step(
+    "the layout measure reports each defect the rule names, by kind and by locator",
+    async (page) => {
+      const missed: string[] = [];
+      for (const defect of defects) {
+        const reading = await measure(page, defect.body);
+        const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
+        if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
+          missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
+        }
+      }
+      expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+    }
+  );
+
+  await step("the layout measure reports nothing of what the rule allows", async (page) => {
+    const reading = await measure(page, allowed);
+    expect(
+      reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
+    ).toEqual([]);
+    expect([...reading.groups].sort()).toEqual(["components", "labels"]);
+  });
+
+  // Every font stack the app's built sheets set opens with a family the layout rows declare a
+  // pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
+  // included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
+  // reading's text in a face of its own. The row walks every rule of the sheets the rows load
+  // (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
+  // `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
+  // shows that a sheet that adds an unpinned stack fails it.
+  await step("every font stack the app sets opens with a pinned face", async (page) => {
+    const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
+    const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
+    expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
+    await page.setContent(
+      '<!doctype html><html><body><p data-font="root">words</p>' +
+        '<p class="font-mono" data-font="font-mono">mono</p><code data-font="code">code</code>' +
+        '<p class="font-sans" data-font="font-sans">sans</p>' +
+        '<div class="milkdown"><code data-font="editor code">code</code></div>' +
+        '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
+        "</body></html>"
+    );
+    for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+    await page.addStyleTag({ content: PINNED_FACE_SHEET });
+    const overridden = OVERRIDDEN_STACKS.map(
+      ({ selector, property }) => `${selector} { ${property}: `
+    );
+    const unexplained = (found: readonly string[]) =>
+      found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
+    const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
+    expect(unexplained(found)).toEqual([]);
+    // Each overridden rule named above is still in the sheets: one that left them goes from the list.
+    expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
+    const firsts = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-font]")].map((element) => [
+        element.getAttribute("data-font"),
+        getComputedStyle(element).fontFamily.split(",")[0]?.trim().replace(/^"|"$/g, ""),
+      ])
+    );
+    expect(firsts).toHaveLength(6);
+    expect(firsts.filter(([, first]) => !PINNED_FAMILIES.includes(first ?? ""))).toEqual([]);
+    // A sheet that adds a stack of its own, as a new library's would, is read and refused.
+    await page.addStyleTag({
+      content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
+    });
+    expect(unexplained(await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]))).toEqual([
+      ".new-stack { font-family: Georgia, serif }",
+    ]);
+  });
+
+  // The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
+  // call): it passes once the faces load, and again after the next load, and a face the route
+  // answers with a 404 fails it, as a sheet that never reached the page would. And a page can
+  // replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
+  // download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
+  // agents row). The layout sheet reaches the new document without another call, so the reading
+  // taken there is still in the pinned faces and with no transitions.
+  await step(
+    "a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces",
+    async (page) => {
+      const origin = "http://layout-fonts.test";
+      await page.route(`${origin}/`, (route) =>
+        route.fulfill({
+          body: '<!doctype html><p style="transition: opacity 2s">words</p>',
+          contentType: "text/html",
+        })
+      );
+      await page.goto(`${origin}/`);
+      await pinFontFaces(page);
+
+      const firstDocument = await page.evaluate(() => performance.timeOrigin);
+      await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
+      expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
+      const sheet = await page.evaluate(() => {
+        const style = document.getElementById("layout-pinned-sheet");
+        return {
+          fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
+          noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
+          transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
+        };
+      });
+      expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
+
+      await page.goto(`${origin}/`);
+      await pinFontFaces(page);
+      await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
+        route.fulfill({ body: "gone", status: 404 })
+      );
+      await page.goto(`${origin}/`);
+      await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+    }
+  );
+
+  // The settle wait counts the Inbox number's reads of the document the page shows, and of no
+  // document the page replaced: a replaced document's reads stay in `page.requests()` answered by
+  // nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
+  // 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
+  // here leaves two such reads: one sent before its successor's navigation request, and one sent
+  // after it and before the successor commits. The shown document's own read is held, and the wait
+  // settles only once that read has its answer.
+  //
+  // The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
+  // - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
+  // a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
+  // restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
+  // poll began before the read's answer reached the tracker, and the next one, at most 100 + d
+  // later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
+  // read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
+  // 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
+  // 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
+  // 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
+  // about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
+  // range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
+  // of run 45450047809.)
+  //
+  // Run on every pull request, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`:
+  // a stubbed row the pull-request lane does not schedule is a row whose cost was paid and whose
+  // feedback was given away), as a step of this row, which is how the lane holds the 350 rows
+  // dispatch://INFRA-1407's R1 allows. A page held mid-reload, then its read held 1,500 ms and
+  // the 500 ms quiet after it, which is most of this row's time.
+  await step(
+    "the settle wait waits on the shown document's Inbox reads and on no replaced one's",
+    async (page) => {
+      const origin = "http://layout-settle.test";
+      const html = (read: string) =>
+        `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+      // The first load is answered; the reload's document request is held, so the replaced document
+      // is still there to send a read after its successor's navigation request.
+      const successor = Promise.withResolvers<Route>();
+      let documents = 0;
+      await page.route(`${origin}/`, async (route) => {
+        documents += 1;
+        if (documents === 1)
+          await route.fulfill({ body: html("before"), contentType: "text/html" });
+        else successor.resolve(route);
+      });
+      const reads: Route[] = [];
+      await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+        reads.push(route);
+      });
+
+      const inFlight = await trackDocumentRequests(page);
+      await page.goto(`${origin}/`);
+      await expect.poll(() => reads.length).toBe(1);
+      // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
+      // after its successor's navigation request: Playwright evaluates nothing in a page whose
+      // navigation is pending.
+      await page.evaluate(() => {
+        window.location.reload();
+        setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+      });
+      const held = await successor.promise;
+      await expect.poll(() => reads.length).toBe(2);
+      await held.fulfill({ body: html("shown"), contentType: "text/html" });
+      await expect.poll(() => reads.length).toBe(3);
+      const [before, after, shown] = reads;
+      if (before === undefined || after === undefined || shown === undefined) {
+        throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+      }
+      // The control's premise: both reads of the replaced document are still listed, answered by
+      // nothing and failed by nothing, and the second was sent after the successor's own request.
+      const listed = await page.requests();
+      for (const read of [before, after]) {
+        expect(listed.includes(read.request())).toBe(true);
+        expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
+      }
+      expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
+
+      let answeredAt = 0;
+      const answer = (async () => {
+        // Held long enough that a wait which ignored the read would settle well before it is answered.
+        await page.waitForTimeout(SHOWN_READ_HOLD_MS);
+        answeredAt = Date.now();
+        await shown.fulfill({ json: [] });
+      })();
+      await waitForRouteSettled(
+        page,
+        { ready: (current) => [current.getByRole("main")] },
+        inFlight
+      );
+      const settledAt = Date.now();
+      await answer;
+      expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
     }
   );
 
@@ -1111,136 +1248,8 @@ async function checkIssueBoxFixture(page: Page): Promise<void> {
   });
 }
 
-// The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
-// call): it passes once the faces load, and again after the next load, and a face the route
-// answers with a 404 fails it, as a sheet that never reached the page would. And a page can
-// replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
-// download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
-// agents row). The layout sheet reaches the new document without another call, so the reading
-// taken there is still in the pinned faces and with no transitions.
-test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
-  page,
-}) => {
-  const origin = "http://layout-fonts.test";
-  await page.route(`${origin}/`, (route) =>
-    route.fulfill({
-      body: '<!doctype html><p style="transition: opacity 2s">words</p>',
-      contentType: "text/html",
-    })
-  );
-  await page.goto(`${origin}/`);
-  await pinFontFaces(page);
-
-  const firstDocument = await page.evaluate(() => performance.timeOrigin);
-  await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
-  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
-  const sheet = await page.evaluate(() => {
-    const style = document.getElementById("layout-pinned-sheet");
-    return {
-      fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
-      noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
-      transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
-    };
-  });
-  expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
-
-  await page.goto(`${origin}/`);
-  await pinFontFaces(page);
-  await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
-  );
-  await page.goto(`${origin}/`);
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
-});
-
 /** How long the settle row holds the shown document's own Inbox read before it answers it. */
 const SHOWN_READ_HOLD_MS = 1500;
-
-// The settle wait counts the Inbox number's reads of the document the page shows, and of no
-// document the page replaced: a replaced document's reads stay in `page.requests()` answered by
-// nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-// 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-// here leaves two such reads: one sent before its successor's navigation request, and one sent
-// after it and before the successor commits. The shown document's own read is held, and the wait
-// settles only once that read has its answer.
-//
-// The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
-// - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
-// a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
-// restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
-// poll began before the read's answer reached the tracker, and the next one, at most 100 + d
-// later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
-// read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
-// 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
-// 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
-// 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
-// about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
-// range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
-// of run 45450047809.)
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
-  page,
-}) => {
-  const origin = "http://layout-settle.test";
-  const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
-  // The first load is answered; the reload's document request is held, so the replaced document
-  // is still there to send a read after its successor's navigation request.
-  const successor = Promise.withResolvers<Route>();
-  let documents = 0;
-  await page.route(`${origin}/`, async (route) => {
-    documents += 1;
-    if (documents === 1) await route.fulfill({ body: html("before"), contentType: "text/html" });
-    else successor.resolve(route);
-  });
-  const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
-    reads.push(route);
-  });
-
-  const inFlight = await trackDocumentRequests(page);
-  await page.goto(`${origin}/`);
-  await expect.poll(() => reads.length).toBe(1);
-  // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
-  // after its successor's navigation request: Playwright evaluates nothing in a page whose
-  // navigation is pending.
-  await page.evaluate(() => {
-    window.location.reload();
-    setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
-  });
-  const held = await successor.promise;
-  await expect.poll(() => reads.length).toBe(2);
-  await held.fulfill({ body: html("shown"), contentType: "text/html" });
-  await expect.poll(() => reads.length).toBe(3);
-  const [before, after, shown] = reads;
-  if (before === undefined || after === undefined || shown === undefined) {
-    throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
-  }
-  // The control's premise: both reads of the replaced document are still listed, answered by
-  // nothing and failed by nothing, and the second was sent after the successor's own request.
-  const listed = await page.requests();
-  for (const read of [before, after]) {
-    expect(listed.includes(read.request())).toBe(true);
-    expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
-  }
-  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
-
-  let answeredAt = 0;
-  const answer = (async () => {
-    // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(SHOWN_READ_HOLD_MS);
-    answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
-  })();
-  await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
-  const settledAt = Date.now();
-  await answer;
-  expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
-});
 
 /** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
  *  `aria-expanded="false"`, names its group in `aria-controls`, and opens it when pressed. */
