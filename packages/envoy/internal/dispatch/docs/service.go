@@ -97,6 +97,17 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// RoomQueryWait is how long a room query waits for the other processes' answers, and how long
+	// a flush this process answers waits for its room's updates to be stored (roomQueries.wait,
+	// answerWait); zero means roomQueryWait, 500 ms, and a deployment leaves it zero. Where it is
+	// longer than the exchange's other bounds, it takes their place too: the send of each answer
+	// this process gives (roomQueries.send, roomSyncSendTimeout's 2 s) and a published write's
+	// whole loss check, the flush it asks included (recordPublishedLoss, publishedLossTimeout's
+	// 10 s), so neither ends the exchange before the query's own wait does. Only a test sets
+	// another (cmd/dispatch's DISPATCH_TEST_ROOM_QUERY_WAIT): one whose verdict reads what another
+	// process stored hands what is left of its own deadline, since roomQueryWait is a latency
+	// budget a loaded machine overruns.
+	RoomQueryWait time.Duration
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
 	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
@@ -138,10 +149,12 @@ type Deps struct {
 	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
 	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
 	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
-	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
-	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
-	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
-	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// Shutdown's drain budget (ShutdownDrainBudget), each room's settlement timer
+	// (scheduleSettleAfterLocked), and the reference excerpt reconciliation loop's timer, its gaps
+	// and the due times its passes answer (runReferenceExcerptReconciliation,
+	// duty.WokenLoop.Clock); nil means the real clock. A test hands a clocktest fake and moves it
+	// past the wait; with a fake, every settlement waits until the test moves the fake past its
+	// delay. It is also, when set, the clock the reference excerpt reconciliation reads
 	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
 	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
 	// that is set, clock.Real() included, puts them on that clock.
@@ -477,6 +490,10 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
+	// excerptWaiting runs on the reference excerpt reconciliation loop each time it is about to
+	// wait (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
+	// armed for, or that the loop rests with no timer and no queued wake.
+	excerptWaiting func(at time.Time, ok bool)
 	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append to a
 	// closed issue's document starts (refuseClosedIssueAppend), with the refused instance's mark
 	// taken and before the close runs. Nil outside tests; tests use it to count the closes that
@@ -1149,7 +1166,7 @@ func New(deps Deps) *Service {
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomQueries = newRoomQueries(service, deps.RoomQueryWait)
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
 		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)

@@ -29,6 +29,14 @@ type Store struct {
 	// no deployment sets it. A test sets a shorter one, on its store and on the fill it compares
 	// that store's reach with, so its waits on the database's clock pass the margin sooner.
 	TextVersionsReachMargin time.Duration
+	// TextVersionsStatementBound overrides the statement_timeout of each statement of the keyword
+	// fill's batches that FillToHorizon runs on this store (textversions' statementTimeout: 10 s,
+	// and 1 s more for each MB of text the batch counts). Zero, as Open leaves it, is that bound;
+	// no deployment sets it, and a serving process's fill (textversions.Run) does not read it.
+	// Only a test sets it: one that runs the fill to hold what it writes, not how long its
+	// statements take, sets a bound past any run, so a loaded machine that takes longer over a
+	// batch fails no correct run on a statement's time.
+	TextVersionsStatementBound time.Duration
 	// IssueSessionsFillRows is how many rows of events one batch of FillIssueSessions reads. Zero,
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.

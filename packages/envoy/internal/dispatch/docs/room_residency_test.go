@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A room that only ever receives valid writes is never refused and never loses one while readers,
@@ -59,6 +60,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
 
 	stop := make(chan struct{})
+	stopPeerAndWriter := sync.OnceFunc(func() { close(stop) })
 	var peers sync.WaitGroup
 	peers.Add(1)
 	go func() {
@@ -73,6 +75,8 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 			if err != nil {
 				continue
 			}
+			// The peer stays for what the room sends it in 100 ms and then leaves: the length of its
+			// stay is the churn the test makes, and it ends no wait of the test's.
 			connection.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			for {
 				if _, _, err := connection.ReadMessage(); err != nil {
@@ -95,10 +99,12 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		err    error
 	}
 	written := make(chan writerResult, 1)
+	writerDone := make(chan struct{})
 	// writes counts the writer's rounds as they land, so the readers run until there are enough of
 	// them to judge, not for a fixed time.
 	var writes atomic.Int64
 	go func() {
+		defer close(writerDone)
 		var result writerResult
 		for round := 0; ; round++ {
 			select {
@@ -139,20 +145,31 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		defer refusalsMu.Unlock()
 		refusals = append(refusals, fmt.Sprintf(format, args...))
 	}
-	// Three seconds, forty rounds and twenty writes, whichever comes later, within thirty seconds: a
-	// loaded machine takes longer over each round and each write, and a fixed window gave a pod as
-	// few as twelve writes.
-	start := time.Now()
-	running := func() bool {
-		elapsed := time.Since(start)
-		return elapsed < 30*time.Second && (elapsed < 3*time.Second || rounds.Load() < 40 || writes.Load() < 20)
-	}
+	// The readers run until there are forty rounds and twenty writes to judge, however long a
+	// loaded machine takes over each round and each write: a fixed window gave a pod as few as
+	// twelve writes.
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
 	var readers sync.WaitGroup
+	// A wait below that gives up still stops the readers, the peer and the writer before it joins
+	// any of them, and joins the readers and the peer before the server closes, so none of them
+	// dials or reads on past the test.
+	testcleanup.Add(t, func() {
+		haveEnough()
+		stopPeerAndWriter()
+		testwait.Returns(t, "the four readers to stop", readers.Wait)
+		testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+	})
 	for range 4 {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			for running() {
+			for {
+				select {
+				case <-enough:
+					return
+				default:
+				}
 				round := rounds.Add(1)
 				if _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
 					refuse("read %d: %v", round, err)
@@ -177,10 +194,21 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 			}
 		}()
 	}
-	readers.Wait()
-	close(stop)
-	peers.Wait()
-	result := <-written
+	// A writer that stopped on an error ends the wait too; its error is reported below.
+	testwait.Until(t, "forty rounds of reads, versions and sockets and twenty writes, or the writer to stop on an error", func() (string, bool) {
+		select {
+		case <-writerDone:
+			return "the writer stopped", true
+		default:
+		}
+		read, wrote := rounds.Load(), writes.Load()
+		return fmt.Sprintf("%d rounds and %d writes", read, wrote), read >= 40 && wrote >= 20
+	})
+	haveEnough()
+	testwait.Returns(t, "the four readers to stop", readers.Wait)
+	stopPeerAndWriter()
+	testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+	result := testwait.Receive(t, "the writer, whose write in flight has no bound of its own, to report", written)
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -194,8 +222,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		t.Fatalf("%d rounds of reads and versions, %d sockets and %d writes, too few to say anything", rounds.Load(), sockets.Load(), result.writes)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
 	}

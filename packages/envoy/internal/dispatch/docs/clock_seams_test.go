@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -58,12 +59,39 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
+// contextBoundLoads is a store whose loads of room report themselves on entered, then wait for the
+// end of the context they are handed, as a load that cannot reach Postgres does, and answer its
+// error. The test's end (ended) lets a load still waiting go, so the service's shutdown, which
+// runs after it, finds none.
+type contextBoundLoads struct {
+	VersionedStore
+	room    string
+	entered chan struct{}
+	ended   <-chan struct{}
+}
+
+func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room != s.room {
+		return s.VersionedStore.Load(ctx, room)
+	}
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return persistence.LoadResult{}, ctx.Err()
+	case <-s.ended:
+		return persistence.LoadResult{}, errors.New("test: the test ended with the load held")
+	}
+}
+
 // Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
 // statements no moment, so the database's now() stamps and judges every retry; a settle delay left
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
-// (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock.
+// reconciliation's moment and timer use that clock. Shutdown's drain deadline stays on the wall
+// clock (the last row of this file), and so do the timers of the duty loops given no clock (edit
+// notices, the block index and refs-forms ticks, the compaction sweep, settlement resumption).
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,6 +234,81 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 	}
 	if first, second := queries.answerWait(), queries.answerWait(); first != time.Minute || second != 2*time.Minute {
 		t.Fatalf("a query asking its wait at each ask waited %v then %v, want 1m then 2m: waitEach asked each time, ahead of wait", first, second)
+	}
+}
+
+// An answer to another process's room query is sent within roomSyncSendTimeout or, where it is
+// longer, the room queries' wait (roomQueries.send), on Deps.Clock: with production's wait,
+// roomQueryWait, the bound is roomSyncSendTimeout's 2 s, and with a wait of a minute
+// (Deps.RoomQueryWait) it is that minute. Each row's sender dials a connection that never opens,
+// so the send waits for its bound: still pending a nanosecond short of it, and ended once the fake
+// reaches it.
+func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, row := range []struct {
+		name        string
+		wait, bound time.Duration
+	}{
+		{"production's wait", 0, roomSyncSendTimeout},
+		{"a wait of a minute", time.Minute, time.Minute},
+	} {
+		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+		deps := testServiceDeps(database)
+		deps.Clock, deps.RoomQueryWait = fake, row.wait
+		service := newSeamService(t, deps)
+		service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		due := fake.Now().Add(row.bound)
+		sent := make(chan struct{})
+		// Sent on the test's context, which ends before the service's shutdown: a row that fails
+		// with the send held lets the sender go to that shutdown's close.
+		go func() {
+			defer close(sent)
+			query := roomQuery{ID: "query", Sender: "asker", Room: "room", Kind: roomQueryHolds}
+			service.roomQueries.send(t.Context(), query, roomAnswerPart{Holds: true}, nil, nil)
+		}()
+		requireDueAt(t, fake, row.name+": the answer's send", due)
+		fake.Advance(time.Nanosecond)
+		testwait.Receive(t, row.name+": the answer's send to end once the fake reached its bound", sent)
+	}
+}
+
+// A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
+// room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
+// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (Deps.RoomQueryWait) it is
+// that minute. No other process holds the document and no room of it is resident here, so the
+// check loads the stored document, and each row's store holds that load until its context ends
+// (contextBoundLoads): once the check waits there, it is still pending a nanosecond short of its
+// bound, and ends once the fake reaches it.
+func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	for _, row := range []struct {
+		name        string
+		wait, bound time.Duration
+	}{
+		{"production's wait", 0, publishedLossTimeout},
+		{"a wait of a minute", time.Minute, time.Minute},
+	} {
+		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
+		deps := testServiceDeps(database)
+		deps.Clock, deps.RoomQueryWait, deps.Persistence = fake, row.wait, loads
+		service := newSeamService(t, deps)
+		due := fake.Now().Add(row.bound)
+		checked := make(chan struct{})
+		go func() {
+			defer close(checked)
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}})
+		}()
+		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
+		requireDueAt(t, fake, row.name+": the published write's loss check", due)
+		fake.Advance(time.Nanosecond)
+		testwait.Receive(t, row.name+": the loss check to end once the fake reached its bound", checked)
 	}
 }
 
@@ -353,15 +456,11 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 	testwait.Receive(t, "the settlement to return", settled)
 }
 
-// A reconciliation pass on a fake clock, however far the fake stands from the wall clock, answers
-// its next run on the wall clock, the one its loop arms a timer on (duty.RunWoken): the wait to
-// the one retry owed, judged at the fake's reading, from the wall clock's present. A due time on
-// the fake's own timeline, years behind the wall, would read to the loop as long past.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
+// A reconciliation pass on a fake clock answers its next run on that same clock, which drives
+// the loop's timer (duty.RunWoken). The due time is the wait to the retry from the fake's reading,
+// added to that reading, even when the fake stands years behind the wall clock.
+func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
 	t.Parallel()
-	// A moment of the wall clock before this row was written: any due time on the wall clock is
-	// after it, and any on the fake's 2020 timeline is years before.
-	wallFloor := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocuments(t, database, 1)[0]
@@ -382,9 +481,9 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
 		t.Fatalf("read the owed document's retry: %v", err)
 	}
 	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); due.Before(wallFloor.Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, before %v, a moment of the wall clock's before this row was written, plus the retry's wait of %v: the due time is on the fake's timeline",
-			due, wallFloor, wait)
+	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !due.Equal(deps.Clock.Now().Add(wait)) {
+		t.Fatalf("the pass answers its next run at %v, want %v, the fake's reading plus the retry's wait of %v",
+			due, deps.Clock.Now().Add(wait), wait)
 	}
 }
 

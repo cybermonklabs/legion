@@ -23,10 +23,11 @@ import (
 
 // flushOtherRooms has every other envoy-dispatch process that holds a room of artifactID store the
 // updates that room has applied (a flush query, room_query.go), and waits for their answers, for
-// at most roomQueryWait. A write forked after it - from the store, or from this process's room once
-// it is at the head (forkLive) - then holds every update any process applied before it asked: an
-// edit whose target a person on another process has just deleted fails as it would on one process
-// (ErrQuoteNotFound), rather than writing into a paragraph that is gone.
+// at most the room queries' wait (roomQueries.answerWait: roomQueryWait in production). A write
+// forked after it - from the store, or from this process's room once it is at the head (forkLive) -
+// then holds every update any process applied before it asked: an edit whose target a person on
+// another process has just deleted fails as it would on one process (ErrQuoteNotFound), rather than
+// writing into a paragraph that is gone.
 //
 // What the wait holds, and why it cannot deadlock: the calling transaction's own connection
 // (tx, through which it reads the members, so it takes no second connection of the pool), and no
@@ -95,9 +96,12 @@ func (s *Service) roomHeld(room string) bool {
 
 // publishedLossTimeout bounds what recordPublishedLoss reads: the other processes' flush, a
 // catch-up of this process's room, or a load of the stored document. The write's writer slot is
-// held until it returns. It runs on the service's clock (Deps.Clock): the real clock in
-// production, and in a test a fake the test moves, so a check the test holds ends only where it
-// moves it.
+// held until it returns. Where the room queries' own wait (roomQueries.answerWait) is longer, the
+// check is bounded by that wait instead, so the flush it asks for is waited on for as long as the
+// query waits for its answer: production's wait is 500 ms, which leaves this bound at 10 s, and
+// only a test sets a longer one (Deps.RoomQueryWait). It runs on the service's clock
+// (Deps.Clock): the real clock in production, and in a test a fake the test moves, so a check the
+// test holds ends only where it moves it.
 const publishedLossTimeout = 10 * time.Second
 
 // recordPublishedLoss judges, once the write is committed and published, which of the write's
@@ -134,7 +138,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), max(publishedLossTimeout, s.roomQueries.answerWait()))
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {

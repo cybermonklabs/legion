@@ -205,6 +205,14 @@ type bootConfig struct {
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
 	MarkWait time.Duration
+	// RoomQueryWait is how long a document room query waits for the other processes' answers,
+	// and how long a flush this process answers waits for its room's updates to be stored, zero
+	// for the document service's own 500 ms; where it is longer than the 2 s an answer's send is
+	// bounded at, or the 10 s a published write's loss check is, it bounds those too
+	// (docs.Deps.RoomQueryWait). Only DISPATCH_TEST_ROOM_QUERY_WAIT, under the test hooks, sets
+	// it, so a test whose verdict reads what another process stored waits for that process's
+	// answer rather than a latency budget a loaded machine overruns.
+	RoomQueryWait time.Duration
 	// UnrecordedMarkTTL is how long a mark no row records is kept before the settlement sweep
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
@@ -1807,7 +1815,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, database, clock.Real(), natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -2179,6 +2187,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}{
 		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
+		{"DISPATCH_TEST_ROOM_QUERY_WAIT", &boot.RoomQueryWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -2591,6 +2600,7 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
+	built.RoomQueryWait = boot.RoomQueryWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
@@ -3011,11 +3021,13 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 // or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
 // so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
 //
+// c is the clock the /healthz database probe arms its bound on (healthzHandler).
+//
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, c clock.Clock, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
+	mux.Handle("GET /healthz", healthzHandler(database, c, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
@@ -3306,6 +3318,12 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // unreachable is right for readiness and wrong for liveness: a liveness probe on it would restart
 // every server process during a database failover.
 //
+// The database probe arms store.healthProbeTimeout on c (store.Pool.HealthyOn): clock.Real in
+// main, so a deployment's probe ends at two seconds. A test whose claim is not that bound passes a
+// clocktest.Fake it never moves, so its probe ends on the database's answer. The health pool opens
+// on its first read, so a fresh store's first probe pays a cold dial, and on a loaded runner that
+// dial can take the two seconds by itself.
+//
 // `nats` reports whether the server's publisher is connected to NATS (null when NATS is disabled),
 // and that is all it does: it never decides `ok`. A process serves reads and writes while the bus
 // is down or cut, and its outbox publishes what was written once the bus answers again, so a probe
@@ -3363,7 +3381,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
+func healthzHandler(database *store.Store, c clock.Clock, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -3391,7 +3409,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := database.Pool.Healthy(req.Context())
+			version, err := database.Pool.HealthyOn(req.Context(), c)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

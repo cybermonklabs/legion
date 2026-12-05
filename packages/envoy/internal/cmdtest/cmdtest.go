@@ -9,20 +9,26 @@
 package cmdtest
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -115,11 +121,58 @@ type Command struct {
 var built sync.Map
 
 // builtBinary is one memoised build: once runs it and makes callers wait for its result.
-// path is what it wrote, empty where it failed, and failure is why.
+// path is what it wrote, empty where it failed, and failure is why. mu guards asked, set once a
+// test has asked for the build (BuildCommand), and stop, the cancel of the build's go command while
+// it runs under nice (StartBuild's early build), which ask and StopUnaskedBuilds call.
 type builtBinary struct {
 	once    sync.Once
 	path    string
 	failure string
+	mu      sync.Mutex
+	asked   bool
+	stop    context.CancelFunc
+}
+
+// ask records that a test waits for b's build, and stops the build's go command where it runs
+// under nice -n 19, so that runBuild builds it again at the test's priority from what the stopped
+// command left in the build cache. Beside busy processes at nice 0, a command at nice 19 gets
+// about 1.4 % of each CPU they share (CFS weights 15 and 1024): cmd/dispatch's early build of its
+// next schema version was still running after 18 minutes in a loaded build pod, past the test
+// binary's deadline.
+func (b *builtBinary) ask() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = true
+	if b.stop != nil {
+		b.stop()
+	}
+}
+
+// unaskedStopped is set once StopUnaskedBuilds has run: from then on a build no test has asked for
+// runs no go command (attempt).
+var unaskedStopped atomic.Bool
+
+// errUnasked is the failure of a build StopUnaskedBuilds stopped or kept from starting.
+var errUnasked = errors.New("stopped: no test asked for it before the tests ended")
+
+// StopUnaskedBuilds stops each early build (StartBuild) that no test has asked for and that still
+// runs under nice, and keeps any build no test has asked for from starting later; each fails with
+// "stopped: no test asked for it before the tests ended". A TestMain that starts early builds calls
+// it once its tests have ended and before it waits for those builds, so that wait is not on a niced
+// build no test needs: one whose test failed before it asked, or never ran (-failfast). It sets
+// unaskedStopped before it visits the builds, and attempt reads that under a build's lock, so a
+// niced build is either visited with its stop set or never started.
+func StopUnaskedBuilds() {
+	unaskedStopped.Store(true)
+	built.Range(func(_, entry any) bool {
+		b := entry.(*builtBinary)
+		b.mu.Lock()
+		if !b.asked && b.stop != nil {
+			b.stop()
+		}
+		b.mu.Unlock()
+		return true
+	})
 }
 
 // buildCount numbers the builds, so each is written into a directory of its own: two builds of
@@ -133,14 +186,17 @@ var buildCount struct {
 // asks for the same build shares and none may change. ENVOY_TEST_GO_OVERLAY, when set, is passed
 // to go build -overlay, so a probe can build it from changed sources without editing the tree.
 // The build is the same when the command's name, absolute directory, target, flags, environment
-// and overlay are; the environment is the process's at the call when c.Env is nil.
+// and overlay are; the environment is the process's at the call when c.Env is nil. A test that
+// asks for a build StartBuild runs under nice stops it and builds it again at the test's own
+// priority (builtBinary.ask).
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
 	}
-	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, false) })
+	binary.ask()
+	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, binary) })
 	if binary.path == "" {
 		t.Fatalf("build %s: %s", c.Name, binary.failure)
 	}
@@ -149,10 +205,13 @@ func BuildCommand(t testing.TB, c Command) string {
 
 // StartBuild starts the memoised build of c in a goroutine unless it is already built or in
 // flight. When it builds, it logs the start and end to stderr and runs the go command under
-// nice -n 19 where nice is on the path, so the build can run beside serial tests. BuildCommand
-// and the returned function both wait for the result; call the returned function before Main
-// or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
-// and returns a function that does nothing.
+// nice -n 19 where nice is on the path, so the build can run beside serial tests, until a test
+// asks for it: BuildCommand then stops the niced command and the build runs again without nice,
+// as it runs from the start where a test asked first. BuildCommand and the returned function
+// both wait for the result; the returned function does not ask, so the build stays niced while
+// only it waits. A TestMain calls StopUnaskedBuilds once its tests have ended, then the returned
+// function, before Main or Run removes the build directory. Outside those harnesses, StartBuild
+// logs the refusal and returns a function that does nothing.
 func StartBuild(c Command) func() {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
@@ -168,7 +227,7 @@ func StartBuild(c Command) func() {
 		binary.once.Do(func() {
 			started := time.Now()
 			fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-			binary.path, binary.failure = runBuild(c, overlay, true)
+			binary.path, binary.failure = runBuild(c, overlay, binary)
 			if binary.path != "" {
 				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), binary.path)
 			} else {
@@ -210,9 +269,12 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 // changed, as a developer's often is: internal/buildversion names a connection's build from that
 // record, and a test that reads a connection's name or a log line's name field would otherwise
 // pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
-func runBuild(c Command, overlay string, niced bool) (string, string) {
+// -ldflags in Command.Flags, as BuildStamped does. While no test has asked for entry's build
+// (builtBinary.ask), as for StartBuild's early builds, it runs the go command under nice -n 19
+// where nice is on the path (attempt); where that command fails once a test has asked, whether
+// the ask stopped it or it failed by itself, it builds again with go as is, as every other build
+// runs, and where StopUnaskedBuilds stopped it or kept it from starting, it fails with that.
+func runBuild(c Command, overlay string, entry *builtBinary) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -231,18 +293,76 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	name := "go"
-	if niced {
-		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+	for {
+		var out bytes.Buffer
+		again, err := entry.attempt(c, dir, args, &out)
+		switch {
+		case err == nil:
+			return binary, ""
+		case errors.Is(err, errUnasked):
+			return "", err.Error()
+		case !again:
+			return "", fmt.Sprintf("%v\n%s", err, out.Bytes())
 		}
+		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended under nice as a test asks for it: building it again without nice\n", c.Name)
 	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+}
+
+// attempt runs the go command of b's build once with args, its output into out, and answers its
+// error, with again where the command ran under nice and failed once a test had asked for the
+// build. While no test has asked for the build and nice is on the path, the command runs under
+// nice -n 19 through procgroup: in a process group of its own, which the end of its context kills
+// whole, b.stop being that context's cancel until the command has been waited for, and with
+// SIGKILL as its parent-death signal where the platform has one, so a test binary that is
+// interrupted or killed takes the niced command with it. That signal follows the thread that
+// started the command, so the goroutine keeps its OS thread from the start until the wait. Its
+// GOTMPDIR is dir, the build's own directory, so the work directory a stopped go command leaves
+// goes when Run removes builds. Once StopUnaskedBuilds has run, a build no test has asked for
+// starts no command, and one it stopped answers errUnasked. b.mu is held from the choice to the
+// start, so an ask either finds b.stop or keeps the command from being niced.
+func (b *builtBinary) attempt(c Command, dir string, args []string, out *bytes.Buffer) (again bool, err error) {
+	b.mu.Lock()
+	if !b.asked && unaskedStopped.Load() {
+		b.mu.Unlock()
+		return false, errUnasked
 	}
-	return binary, ""
+	nice := ""
+	if !b.asked {
+		nice, _ = exec.LookPath("nice")
+	}
+	if nice == "" {
+		b.mu.Unlock()
+		cmd := exec.Command("go", args...)
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = c.Dir, c.Env, out, out
+		return false, cmd.Run()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, nice, append([]string{"-n", "19", "go"}, args...)...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = c.Dir, out, out
+	cmd.Env = append(slices.Clip(c.Env), "GOTMPDIR="+dir)
+	procgroup.Prepare(cmd)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err = cmd.Start(); err == nil {
+		b.stop = cancel
+		b.mu.Unlock()
+		pid := cmd.Process.Pid
+		err = cmd.Wait()
+		procgroup.KillLeft(pid)
+		b.mu.Lock()
+		b.stop = nil
+	}
+	defer b.mu.Unlock()
+	switch {
+	case err == nil:
+		return false, nil
+	case b.asked:
+		return true, err
+	case ctx.Err() != nil:
+		return false, errUnasked
+	}
+	return false, err
 }
 
 // Process is a binary a test started, with its combined output.

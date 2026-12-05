@@ -75,8 +75,8 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // the ask's row, marks the follower row, which names the ask's node, and then writes the session's
 // node and the ask node's followed_by under that event. The issue's and the ask's rows are held as
 // rows, and the follower row, the session's node and the followed_by, each the pass's first write
-// of its table, as their tables. The follow's event was in the log before the pass, so no event
-// step orders the followed_by.
+// of its table, at their tables' writes (holdDocsTableWrites). The follow's event was in the log
+// before the pass, so no event step orders the followed_by.
 func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	r := decisionStepRig(t)
 	// The run under way's issue and ask, which the holds name.
@@ -95,17 +95,17 @@ func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			},
 			{
 				name: "the follower row", order: docsProjectionStep,
-				hold: holdDocsTableWrites("ask_followers"), at: "update ask_followers f set node_kind",
+				hold: holdDocsTableWrites(r, "ask_followers"), at: "update ask_followers f set node_kind",
 				takes: []docsTableLock{{"ask_followers", docsRowExclusiveMode}},
 			},
 			{
 				name: "the session's node", order: docsNodeStep,
-				hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
 			{
 				name: "the followed_by", order: docsTupleStep,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

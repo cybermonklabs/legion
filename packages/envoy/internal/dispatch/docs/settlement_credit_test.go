@@ -543,7 +543,8 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 // recording an edit, landing an append, finishing an eviction - which takes as long as the loaded
 // machine takes. It is the smaller of roomWaitCap and what the test binary's deadline leaves after
 // roomWaitMargin (testwait.Remaining), so a room that never finishes fails the test by name, and
-// leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
+// leaves the rest of the binary's timeout to the package's later tests unless a stuck append holds
+// the cleanup's drain to the give-up (newTestServiceOnTo). A deadline that leaves no more than
 // roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
 // the tests before used it up.
 func roomWait(t *testing.T) time.Duration {
@@ -557,8 +558,10 @@ const (
 	// stopped.
 	roomWaitCap = 2 * time.Minute
 	// roomWaitMargin is what roomWait leaves of the test binary's deadline for the failed test's
-	// cleanups, which hold the document service's Shutdown, bounded by ShutdownDrainBudget (9 s):
-	// they took at most 85 ms after a wait that timed out, over every test that uses roomWait.
+	// cleanups, which hold the document service's Shutdown: its drain ends at the test's give-up
+	// (newTestServiceOnTo), where this margin begins, or ShutdownDrainBudget (9 s) after it began
+	// for a service built another way. They took at most 85 ms after a wait that timed out, over
+	// every test that uses roomWait.
 	roomWaitMargin = 30 * time.Second
 )
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,35 +34,28 @@ const actAnswerSpec = "Context\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n\n" +
 	":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
-// seededActDocument creates actAnswerSpec as a document, starts a service that settles a live
-// write, seeds the document's live text and waits until settlement has indexed both blocks as
-// asks of the document - the rows the carry reads.
-//
-// The settle is a second, as the other carry tests that answer and then name a version use
-// (approval_carry_approved_test.go), and not the 20 ms a test that only seeds can afford: a
-// settlement firing while one of these tests holds its joined transaction takes the document's
-// rows in the other order and the two deadlock, which `-race` is slow enough to hit. The seeding
-// below schedules one settlement itself and waits for it up to a minute, or to a second before the
-// test binary's deadline when that comes first (testwait.Eventually): a loaded machine takes more
-// than a few seconds for a settlement that fires at one, and a seed that never settles still
-// fails, naming what it waited for.
+// seededActDocument creates actAnswerSpec as a document, starts a service on a held clock so no
+// settle timer fires by itself, seeds the document's live text, and settles the seed once
+// (SettleNow) until both blocks are indexed as asks of the document - the rows the carry reads.
+// From then on the test decides when settlement runs, so no settlement runs between the test's
+// steps or while a joined transaction is held.
 func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, actAnswerSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Second})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Clock: clocktest.Held()})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, actAnswerSpec)
-	service.ScheduleSettlement(artifactID)
-	testwait.Eventually(t, "settlement to index both blocks", func() bool {
+	service.SettleNow(artifactID)
+	testwait.Until(t, "settlement to index both blocks", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from asks where block_artifact_id = $1 and block_id = any($2::text[])
 		`, artifactID, []string{"region", "wave"}).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		return rows == 2
+		return rows, rows == 2
 	})
 	return database, service, artifactID
 }

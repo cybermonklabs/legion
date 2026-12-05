@@ -47,7 +47,8 @@ type intakeRig struct {
 	logs      *logtest.Buffer
 	logger    *slog.Logger
 	// stateOptions are the options each intake the rig starts calls its daemons with
-	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
+	// (Intake.stateOptions): none unless a test adds some before it starts an intake, such as a
+	// window for the daemons' answers (windowed) or a transport that holds their calls.
 	stateOptions []Option
 	// run is the daemon run the rig's messages name unless a test names another.
 	run string
@@ -288,6 +289,18 @@ func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 		r.t.Fatalf("read the durable: %v", err)
 	}
 	return info
+}
+
+// awaitRunner queues a marker on project's runner (delivery.HeldDurable.Queue) and waits for it to
+// run: it runs once every call queued on that runner ahead of it has returned. what names what the
+// marker's run shows, for the failure.
+func (r *intakeRig) awaitRunner(project, what string) {
+	r.t.Helper()
+	ran := make(chan struct{})
+	if !r.intake.durable.Queue(project, func(context.Context) { close(ran) }) {
+		r.t.Fatalf("the intake took no work on %s's runner, so nothing shows %s", project, what)
+	}
+	testwait.Receive(r.t, what, ran)
 }
 
 // awaitDeferredCalls waits up to 5 s for the intake's clock to have deferred at least want calls,

@@ -1009,14 +1009,17 @@ A test there that starts Dispatch processes holds one process slot for each (`di
 This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts neither build early.
 The two builds run one after the other, the overlay build first, under `nice -n 19`, while the serial tests run.
-`cmdtest.StartBuild` logs each early build's start and end.
+`cmdtest.StartBuild` logs each early build's start and end, and `cmdtest` logs a stop.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
+A test that asks while its build still runs under `nice` stops that build, which runs again without `nice` from what the stopped build left in the build cache, and waits for it; a build that starts after a test asked for it runs without `nice`.
+Beside busy processes at nice 0, a build at nice 19 gets about 1.4 % of each CPU they share (CFS weights 15 and 1024): in a loaded build pod the overlay build was still running after 18 minutes, which ran the test binary past its 20-minute deadline.
+Once the tests have ended, `TestMain` stops each early build no test asked for (`cmdtest.StopUnaskedBuilds`) before it waits for them, so that wait is on no niced build that no test needs.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`
 through it), the default logger or the log package's output (`logtest.SetDefault`), or a package
-variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`,
-`PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts'
+variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`
+and `PruneInterval` through `setInterval`, contracts'
 `githubEventKinds`). It also stays serial when it holds a wall-clock
 bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss
 on a correct product or pass with the defect present; the comment names the span. A seam that

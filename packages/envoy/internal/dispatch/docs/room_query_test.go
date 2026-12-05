@@ -17,11 +17,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Room queries (room_query.go) are how one process asks every other one about a document room: a
@@ -39,11 +42,17 @@ func newQueryProcesses(t *testing.T) processPair {
 	return newQueryProcessesTo(t, nil)
 }
 
-// newQueryProcessesTo is newQueryProcesses with both processes writing their lines to logger
-// (newSeededProcessPairTo).
+// newQueryProcessesTo is newQueryProcessesOnClock on the real clock.
 func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
+	return newQueryProcessesOnClock(t, logger, nil)
+}
+
+// newQueryProcessesOnClock is newQueryProcesses with both processes writing their lines to logger
+// and running on serviceClock (newSeededProcessPairOnClock): a nil clock is the real clock.
+func newQueryProcessesOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, serviceClock)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -116,22 +125,25 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 
 // A share is answered at once, appending nothing, with the updates the other process's room holds
 // and the store does not - here bob's paragraph, whose append is under way and held at the gate -
-// and an answer that large crosses in several notifications and is put back together whole.
+// and an answer that large crosses in several notifications and is put back together whole. Both
+// processes run on a fake clock nothing moves, so neither task B's bound on its answer's sends,
+// the larger of roomSyncSendTimeout and the room queries' wait (roomQueries.send), here
+// roomWait(t), nor task A's wait for the answer can run out on a loaded machine: the answer the
+// share returns came whole. The share is asked on the shared wait's context (testwait.Context),
+// so an answer that never comes whole fails the test by name at the shared wait's give-up.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
 
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	waited := time.Since(started)
+	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
 	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, waited)
+		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
 	}
 	if len(answers[0].updates) <= roomSyncPayloadLimit {
 		t.Fatalf("task B shared %d bytes, which fit one notification; the test wants an answer in parts", len(answers[0].updates))
@@ -273,11 +285,16 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 
 // A member that never answers - an older build, or a process that has just died - costs a query
 // the wait and no more, and a WARN naming it. The silent member here holds the listener
-// connection's name, which is all membership reads, and listens to nothing.
+// connection's name, which is all membership reads, and listens to nothing. The pair runs on a
+// fake clock, so the wait is the timer the asker arms on its service's clock and nothing else: the
+// members' read, the query's send and the WARN take what the machine takes, and the test moves the
+// fake past the wait only once task B's answer is filed and the query still waits on the silent
+// member.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
-	// Not parallel: it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger)
+	fake := clocktest.New(time.Now())
+	pair := newQueryProcessesOnClock(t, logger, fake)
 	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
 	pair.taskA.roomQueries.wait = roomQueryWait
 	silent := uuid.NewString()
@@ -287,23 +304,69 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	mark := logs.Len()
+	// The test's context ends a query once the test ends, so a wait below that fails leaves no
+	// query waiting on a timer the fake will never fire.
+	ctx := t.Context()
 
 	for _, kind := range []string{roomQueryHolds, roomQueryFlush, roomQueryShare} {
-		started := time.Now()
-		answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, kind)
-		waited := time.Since(started)
+		var (
+			answers []roomAnswer
+			asked   bool
+			err     error
+		)
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			answers, asked, err = pair.taskA.roomQueries.ask(ctx, pair.database.Pool, pair.artifactID, kind)
+		}()
+		fake.AwaitArmedAt(t, kind+": task A's wait for the members' answers", fake.Now().Add(roomQueryWait))
+		testwait.Until(t, kind+": task B's answer filed under task A's query, which waits on the silent member alone", func() (string, bool) {
+			queries := pair.taskA.roomQueries
+			queries.mu.Lock()
+			defer queries.mu.Unlock()
+			if len(queries.pending) != 1 {
+				return fmt.Sprintf("%d queries pending", len(queries.pending)), false
+			}
+			var answered, waiting []string
+			for _, pending := range queries.pending {
+				for _, answer := range pending.answers {
+					answered = append(answered, answer.process)
+				}
+				for member := range pending.waiting {
+					waiting = append(waiting, member)
+				}
+			}
+			return fmt.Sprintf("answered by %v, waiting on %v", answered, waiting),
+				slices.Equal(answered, []string{pair.taskB.ProcessID()}) && slices.Equal(waiting, []string{silent})
+		})
+		// The query returns once every member's answer is whole (pending.done), which the silent
+		// member's entry keeps open, once its timer fires, which the fake has not reached, or once
+		// ctx ends, which only the test's end does.
+		select {
+		case <-returned:
+			t.Fatalf("%s: task A's query returned before its wait ran out, with the silent member's answer still owed", kind)
+		default:
+		}
+		fake.Advance(roomQueryWait)
+		testwait.Receive(t, kind+": task A's query to return once its wait ran out", returned)
 		if err != nil || !asked {
 			t.Fatalf("%s: asked %t, %v; want the members asked", kind, asked, err)
-		}
-		if waited < roomQueryWait || waited > roomQueryWait+300*time.Millisecond {
-			t.Fatalf("%s took %v with a member that never answers, want the %v wait and no more", kind, waited, roomQueryWait)
 		}
 		if len(answers) != 1 || answers[0].process != pair.taskB.ProcessID() {
 			t.Fatalf("%s answers = %+v, want task B's alone", kind, answers)
 		}
 	}
-	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {
+	warned := linesHolding(logs.String()[mark:], "did not answer a document room query")
+	if strings.Count(warned, silent) != 3 {
 		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
+	}
+	// Only this test moves the fake, by roomQueryWait while each query waits, so each WARN's
+	// waited, read on the service's clock from the query's send, is that wait exactly.
+	waited := "waited=" + roomQueryWait.String()
+	for line := range strings.Lines(warned) {
+		if !strings.Contains(line, waited) {
+			t.Fatalf("task A logged %q; want %s, the wait the fake moved through, on each WARN", line, waited)
+		}
 	}
 }
 

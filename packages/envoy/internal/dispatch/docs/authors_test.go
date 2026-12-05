@@ -829,29 +829,21 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	// The ask row is visible once the copy's settlement commits, and that settlement forgets the
-	// room's owed author as it commits, under the room's lock (consumeAskAuthorsLocked); the room
-	// is read once the settlement has ended, so its count is read after the forgetting.
-	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return state.settling == 0
-	})
+	// The copy's settlement forgets the room's owed author under the same hold of state.mu that
+	// spans its transaction commit (commitConsuming, consumeAskAuthorsLocked), so once the open
+	// ask row is visible the room must no longer owe the block's author.
+	state.mu.Lock()
+	_, still := state.askAuthors["shared"]
+	state.mu.Unlock()
+	if still {
+		t.Errorf("the copy's room still owes the block's author after its ask opened")
+	}
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
 	}
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	// The settlement forgets the author after the transaction that opened the ask has committed
-	// (consumeAskAuthorsLocked, which runs after commitSettlement), so the open ask above can be
-	// read before the room has let the author go.
-	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		_, still := state.askAuthors["shared"]
-		return !still
-	})
 	if author := blockAskAuthor(t, service, original, "shared"); author != sourceAuthor {
 		t.Errorf("the source's ask names %#v, want its own author %#v", author, sourceAuthor)
 	}

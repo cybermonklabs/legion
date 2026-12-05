@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 	"golang.org/x/sys/unix"
 )
@@ -23,17 +24,25 @@ const (
 	// buildLockProbeEnv makes TestBuildChild first try to take the lock of its process's directory
 	// of builds (requireOwnDirLocked).
 	buildLockProbeEnv = "CMDTEST_BUILD_LOCK_PROBE"
+	// buildEarlyEnv makes TestBuildChild first start hello's build early, under nice
+	// (startNicedHello): "ask" before its two tests ask for it, "unasked" to stop it as a TestMain
+	// does once its tests have ended (stopUnaskedHello), in place of those tests.
+	buildEarlyEnv = "CMDTEST_BUILD_EARLY"
 	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
 	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
-	// build, once, removing the file.
+	// build, once, removing the file. The nice stand-in (niceStandIn) sets goNicedEnv for the
+	// command it runs.
 	goLogEnv      = "CMDTEST_GO_LOG"
 	goRealEnv     = "CMDTEST_GO_REAL"
 	goFailOnceEnv = "CMDTEST_GO_FAIL_ONCE"
+	goNicedEnv    = "CMDTEST_GO_NICED"
 )
 
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
 // each asking BuildCommand for hello, running it, and appending the path it was handed to
-// buildPathsEnv's file. It is skipped where buildChildEnv is unset.
+// buildPathsEnv's file. Where buildEarlyEnv is set it first starts hello's build early, under nice
+// (startNicedHello), and where that is "unasked" it stops that build (stopUnaskedHello) in place
+// of the subtests. It is skipped where buildChildEnv is unset.
 func TestBuildChild(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(buildChildEnv) == "" {
@@ -42,9 +51,17 @@ func TestBuildChild(t *testing.T) {
 	if os.Getenv(buildLockProbeEnv) == "1" {
 		requireOwnDirLocked(t)
 	}
+	switch os.Getenv(buildEarlyEnv) {
+	case "ask":
+		wait := startNicedHello(t)
+		defer wait()
+	case "unasked":
+		stopUnaskedHello(t, startNicedHello(t))
+		return
+	}
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
-			c := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
+			c := helloCommand()
 			if name == "second" && os.Getenv(buildSecondEnvEnv) == "1" {
 				c.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
 			}
@@ -61,6 +78,48 @@ func TestBuildChild(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// helloCommand is the build of testdata/hello that TestBuildChild's rows ask for.
+func helloCommand() Command {
+	return Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
+}
+
+// startNicedHello starts hello's build early (StartBuild), as a TestMain does, and waits until the
+// go stand-in has been asked for it under nice, where the stand-in blocks until it is killed. It
+// returns StartBuild's wait.
+func startNicedHello(t *testing.T) func() {
+	t.Helper()
+	wait := StartBuild(helloCommand())
+	testwait.Until(t, "the go stand-in to be asked for hello's build under nice", func() ([]string, bool) {
+		builds := readLines(t, os.Getenv(goLogEnv))
+		return builds, len(builds) == 1 && strings.HasPrefix(builds[0], "niced build ")
+	})
+	return wait
+}
+
+// stopUnaskedHello stops hello's niced build as a TestMain does once its tests have ended
+// (StopUnaskedBuilds), waits for it (wait, StartBuild's), then starts a build of hello with another
+// environment, and fails t unless both builds end with no binary and the stop's failure.
+func stopUnaskedHello(t *testing.T, wait func()) {
+	t.Helper()
+	StopUnaskedBuilds()
+	testwait.Returns(t, "hello's niced build to end once StopUnaskedBuilds stopped it", wait)
+	later := helloCommand()
+	later.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
+	testwait.Returns(t, "a build of hello started after StopUnaskedBuilds to end", StartBuild(later))
+	for _, build := range []struct {
+		name string
+		c    Command
+	}{{"the niced build no test asked for", helloCommand()}, {"the build started after StopUnaskedBuilds", later}} {
+		_, _, entry, err := buildEntry(build.c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry.path != "" || entry.failure != errUnasked.Error() {
+			t.Errorf("%s ended with the binary %q and the failure %q; want no binary and %q", build.name, entry.path, entry.failure, errUnasked.Error())
+		}
 	}
 }
 
@@ -93,7 +152,8 @@ type buildRun struct {
 }
 
 // runBuildChild runs this test binary's TestBuildChild as a process of its own, with mode as
-// buildChildEnv, the go stand-in first on PATH, and env added to its environment.
+// buildChildEnv, the go and nice stand-ins first on PATH, and env added to its environment. It
+// kills the process where this test's waits give up (testwait.Context), and fails t then.
 func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	t.Helper()
 	real, err := exec.LookPath("go")
@@ -105,15 +165,21 @@ func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	if err := os.Mkdir(stand, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := testexec.WriteFile(filepath.Join(stand, "go"), []byte(goStandIn), 0o700); err != nil {
-		t.Fatal(err)
+	for name, script := range map[string]string{"go": goStandIn, "nice": niceStandIn} {
+		if err := testexec.WriteFile(filepath.Join(stand, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	paths, log := filepath.Join(dir, "paths"), filepath.Join(dir, "builds")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestBuildChild$", "-test.v", "-test.count=1")
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBuildChild$", "-test.v", "-test.count=1")
 	cmd.Env = append(os.Environ(), buildChildEnv+"="+mode, buildPathsEnv+"="+paths, goLogEnv+"="+log, goRealEnv+"="+real,
 		"PATH="+stand+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("the build row's process was still running where this test's waits give up, so it was killed (%v):\n%s", err, out)
+	}
 	run := buildRun{pid: cmd.Process.Pid, out: string(out)}
 	var exitErr *exec.ExitError
 	switch {
@@ -126,11 +192,17 @@ func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	return run
 }
 
-// goStandIn is a go that appends each build it is asked for to goLogEnv's file, fails it once
-// where goFailOnceEnv's file is there, and otherwise runs goRealEnv's go.
+// goStandIn is a go that appends each build it is asked for to goLogEnv's file, after "niced "
+// where it runs under the nice stand-in (goNicedEnv). Under nice it then blocks until it is
+// killed: exec makes the sleep the stand-in's own process, which the kill of its group ends, and
+// so does the parent-death signal of a test process that ended. Otherwise it fails the build once
+// where goFailOnceEnv's file is there, and runs goRealEnv's go.
 const goStandIn = `#!/bin/sh
 if [ "$1" = build ]; then
-  echo "$*" >>"$` + goLogEnv + `"
+  echo "${` + goNicedEnv + `:+niced }$*" >>"$` + goLogEnv + `"
+  if [ -n "$` + goNicedEnv + `" ]; then
+    exec sleep 3600
+  fi
   if [ -n "$` + goFailOnceEnv + `" ] && [ -e "$` + goFailOnceEnv + `" ]; then
     rm -f "$` + goFailOnceEnv + `"
     echo "go stand-in: this build fails, once" >&2
@@ -138,6 +210,15 @@ if [ "$1" = build ]; then
   fi
 fi
 exec "$` + goRealEnv + `" "$@"
+`
+
+// niceStandIn is a nice that runs the command after its "-n <n>" at its own priority, with
+// goNicedEnv set, so the go stand-in knows it runs under nice and no row depends on how the
+// machine schedules a niced process.
+const niceStandIn = `#!/bin/sh
+shift 2
+export ` + goNicedEnv + `=1
+exec "$@"
 `
 
 // readLines is path's lines, none where it does not exist.
@@ -223,6 +304,44 @@ func TestAFailedBuildFailsEveryTestThatAsksUnderMain(t *testing.T) {
 	}
 	if len(run.builds) != 1 || len(run.paths) != 0 {
 		t.Fatalf("%d builds, paths %q; want one build and no path", len(run.builds), run.paths)
+	}
+}
+
+// TestATestThatAsksForANicedEarlyBuildStopsItUnderMain: under Main, a test that asks for a build
+// StartBuild runs under nice stops that build and builds it again without nice. The go stand-in,
+// which blocks while it runs under nice, is asked for hello under nice and then without, the
+// process logs that the niced build ended as a test asked for it, and BuildCommand hands both
+// tests the second build's binary once the stop has ended the first.
+func TestATestThatAsksForANicedEarlyBuildStopsItUnderMain(t *testing.T) {
+	t.Parallel()
+	run := runBuildChild(t, "main", buildEarlyEnv+"=ask")
+	if run.exit != 0 || len(run.paths) != 2 || run.paths[0] != run.paths[1] {
+		t.Fatalf("the process exited %d with paths %q; want 0 and one binary handed to both tests:\n%s", run.exit, run.paths, run.out)
+	}
+	if len(run.builds) != 2 || !strings.HasPrefix(run.builds[0], "niced build ") || !strings.HasPrefix(run.builds[1], "build ") {
+		t.Fatalf("the go stand-in was asked for %q; want hello's build under nice, then again without:\n%s", run.builds, run.out)
+	}
+	if want := "cmdtest: early build hello ended under nice as a test asks for it: building it again without nice"; !strings.Contains(run.out, want) {
+		t.Fatalf("the process did not log %q:\n%s", want, run.out)
+	}
+}
+
+// TestStopUnaskedBuildsStopsANicedEarlyBuildNoTestAskedForUnderMain: under Main, StopUnaskedBuilds,
+// which a TestMain calls once its tests have ended, stops a build StartBuild runs under nice that no
+// test asked for, and keeps a build no test asked for from starting after it: the process's test
+// finds both ended with no binary and the stop's failure, the go stand-in was asked for the first
+// alone, and StartBuild logs each failure.
+func TestStopUnaskedBuildsStopsANicedEarlyBuildNoTestAskedForUnderMain(t *testing.T) {
+	t.Parallel()
+	run := runBuildChild(t, "main", buildEarlyEnv+"=unasked")
+	if run.exit != 0 || len(run.paths) != 0 {
+		t.Fatalf("the process exited %d with paths %q; want 0 and none:\n%s", run.exit, run.paths, run.out)
+	}
+	if len(run.builds) != 1 || !strings.HasPrefix(run.builds[0], "niced build ") {
+		t.Fatalf("the go stand-in was asked for %q; want hello's build under nice alone:\n%s", run.builds, run.out)
+	}
+	if want := "failed: " + errUnasked.Error(); strings.Count(run.out, want) != 2 {
+		t.Fatalf("the process logged %q %d times; want twice, once for each build:\n%s", want, strings.Count(run.out, want), run.out)
 	}
 }
 

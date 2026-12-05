@@ -218,6 +218,15 @@ func failedAnswer(err error) <-chan error {
 	return answer
 }
 
+// probeInBackground runs sender's probe on a goroutine of its own and answers what it came to, so
+// a caller can race it against a context: bus.Sender.Probe takes none. A probe its caller left
+// behind answers into the channel's buffer and ends.
+func probeInBackground(sender bus.Sender) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- sender.Probe(probeTimeout) }()
+	return answer
+}
+
 // lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
 // met it: this process stopping, or a window that ran out of time. It is the one test the batch
 // makes of a send that came back with nothing of NATS in it (sendChains), that an event's
@@ -514,7 +523,28 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
-			if err := window.Probe(probeTimeout); err != nil {
+			// The probe ends at the batch's context, as the expiry pass's does (watchExpiryPass).
+			// window.Probe takes no context: its wait for a connection, which a window that pinned
+			// none makes (bus's pinFirst), and its flush end only at probeTimeout. The scan ends a
+			// batch's context when another batch found NATS lost, was fenced or had a statement
+			// fail, or when the process stops, and returns only once every batch has returned
+			// (Outbox.scan), so a batch whose probe began as that end came would otherwise hold
+			// the scan, and a release of the hold that waits on it, for the probe's whole wait. A
+			// batch ended here releases the sends NATS did not acknowledge, as a failed probe has
+			// it do, and still reads an answer already in: the end says nothing of this batch's
+			// connection, so a probe that had failed by then reports NATS lost.
+			var err error
+			answer := probeInBackground(window)
+			select {
+			case <-ctx.Done():
+				select {
+				case err = <-answer:
+				default:
+				}
+				releaseUnacknowledged = true
+			case err = <-answer:
+			}
+			if err != nil {
 				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
 				result.natsLost = true
 				releaseUnacknowledged = true
@@ -570,9 +600,11 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // the scan stops: a row it could not read, an event any settle of it released - an owner's own as
 // its chains finish, or the batch's final one - or its record failed. fenced is a send of it
 // meeting the publisher hold's deadline, or its record finding the hold another's, and natsLost
-// a probe of its connection failing after its sends failed for the connection. excluded
-// is a read that left the owners the batches beside it held out (lanes.reserve): it may have read
-// past their events, so the scan reads again once every batch has given its owners back.
+// a probe of its connection failing after its sends failed for the connection. A batch can be
+// both, a record of it finding the hold another's beside a failed probe, and the scan then reads
+// it as NATS lost (Outbox.scan). excluded is a read that left the owners the batches beside it
+// held out (lanes.reserve): it may have read past their events, so the scan reads again once every
+// batch has given its owners back.
 type batchResult struct {
 	sendable, sent, published int
 	firstID, lastID           int64
