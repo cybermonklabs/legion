@@ -26,7 +26,6 @@ function hubImage(): string {
   return found[1];
 }
 
-/** git's stdout in the checkout, NUL-separated names split; any exit but those allowed throws. */
 function gitNames(args: string[], allowed: number[] = [0]): string[] {
   const result = Bun.spawnSync(["git", ...args], { cwd: root, stderr: "pipe" });
   if (!allowed.includes(result.exitCode)) {
@@ -125,7 +124,6 @@ function floorTakes(version: string): boolean {
   return taken;
 }
 
-/** The module a host nats-server install names, as `go install <serverModule>@<version>`. */
 const serverModule = "github.com/nats-io/nats-server/v2";
 
 /** `<serverModule>@<what follows>`, up to a space, a quote, a bracket or an angle bracket. */

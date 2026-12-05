@@ -908,8 +908,7 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 // --ignore-working-copy new` over a described `@`, run in that working copy, after `jj workspace
 // update-stale` where it is stale) over the claim's connection, bounded by the adoption timeout,
 // and answers the shim's account of it beside the error (runtime.Adoption). The recorded process
-// must still verify: the connection is its. This release's shim refuses a task's branch, and its
-// daemon sends none (shimwire.AdoptWorkingCopy).
+// must still verify: the connection is its.
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {

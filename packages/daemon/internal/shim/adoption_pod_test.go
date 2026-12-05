@@ -91,7 +91,7 @@ func provisionPodWorkspace(t *testing.T, jj, remote string, budget time.Duration
 		}
 		tools[name] = wrapper
 	}
-	run := podRunner{remote: remote, Runner: workspace.NewRunnerIn(fixtureenv.Isolated(home), budget, tools)}
+	run := podRunner{remote: remote, Runner: workspace.NewRunnerIn(procgroup.NoReaper, fixtureenv.Isolated(home), budget, tools)}
 	logf := func(line string) { t.Logf("provisioning logged: %s", line) }
 	token := func() (string, error) { return "ghs_test", nil }
 	provisioned, err := workspace.Provision(context.Background(), run, workspace.Request{
