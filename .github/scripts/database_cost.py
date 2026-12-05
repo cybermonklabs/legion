@@ -7,7 +7,7 @@ that document to the run's artifacts.
         [--cut <name> <package> <job> --before <dir> --after <dir>]... [--dispositions <file>]
         [--carried <file>] [--detail <file>] > database-cost.md
     database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--second <dir>]
-        [--detail <file>]
+        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
@@ -177,8 +177,9 @@ opened at one moment, so that each run tests its head merged with the same `main
 main tip is the first parent of the merge commit it checked out, the <base> of the `HEAD is now
 at <sha> Merge <head> into <base>` line that actions/checkout prints in each job-*.log of the run
 (the changes job's, the skip counter's). The table of cuts names the one main tip of each cut's
-runs. report fails, naming the cut, when a run holds no log, a log holds no such line, the logs of
-one run name two tips, or the cut's runs name more than one tip, each run listed with its tip.
+runs. report and check fail, naming the cut, when a run holds no log, a log holds no such line, the
+logs of one run name two tips, or the cut's runs name more than one tip, each run listed with its
+tip.
 --carried takes lines `<cost>\\t<carrier pull request>\\t<issue>\\t<state>`.
 
 With --detail, `report` writes the per-binary and per-test listings (each binary, each binary's
@@ -187,13 +188,19 @@ elapsed) to that file, and the document names the file in place of each: a Dispa
 holds at most 65,536 markdown elements, which a whole run's listings pass, so the document goes up
 as a Markdown document and the listings as a file beside it. `check --detail` reads the two as one.
 
-`check` builds the document again from --into (and --second) and exits 1 naming: each package
-of users.txt with no row, or that no job read ran; each figure that differs, and each row of a
-table the document holds that the artifacts do not give, or lacks, or holds in another order
-(the dispositions and the cuts and carried costs, which come from elsewhere, are not compared:
-the S6 outcomes are reckoned again from the dispositions and the kept cuts the document itself
-holds); with --second, each job over the bar that holds database work and that the second
-attempt holds no run of, whose line it cannot read; and each lack of evidence: a binary with no
+`check` builds the document again from --into (and --second, and the --cut, --before and --after
+given to it, read as report reads them) and exits 1 naming: each package of users.txt with no row,
+or that no job read ran; each figure that differs, and each row of a table the document holds that
+the artifacts do not give, or lacks, or holds in another order. The table of cuts is measured
+again from those runs, each cut's package, job, main tip, times and verdict; a cut the document
+holds with no --cut of its name fails as a cut with no evidence, and so does each side of a cut
+that is not finished evidence: two distinct attempts of CI (each its run id and attempt number)
+whose measured job names one head_sha, the plan's two runs of one commit (report measures a side
+of one run too, as a preview). The dispositions and the carried
+costs, which come from elsewhere, are not compared: the S6 outcomes are reckoned again from the
+dispositions the document itself holds and from the kept cuts measured again. It also names, with
+--second, each job over the bar that holds database work and that the second attempt holds no run
+of, whose line it cannot read; and each lack of evidence: a binary with no
 end; a line of an event file that is no event (a truncated file); a row no execution encloses (a
 binary with no events); in a job that runs the wrapper, an execution that ran a test binary with
 no row; each file or package execution a job's own steps that ran name and its artifact lacks
@@ -2468,9 +2475,7 @@ class Document:
         dispositions = getattr(self.args, "document_dispositions", None)
         if dispositions is None:
             dispositions = read_dispositions(self.args.dispositions)
-        kept_after = getattr(self.args, "document_kept", None)
-        if kept_after is None:
-            kept_after = kept_cut_times(self.cut_results())
+        kept_after = kept_cut_times(self.cut_results())
         judged = {job.id: judge_job(model, job, dispositions, kept_after)
                   for _, _, above in model.over for job in above if model.database_job(job)}
         self.add(Table("Jobs over the bar", JOB_COLUMNS, 1, [verdict["row"] for verdict in judged.values()]))
@@ -2526,9 +2531,7 @@ class Document:
                          shown(cut["job_after_s"]), cut["verdict"]])
         self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
                                 "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
-                       1, rows, human=tuple(["main tip", "before run 1 s", "before run 2 s", "after run 1 s",
-                                             "after run 2 s", "before s", "after s", "job before s", "job after s",
-                                             "verdict", "package", "job"])))
+                       1, rows))
 
     def carried(self) -> None:
         self.section("Carried costs")
@@ -2739,19 +2742,6 @@ def document_dispositions(tables: dict[str, tuple[list[str], list[list[str]]]]) 
     return out
 
 
-def document_kept(tables: dict[str, tuple[list[str], list[list[str]]]]) -> dict[str, float]:
-    """The after time of the last kept cut on each job, as a document's table of cuts gives it."""
-    out = {}
-    columns, rows = tables.get("Cuts", ([], []))
-    if not {"job", "job after s", "verdict"} <= set(columns):
-        return out
-    for row in rows:
-        cell = dict(zip(columns, row, strict=False))
-        if cell.get("verdict", "").startswith("kept") and re.fullmatch(r"\d+(\.\d+)?", cell.get("job after s", "")):
-            out[cell["job"]] = float(cell["job after s"])
-    return out
-
-
 def run_dirs(path: str) -> list[Path]:
     base = Path(path)
     if (base / "jobs-page-1.json").is_file():
@@ -2799,9 +2789,9 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
         package = users.path_of.get(package_dir.strip("/")) or repo.import_path(package_dir.strip("/"))
         runs = {"before": run_dirs(before), "after": run_dirs(after)}
         tip = main_tip(f"cut {name}", runs["before"] + runs["after"])
-        sides = {}
+        sides, attempts = {}, {}
         for side in ("before", "after"):
-            times, job_times = [], []
+            times, job_times, attempts[side] = [], [], []
             for directory in runs[side]:
                 run = Run(str(directory), repo, None)
                 job = next((job for job in run.jobs if job.name == job_name), None)
@@ -2812,14 +2802,37 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                     raise Failure(f"{directory}: job {job_name} holds no whole execution of {package_dir}")
                 times.append(sum(ex.elapsed for ex in executions))
                 job_times.append(job.runtime)
+                attempts[side].append((directory, run.run_id, run.attempt, job.head_sha))
             sides[side] = (times, job_times)
         before_s, after_s = max(sides["before"][0]), max(sides["after"][0])
         verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
         out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": sides["before"][0],
                     "after": sides["after"][0], "before_s": before_s, "after_s": after_s,
                     "job_before_s": max(sides["before"][1]), "job_after_s": max(sides["after"][1]),
-                    "verdict": verdict})
+                    "verdict": verdict, "attempts": attempts})
     return out
+
+
+def unfinished_cut(cut: dict) -> list[str]:
+    """What keeps a measured cut from being finished evidence, which check holds each cut to: each
+    side is two distinct attempts of CI (two pairs of run id and attempt number) whose measured job
+    names one head_sha, the plan's two runs of one commit. report reads a side of one run too, as
+    a preview."""
+    problems = []
+    for side in ("before", "after"):
+        where = f"cut {cut['name']}: its {side} side"
+        runs = cut["attempts"][side]
+        if len(runs) != 2:
+            problems.append(f"{where} holds {len(runs)} run ({', '.join(str(run[0]) for run in runs)}), and a "
+                            f"finished cut holds two attempts of one head")
+            continue
+        (dir_a, run_a, attempt_a, head_a), (dir_b, run_b, attempt_b, head_b) = runs
+        if None in (run_a, attempt_a, run_b, attempt_b) or (run_a, attempt_a) == (run_b, attempt_b):
+            problems.append(f"{where} holds no two distinct attempts: {dir_a} is run {run_a} attempt {attempt_a}, "
+                            f"{dir_b} is run {run_b} attempt {attempt_b}")
+        if not head_a or head_a != head_b:
+            problems.append(f"{where}'s runs name no one head: {dir_a} {head_a}, {dir_b} {head_b}")
+    return problems
 
 
 def kept_cut_times(cuts: list[dict]) -> dict[str, float]:
@@ -2891,15 +2904,15 @@ def check_command(args: argparse.Namespace) -> int:
             text += "\n" + Path(args.detail).read_text(encoding="utf-8")
     except OSError as error:
         raise Failure(f"--doc {args.doc} or --detail {args.detail} cannot be read: {error}") from error
-    args.cut, args.before, args.after, args.dispositions, args.carried = None, None, None, None, None
+    args.dispositions, args.carried = None, None
     found = parse_tables(text)
-    # The dispositions and the kept cuts come from elsewhere: S6's outcomes are reckoned again from
-    # those the document holds.
-    args.document_dispositions, args.document_kept = document_dispositions(found), document_kept(found)
+    # The dispositions come from elsewhere: S6's outcomes are reckoned again from those the document
+    # holds, and from the cuts measured again from --cut's runs, as report measures them.
+    args.document_dispositions = document_dispositions(found)
     document, model = build_document(args)
     failures = []
     for table in document.tables:
-        if table.title in ("Cuts", "Carried costs"):
+        if table.title == "Carried costs":
             continue
         if table.title not in found:
             failures.append(f"the document has no table \"{table.title}\"")
@@ -2917,8 +2930,12 @@ def check_command(args: argparse.Namespace) -> int:
             held[tuple(row[:table.key])] = row
         for key, row in held.items():
             if key not in expected:
-                failures.append(f"table \"{table.title}\": the document's row {' / '.join(key)} is one the artifacts do "
-                                f"not give{named_job_note(table, key, model)}")
+                if table.title == "Cuts":
+                    failures.append(f"table \"Cuts\": the document's cut {key[0]} has no evidence: check was given no "
+                                    f"--cut {key[0]} <package> <job> with its --before and --after runs")
+                else:
+                    failures.append(f"table \"{table.title}\": the document's row {' / '.join(key)} is one the artifacts "
+                                    f"do not give{named_job_note(table, key, model)}")
                 continue
             for index, column in enumerate(table.columns):
                 if column in table.human:
@@ -2937,6 +2954,8 @@ def check_command(args: argparse.Namespace) -> int:
             first = next(i for i, (a, b) in enumerate(zip(order, want, strict=True)) if a != b)
             failures.append(f"table \"{table.title}\": its rows are out of order from {' / '.join(order[first])}, where "
                             f"the artifacts put {' / '.join(want[first])}")
+    for cut in document.cut_results():
+        failures.extend(unfinished_cut(cut))
     table_rows = found.get("Database cost by package and job", ([], []))[1]
     named = {row[0] for row in table_rows}
     ran = {model.users.dir_of[ex.package] for ex in model.user_executions if ex.case is None}
@@ -3149,9 +3168,6 @@ def parse(argv: list[str]) -> argparse.Namespace:
     report.add_argument("--run", type=positive, required=True)
     report.add_argument("--repo", default=".")
     report.add_argument("--second")
-    report.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
-    report.add_argument("--before", action="append")
-    report.add_argument("--after", action="append")
     report.add_argument("--dispositions")
     report.add_argument("--carried")
     report.add_argument("--detail")
@@ -3162,6 +3178,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     check.add_argument("--repo", default=".")
     check.add_argument("--second")
     check.add_argument("--detail")
+    for measured in (report, check):
+        # Each cut and its runs, the i-th --cut taking the i-th --before and --after (measure_cuts).
+        measured.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
+        measured.add_argument("--before", action="append")
+        measured.add_argument("--after", action="append")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)
     kept.add_argument("--after", required=True)

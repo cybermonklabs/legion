@@ -103,6 +103,7 @@ cat >"$work/tools.py" <<'EOF'
 import calendar
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -365,16 +366,18 @@ def module_path(repo, package_dir):
 
 def synth(args):
     """synth <into> <spec.json> <repo>: a collected run of the spec's jobs, each binary's events,
-    row and span file written as go test, go-cpu-exec.py and testdbcost write them."""
+    row and span file written as go test, go-cpu-exec.py and testdbcost write them; the spec's
+    attempt (default 1) and head (default forty zeros) are the run's and each job's."""
     into, spec, repo = Path(args[0]), json.loads(Path(args[1]).read_text()), args[2]
     into.mkdir(parents=True, exist_ok=True)
-    (into / "run.json").write_text(json.dumps({"id": spec["run"], "event": "pull_request", "head_sha": "0" * 40,
-                                               "run_attempt": spec.get("attempt", 1)}))
+    attempt, head = spec.get("attempt", 1), spec.get("head", "0" * 40)
+    (into / "run.json").write_text(json.dumps({"id": spec["run"], "event": "pull_request", "head_sha": head,
+                                               "run_attempt": attempt}))
     jobs = []
     for job in spec["jobs"]:
         start = epoch(job["start"])
-        jobs.append({"id": job["id"], "run_id": spec["run"], "run_attempt": 1, "name": job["name"],
-                     "head_sha": "0" * 40, "status": "completed", "conclusion": "success",
+        jobs.append({"id": job["id"], "run_id": spec["run"], "run_attempt": attempt, "name": job["name"],
+                     "head_sha": head, "status": "completed", "conclusion": "success",
                      "started_at": iso(start)[:19] + "Z", "completed_at": iso(start + job["seconds"])[:19] + "Z",
                      "steps": []})
         if not job.get("binaries"):
@@ -578,6 +581,29 @@ def changes(args):
     (into / f"job-{job_id}.log").write_bytes(log.read_bytes())
 
 
+def run_fields(directory, **fields):
+    """The run.json and every job of the jobs pages of a collected run, with the fields set."""
+    run = json.loads((directory / "run.json").read_text())
+    (directory / "run.json").write_text(json.dumps({**run, **fields}))
+    for path in sorted(directory.glob("jobs-page-*.json")):
+        page = json.loads(path.read_text())
+        page["jobs"] = [{**job, **fields} for job in page["jobs"]]
+        path.write_text(json.dumps(page))
+
+
+def rerun(args):
+    """rerun <run dir> <dest>: the run's whole re-run as collect keeps it: a copy whose run.json and
+    jobs name attempt 2, every time, artifact and log the same."""
+    dest = Path(args[1])
+    shutil.copytree(args[0], dest)
+    run_fields(dest, run_attempt=2)
+
+
+def set_head(args):
+    """set-head <run dir> <sha>: the run's run.json and every job name that head."""
+    run_fields(Path(args[0]), head_sha=args[1])
+
+
 def section(args):
     """section <doc> <heading>: the lines of the document from the `## <heading>` line to the next
     `## ` line."""
@@ -596,7 +622,8 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-gap": seed_gap, "cell": cell, "set-cell": set_cell, "swap": swap, "keys": keys,
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
-            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "changes": changes, "section": section}
+            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "changes": changes, "rerun": rerun,
+            "set-head": set_head, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -689,8 +716,9 @@ report_of() {
   fi
 }
 
-# check_of <doc> <users> <into>: sets out and code.
-check_of() { reader check --doc "$1" --users "$2" --into "$3" --repo "$repo"; }
+# check_of <doc> <users> <into> [args...]: sets out and code; the args (a document's --cut, --before
+# and --after) go to check as given.
+check_of() { reader check --doc "$1" --users "$2" --into "$3" --repo "$repo" "${@:4}"; }
 
 # put <into> <job id> <capture dir>: a pod capture as the job's artifact.
 put() {
@@ -1416,8 +1444,14 @@ printf '%s\t%s\t%s\t%s\n' \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" migrations "what the test checks: TestP2" \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C9)" >"$work/m5j-dispositions.tsv"
 printf 'packages/envoy/cmd/cipherd\tboth\npackages/envoy/cmd/dispatch\tboth\n' >"$work/users-m5j.txt"
-REPORT_RUN=9000000003 report_of "$work/m5j" "$work/users-m5j.txt" "$work/m5j.md" --dispositions "$work/m5j-dispositions.tsv" \
-  --cut C9 packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" --before "$work/m5j" --after "$work/m5j-after"
+# C9's two sides as check takes a finished cut: each side's run and its whole re-run, attempt 2.
+for run_dir in m5j m5j-after; do
+  mkdir -p "$work/c9/$run_dir"
+  cp -R "$work/$run_dir" "$work/c9/$run_dir/attempt-1"
+  tools rerun "$work/$run_dir" "$work/c9/$run_dir/attempt-2"
+done
+m5j_cut=(--cut C9 packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" --before "$work/c9/m5j" --after "$work/c9/m5j-after")
+REPORT_RUN=9000000003 report_of "$work/m5j" "$work/users-m5j.txt" "$work/m5j.md" --dispositions "$work/m5j-dispositions.tsv" "${m5j_cut[@]}"
 check "the 485 s suite's one job over the bar lists its 10 s cost, with a disposition" \
   "$(is "$(tools cell "$work/m5j.md" "Database costs on dispatch-memory / dispatch-memory" disposition packages/envoy/cmd/dispatch clones)" TBD)"
 check "... which is the next to take" \
@@ -1436,18 +1470,18 @@ check "the 485 s job less its 10 s is 475 s: database work decides it" \
   "$(is "$(tools cell "$work/m5j.md" "Jobs over the bar" kind "dispatch-memory / dispatch-memory")" "database work decides")"
 check "the 600 s job less its 50 s is 550 s: other work holds it" \
   "$(is "$(tools cell "$work/m5j.md" "Jobs over the bar" kind "dispatch-multiprocess / dispatch-multiprocess")" "other work holds")"
-check_of "$work/m5j.md" "$work/users-m5j.txt" "$work/m5j"
-check "check passes the report, its outcomes reckoned from the document's own dispositions and kept cut" "$(is "$code" 0)"
+check_of "$work/m5j.md" "$work/users-m5j.txt" "$work/m5j" "${m5j_cut[@]}"
+check "check passes the report with its cut's runs, its outcomes reckoned from the document's own dispositions and the measured cut" "$(is "$code" 0)"
 [ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
 cp "$work/m5j.md" "$work/m5j-kind.md"
 tools set-cell "$work/m5j-kind.md" "Jobs over the bar" kind "database work decides" "dispatch-multiprocess / dispatch-multiprocess"
-check_of "$work/m5j-kind.md" "$work/users-m5j.txt" "$work/m5j"
+check_of "$work/m5j-kind.md" "$work/users-m5j.txt" "$work/m5j" "${m5j_cut[@]}"
 fails_naming "a job's kind that differs from the rules fails check, naming the job" \
   "table \"Jobs over the bar\", row dispatch-multiprocess / dispatch-multiprocess: kind is 'database work decides' in the document and 'other work holds' from the artifacts"
 cp "$work/m5j.md" "$work/m5j-outcome.md"
 tools set-cell "$work/m5j-outcome.md" "Database costs on dispatch-memory / dispatch-memory" "S6 outcome" "no cost needed" \
   packages/envoy/cmd/dispatch clones
-check_of "$work/m5j-outcome.md" "$work/users-m5j.txt" "$work/m5j"
+check_of "$work/m5j-outcome.md" "$work/users-m5j.txt" "$work/m5j" "${m5j_cut[@]}"
 fails_naming "a cost's outcome that differs from the rules fails check, naming the cost" \
   "table \"Database costs on dispatch-memory / dispatch-memory\", row packages/envoy/cmd/dispatch / clones / test database: S6 outcome is 'no cost needed' in the document and 'take' from the artifacts"
 
@@ -1634,14 +1668,18 @@ fails_naming "with the build's gap counted as seed time, check names the seed fi
 # ----------------------------------------------------------------------------------- the cuts
 
 echo "M5k: a cut whose after time equals its before time saves nothing; each cut has its own before and after"
-# side <name> <P1 wall> <P2 wall> <P1 wall of the re-run> <P2 wall of the re-run>: two runs of one head,
-# each a pull-request run on main tip 600918f7 with its changes job's log.
+# head_of <side>: the head a side's pull request tests, a made-up sha of its name.
+head_of() { sha1sum <<<"$1" | cut -c1-40; }
+# side <name> <P1 wall> <P2 wall> <P1 wall of the re-run> <P2 wall of the re-run>: two attempts of
+# one pull-request run of the side's head (its whole re-run), on main tip 600918f7, each with its
+# changes job's log.
 side() {
   local name=$1
   for run_n in 1 2; do
     local p1=$2 p2=$3
     if [ "$run_n" = 2 ]; then p1=$4 p2=$5; fi
-    jq -n --argjson p1 "$p1" --argjson p2 "$p2" --argjson run "$((9000000010 + run_n))" '{run: $run, jobs: [
+    jq -n --argjson p1 "$p1" --argjson p2 "$p2" --argjson attempt "$run_n" --arg head "$(head_of "$name")" \
+      '{run: 9000000011, attempt: $attempt, head: $head, jobs: [
       {id: 71, name: "envoy-go-race / envoy-go-race (leg 5)", start: "2026-12-04T10:00:00Z", seconds: (300 + $p1 + $p2),
        binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: $p1, tests: [{name: "TestS", elapsed: 1}]},
                   {package: "packages/envoy/internal/dispatch/store/storetest", at: 10, wall: $p2, tests: [{name: "TestT", elapsed: 1}]}]}]}' \
@@ -1654,10 +1692,11 @@ side h0 100 100 101 99
 side h1 80 90 81 90
 side h2 80 90 81 90
 job71="envoy-go-race / envoy-go-race (leg 5)"
-REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-synth.txt" "$work/m5k.md" \
-  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1" \
-  --cut B packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2" \
-  --cut C packages/envoy/internal/dispatch/store/storetest "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2"
+printf 'packages/envoy/internal/dispatch/store\tboth\npackages/envoy/internal/dispatch/store/storetest\tboth\n' >"$work/users-m5k.txt"
+m5k_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1"
+          --cut B packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2"
+          --cut C packages/envoy/internal/dispatch/store/storetest "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2")
+REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-m5k.txt" "$work/m5k.md" "${m5k_cuts[@]}"
 check "cut A (H0 to H1) is kept with its own main tip and four times" \
   "$(is "$(tools keys "$work/m5k.md" Cuts 13 | sed -n 1p)" "A / packages/envoy/internal/dispatch/store / $job71 / $tip_a_sha / 100.03 / 101.03 / 80.03 / 81.03 / 101.03 / 81.03 / 500.00 / 471.00 / kept: saves 20.00 s")"
 check "cut B of the same package and job (H1 to H2, H2's time equal to H1's) saves nothing" \
@@ -1667,10 +1706,66 @@ check "cut C of another package of the job, faster at H1 from A alone, saves not
 check "the four runs of each cut merged their heads into one main tip, which the table names" \
   "$(is "$(tools col "$work/m5k.md" Cuts "main tip" | tr '\n' '|')" "$tip_a_sha|$tip_a_sha|$tip_a_sha|")"
 
+echo "M5k: check measures each cut again from its runs: a cut time, main tip, verdict or order the runs do not give, or a cut with no runs, fails"
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
+check "check passes the report given each cut's before and after runs" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp "$work/m5k.md" "$work/m5k-time.md"
+tools set-cell "$work/m5k-time.md" Cuts "after s" 80.03 A
+check_of "$work/m5k-time.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
+fails_naming "cut A's after time written as its faster run, 80.03 s, fails check, naming the slower run's time" \
+  "^check: table \"Cuts\", row A: after s is '80.03' in the document and '81.03' from the artifacts\$"
+cp "$work/m5k.md" "$work/m5k-tip.md"
+tools set-cell "$work/m5k-tip.md" Cuts "main tip" "$tip_b_sha" A
+check_of "$work/m5k-tip.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
+fails_naming "cut A's main tip written as another commit fails check, naming the tip its runs merged" \
+  "^check: table \"Cuts\", row A: main tip is '$tip_b_sha' in the document and '$tip_a_sha' from the artifacts\$"
+cp "$work/m5k.md" "$work/m5k-verdict.md"
+tools set-cell "$work/m5k-verdict.md" Cuts verdict "kept: saves 9.00 s" B
+check_of "$work/m5k-verdict.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
+fails_naming "cut B written as kept fails check, naming the verdict its runs give" \
+  "^check: table \"Cuts\", row B: verdict is 'kept: saves 9.00 s' in the document and 'saves nothing' from the artifacts\$"
+cp "$work/m5k.md" "$work/m5k-order.md"
+tools swap "$work/m5k-order.md" Cuts 0 1
+check_of "$work/m5k-order.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
+fails_naming "cuts A and B swapped fails check" "^check: table \"Cuts\": its rows are out of order from B, where the artifacts put A\$"
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1"
+fails_naming "with no --cut, check names each cut the document holds as one with no evidence" \
+  "^check: table \"Cuts\": the document's cut A has no evidence: check was given no --cut A <package> <job> with its --before and --after runs\$" \
+  "^check: table \"Cuts\": the document's cut B has no evidence" "^check: table \"Cuts\": the document's cut C has no evidence"
+cp -R "$work/cuts/h1" "$work/cuts/h1-nolog"
+rm "$work/cuts/h1-nolog/run-2/job-70.log"
+# Cut A with that after side, then cuts B and C as m5k_cuts gives them (after cut A's eight words).
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
+  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1-nolog" "${m5k_cuts[@]:8}"
+refuses_naming "with cut A's after re-run holding no log, check exits 2 naming the cut and that run" \
+  "^database_cost.py check: cut A: $work/cuts/h1-nolog/run-2 holds no job log"
+
+echo "M5k: check holds each side of a cut to two distinct attempts of one head; report takes one run a side as a preview"
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
+  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0/run-1" --after "$work/cuts/h1" "${m5k_cuts[@]:8}"
+fails_naming "cut A with one run on its before side fails check, naming that side and its run" \
+  "^check: cut A: its before side holds 1 run \($work/cuts/h0/run-1\), and a finished cut holds two attempts of one head\$"
+mkdir -p "$work/cuts/h1-copies"
+cp -R "$work/cuts/h1/run-1" "$work/cuts/h1-copies/run-1"
+cp -R "$work/cuts/h1/run-1" "$work/cuts/h1-copies/run-2"
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
+  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1-copies" "${m5k_cuts[@]:8}"
+fails_naming "cut A whose after side is two copies of one attempt fails check, naming the attempt twice" \
+  "^check: cut A: its after side holds no two distinct attempts: $work/cuts/h1-copies/run-1 is run 9000000011 attempt 1, $work/cuts/h1-copies/run-2 is run 9000000011 attempt 1\$"
+cp -R "$work/cuts/h1" "$work/cuts/h1-mixed"
+tools set-head "$work/cuts/h1-mixed/run-2" "$(head_of h2)"
+check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
+  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1-mixed" "${m5k_cuts[@]:8}"
+fails_naming "cut A whose after side's attempts name two heads fails check, naming each run's head" \
+  "^check: cut A: its after side's runs name no one head: $work/cuts/h1-mixed/run-1 $(head_of h1), $work/cuts/h1-mixed/run-2 $(head_of h2)\$"
+check "report measured C10, whose sides are one run each, as a preview" \
+  "$(is "$(tools cell "$work/m5j-held.md" Cuts "before run 2 s" C10)|$(tools cell "$work/m5j-held.md" Cuts "after run 2 s" C10)" "|")"
+
 echo "M5k: a cut whose runs merged their heads into more than one main tip, or one whose tip cannot be read, fails report"
 # cut_a <after dir>: report with cut A from H0 to that after side; sets out and code.
 cut_a() {
-  reader report --into "$work/cuts/h0/run-1" --users "$work/users-synth.txt" --run 9000000011 --repo "$repo" \
+  reader report --into "$work/cuts/h0/run-1" --users "$work/users-m5k.txt" --run 9000000011 --repo "$repo" \
     --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$1"
 }
 cp -R "$work/cuts/h1" "$work/cuts/h1-later"
