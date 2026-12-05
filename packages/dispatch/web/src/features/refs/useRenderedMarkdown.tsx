@@ -1375,8 +1375,8 @@ export function useRenderedMarkdown(
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
-      // Read as the paint begins and kept for its `finish`, so a paint begun in the commit is
-      // never taken for a late one because its slices finish tasks after it.
+      // Read as the paint begins and kept for its `notifyRendered`, so a paint begun in the commit
+      // is never taken for a late one because its slices finish tasks after it.
       const late = !inTheCommit;
       drawing.current?.();
       drawing.current = undefined;

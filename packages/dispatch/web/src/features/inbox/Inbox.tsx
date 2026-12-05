@@ -1683,7 +1683,6 @@ function InboxBody({
     region: regionRef,
     rowsReady: threads.ready,
     snoozeRefused,
-    snoozing,
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row

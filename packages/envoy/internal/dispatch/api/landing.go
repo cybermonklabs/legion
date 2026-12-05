@@ -878,8 +878,9 @@ func landingNotFound(err error) bool {
 // order the scheduler runs their goroutines, which is no order the start sets: a part started
 // later - one of the shell's - could read before the issue the issue page's longest chain waits
 // on, and hold that chain back by its read. So a part asks for a place only once the part started
-// before it holds one, or has ended without: one part at a time asks, in the order they started,
-// and the request's goroutine, which starts them all, waits on none of it.
+// before it has taken one, or has stopped waiting for one because the request ended: one part at a
+// time asks, in the order they started, and the request's goroutine, which starts them all, waits
+// on none of it.
 type landingDatabaseParts struct {
 	request context.Context
 	// watch is the server's landingPartWatch, nil outside tests.
@@ -887,9 +888,9 @@ type landingDatabaseParts struct {
 	// places holds one value for each part reading now: a part sends one before its read and
 	// takes it back after, so a part past landingPartsAtOnce waits for a place.
 	places chan struct{}
-	// last closes once the part started last holds its place, or has ended without one, and the
-	// part started next asks for a place only then. The request's goroutine, which starts every
-	// part, is the only one that reads or writes it.
+	// last closes once the part started last has taken its place, or has stopped waiting for one
+	// because the request ended, and the part started next asks for a place only then. The
+	// request's goroutine, which starts every part, is the only one that reads or writes it.
 	last chan struct{}
 	// running counts the parts started and not yet ended, which join waits for.
 	running sync.WaitGroup
@@ -947,7 +948,7 @@ type landingDatabasePart[T any] struct {
 // startLandingDatabasePart starts read as the part called name, one of parts, and answers the part
 // wait takes its answer from. read runs on a goroutine of its own, on the landing's context with a
 // connection mark of its own (store.ForConcurrentRead), once it holds one of landingPartsAtOnce
-// places, which it asks for once every part started before it holds one (landingDatabaseParts),
+// places, which it asks for once every part started before it has taken one (landingDatabaseParts),
 // and calls the function its route calls: it reads nothing of another part and registers no text
 // with the page's reader, which its caller does on the request's goroutine once the part has
 // answered (displayTreeReader). Its answer goes through landingPart as it ends, so a read that

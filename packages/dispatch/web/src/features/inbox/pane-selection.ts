@@ -135,8 +135,6 @@ export interface PaneSelectionOptions {
   /** Whether Dispatch refused this ask's snooze in the bar's newest pick (`useInboxSelection`'s
    *  `snoozeRefused`). */
   snoozeRefused: (id: string) => boolean;
-  /** Ask ids whose own snooze write is out. */
-  snoozing: ReadonlySet<string>;
 }
 
 export interface PaneSelection {
@@ -246,7 +244,6 @@ export function usePaneSelection({
   region,
   rowsReady,
   snoozeRefused,
-  snoozing,
 }: PaneSelectionOptions): PaneSelection {
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
@@ -667,7 +664,7 @@ export function usePaneSelection({
     // while the row was still there.
     if (selectedId === undefined) {
       stoodBetween.current = { above: undefined, below: undefined };
-    } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
+    } else if (!bandView.snoozing.has(selectedId) && bulkSnoozing.size === 0) {
       const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
       if (at !== -1) {
         stoodBetween.current = {
