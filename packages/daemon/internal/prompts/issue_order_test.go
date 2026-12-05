@@ -5,20 +5,18 @@ import (
 	"testing"
 )
 
-// dispatch://INFRA-6597's guidance (the in-repository half of its verification's c-guidance-now):
-// an architect records each wait between issues by what it holds, and no weaker than main while no
-// repository's merge window enforces merge order. A child that needs a sibling's finished work to
-// start waits with --blocked-by. One that only has to merge after a sibling waits with
-// --blocked-by too, as main's rule says, and with --merge-after only where the repository's merge
-// window enforces merge order; after one 409 MERGE_ORDER_UNAVAILABLE the architect records the
-// wait with --blocked-by and writes no other --merge-after. A listed order alone gets no link. The
-// root architect's part and the child architect's part each teach all of it; no line of either
-// teaches --merge-after without where it applies, and none turns a listed order into a
-// --blocked-by link. A fold ends with `dispatch fold`, in the part every architect composes, which
-// says what the fold carries: the child's `merge_after` targets go to the carrier, each open issue
-// that waits on the child waits on the carrier instead, and the child's own `blocked_by` is not
-// carried. The release check runs real architect turns on these parts; this test holds the parts
-// themselves.
+// dispatch://INFRA-6597's guidance, with dispatch://INFRA-7889's default for the merge window that
+// enforces merge order: an architect records each wait between issues by what it holds. A child
+// that needs a sibling's finished work to start waits with --blocked-by. One that only has to merge
+// after a sibling, and needs nothing from it to start, waits with --merge-after first; after one
+// 409 MERGE_ORDER_UNAVAILABLE the architect records that wait with --blocked-by and writes no other
+// --merge-after. A listed order alone gets no link. The root architect's part and the child
+// architect's part each teach all of it; no line of either records a merge-only wait with
+// --blocked-by alone, and none turns a listed order into a --blocked-by link. A fold ends with
+// `dispatch fold`, in the part every architect composes, which says what the fold carries: the
+// child's `merge_after` targets go to the carrier, each open issue that waits on the child waits
+// on the carrier instead, and the child's own `blocked_by` is not carried. The release check runs
+// real architect turns on these parts; this test holds the parts themselves.
 func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 	for _, part := range []string{"architect-root.md", "architect.md"} {
 		t.Run(part, func(t *testing.T) {
@@ -31,8 +29,7 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 				holds func(line string) bool
 			}{
 				{"holds a child's start with --blocked-by for a sibling's finished work", teachesStartWait},
-				{"records a sibling's merge-only wait with --blocked-by, as main does", teachesMergeWaitAsBlocker},
-				{"uses --merge-after only where the repository's merge window enforces merge order", teachesMergeAfterWhereEnforced},
+				{"records a sibling's merge-only wait with --merge-after first", teachesMergeWaitAsMergeAfter},
 				{"records the wait with --blocked-by after a 409 MERGE_ORDER_UNAVAILABLE, and writes no other --merge-after", teachesRefusalRule},
 				{"says a listed order alone gets no link", teachesNoLinkForListOrder},
 			} {
@@ -44,8 +41,8 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 				if mentionsListOrder(line) && strings.Contains(line, "--blocked-by") {
 					t.Errorf("roles/%s ties a listed order to --blocked-by: %q", part, line)
 				}
-				if strings.Contains(line, "--merge-after") && !strings.Contains(line, "enforce") && !strings.Contains(line, "MERGE_ORDER_UNAVAILABLE") {
-					t.Errorf("roles/%s teaches --merge-after without where it applies: %q", part, line)
+				if teachesMergeWaitAsBlocker(line) {
+					t.Errorf("roles/%s records a merge-only wait with --blocked-by before any refusal: %q", part, line)
 				}
 			}
 		})
@@ -82,16 +79,17 @@ func teachesStartWait(line string) bool {
 	return strings.Contains(line, "--blocked-by") && strings.Contains(line, "finished work") && strings.Contains(line, "start")
 }
 
-// teachesMergeWaitAsBlocker says whether line records a wait that only has to merge after a
-// sibling with --blocked-by, main's rule.
-func teachesMergeWaitAsBlocker(line string) bool {
-	return strings.Contains(line, "merge after") && strings.Contains(line, "--blocked-by") && !strings.Contains(line, "--merge-after")
+// teachesMergeWaitAsMergeAfter says whether line records a wait that only has to merge after a
+// sibling with --merge-after, with no condition the architect must check first.
+func teachesMergeWaitAsMergeAfter(line string) bool {
+	return strings.Contains(line, "merge after") && strings.Contains(line, "--merge-after") && !strings.Contains(line, "--blocked-by") && !strings.Contains(line, "only where")
 }
 
-// teachesMergeAfterWhereEnforced says whether line names --merge-after only for a repository
-// whose merge window enforces merge order.
-func teachesMergeAfterWhereEnforced(line string) bool {
-	return strings.Contains(line, "--merge-after") && strings.Contains(line, "only where") && strings.Contains(line, "enforces merge order")
+// teachesMergeWaitAsBlocker says whether line records a wait that only has to merge after a
+// sibling with --blocked-by and no --merge-after: the default before the merge window enforced
+// merge order.
+func teachesMergeWaitAsBlocker(line string) bool {
+	return strings.Contains(line, "merge after") && strings.Contains(line, "--blocked-by") && !strings.Contains(line, "--merge-after")
 }
 
 // teachesRefusalRule says whether line answers a 409 MERGE_ORDER_UNAVAILABLE with --blocked-by

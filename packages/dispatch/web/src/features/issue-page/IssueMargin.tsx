@@ -249,14 +249,13 @@ function IssueLinksRow({
 /**
  * The issues whose merge order names this one (`merge_before`, the other direction of
  * `merge_after`), in their row of Details. The row is drawn only where an issue merges after this
- * one (IssueMarginPanel), as Merges after is only where this one holds an order: until a merge
- * window enforces merge order, Dispatch refuses every new order, so a row that said None on every
- * issue would be a property with no value. The issue read answers them, and the event of an issue
- * that starts or stops merging after this one names this one among the references its write
- * moved (`references_changed`), which reads this issue again (`api/event-refresh.ts`). Their
- * titles are a names read as the other rows' are (`useIssueTitles`), drawn by their keys alone
- * with the failure's line while it stands failed; that line's Retry hands the focus it held to
- * the first issue the row draws, as Blocks' does.
+ * one (IssueMarginPanel), and it has no control: an order is written on the issue that merges
+ * after, in its own Merges after row, which every issue draws. The issue read answers them, and
+ * the event of an issue that starts or stops merging after this one names this one among the
+ * references its write moved (`references_changed`), which reads this issue again
+ * (`api/event-refresh.ts`). Their titles are a names read as the other rows' are
+ * (`useIssueTitles`), drawn by their keys alone with the failure's line while it stands failed;
+ * that line's Retry hands the focus it held to the first issue the row draws, as Blocks' does.
  */
 function MergesBeforeRow({ issue, reading }: { issue: IssueDetails; reading: boolean }): ReactNode {
   const later = issue.merge_before ?? [];
@@ -834,20 +833,18 @@ export function IssueMarginPanel({
         </Row>
         {/* The merge order, apart from the start: the issues this one merges after, with the
             control that edits them as Blocked by's edits its own, then the issues that merge after
-            it, as Blocks lists those that wait on it. Each is drawn only where it has a value:
-            Merges after for an issue that holds an order, which it can still change and clear,
-            and Merges before where an issue merges after this one. Until a merge window enforces
-            merge order, Dispatch refuses every new one (409 MERGE_ORDER_UNAVAILABLE), so an issue
-            with none is offered no control to write one. */}
-        {(issue.merge_after ?? []).length === 0 ? null : (
-          <IssueLinksRow
-            focusFallback={developmentHeading}
-            glyph={ARROW_DOWN_TO_BAR}
-            issue={issue}
-            kind="merge_after"
-            reading={readingDevelopment}
-          />
-        )}
+            it, as Blocks lists those that wait on it. Merges after is drawn on every issue, as
+            Blocked by is, so Add reaches its control (`IssueAddMenu.tsx`): where the issue's
+            repository runs no merge window that enforces merge order, Dispatch refuses a new order
+            (409 MERGE_ORDER_UNAVAILABLE), and the editor says so in place. Merges before is drawn
+            only where an issue merges after this one. */}
+        <IssueLinksRow
+          focusFallback={developmentHeading}
+          glyph={ARROW_DOWN_TO_BAR}
+          issue={issue}
+          kind="merge_after"
+          reading={readingDevelopment}
+        />
         {(issue.merge_before ?? []).length === 0 ? null : (
           <MergesBeforeRow issue={issue} reading={readingDevelopment} />
         )}

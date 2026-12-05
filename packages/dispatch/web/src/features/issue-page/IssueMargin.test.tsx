@@ -3683,7 +3683,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
     ).not.toBeInTheDocument();
     view.unmount();
 
-    // A value for each of the nine properties the menu lists: the components are the parent's.
+    // A value for each of the ten properties the menu lists: the components are the parent's.
     getIssue.mockResolvedValue({
       ...issue,
       advances: [{ id: "PRI-7", inherited: false }],
