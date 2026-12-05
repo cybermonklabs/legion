@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -396,5 +400,175 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	}
 	if len(claims) != 1 || claims[0].Token != token {
 		t.Fatalf("the read through claims_project answered %v, want %s", tokensOf(claims), token)
+	}
+}
+
+// The reads of the project's live claims plan with liveReadPageCost and keep it inside the read
+// (liveRead): LiveClaims, in a read-only transaction of its own, sends the setting before its read
+// and leaves the next transaction on its pool's one connection at the random_page_cost that
+// connection had before it; in a transaction that set a random_page_cost of its own, LiveClaimsTx
+// and RecordClaimsTx each send the setting before their read, answer their claims, and leave that
+// transaction at its own value and in no savepoint: a row it writes after the read takes the
+// transaction's own id, as its row written before any read did, where a row written inside a
+// savepoint takes a subtransaction's. A LiveClaimsTx that fails, waiting out its lock_timeout
+// behind another transaction's lock of claims, answers its read's error and leaves its caller's
+// transaction usable, at its own value and in no savepoint.
+func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_live_setting")
+	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0)`)
+	const live, retired = claim.Token("legion-legion-legion-1-implementer"), claim.Token("legion-legion-legion-2-implementer")
+	sent := &sentStatements{}
+	st := meteredStore(t, dsn, sent)
+
+	// setFirst fails the read what unless the statements sent from mark on set the read's
+	// random_page_cost before they read claims.
+	setFirst := func(what string, mark int) {
+		t.Helper()
+		setting := "set local random_page_cost = " + liveReadPageCost
+		statements := sent.statements()[mark:]
+		set := slices.Index(statements, setting)
+		read := slices.IndexFunc(statements, func(sql string) bool { return strings.Contains(sql, "from claims c") })
+		if set < 0 || read < set {
+			t.Errorf("%s sent %q at %d and its read of claims at %d of its %d statements, want the setting first",
+				what, setting, set, read, len(statements))
+		}
+	}
+	pageCost := func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var value string
+		err := tx.QueryRow(ctx, "select current_setting('random_page_cost')").Scan(&value)
+		return value, err
+	}
+	nextTransaction := func() string {
+		t.Helper()
+		value, err := ReadOnly(ctx, st.pool, "read random_page_cost", pageCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+
+	connection := nextTransaction()
+	if connection == liveReadPageCost {
+		t.Fatalf("the server plans with random_page_cost %s, the live reads' own, so no read here can tell the read's setting from it", connection)
+	}
+	mark := len(sent.statements())
+	claims, err := st.LiveClaims(ctx, "legion")
+	if err != nil {
+		t.Fatalf("LiveClaims: %v", err)
+	}
+	if got := tokensOf(claims); !slices.Equal(got, []claim.Token{live}) {
+		t.Errorf("LiveClaims answered %v, want %v", got, []claim.Token{live})
+	}
+	setFirst("LiveClaims", mark)
+	if after := nextTransaction(); after != connection {
+		t.Errorf("after LiveClaims the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
+	}
+
+	const own = "7"
+	// probeWrite is the transaction id a row tx writes takes: tx's own outside a savepoint, a
+	// subtransaction's inside one.
+	probeWrite := func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var id string
+		err := tx.QueryRow(ctx, "insert into live_read_probe values (1) returning xmin::text").Scan(&id)
+		return id, err
+	}
+	// ownTransaction gives tx a random_page_cost of its own and the probe table, and answers tx's
+	// own id, which the table's first row takes before any read opened a savepoint.
+	ownTransaction := func(ctx context.Context, tx pgx.Tx) (string, error) {
+		for _, statement := range []string{"set local random_page_cost = " + own, "create temp table live_read_probe (n int) on commit drop"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return "", err
+			}
+		}
+		return probeWrite(ctx, tx)
+	}
+	// leftAsItWas fails the read what unless tx, after it, plans with its own random_page_cost and
+	// a row it writes takes its own id, id.
+	leftAsItWas := func(ctx context.Context, tx pgx.Tx, what, id string) error {
+		value, err := pageCost(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("after %s: %w", what, err)
+		}
+		if value != own {
+			t.Errorf("after %s its caller's transaction plans with random_page_cost %s, want its own %s", what, value, own)
+		}
+		written, err := probeWrite(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("after %s: %w", what, err)
+		}
+		if written != id {
+			t.Errorf("after %s a row its caller's transaction writes takes transaction id %s, not the transaction's own %s: the read left the transaction inside a savepoint", what, written, id)
+		}
+		return nil
+	}
+
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := ownTransaction(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, read := range []struct {
+			name string
+			read func() ([]supervise.Claim, error)
+			want []claim.Token
+		}{
+			{"LiveClaimsTx", func() ([]supervise.Claim, error) { return st.LiveClaimsTx(ctx, tx, "legion") }, []claim.Token{live}},
+			{"RecordClaimsTx", func() ([]supervise.Claim, error) {
+				return st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-2"})
+			}, []claim.Token{live, retired}},
+		} {
+			mark := len(sent.statements())
+			claims, err := read.read()
+			if err != nil {
+				return fmt.Errorf("%s: %w", read.name, err)
+			}
+			if got := tokensOf(claims); !slices.Equal(got, read.want) {
+				t.Errorf("%s answered %v, want %v", read.name, got, read.want)
+			}
+			setFirst(read.name, mark)
+			if err := leftAsItWas(ctx, tx, read.name, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holder.Close)
+	lock, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(ctx, "lock table claims in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := ownTransaction(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "set local lock_timeout = '100ms'"); err != nil {
+			return err
+		}
+		_, readErr := st.LiveClaimsTx(ctx, tx, "legion")
+		// 55P03 is lock_not_available, the error a lock_timeout answers.
+		var pgErr *pgconn.PgError
+		if !errors.As(readErr, &pgErr) || pgErr.Code != "55P03" {
+			t.Errorf("LiveClaimsTx behind a lock of claims answered %v, want its read's lock_timeout (55P03)", readErr)
+		}
+		return leftAsItWas(ctx, tx, "a LiveClaimsTx that failed", id)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
