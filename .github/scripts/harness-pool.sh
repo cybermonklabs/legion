@@ -514,6 +514,7 @@ wait_all() {
   # landing in a subshell of the report would otherwise end it half written. The runner's KILL
   # still ends it.
   trap '' INT TERM
+  printf 'harness-pool: %s of %s harnesses had failed when the report began\n' "$(failed=0; for entry in "${entries[@]}"; do base=${entry%.name}; if { [[ -z $stopped ]] || ! alive "$base"; } && [[ $(cat "$base.exit" 2> /dev/null || true) != 0 ]]; then failed=$((failed + 1)); fi; done; echo "$failed")" "${#entries[@]}"
   local entry base name status wall cpu waited now ended_at result bound_minutes bound_seconds log_now log_was failed=0 unfinished=0
   now=$(date +%s.%N)
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then

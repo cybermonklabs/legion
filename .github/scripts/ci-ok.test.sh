@@ -19,10 +19,14 @@
 # naming such a job as not run at this head, with its own lane label, in its log and its job
 # summary, only where the pull request held it back.
 #
-# A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
-# tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
-# runs with a stand-in `gh` first on PATH, which answers that read and each check run's
-# annotations from files the case writes.
+# A job that ends `failure` is asked about: ci-ok.sh reads this run's jobs, their annotations and
+# their logs to tell a job whose runner was lost from one the change broke (runner-shutdown.sh),
+# so each case runs with a stand-in `gh` first on PATH, which answers those reads from files the
+# case writes. The cases of a lost runner's three forms serve jobs as GitHub recorded them, from
+# testdata/ci-ok-replace beside this file: job 143030674554 (form 2), job 140956701409 (form 3,
+# whose log answered 404) and job 131016374047 (a job whose steps were allowed to fail). Each
+# change a case makes to one of them is named there as a stated mutation; no fixture file is
+# edited.
 #
 # Run from anywhere: .github/scripts/ci-ok.test.sh
 # CI runs it in ci.yaml's test job.
@@ -37,64 +41,143 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The stand-in GitHub: the check runs on the head this run's jobs are on, and the annotations of
-# one of them, each answered as `gh api --jq` would print it. A missing check-runs file is the
-# route refusing the read.
+# The stand-in GitHub, which answers runner-shutdown.sh's three reads as gh prints them and logs
+# each call: this run's jobs (`jobs`, one JSON array of job objects, each printed as `--jq
+# '.jobs[]'` prints it), the annotations of a job's check run (`annotations.<id>`, an array as
+# GitHub answers it, each printed as `--jq '.[]'` prints it; with no file, none), and a job's log
+# (`log.<id>`; else `log.<id>.answer`, the HTTP answer GitHub gave in place of a log, as job
+# 140956701409's 404 is stored, which gh prints as `gh: HTTP <status>`; else a 404). A missing
+# jobs file is the route refusing the read, and so is a `log.<id>.refused` for that log.
+fixtures="$script_dir/testdata/ci-ok-replace"
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
+echo "\$*" >> "$work/calls"
+id=
+for arg in "\$@"; do
+  case \$arg in
+    *"/check-runs/"*"/annotations"*) id=\${arg#*/check-runs/} id=\${id%%/*} ;;
+    *"/actions/jobs/"*"/logs") id=\${arg#*/actions/jobs/} id=\${id%%/*} ;;
+  esac
+done
 case "\$*" in
-  *"/commits/abc123/check-runs"*)
-    if [ ! -e "$work/check-runs" ]; then echo "HTTP 502" >&2; exit 1; fi
-    cat "$work/check-runs" ;;
-  *"/check-runs/"*"/annotations"*)
-    id=
-    for arg in "\$@"; do
-      case \$arg in
-        *"/check-runs/"*"/annotations"*)
-          id=\${arg#*/check-runs/}
-          id=\${id%%/*} ;;
-      esac
-    done
-    if [ -e "$work/annotations.\$id" ]; then
-      jq -r 'select(.annotation_level == "failure") | .message' "$work/annotations.\$id"
-    fi ;;
+  *"repos/o/r/actions/runs/41/jobs?filter=latest&per_page=30"*)
+    if [ ! -e "$work/jobs" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    jq -c '.[]' "$work/jobs" ;;
+  *"repos/o/r/commits/abc123/check-runs"*)
+    # The f3f6e061 negative control reads this route rather than the run's jobs.
+    if [ ! -e "$work/jobs" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    jq -c '.[] | {name, url: ("https://api.github.com/repos/o/r/check-runs/" + (.id | tostring)),
+      details_url: ("https://github.com/o/r/actions/runs/41/job/" + (.id | tostring))}' "$work/jobs" ;;
+  *"repos/o/r/check-runs/"*"/annotations"*)
+    if [ -e "$work/annotations.\$id" ]; then jq -r "\${!#}" "$work/annotations.\$id"; fi ;;
+  *"repos/o/r/actions/jobs/"*"/logs"*)
+    case " \$* " in
+      *" --allow-escape-sequences "*) ;;
+      *) echo "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2; exit 1 ;;
+    esac
+    if [ -e "$work/log.\$id.refused" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    if [ -e "$work/log.\$id" ]; then cat "$work/log.\$id"; exit 0; fi
+    if [ -e "$work/log.\$id.answer" ]; then
+      echo "gh: HTTP \$(sed -n '1s|^HTTP/[0-9.]* \([0-9]*\).*|\1|p' "$work/log.\$id.answer")" >&2
+      exit 1
+    fi
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1 ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 GH
 chmod +x "$work/bin/gh"
 
-# check_runs <job>[=<run id>]...: the check runs on the head, as the commit's check-runs route
-# lists them, each job's own numbered in the order given and carrying the details_url of run 41
-# unless the case gives it another run's. It clears the annotations with them, so a job of a run
-# written this way carries none and its failure is read as a failure.
-check_runs() {
-  local spec name run n=0
-  rm -f "$work/check-runs" "$work"/annotations.*
+# calls <pattern>: how many of the GitHub calls since the last jobs_list or fixture_job carried
+# the pattern.
+calls() {
+  if [ ! -e "$work/calls" ]; then echo 0; return; fi
+  grep -c -F -- "$1" "$work/calls" || true
+}
+
+# step <number> <name> <conclusion> <start> <end>: one step object of a job's record, run from
+# 10:00:<start> to 10:00:<end>.
+step() {
+  jq -nc --argjson number "$1" --arg name "$2" --arg conclusion "$3" --arg start "$4" --arg end "$5" \
+    '{number: $number, name: $name, status: "completed", conclusion: $conclusion,
+      started_at: "2026-12-04T10:00:\($start)Z", completed_at: "2026-12-04T10:00:\($end)Z"}'
+}
+
+# jobs_list <job>[=<conclusion>]...: this run's jobs as the jobs route lists them, the n-th given
+# id n, each completed at its conclusion (`failure` unless one is given) with its step "Run the
+# tests" at that conclusion. It clears every job's annotations and log, so a job that failed is
+# read as a failure until a case gives it the record of a lost runner.
+jobs_list() {
+  local spec name conclusion n=0
+  rm -f "$work/calls" "$work"/annotations.* "$work"/log.*
   for spec in "$@"; do
     name=${spec%%=*}
-    run=${spec#*=}
-    [ "$run" != "$spec" ] || run=41
-    jq -nc --arg name "$name" --arg url "https://api.github.com/repos/o/r/check-runs/$n" \
-      --arg details "https://github.com/o/r/actions/runs/$run/job/$n" \
-      '{name: $name, url: $url, details_url: $details}' >> "$work/check-runs"
+    conclusion=${spec#*=}
+    [ "$conclusion" != "$spec" ] || conclusion=failure
+    jq -nc --argjson id "$n" --arg name "$name" --arg conclusion "$conclusion" \
+      --argjson steps "[$(step 1 'Set up job' success 00 01),$(step 2 'Run the tests' "$conclusion" 01 05),$(step 3 'Complete job' success 08 09)]" \
+      '{id: $id, run_id: 41, name: $name, status: "completed", conclusion: $conclusion,
+        started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:00:09Z", steps: $steps}'
     n=$((n + 1))
-  done
+  done | jq -s . > "$work/jobs"
 }
 
-# annotations <job> <message>...: the failure annotations GitHub filed on that job's check run,
-# which is where the runner's shutdown shows.
+# id_of <job>: that job's id in this run's jobs.
+id_of() { jq -r --arg name "$1" '.[] | select(.name == $name) | .id' "$work/jobs"; }
+
+# steps_of <job> <steps>: gives that job of this run's jobs the steps given, a JSON array.
+steps_of() {
+  jq --arg name "$1" --argjson steps "$2" 'map(if .name == $name then .steps = $steps else . end)' \
+    "$work/jobs" > "$work/jobs.next"
+  mv "$work/jobs.next" "$work/jobs"
+}
+
+# annotations <job> <message>...: the failure annotations GitHub filed on that job's check run.
 annotations() {
-  local job=$1 id
+  local job=$1
   shift
-  id=$(jq -r --arg job "$job" 'select(.name == $job) | .url | split("/")[-1]' "$work/check-runs")
-  printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
+  printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' | jq -s . \
+    > "$work/annotations.$(id_of "$job")"
 }
 
-# Every case but the last four runs over a head whose check runs carry no annotation at all, so
-# nothing of it is read as a runner shutdown and a failure is a failure.
-check_runs changes lint typecheck envoy-client worker-image docs smoke-gate contracts
+# Form 1's two lines, as the runner writes them in the log and GitHub files them as annotations.
+shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
+  'Process completed with exit code 143.')
+
+# shutdown_log <job>: that job's log, in the line shape of job 145045733165's: its step "Run the
+# tests", from its `##[group]Run` line, ends with form 1's two lines inside that step's seconds,
+# as the runner writes them when the shutdown ends the step's shell.
+shutdown_log() {
+  cat > "$work/log.$(id_of "$1")" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0100500Z bun test
+2026-12-04T10:00:01.0101000Z shell: /usr/bin/bash -e {0}
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:03.0000000Z (pass) the first case
+2026-12-04T10:00:04.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:04.6007000Z ##[error]${shutdown_lines[1]}
+2026-12-04T10:00:08.0200000Z Cleaning up orphan processes
+LOG
+}
+
+# fixture_job <job id> [<jq program>]: this run's jobs as the one job captured under that id in
+# testdata/ci-ok-replace, changed by the program where a case gives one (each case names its
+# change as a stated mutation), with that job's captured annotations and its captured log or log
+# answer.
+fixture_job() {
+  rm -f "$work/calls" "$work"/annotations.* "$work"/log.*
+  jq -c "${2:-.}" "$fixtures/job-$1.json" | jq -s . > "$work/jobs"
+  cp "$fixtures/annotations-$1.json" "$work/annotations.$1"
+  if [ -e "$fixtures/job-$1.log" ]; then cp "$fixtures/job-$1.log" "$work/log.$1"; fi
+  if [ -e "$fixtures/job-$1.log.answer" ]; then cp "$fixtures/job-$1.log.answer" "$work/log.$1.answer"; fi
+}
+
+# Every case up to the runner's shutdown runs over jobs whose record shows no lost runner, so a
+# failure is a failure.
+jobs_list changes lint typecheck envoy-client worker-image docs smoke-gate contracts
 
 selected_by='{"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs"}'
 pull_request_only='["worker-image"]'
@@ -139,8 +222,8 @@ unmatched_selects=$(with_verdicts "$selects" \
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
 # defaults to pull_request and the always-run list to ci.yaml's own two jobs. The GitHub half of
-# the environment is the ci-ok job's own, pointed at the stand-in above: the head its check runs
-# are on, the run they must belong to, and gh-read.sh's retry delay turned off. GITHUB_STEP_SUMMARY
+# the environment is the ci-ok job's own, pointed at the stand-in above: the run whose jobs are
+# read, and gh-read.sh's retry delay turned off. GITHUB_STEP_SUMMARY
 # is a fresh file of each case, never the summary of the job running this harness, and
 # step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
@@ -414,22 +497,20 @@ check "names it and the three classes it could join" \
   "$(contains "$out" '^::error::smoke-gate ended success, and ci-ok does not know what selects it; gate its if: on exactly one output of changes')"
 
 echo "case: a selected job whose runner was shut down under it"
-# GitHub reports such a job `failure`, and the runner's two ##[error] lines are the annotations
-# on its check run (runner-shutdown.sh holds the reading). ci-ok reads it as cancelled: the
-# verdict still fails, since a selected job that did not succeed fails whichever it is, and the
-# error names the shutdown rather than the change or the job's timeout-minutes.
-check_runs changes lint typecheck envoy-client worker-image docs
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+# GitHub reports such a job `failure`: the shutdown ended its step "Run the tests", which
+# concluded `failure`, the runner's two ##[error] lines end that step's log, and they are the
+# annotations on its check run (runner-shutdown.sh holds the reading: form 1). ci-ok reads it as
+# cancelled: the verdict still fails, since a selected job that did not succeed fails whichever
+# it is, and the error names the shutdown rather than the change or the job's timeout-minutes.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+annotations typecheck "${shutdown_lines[@]}"
+shutdown_log typecheck
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
 check "reads it as cancelled" \
   "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 check "names the job and that changes selected it" \
   "$(contains "$out" '^::error::typecheck ended cancelled, but changes selected it (needs.changes.outputs.typecheck is true)')"
-check "says a runner shutdown cut it off, and what was read" \
-  "$(contains "$out" 'a runner shutdown cut this one off: its check run carries the runner.s .has received a shutdown signal. annotation and exit code 143')"
 check "blames the platform rather than the change" \
   "$(is "$(contains "$out" 'this one failed: its log says what broke')" false)"
 check "does not send the author to the job's timeout-minutes" \
@@ -441,10 +522,9 @@ echo "case: a selected job whose runner was shut down, on a merge-group run"
 # A re-run is no remedy there: ci.yaml's "Refuse a re-run attempt of a merge-group run" step
 # fails ci-ok on every attempt above the first of a merge-group run, so the author adds the pull
 # request to the queue again and a new group tests it.
-check_runs changes lint typecheck envoy-client worker-image docs
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=skipped docs=skipped
+annotations typecheck "${shutdown_lines[@]}"
+shutdown_log typecheck
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=skipped docs=skipped)" merge_group
 check "fails" "$(is "$status" 1)"
 check "reads it as cancelled" \
@@ -457,7 +537,7 @@ check "does not tell the author to re-run the job" \
 echo "case: a selected job that failed of itself"
 # The one thing this reading must not do is take a real failure for a platform kill: the job's
 # own error is what its check run carries, so the result and the error are today's.
-check_runs changes lint typecheck envoy-client worker-image docs
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
 annotations typecheck 'Process completed with exit code 1.'
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
@@ -470,10 +550,8 @@ check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutd
 echo "case: the shutdown annotation with another exit code"
 # Both facts are the reading: the message alone is not a platform kill, since a job can log that
 # line and still fail of itself.
-check_runs changes lint typecheck envoy-client worker-image docs
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 1.'
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+annotations typecheck "${shutdown_lines[0]}" 'Process completed with exit code 1.'
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
@@ -482,13 +560,26 @@ check "keeps it a failure" \
 echo "case: a failure of the change followed by the shutdown"
 # A step failed and GitHub filed `Process completed with exit code 1.`; the job then ran its
 # `if: always()` ci-ok-report step, as every job of ci.yaml does, and the runner was taken away
-# during that step, so the same check run carries the runner's two lines as well. The exit code
-# that is not 143 is the change's own fault, and the job stays a failure.
-check_runs changes lint typecheck envoy-client worker-image docs
-annotations typecheck \
-  'Process completed with exit code 1.' \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+# during that step, so the same check run carries the runner's two lines as well. Both steps
+# concluded `failure`, and the first one's segment of the log ends on exit code 1: the shutdown
+# did not end that step, which is the change's own fault, and the job stays a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run the tests' failure 01 04),$(step 3 'Report ci-ok when this job decides a merge-group run' failure 05 06),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck 'Process completed with exit code 1.' "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0100500Z bun test
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:03.0000000Z (fail) the first case
+2026-12-04T10:00:04.5000000Z ##[error]Process completed with exit code 1.
+2026-12-04T10:00:05.1000000Z ##[group]Run ./.github/actions/ci-ok-report
+2026-12-04T10:00:05.1000500Z ##[endgroup]
+2026-12-04T10:00:05.1100000Z ##[group]Run "\$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-12-04T10:00:05.1101500Z ##[endgroup]
+2026-12-04T10:00:06.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:06.6007000Z ##[error]${shutdown_lines[1]}
+LOG
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
@@ -496,46 +587,165 @@ check "keeps it a failure" \
 check "says the job failed" \
   "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
+
+echo "case: a form-1 shutdown beside a step that failed on its own error stays a failure"
+# A step failed on an error that names no exit code, an action's own failure, and the shutdown
+# then ended a later step of the job: the check run carries the action's error beside form 1's
+# two annotations, and both steps concluded `failure`. The later step's segment of the log holds
+# form 1's two lines; the first step's error line closes no segment, so no segment is that
+# step's, the shutdown did not end it, and the job stays a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+annotations typecheck 'No files were found with the provided path: dist/. No artifacts will be uploaded.' \
+  "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.0100500Z with:
+2026-12-04T10:00:01.0101000Z   path: dist/
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.9000000Z ##[error]No files were found with the provided path: dist/. No artifacts will be uploaded.
+2026-12-04T10:00:03.0100000Z ##[group]Run bun test
+2026-12-04T10:00:03.0100500Z bun test
+2026-12-04T10:00:03.0101500Z ##[endgroup]
+2026-12-04T10:00:04.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:04.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+upload_step=$(step 2 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 02)
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$upload_step,$(step 3 'Run bun test' failure 03 05),$(step 4 'Complete job' success 08 09)]"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+check "fails" "$(is "$status" 1)"
+check "keeps it a failure" \
+  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+check "says the job failed" \
+  "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
+check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
+# Control: the same log and annotations, with the upload step allowed to fail, which GitHub
+# concludes `success`: the one step that failed is the one the shutdown ended.
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(jq -c '.conclusion = "success"' <<<"$upload_step"),$(step 3 'Run bun test' failure 03 05),$(step 4 'Complete job' success 08 09)]"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+check "with that step allowed to fail, it reads as cancelled (control)" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 
 echo "case: a job whose continue-on-error steps failed on purpose, then the shutdown"
-# The limit of reading the exit codes rather than the steps. The tool-fallback job
-# (.github/workflows/ci-job-tool-fallback.yaml) drives tool installs against a corrupted payload
-# or a held-down host, and the installs it means to fail carry `continue-on-error: true`, their
-# outcomes read by report steps after them; GitHub files `Process completed with exit code 1.` on
-# the check run of such a step although the job succeeds — measured on run 43168566331, where
-# check run 131016374047 ended `success` carrying 23 of them. When the runner is then taken away
-# under a job like that, those
-# annotations are read as its own fault and it stays a failure, so the error sends the author to
-# the job's log rather than naming the shutdown and its remedy. The verdict is the same either
-# way, since a selected job that did not succeed fails ci-ok whichever it is; closing the limit
-# would mean reading whether the failing step was continue-on-error.
-check_runs changes lint typecheck envoy-client worker-image docs
-annotations typecheck \
-  'Process completed with exit code 1.' \
-  'Process completed with exit code 1.' \
-  'Process completed with exit code 1.' \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+# The limit that reading the annotations' exit codes had, which reading the failed steps closes.
+# The tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) drives tool installs
+# against a corrupted payload or a held-down host, and the installs it means to fail carry
+# `continue-on-error: true`, their outcomes read by report steps after them; GitHub files
+# `Process completed with exit code 1.` on the check run of such a step and concludes the step
+# `success`. This is that job as GitHub recorded it on run 43168566331 (job 131016374047: it
+# ended `success` with 50 failure annotations, 23 of them that line, and no step `failure`),
+# with these stated mutations: it is named typecheck; it and its last run step, 99 "Report ci-ok
+# when this job decides a merge-group run", concluded `failure`; form 1's two annotations are
+# added to its 50; and form 1's two lines end that step's segment of its log, inside that step's
+# second. The shutdown is read as the shutdown it is, so the error names it and its remedy
+# rather than sending the author to the job's log.
+fixture_job 131016374047 '.name = "typecheck" | .conclusion = "failure"
+  | .steps |= map(if .number == 99 then .conclusion = "failure" else . end)'
+jq --arg shutdown "${shutdown_lines[0]}" --arg exit "${shutdown_lines[1]}" \
+  '. + [{annotation_level: "failure", message: $shutdown}, {annotation_level: "failure", message: $exit}]' \
+  "$fixtures/annotations-131016374047.json" > "$work/annotations.131016374047"
+last_line=$(grep -n -m 1 -F 'tool-fallback ended success on a pull_request run' "$fixtures/job-131016374047.log" | cut -d: -f1)
+awk -v at="$last_line" -v shutdown="${shutdown_lines[0]}" -v exit_line="${shutdown_lines[1]}" \
+  '{ print } NR == at { print "2026-11-12T06:35:04.2600000Z ##[error]" shutdown; print "2026-11-12T06:35:04.2601000Z ##[error]" exit_line }' \
+  "$fixtures/job-131016374047.log" > "$work/log.131016374047"
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+check "the stated mutation found the step's last line" "$(is "$([ -n "$last_line" ] && echo found)" found)"
 check "fails" "$(is "$status" 1)"
-check "keeps it a failure" \
-  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
-check "says the job failed" \
-  "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
-check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
+check "reads it as cancelled" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
+check "and does not send the author to the job's log" \
+  "$(is "$(contains "$out" 'this one failed: its log says what broke')" false)"
 
-echo "case: another run's check run of the same name carries the shutdown"
-# A commit carries every workflow's check runs and every attempt's, so the run id in the
-# details_url is what makes the mapping this run's: a shutdown on another run's typecheck is
-# nothing to do with this one.
-check_runs changes lint envoy-client worker-image docs typecheck=99
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+echo "case: an earlier attempt's job of the same name carries the shutdown"
+# The jobs route lists the latest attempt's jobs (filter=latest), so a typecheck of an earlier
+# attempt that a shutdown ended, whose annotations and log GitHub still serves under its own id,
+# is nothing to do with this run's typecheck, which failed of itself.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+printf '%s\n' "${shutdown_lines[@]}" | jq -R '{annotation_level: "failure", message: .}' | jq -s . \
+  > "$work/annotations.99"
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+check "having read the latest attempt's jobs" "$(is "$(calls 'jobs?filter=latest&per_page=30')" 1)"
+
+saved_selected_by=$selected_by
+saved_pull_request_only=$pull_request_only
+
+echo "case: lost runner form 2 reads as cancelled"
+# Job 143030674554, `dispatch-browser / shard (3)` of a merge-group run, whose runner was shut
+# down while it started its containers, as GitHub recorded it: conclusion `failure`, step
+# "Initialize containers" `cancelled` and no step `failure`; one failure annotation, "The
+# operation was canceled."; and a log whose last error lines are the runner's shutdown message
+# and that cancel, with no exit-code line. ci-ok judges it through its caller, dispatch-browser.
+selected_by='{"dispatch-browser": "dispatch_browser"}'
+pull_request_only='[]'
+browser_needs=$(needs success '{"dispatch_browser": "true"}' success dispatch-browser=failure)
+fixture_job 143030674554
+run_ci_ok "$browser_needs" merge_group
+check "fails, since a selected job that did not succeed fails whichever it is" "$(is "$status" 1)"
+check "reads the shard's caller as cancelled" \
+  "$(contains "$out" '^dispatch-browser: cancelled (selected: needs.changes.outputs.dispatch_browser is true)$')"
+check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
+check "having read the job's log" "$(is "$(calls 'actions/jobs/143030674554/logs')" 1)"
+# Stated mutation: step 2, "Initialize containers", concluded `failure`.
+fixture_job 143030674554 '.steps |= map(if .number == 2 then .conclusion = "failure" else . end)'
+run_ci_ok "$browser_needs" merge_group
+check "with one step failure it stays a failure" \
+  "$(contains "$out" '^dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)$')"
+# Stated mutation: the shutdown line taken out of the log.
+fixture_job 143030674554
+grep -v -F 'The runner has received a shutdown signal' "$fixtures/job-143030674554.log" > "$work/log.143030674554"
+run_ci_ok "$browser_needs" merge_group
+check "with a log that holds no shutdown line it stays a failure" \
+  "$(contains "$out" '^dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)$')"
+# GitHub refuses the log at every attempt: a read that did not happen is no evidence.
+fixture_job 143030674554
+touch "$work/log.143030674554.refused"
+run_ci_ok "$browser_needs" merge_group
+check "with a log GitHub refused at every attempt it stays a failure" \
+  "$(contains "$out" '^dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)$')"
+check "and warns that the log could not be read" \
+  "$(contains "$out" '::warning::GitHub refused the log of job 143030674554 at every attempt gh-read.sh made')"
+
+echo "case: lost runner form 3 reads as cancelled"
+# Job 140956701409, `daemon-go / daemon-go-race (leg 4)` of a merge-group run, whose runner the
+# service stopped hearing from, as GitHub recorded it: conclusion `failure` and no step listed,
+# one failure annotation that starts "The hosted runner lost communication with the server.",
+# and a logs read that answered 404 (BlobNotFound). ci-ok judges it through its caller,
+# daemon-go, and form 3 reads no log, so the 404 refuses nothing.
+selected_by='{"daemon-go": "daemon_go_tests"}'
+pull_request_only='[]'
+daemon_needs=$(needs success '{"daemon_go_tests": "true"}' success daemon-go=failure)
+fixture_job 140956701409
+run_ci_ok "$daemon_needs" merge_group
+check "fails, since a selected job that did not succeed fails whichever it is" "$(is "$status" 1)"
+check "reads the leg's caller as cancelled" \
+  "$(contains "$out" '^daemon-go: cancelled (selected: needs.changes.outputs.daemon_go_tests is true)$')"
+check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
+check "having read no log" "$(is "$(calls '/logs')" 0)"
+# Stated mutation: the record lists the step the runner was lost in, `in_progress` with no
+# conclusion, as a fresh record shows it (docs/testing.md, "A CI job that failed with no log at
+# all").
+set_up='{"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T11:01:26Z", "completed_at": "2026-11-28T11:01:28Z"}'
+fixture_job 140956701409 ".steps = [$set_up, {number: 2, name: \"Run go test -race\", status: \"in_progress\", conclusion: null, started_at: \"2026-11-28T11:01:28Z\", completed_at: null}]"
+run_ci_ok "$daemon_needs" merge_group
+check "with a step in_progress and no conclusion it reads as cancelled too" \
+  "$(contains "$out" '^daemon-go: cancelled (selected: needs.changes.outputs.daemon_go_tests is true)$')"
+# Stated mutation: the record lists one step that concluded `failure`.
+fixture_job 140956701409 ".steps = [$set_up, {number: 2, name: \"Run go test -race\", status: \"completed\", conclusion: \"failure\", started_at: \"2026-11-28T11:01:28Z\", completed_at: \"2026-11-28T11:46:20Z\"}]"
+run_ci_ok "$daemon_needs" merge_group
+check "with one step failure it stays a failure" \
+  "$(contains "$out" '^daemon-go: failure (selected: needs.changes.outputs.daemon_go_tests is true)$')"
+# Stated mutation: keep the empty steps list, but replace the lost-communication annotation.
+fixture_job 140956701409
+annotations 'daemon-go / daemon-go-race (leg 4)' 'The operation was canceled.'
+run_ci_ok "$daemon_needs" merge_group
+check "with empty steps and a different annotation it stays a failure" \
+  "$(contains "$out" '^daemon-go: failure (selected: needs.changes.outputs.daemon_go_tests is true)$')"
+
+selected_by=$saved_selected_by
+pull_request_only=$saved_pull_request_only
 
 # A job split into legs is judged through its caller. ci-ok needs the ci.yaml job that calls the
 # legs' file, and GitHub gives that job the combined result of every job the file ran: a job that
@@ -593,8 +803,6 @@ run_real_classes() {
   output=$(jq -r --arg caller "$caller" '.selected_by[$caller]' <<<"$classes")
 }
 
-shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
-  'Process completed with exit code 143.')
 # The six jobs that only passed their legs' result on, each with the caller ci-ok judges it
 # through and the legs job it waited for.
 for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
@@ -609,7 +817,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
   check "no job of that file carries an if:, so none can end skipped while the call runs" \
     "$(contains "$facts" '|if=none|')"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  jobs_list changes=success lint=success "$leg" "${leg% (leg 1)} (leg 2)=success"
   annotations "$leg" 'Process completed with exit code 1.'
   run_real_classes "$caller" failure
   check "fails" "$(is "$status" 1)"
@@ -619,8 +827,9 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
     "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 
   echo "case: a leg of $removed the platform killed reads as a runner shutdown of $caller"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  jobs_list changes=success lint=success "$leg" "${leg% (leg 1)} (leg 2)=success"
   annotations "$leg" "${shutdown_lines[@]}"
+  shutdown_log "$leg"
   run_real_classes "$caller" failure
   check "fails" "$(is "$status" 1)"
   check "reads $caller as cancelled" \
@@ -628,21 +837,21 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
 
   echo "case: control, every leg of $removed passed"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  jobs_list changes=success lint=success "$leg=success" "${leg% (leg 1)} (leg 2)=success"
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
 done
 
-echo "case: GitHub refuses the check runs of this head"
+echo "case: GitHub refuses the jobs of this run"
 # The read is tried three times and the verdict is reached without it: a read that did not
 # happen is no evidence that the platform killed anything, so the failure stands as a failure
 # and the warning says why the two could not be told apart.
-rm -f "$work/check-runs"
+rm -f "$work/jobs"
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 check "warns that it could not tell a shutdown from a failure" \
-  "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made')"
 
 summary "ci-ok.sh fails unless every job changes selected succeeded"

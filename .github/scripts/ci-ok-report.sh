@@ -58,13 +58,10 @@
 # what it saw and exits 0: the ci-ok job posts that run's verdict. A pull request needs no early
 # post, since no queue holds it and its run is cancelled by the next push.
 #
-# One failure of those four is no decision at all: a job whose runner was shut down under it
-# (GitHub reports it `failure`, and its check run carries the runner's "has received a shutdown
-# signal" annotation beside exit code 143) was killed by the platform rather than by the change,
-# so this script posts nothing and the group is left to the rest of the run. runner-shutdown.sh
-# holds that reading, and ci-ok.sh reads such a job as cancelled when the ci-ok job reaches this
-# run's verdict at the end of it. A read GitHub refuses leaves the failure a failure and the
-# post is made, as every other refusal here prefers the failing verdict.
+# A failure caused only by a lost runner decides nothing about the change (CL8).
+# runner-shutdown.sh reads the shared three forms from the job's steps, annotations and log.
+# This script posts nothing for such a job and leaves the group to the rest of the run.
+# A refused read leaves the failure a failure and the post is made.
 #
 # A decided run is read once before the post, so the check's summary names every job's result: the
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
@@ -104,8 +101,7 @@
 #   JOB_STATUS         that job's `job.status`: success, failure or cancelled.
 #   CHANGES            `toJSON(needs.changes)` of the reporting job.
 #   EVENT              `github.event_name`.
-#   HEAD_SHA           the commit ci-ok is for (post-check-run.sh), and the commit whose check
-#                      runs runner-shutdown.sh reads.
+#   HEAD_SHA           the commit ci-ok is for (post-check-run.sh).
 #   BASE_SHA, BASE_REF the merge group's parent commit and the queue's branch
 #                      (`github.event.merge_group.base_sha` and `.base_ref`); a merge_group run
 #                      needs both, and every other run reads neither.
@@ -180,10 +176,35 @@ fi
 # reaches this step at all — the steps after the kill are skipped, as the `Apply` step of the
 # job in runner-shutdown.sh's header was — so the case that reaches it is `changes`, whose
 # result the reporting job is handed; both are read the same way all the same.
+# Keep the full jobs record for the shared lost-runner reading and the later verdict.
+# A successful read is made once; a refused read leaves both readers without evidence.
+jobs_file=
+jobs_read=
+read_jobs() {
+  case $jobs_read in
+    success) return 0 ;;
+    refused) return 1 ;;
+  esac
+  jobs_file=$(mktemp) || return 1
+  trap 'rm -f "$jobs_file"' EXIT
+  local answer
+  jobs_read=refused
+  if ! answer=$(gh_read gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" --jq '.jobs[]'); then
+    return 1
+  fi
+  jq -s . <<<"$answer" > "$jobs_file" || return 1
+  jobs_read=success
+}
+
 shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
   local kills
-  # A refused read is not a kill: runner_shutdown_kills has warned, and the failure stands.
-  kills=$(runner_shutdown_kills "$1") || return 1
+  # A refused read is not a kill, so the failure stands.
+  if ! read_jobs; then
+    echo "::warning::GitHub refused the jobs of run $GITHUB_RUN_ID at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+    return 1
+  fi
+  kills=$(RUNNER_SHUTDOWN_JOBS=$jobs_file runner_shutdown_kills "$1") || return 1
   [ -n "$kills" ]
 }
 decided_job=$JOB
@@ -218,7 +239,7 @@ if [ "$EVENT" = merge_group ]; then
   fi
 fi
 if [ -n "$shutdown_job" ]; then
-  echo "$shutdown_job ended failure on this merge-group run only because its runner was shut down: its check run carries the runner's \"has received a shutdown signal\" annotation and exit code 143, which is the platform killing the job rather than a verdict on the change. Nothing is posted from here, and the ci-ok job posts this run's verdict at the end of the run, where that job reads as cancelled"
+  echo "$shutdown_job ended failure on this merge-group run only because GitHub recorded a lost runner, not a failure of the change. Nothing is posted from here, and the ci-ok job posts this run's verdict at the end of the run, where that job reads as cancelled"
   exit 0
 fi
 if [ -z "$decided_by" ]; then
@@ -251,10 +272,8 @@ def live($job): [mine($job)[] | select(.status != "completed") | .status] | firs
 + ([$always[] | select(. != "changes") | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
 + ([$map | keys_unsorted[] | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
 JQ
-if jobs=$(gh_read gh api --paginate \
-  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
-  --jq '.jobs[] | {name, status, conclusion}'); then
-  needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
+if read_jobs; then
+  needs=$(jq -n --argjson jobs "$(jq -c '[.[] | {name, status, conclusion}]' "$jobs_file")" --argjson changes "$CHANGES" \
     --argjson map "$selected_by" --argjson always "$always_run" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"
@@ -267,10 +286,10 @@ fi
 needs=$(jq --arg job "$JOB" --arg status "$JOB_STATUS" '.[$job].result = $status' <<<"$needs")
 
 summary=$(mktemp)
-trap 'rm -f "$summary"' EXIT
+trap 'rm -f "$summary"; [ -z "$jobs_file" ] || rm -f "$jobs_file"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only RUNNER_SHUTDOWN_JOBS=${jobs_read:+$jobs_file} "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success

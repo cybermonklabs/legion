@@ -18,19 +18,12 @@
 # shutdown, none of them the filter's doing, so that error sends the author to the job's log and
 # its limit rather than to its `if:`.
 #
-# A runner shutdown is the one of those that GitHub reports as a `failure`: the platform takes
-# the machine away under a running job and the job's check run carries the runner's "has
-# received a shutdown signal" annotation beside exit code 143 (runner-shutdown.sh holds the
-# reading, and which fields of which endpoint it is). Such a job is read here as cancelled
-# unless a failure annotation of it names another exit code: that is usually a step that broke
-# the job, but a step allowed to fail leaves the same annotation on a job that succeeds, so a
-# job whose `continue-on-error` steps fail on purpose — the `tool-fallback` job, whose steps are
-# in .github/workflows/ci-job-tool-fallback.yaml — is not read as killed once one of those steps
-# has failed, and a runner shutdown then stays a failure with the job's own log for a remedy.
-# Where a job is read as cancelled
-# and `changes` selected it, its error names the shutdown and its remedy rather than the job's
-# own log or its `timeout-minutes`: nothing the change did failed, and nothing in the job's own
-# limits would have saved it. The verdict's other branches
+# A lost runner is one cause GitHub reports as a `failure`: runner-shutdown.sh reads the job's
+# record, failure annotations and log for the three forms of runner loss (CL8). A step allowed
+# to fail concludes `success`, so its error annotations do not hide a later shutdown; a step
+# that failed the job must itself have been ended by the shutdown. Where a job is read as
+# cancelled and `changes` selected it, its error names the shutdown and its remedy rather than
+# the job's own log or its `timeout-minutes`. The verdict's other branches
 # print the sentence each of them always prints, naming the result — now `cancelled` — and no
 # shutdown: `changes`, which selects the jobs from this head's diff; a job ALWAYS_RUN names,
 # which runs on every change; a job `changes` did not select, which must succeed or be skipped;
@@ -75,14 +68,11 @@
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
 #                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
 #                      those CI_OK_EXEMPT names to exactly one of the three classes.
-#   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
-#                      that ends `failure` is asked about on the commit's check runs, where the
-#                      runner's shutdown annotation tells a platform kill from a fault of the
-#                      change (runner-shutdown.sh).
-#   HEAD_SHA           the commit this run's check runs are on: a pull request's head or
-#                      github.sha, which is the expression ci.yaml's ci-ok job and the
-#                      ci-ok-report action both already pass.
-#   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
+#   GH_TOKEN           the job's github.token, with `actions: read` and `checks: read`, for the
+#                      jobs, annotations and logs runner-shutdown.sh reads.
+#   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run whose jobs are read.
+#   RUNNER_SHUTDOWN_JOBS, RUNNER_SHUTDOWN_CACHE, optional: runner-shutdown.sh's shared jobs file
+#                      and cache directory.
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
 # A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
 # make of its result), and so does a job either of them names that is absent from NEEDS. It
@@ -106,7 +96,7 @@
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
-#     HEAD_SHA=... .github/scripts/ci-ok.sh
+#     .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
 # ci-ok.test.sh, which ci.yaml's test job runs.
@@ -116,7 +106,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/runner-shutdown.sh
 source "$script_dir/runner-shutdown.sh"
-for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY ALWAYS_RUN GH_TOKEN HEAD_SHA \
+for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY ALWAYS_RUN GH_TOKEN \
   GITHUB_REPOSITORY GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok.sh needs $input in its environment"
@@ -142,13 +132,9 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   exit 1
 fi
 
-# Which of this run's failures were a runner shutdown rather than a fault of the change: the
-# platform takes the machine away under a running job, GitHub reports that job `failure`, and
-# its check run carries the runner's shutdown annotation beside exit code 143.
-# runner_shutdown_kills reads the pair off this run's check runs (runner-shutdown.sh says which
-# fields of which endpoint, and why a job it cannot read that way is no kill), and the program
-# below reads each job it names as cancelled. A read GitHub refused leaves the list empty, with
-# that script's warning in the log, so every failure stands as a failure.
+# runner_shutdown_kills reads the shared lost-runner forms (CL8) from this run's jobs,
+# annotations and logs. The program below reads each job it names as cancelled. A refused read
+# leaves the list empty, with that script's warning in the log, so every failure stands.
 mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS")
 shutdown='[]'
 if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]}"); then
@@ -174,7 +160,7 @@ include "ci-ok";
       "a skip here means the job's if: did not admit the run although changes chose it, a disagreement between the two the author must fix"
     elif $result == "cancelled" then
       if killed($job) then
-        "a runner shutdown cut this one off: its check run carries the runner's \"has received a shutdown signal\" annotation and exit code 143, so GitHub took the machine away under the job rather than this change breaking anything, and \(if $event == "merge_group" then "adding the pull request to the merge queue again is the whole of the remedy: ci.yaml's \"Refuse a re-run attempt of a merge-group run\" step fails ci-ok on every attempt above the first, so re-running this run cannot pass" else "re-running the job is the whole of the remedy" end)"
+        "a runner shutdown cut this one off: GitHub recorded a lost runner rather than this change breaking anything, and \(if $event == "merge_group" then "adding the pull request to the merge queue again is the whole of the remedy: ci.yaml's \"Refuse a re-run attempt of a merge-group run\" step fails ci-ok on every attempt above the first, so re-running this run cannot pass" else "re-running the job is the whole of the remedy" end)"
       else
         "a cancellation here is the job cut off rather than filtered out — its own timeout-minutes, a cancelled run or a force-cancel — so the job's log and its timeout-minutes say which, not its filter"
       end

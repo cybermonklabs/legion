@@ -79,9 +79,6 @@ case "\$*" in
   *"repos/o/r/actions/runs/41 --jq .created_at"*)
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/created" ;;
-  *"/commits/abc123/check-runs"*)
-    if [ ! -e "$work/check-runs" ]; then echo "HTTP 502" >&2; exit 1; fi
-    cat "$work/check-runs" ;;
   *"/check-runs/"*"/annotations"*)
     id=
     for arg in "\$@"; do
@@ -92,8 +89,14 @@ case "\$*" in
       esac
     done
     if [ -e "$work/annotations.\$id" ]; then
-      jq -r 'select(.annotation_level == "failure") | .message' "$work/annotations.\$id"
+      jq -c '.' "$work/annotations.\$id"
     fi ;;
+  *"/actions/jobs/"*"/logs"*)
+    id=
+    for arg in "\$@"; do
+      case \$arg in *"/actions/jobs/"*"/logs") id=\${arg#*/actions/jobs/}; id=\${id%%/*} ;; esac
+    done
+    if [ -e "$work/log.\$id" ]; then cat "$work/log.\$id"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   *"--method POST repos/o/r/check-runs"*)
     # post-check-run.sh sends the body as a file, so that a retried post can send it again.
     n=\$(find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l)
@@ -137,25 +140,19 @@ YAML
 # worker-image held back by its pull_request-only `if:`.
 selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false"}}'
 
-# jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
-# object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
-# has on the head, as the commit's check-runs route lists them. The run's first case writes
-# none, which is both routes refusing the read. A job written here carries no annotation, so its
-# failure is read as a failure until a case writes the runner's with `annotations`. The queue's
-# branch is at base123, the base run_report hands the script, so the group is the front of the
-# queue until a case calls `behind` or `tip_refused`.
+# jobs <name>=<status>[/<conclusion>]...: the run's full job objects, one per line as `gh api
+# --jq '.jobs[]'` prints them. The first case writes none, which is the route refusing the read.
+# A job carries no annotation until a case writes one with annotations. The queue's branch is
+# at base123, the base run_report hands the script, until a case calls behind or tip_refused.
 jobs() {
   local pair n=0
-  rm -f "$work"/posted.*.json "$work/post-fails" "$work/jobs" "$work/check-runs" "$work"/annotations.* \
-    "$work/calls" "$work/tips"
+  rm -f "$work"/posted.*.json "$work/post-fails" "$work/jobs" "$work"/annotations.* \
+    "$work"/log.* "$work/calls" "$work/tips"
   echo base123 > "$work/tip"
   for pair in "$@"; do
-    jq -nc --arg name "${pair%%=*}" --arg status "${pair#*=}" \
-      '{name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1])}' \
+    jq -nc --argjson id "$n" --arg name "${pair%%=*}" --arg status "${pair#*=}" \
+      '{id: $id, name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1]), steps: []}' \
       >> "$work/jobs"
-    jq -nc --arg name "${pair%%=*}" --arg url "https://api.github.com/repos/o/r/check-runs/$n" \
-      --arg details "https://github.com/o/r/actions/runs/41/job/$n" \
-      '{name: $name, url: $url, details_url: $details}' >> "$work/check-runs"
     n=$((n + 1))
   done
 }
@@ -179,8 +176,29 @@ calls() {
 annotations() {
   local job=$1 id
   shift
-  id=$(jq -r --arg job "$job" 'select(.name == $job) | .url | split("/")[-1]' "$work/check-runs")
+  id=$(jq -r --arg job "$job" 'select(.name == $job) | .id' "$work/jobs")
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
+}
+
+# shutdown_record <job>: the failed step and log that form 1 now reads, in the runner's line
+# shape (CL8). The reporting job itself remains in_progress while its report step runs.
+shutdown_record() {
+  local id
+  id=$(jq -r --arg job "$1" 'select(.name == $job) | .id' "$work/jobs")
+  jq -c --arg job "$1" '
+    if .name == $job then .steps = [
+      {number: 1, name: "Set up job", conclusion: "success",
+       started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:00:01Z"},
+      {number: 2, name: "Run the tests", conclusion: "failure",
+       started_at: "2026-12-04T10:00:01Z", completed_at: "2026-12-04T10:00:04Z"}]
+    else . end' "$work/jobs" > "$work/jobs.next"
+  mv "$work/jobs.next" "$work/jobs"
+  cat > "$work/log.$id" <<'LOG'
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0101000Z ##[endgroup]
+2026-12-04T10:00:04.6000000Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+2026-12-04T10:00:04.6007000Z ##[error]Process completed with exit code 143.
+LOG
 }
 
 # run_report <changes> <event> <job status> [<workflow>]: sets out and status. The group's base is
@@ -246,8 +264,6 @@ check "says the verdict is not the ci-ok job's" \
   "$(contains "$(field .output.summary)" 'rather than from the ci-ok job at the end of the run')"
 check "titles it with the job whose result decided the run" \
   "$(contains "$(field .output.title)" '^typecheck decided this merge-group run: ')"
-check "says nothing of a runner shutdown, since this job's check run carries no annotation" \
-  "$(is "$(contains "$out" 'runner was shut down')" false)"
 check "reads the tip of the queue's branch once, which is the group's base: the front" \
   "$(is "$(calls 'repos/o/r/git/ref/heads/main')" 1)"
 
@@ -356,11 +372,10 @@ jobs typecheck=in_progress lint=in_progress envoy-client=queued
 annotations typecheck \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
   'Process completed with exit code 143.'
+shutdown_record typecheck
 run_report "$selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
 check "posts nothing" "$(is "$(posted)" 0)"
-check "says the runner was shut down and what was read" \
-  "$(contains "$out" "^typecheck ended failure on this merge-group run only because its runner was shut down: its check run carries the runner's .has received a shutdown signal. annotation and exit code 143")"
 check "leaves this run's verdict to the ci-ok job" \
   "$(contains "$out" 'the ci-ok job posts this run.s verdict at the end of the run, where that job reads as cancelled')"
 
@@ -372,11 +387,12 @@ jobs typecheck=in_progress lint=in_progress changes=completed/failure
 annotations changes \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
   'Process completed with exit code 143.'
+shutdown_record changes
 run_report '{"result": "failure", "outputs": {}}' merge_group success
 check "exits 0" "$(is "$status" 0)"
 check "posts nothing" "$(is "$(posted)" 0)"
 check "names changes as the job the platform killed" \
-  "$(contains "$out" '^changes ended failure on this merge-group run only because its runner was shut down')"
+  "$(contains "$out" '^changes ended failure on this merge-group run')"
 
 echo "case: a merge_group run whose reporting job its timeout-minutes cancelled"
 # `cancelled` is what a job cut off by its `timeout-minutes` reports (measured on probe run
@@ -438,8 +454,8 @@ run_report "$selects" workflow_dispatch failure
 check "posts nothing" "$(is "$(posted)" 0)"
 
 echo "case: a decided merge_group run whose reads GitHub refuses posts its verdict all the same"
-# The jobs route is read three times before the script gives up, and so are the check runs it
-# would tell a runner shutdown by. On a decided merge-group run nothing this job waits for can
+# The jobs route is read three times before the script gives up. The lost-runner reading shares
+# that same read, including its refusal. On a decided merge-group run nothing this job waits for can
 # help: the queue takes the pull request out on this verdict and merge-group-removed.yaml
 # force-cancels the run, and a force-cancel leaves every `if: always()` step skipped. A run that
 # waited for a read it could not make would carry no ci-ok at all and hold the
@@ -459,7 +475,7 @@ check "and the reporting job at its own status" \
 check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
 check "warns that it could not tell a runner shutdown from a failure either" \
-  "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made')"
 
 echo "case: a decided merge_group run of more jobs than a page reads every page, thirty to a page"
 # A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull request labelled full-ci,
