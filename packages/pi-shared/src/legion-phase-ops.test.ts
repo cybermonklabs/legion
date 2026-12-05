@@ -931,14 +931,16 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-test("a root architect's handoff_complete is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
+test("a root architect's handoff_complete with no plan rating is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
   const root = runtime({ ...implementer, role: "architect" });
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase";
+    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
   for (const input of [
     { op: "handoff_complete" },
     { op: "handoff_complete", summary: "x" },
     { op: "handoff_complete", summary: " ", verdict: "maybe" },
+    { op: "handoff_complete", summary: "x", plan_rating: 4 },
+    { op: "handoff_complete", summary: "x", plan_reason: "The plan fit the work." },
   ]) {
     await expect(executePhaseOp(root.ops, input)).rejects.toThrow(new Error(refusal));
   }
@@ -948,6 +950,44 @@ test("a root architect's handoff_complete is refused as unavailable before its o
     )
   );
   expect(root.routes).toEqual([]);
+});
+
+// The owner of a task that merges with no step of the type implementation does that task's retro
+// (dispatch://INFRA-3570/spec, "The retro and the merge"); on a root that owner is the root
+// architect, so its completion of the retro, which carries plan_rating and plan_reason, goes to
+// the daemon, which judges it. The fault is the tool refusing it before the daemon sees it (its
+// control: rootCompletion without its `!(... plan_reason ...)` term, under which this report is
+// refused as unavailable).
+test("a root architect's report of the retro it owns, carrying plan_rating and plan_reason, goes to the daemon", async () => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "architect" },
+    stateAtPhase("retro"),
+    undefined,
+    RETRO_REPORT
+  );
+  const reason = "The plan fit the work.";
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual(["retro architect"]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro done.",
+    verdict: "",
+    ...RETRO_REPORT,
+    planRating: 4,
+    planReason: reason,
+  });
 });
 
 // A refusal that named only the field refused left the agent to guess the call again. An

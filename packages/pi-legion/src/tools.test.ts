@@ -413,18 +413,24 @@ test("the schema the Oh My Pi tool exposes carries every field the phase ops tak
   for (const field of Object.keys(phaseOpParameters(z))) expect(properties).toContain(field);
 });
 
-test("a root architect's handoff_complete is refused as unavailable before its arguments are read", async () => {
+// A root architect completes nothing but the retro it does as the owner of a task that merges with
+// no implementation step, whose report carries plan_rating and plan_reason (pi-shared's
+// executePhaseOp lets that report through to the daemon); a completion with neither, or with one
+// of the two, is refused before its arguments are read.
+test("a root architect's handoff_complete with no plan rating is refused as unavailable before its arguments are read", async () => {
   const root = toolFor(claimSession("architect"));
-  for (const parameters of [{}, { summary: "" }, { summary: "x", verdict: "maybe" }]) {
+  const refusal =
+    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+  for (const parameters of [
+    {},
+    { summary: "" },
+    { summary: "x", verdict: "maybe" },
+    { summary: "x", plan_rating: 4 },
+  ]) {
     await expect(
       root.execute("", { op: "handoff_complete", ...parameters }, undefined, undefined, context())
     ).resolves.toEqual({
-      content: [
-        {
-          type: "text",
-          text: "handoff_complete is not available to a root architect session, which runs no phase",
-        },
-      ],
+      content: [{ type: "text", text: refusal }],
       details: {},
       isError: true,
     });
@@ -436,9 +442,48 @@ test("a root architect's handoff_complete is refused as unavailable before its a
     content: [
       {
         type: "text",
-        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`,
       },
     ],
+  });
+});
+
+// The report of the retro a root architect does as the owner of a task that merges with no
+// implementation step carries plan_rating and plan_reason, and the tool posts it to the daemon,
+// which judges it (its control: pi-shared's rootCompletion without its `!(... plan_reason ...)`
+// term, under which the call is refused as unavailable and posts nothing).
+test("a root architect's retro report with plan_rating and plan_reason is posted to the daemon", async () => {
+  const { calls, daemon } = recordingDaemon({
+    state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "retro" } } },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: async () => ({ commit: "c".repeat(40) }),
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const answer = await tool.execute(
+    "",
+    {
+      op: "handoff_complete",
+      summary: "Retro done.",
+      plan_rating: 4,
+      plan_reason: "The plan fit the work.",
+    },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(answer).toMatchObject({ details: {} });
+  expect(calls.find(([name]) => name === "handoffComplete")?.[1]).toMatchObject({
+    summary: "Retro done.",
+    commit: "c".repeat(40),
+    planRating: 4,
+    planReason: "The plan fit the work.",
   });
 });
 
