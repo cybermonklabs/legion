@@ -151,7 +151,6 @@ export interface StoredText {
   readonly markdown: string;
 }
 
-/** One version of one document, named by a list the census already read. */
 interface VersionRef {
   readonly artifact: string;
   readonly number: number;
@@ -175,7 +174,6 @@ interface UnitRecord {
   readonly ms: number;
 }
 
-/** A ProseMirror node, as both readers write one. */
 export interface PmNode {
   readonly type: string;
   readonly text?: string;
@@ -196,31 +194,26 @@ export interface TextReading {
   readonly go: PmNode | null;
   /** The browser's reading, from the engine the text's group takes. */
   readonly browser: PmNode | null;
-  /** The engine's own throw, when it threw. */
   readonly browserError?: string;
 }
 
-/** One stored text, where it is stored and the class the census puts it in. */
 export interface ClassedText {
   readonly id: string;
   readonly group: Group;
   readonly class: TextClass;
 }
 
-/** One class's count, and how it splits by group. */
 export interface ClassCount {
   readonly class: TextClass;
   readonly texts: number;
   readonly groups: Readonly<Partial<Record<Group, number>>>;
 }
 
-/** Every number one run counts, as both output modes print them. */
 export interface CensusReport {
   readonly texts: number;
   readonly requests: number;
   /** Wall-clock seconds spent reading production, over every pass the corpus holds. */
   readonly readSeconds: number;
-  /** Wall-clock seconds spent running the two readers and classing what they read. */
   readonly classSeconds: number;
   readonly failedUnits: number;
   readonly classes: readonly ClassCount[];
@@ -241,8 +234,6 @@ interface RunOptions {
   readonly rate: number;
   readonly checkFiles: readonly string[];
 }
-
-// --- the stored texts of one answer -------------------------------------------------------
 
 /** A text the census reads, left out when it is empty: an empty text has no tree to compare. */
 function text(id: string, group: Group, markdown: unknown): StoredText[] {
@@ -372,8 +363,6 @@ interface Spend {
   requests: number;
 }
 
-/** One read of Dispatch, as JSON: an outage or a failed connection tried again, any other refusal
- * answered. */
 export async function get<T>(
   config: DispatchConfig,
   path: string,
@@ -591,7 +580,6 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
-/** Every stored text of a corpus file, in the order it was read, each text once. */
 export function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
   for (const unit of jsonLines<UnitRecord>(path)) {
@@ -750,8 +738,6 @@ async function readCorpus(
 
 const BLOCK_ID = "blockId";
 
-/** An attribute set with the block id and every null dropped, keys in order; undefined where
- * nothing is left, so a node carrying only a block id compares as one carrying none. */
 function canonicalAttrs(
   attrs: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
@@ -894,14 +880,12 @@ interface TextPlace {
   readonly group: Group;
 }
 
-/** Every text of a corpus, in order, by id and group alone. */
 function textPlaces(corpus: string): TextPlace[] {
   const places: TextPlace[] = [];
   for (const stored of storedTexts(corpus)) places.push({ id: stored.id, group: stored.group });
   return places;
 }
 
-/** One shard of a batch: where its three readings are written, and the texts they follow. */
 interface Shard {
   readonly dir: string;
   readonly places: TextPlace[];
@@ -1092,7 +1076,6 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
   }
   return places.map((place) => ({
     ...place,
-    // Every text is either in the verdicts already or in a shard just classed.
     class: verdicts.get(place.id) as TextClass,
   }));
 }
@@ -1155,8 +1138,6 @@ function printReport(report: CensusReport): void {
   console.log("Texts in a class that must be empty");
   console.table(report.defects);
 }
-
-// --- the guard: no stored text in the repository -------------------------------------------------
 
 /** A paragraph as the guard compares it: every run of whitespace one space, the ends trimmed. A
  * file that re-wrapped a stored paragraph still holds it. */
