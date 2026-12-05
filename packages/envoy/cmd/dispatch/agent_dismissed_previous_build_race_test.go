@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // While this head rolls, the release before serves beside it over the database this head migrated,
@@ -155,7 +156,7 @@ func TestTheBaseReleasesRestoreAndThisHeadsSessionReplyBothLandWhileThisHeadServ
 // processes and the connection, which the test's cleanup closes.
 func serveBothBuilds(t *testing.T, ctx context.Context) (string, *dispatchProcess, *dispatchProcess, *pgx.Conn) {
 	t.Helper()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 

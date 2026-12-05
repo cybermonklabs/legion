@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The Agent thread's root carries its author's dismissal in its side table
@@ -36,7 +37,7 @@ import (
 // holds what alice's mark holds, and this head's Inbox lists the threads the marks leave in it.
 func TestTheBaseReleasesAgentDismissalsKeepTheRootsColumn(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 

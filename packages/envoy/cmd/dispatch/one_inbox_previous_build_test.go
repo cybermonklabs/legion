@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // rollCatchUpWait is how long a test of this file waits, once the base release has stopped and the
@@ -30,7 +31,7 @@ const rollCatchUpWait = 100 * time.Second
 // database. It answers both processes and a connection to that database.
 func startRoll(t *testing.T, ctx context.Context) (previous, current *dispatchProcess, database *pgx.Conn, head, databaseURL string) {
 	t.Helper()
-	databaseURL = censusDatabase(t)
+	databaseURL = storetest.Empty(t)
 	base := baseRelease(t)
 	head = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 
