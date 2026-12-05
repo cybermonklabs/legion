@@ -2323,3 +2323,85 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(next.Add(time.Minute), time.Time{})
 	read(time.Time{}, false)
 }
+
+// The claim store keeps when a claim's start under way began (record.HolderClaim.StartingSince),
+// as it keeps when a claim stopped (TestAClaimsStopIsStampedWhenItStops): the write that moves it
+// into a state of a start that has not reached its agent's ready (supervise.StartingStates) from a
+// state that is none of them stamps its own time, the insert of a claim in one of them among those
+// writes; a move between two of them keeps the moment the start began; a write in any other state
+// clears it; and a later move back into one stamps that later write's time. Each step writes the
+// claim as a machine writes it, in a transaction of its own, and reads it back through the slots
+// reading's own read (record.Store.HolderClaims), which reads the claims of slot holders alone, so
+// the claim's issue holds a slot; the write's own time is the claim's updated_at, which the same
+// statement stamps with Postgres's now() (the insert by the column's default).
+func TestAClaimsStartIsStampedWhenItStarts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	token, err := claim.NewToken("acme", "ACME-1", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
+			return err
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)})
+	}); err != nil {
+		t.Fatalf("record ACME-1 holding a slot: %v", err)
+	}
+	startOf := func(state supervise.ClaimState) (started, written time.Time) {
+		t.Helper()
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1",
+			Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: state}); err != nil {
+			t.Fatalf("record the claim %s: %v", state, err)
+		}
+		var claims []record.HolderClaim
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
+		}); err != nil || len(claims) != 1 {
+			t.Fatalf("read the claim back = %+v, %v", claims, err)
+		}
+		return claims[0].StartingSince, written
+	}
+	// start is the time of the write that last moved the claim into a state of a start under way
+	// from a state that is none of them.
+	var start time.Time
+	for i, step := range []struct {
+		state supervise.ClaimState
+		want  string
+	}{
+		{supervise.StateQueued, "this write"},
+		{supervise.StateLaunching, "the start"},
+		{supervise.StateShimConnected, "the start"},
+		{supervise.StateRegistered, "the start"},
+		{supervise.StateReady, "none"},
+		{supervise.StateWorking, "none"},
+		{supervise.StateIdle, "none"},
+		{supervise.StateLaunchUncertain, "this write"},
+		{supervise.StateLaunching, "the start"},
+		{supervise.StateSuspended, "none"},
+		{supervise.StateLaunching, "this write"},
+		{supervise.StateFailed, "none"},
+	} {
+		got, written := startOf(step.state)
+		var want time.Time
+		switch step.want {
+		case "this write":
+			if !written.After(start) {
+				t.Fatalf("at step %d the claim written %s was written at %v, not after the start before it at %v", i+1, step.state, written, start)
+			}
+			want, start = written, written
+		case "the start":
+			want = start
+		}
+		if !got.Equal(want) {
+			t.Errorf("at step %d a claim written %s started at %v, want %v (%s)", i+1, step.state, got, want, step.want)
+		}
+	}
+}

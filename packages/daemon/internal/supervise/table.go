@@ -1253,7 +1253,11 @@ var (
 	booting     = []ClaimState{StateLaunching, StateShimConnected}
 	prompted    = []ClaimState{StateReady, StateIdle}
 	processless = []ClaimState{StateQueued, StateLaunchUncertain, StateSuspended, StateFailed, StateRetired}
-	unready     = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
+	// unready is every state of a start under way that has not reached its agent's ready: queued,
+	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
+	// set: the table's rows read it, and the slots reading and the claim store take it
+	// (StartingStates).
+	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
 	// gone is where a claim's process has been let go: suspended, failed or retired. It is the one
 	// statement of the set: Claim.Gone reads it in memory, and the store's queries take it as a
 	// parameter (GoneStates).
@@ -1292,6 +1296,16 @@ func GoneStates() []ClaimState {
 
 // IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
 func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
+
+// StartingStates are the states of a claim whose start is under way and has not reached its
+// agent's ready (unready). It is a copy, so no caller changes the table's own set.
+func StartingStates() []ClaimState {
+	return slices.Clone(unready)
+}
+
+// IsStarting is whether state is one of StartingStates: a start of the claim is under way and its
+// agent has not said it is ready.
+func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
 // FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
 func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }

@@ -18,10 +18,10 @@ import (
 type HolderState string
 
 const (
-	// HolderWorking is a holder whose work is under way or on its way: a claim of it in a turn, a
-	// start of one of its roles on its way (a start row the outbox holds, a claim not yet ready, or
-	// a released pod coming back for one of its roles), or a task queued to a claim of it that no
-	// turn has taken yet.
+	// HolderWorking is a holder whose work is under way or on its way: a claim of it in a turn (an
+	// open turn: a compaction is none), a start of one of its roles on its way (a start row the
+	// outbox holds, a claim not yet ready, or a released pod coming back for one of its roles), or
+	// a task queued to a claim of it that no turn has taken yet.
 	HolderWorking HolderState = "working"
 	// HolderStopped is a holder whose work has stopped: its phase is held, or a claim of it is one
 	// nothing will wake (claim_stopped in its why).
@@ -51,17 +51,21 @@ type HolderFacts struct {
 	Issue Issue
 	// AdmittedAt is when the holder took its slot (Slot.AdmittedAt).
 	AdmittedAt time.Time
-	// InTurn is the lastTurnStart of each claim of the holder in a turn (claim state working).
+	// InTurn is the start of the open turn of each claim of the holder in a turn: a claim stored
+	// working whose times show its last turn open (supervise.Claim.OpenTurn). A claim stored
+	// working with no open turn, as a compaction leaves it, is in none.
 	InTurn []time.Time
-	// Starting is when each start of a role of the holder that is on its way was queued: the
-	// oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt), the
+	// Starting is when each start of a role of the holder that is on its way began or was queued:
+	// the oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt), the
 	// wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a role's
-	// whose claim nothing will wake, and, for each claim of it not yet ready (queued, launching,
-	// launch_uncertain, shim_connected, registered), when it was queued its task
+	// whose claim nothing will wake, and, for each claim of it whose start has not reached its
+	// agent's ready (supervise.StartingStates), the moment that start began
+	// (HolderClaim.StartingSince) and when the task it holds was queued, where it holds one
 	// (HolderClaim.QueuedAt).
 	Starting []time.Time
-	// PendingTasks is the queued time of each task a claim of the holder holds that no turn has
-	// taken yet (the claim's pending task), for a claim in no turn.
+	// PendingTasks is the queued time of each task no turn has taken yet that a claim of the
+	// holder holds while its agent is up and in no turn: a ready or an idle claim, or one stored
+	// working with no open turn.
 	PendingTasks []time.Time
 	// HeldSince is when the holder's hold began, for a holder in phase held; nil where the record
 	// holds no such time.
@@ -86,13 +90,12 @@ type HolderFacts struct {
 }
 
 // HolderStateOf is the state of the holder f describes, the first of HolderStates that holds for
-// it, and the time it entered that state: for working, the oldest lastTurnStart of its claims in
-// a turn, or else the oldest start queued (Starting: a start row the outbox holds, a released
-// pod's wake, or the task a claim not yet ready was queued), or else the oldest task pending;
-// for stopped, when its hold began or its claim stopped; for person, where the wait began; for
-// issue, when the wait began; for idle, its newest lastTurnEnd, or its slot's admittedAt where no
-// turn has ended. The time is nil where the record holds none for the state, which a state begun
-// before the record kept its time is.
+// it, and the time it entered that state: for working, the oldest start of an open turn of its
+// claims (InTurn), or else, where no claim is in a turn, the oldest of every start on its way and
+// every task pending together (Starting and PendingTasks); for stopped, when its hold began or its
+// claim stopped; for person, where the wait began; for issue, when the wait began; for idle, its
+// newest lastTurnEnd, or its slot's admittedAt where no turn has ended. The time is nil where the
+// record holds none for the state, which a state begun before the record kept its time is.
 //
 // Idle is timed from the later of the newest lastTurnEnd and the slot's admittedAt: a turn that
 // ended before the holder took the slot it holds now, one of a run the holder had before a
@@ -101,10 +104,8 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 	switch {
 	case len(f.InTurn) > 0:
 		return HolderWorking, oldestTime(f.InTurn)
-	case len(f.Starting) > 0:
-		return HolderWorking, oldestTime(f.Starting)
-	case len(f.PendingTasks) > 0:
-		return HolderWorking, oldestTime(f.PendingTasks)
+	case len(f.Starting) > 0 || len(f.PendingTasks) > 0:
+		return HolderWorking, oldestTime(f.Starting, f.PendingTasks)
 	case f.Issue.Phase == phase.Held:
 		return HolderStopped, f.HeldSince
 	case f.Stranded:
@@ -121,16 +122,18 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 	return HolderIdle, since
 }
 
-// oldestTime is the oldest of times, nil where none of them is known (the zero time is a time
-// the record does not hold).
-func oldestTime(times []time.Time) *time.Time {
+// oldestTime is the oldest time of all of lists, nil where none of them is known (the zero time
+// is a time the record does not hold).
+func oldestTime(lists ...[]time.Time) *time.Time {
 	var oldest *time.Time
-	for _, at := range times {
-		if at.IsZero() {
-			continue
-		}
-		if oldest == nil || at.Before(*oldest) {
-			oldest = KnownTime(at)
+	for _, times := range lists {
+		for _, at := range times {
+			if at.IsZero() {
+				continue
+			}
+			if oldest == nil || at.Before(*oldest) {
+				oldest = KnownTime(at)
+			}
 		}
 	}
 	return oldest
@@ -170,11 +173,18 @@ type HolderClaim struct {
 	// (supervise.Claim's own two).
 	LastTurnStart time.Time
 	LastTurnEnd   time.Time
-	// QueuedAt is when the task the claim was last queued was queued to it: its pending task's
-	// queued time where it holds one, and otherwise its handshake's, the first queue of the last
-	// entry it was queued a task of (supervise.Claim.Handshake). It dates a task no turn of the
-	// claim has taken, and, with StartQueuedAt, a start of a claim not yet ready.
+	// QueuedAt is when the task the claim holds that no turn has confirmed was queued to it (its
+	// pending task's queued time), and the zero time where it holds none. It dates that task alone:
+	// the handshake of the last entry the claim was queued a task of outlasts its task
+	// (supervise.Claim.Handshake), so it dates no task on its way.
 	QueuedAt time.Time
+	// StartingSince is when the claim's start under way began, for a claim whose start has not
+	// reached its agent's ready (supervise.StartingStates): the moment the claim store recorded its
+	// move into one of those states from a state that is none of them (claims.starting_since). It
+	// is the zero time for a claim in any other state, and for one whose start was under way when
+	// the store first kept the column. The claims a caller holds whole carry no record of it, so
+	// HolderClaimsOf gives none.
+	StartingSince time.Time
 	// StartQueuedAt is when the oldest start of the role the outbox holds was queued: the least
 	// created_at of the supervise rows of op `start` keyed by the role's issue that name its role.
 	// Each such row is a start on its way whatever its lease, its due time or a pause: a lane
@@ -202,15 +212,15 @@ type HolderClaim struct {
 // HolderClaimsOf is claims as a slot holder's state reads them, for a caller that holds only
 // whole claims: a test that hands a projection its holders' claims (projection.Inputs.HolderClaims).
 // A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
-// outbox row and no resume, so each claim's StartQueuedAt and WakeAt are the zero time and no role
-// without a claim is read: a claim not yet ready is dated by its QueuedAt alone.
+// outbox row, no resume and no stored move, so each claim's StartQueuedAt, WakeAt and
+// StartingSince are the zero time and no role without a claim is read: a claim not yet ready is
+// dated by the task it holds alone.
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
 		held := HolderClaim{
 			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State, SuspendedBy: c.SuspendedBy,
-			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd, QueuedAt: c.Handshake.QueuedAt,
-			Pending: c.Pending != nil,
+			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd, Pending: c.Pending != nil,
 		}
 		if c.Pending != nil {
 			held.QueuedAt = c.Pending.QueuedAt
@@ -223,24 +233,25 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	return read
 }
 
-// startingStates are the claim states of a start under way that has not reached its agent's
-// ready: what HolderFacts.Starting dates a claim by, from its QueuedAt and the start of its role
-// on its way.
-var startingStates = []supervise.ClaimState{
-	supervise.StateQueued, supervise.StateLaunching, supervise.StateLaunchUncertain,
-	supervise.StateShimConnected, supervise.StateRegistered,
-}
-
-// readyStates are the two states of a claim whose agent is up and in no turn, where a task it
-// holds is one no turn has taken yet (HolderFacts.PendingTasks). A suspended, failed or retired
-// claim holding a task is no work under way: what stops it is its own stop.
-var readyStates = []supervise.ClaimState{supervise.StateReady, supervise.StateIdle}
+// readyStates are the states of a claim whose agent is up, where a task it holds while it is in no
+// turn is one no turn has taken yet (HolderFacts.PendingTasks): ready, idle, and working, which
+// reaches that reading only with no open turn, as a compaction leaves it (supervise's
+// compactStart). A suspended, failed or retired claim holding a task is no work under way: what
+// stops it is its own stop.
+var readyStates = []supervise.ClaimState{supervise.StateReady, supervise.StateIdle, supervise.StateWorking}
 
 // HolderClaimFacts sets on facts what the claims of its holder say: the claims in a turn, the
 // starts under way or on their way, the tasks no turn has taken, the newest turn's end, and, where
 // stranded names a claim of the holder, that it is stranded and the oldest time one of those
 // claims stopped. claims are claims the caller read, of any issue (the slots reading hands in the
 // holder's own alone); the holder's own are those on its issue.
+//
+// A claim is in a turn where it is stored working and its times show an open turn
+// (supervise.Claim.OpenTurn). One stored working with no open turn, as a compaction leaves it, is
+// read by its other facts, as a ready or an idle claim is: the task it holds that no turn took
+// (QueuedAt), and the starts of its role on their way. A claim whose start has not reached its
+// agent's ready (supervise.IsStarting) adds the moment that start began (StartingSince), and the
+// task it holds where it holds one (QueuedAt); nothing else of it dates a start.
 //
 // A start of a role on its way is each start row the outbox holds of it (StartQueuedAt), and the
 // wake of a released pod coming back for it (WakeAt) while its claim is released, or is live and
@@ -255,11 +266,15 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 		if c.Issue != facts.Issue.Key {
 			continue
 		}
+		turnStart, open := supervise.Claim{LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd}.OpenTurn()
 		switch {
-		case c.State == supervise.StateWorking:
-			facts.InTurn = append(facts.InTurn, c.LastTurnStart)
-		case slices.Contains(startingStates, c.State):
-			facts.Starting = append(facts.Starting, c.QueuedAt)
+		case c.State == supervise.StateWorking && open:
+			facts.InTurn = append(facts.InTurn, turnStart)
+		case supervise.IsStarting(c.State):
+			facts.Starting = append(facts.Starting, c.StartingSince)
+			if c.Pending {
+				facts.Starting = append(facts.Starting, c.QueuedAt)
+			}
 		case c.Pending && slices.Contains(readyStates, c.State):
 			facts.PendingTasks = append(facts.PendingTasks, c.QueuedAt)
 		}

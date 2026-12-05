@@ -1,0 +1,43 @@
+-- 20261205230720_claim_starting_since.up.sql — the moment a claim's start under way began.
+--
+-- claims.starting_since is when the start of a claim that has not reached its agent's ready
+-- began. The claim store's write stamps it with that write's own now() on the move into a state
+-- of such a start (supervise.StartingStates: queued, launch_uncertain, launching, shim_connected,
+-- registered) from a state that is none of them, keeps it on a move between two of them, and
+-- clears it on a write in any other state (the claim store's upsertClaim), as it keeps
+-- claims.stopped_at on a stop. Its one reader is the slots reading (record.Store.HolderClaims),
+-- which dates a slot holder working on such a start by it (record.HolderStateOf). A retry, a
+-- paced wake's park of a claim that records no process, a relaunch, a spawn, a resume and the
+-- boot's relaunch each move a claim into launching, some with no start row in the outbox and no
+-- wake to date the move, and the handshake a claim keeps outlasts the task it was queued for
+-- (supervise.Claim.Handshake), so no other time the record holds is the moment that start began.
+--
+-- The file adds the column and fills nothing: a start under way at the upgrade has no recorded
+-- moment, and its holder reads working with no time (JSON null) until that start ends, as a stop
+-- did at the first upgrade of claims.stopped_at (20261121103000_slots_reading_times).
+--
+-- The release before this one names each column of claims it reads and writes (the claim
+-- store's claimSelect and upsertClaim), so it neither reads nor writes this one, and every row it
+-- inserts holds null.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
+-- ways back of the migrations it goes past newest first, so a rollback past
+-- 20261204000500_stacked_merge_snapshots runs this one before that one.
+-- docs/rollbacks/20261205230720_claim_starting_since.md, "Rolling back the release that dates a
+-- claim's start", carries the same block, internal/textcheck's
+-- TestTheClaimStartingSinceWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one
+-- text, and internal/store's TestTheClaimStartingSinceWayBackLeavesWhatTheReleaseBeforeReads runs
+-- this one. The way back drops the column: a release before this one writes claims without it,
+-- so a moment left in it would outlive the start it dated and read as an older start after the
+-- roll forward. With the column dropped and this migration's row deleted, the roll forward runs
+-- this file again and adds the column empty, so a start under way then reads with no time until
+-- it ends, as at the first upgrade. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims drop column if exists starting_since;
+-- delete from schema_version where version = 20261205230720;
+-- commit;
+alter table claims add column if not exists starting_since timestamptz;
