@@ -71,6 +71,11 @@ func (c *paceClock) move(d time.Duration, late bool) {
 		}
 		if next == nil {
 			c.now = until
+			// The timers that have fired are dropped here, so the scan above stays the length of
+			// what still waits. A test that runs tens of thousands of turns over one clock — the
+			// estimate measure of dispatch://INFRA-8048's c-estimate — otherwise scans every
+			// timer it has ever armed at every step.
+			c.timers = slices.DeleteFunc(c.timers, func(t *paceTimer) bool { return t.fired })
 			c.mu.Unlock()
 			return
 		}
