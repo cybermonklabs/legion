@@ -122,7 +122,7 @@ const acceptDirect = `coalesce((
 type acceptedDelivery struct {
 	model.MessageDelivery
 	Body string `json:"body"`
-	// Answered is a stored reply or a receipt-aware host error. Recovery must not inject it again.
+	// Answered is a stored reply, receipt-aware host error or explicit withdrawal; recovery must not inject it again.
 	Answered bool `json:"answered,omitempty"`
 }
 
@@ -261,9 +261,10 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	case taken != nil && *taken == number && (r.URL.Query().Get("write_receipt") == "required" || r.URL.Query().Get("write_receipt") == "recover"):
 		// A resumed host reconciles the native transcript before handing this turn over again.
 		// Do not upgrade a legacy acceptance: its host may already have written without receipts.
+		// A committed Stop settles recovery without claiming a native transcript write.
 		var answered bool
 		accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-			select `+messageDeliveryColumns+`, reply_id is not null or coalesce(
+			select `+messageDeliveryColumns+`, withdrawn_at is not null or reply_id is not null or coalesce(
 				write_receipt = 'pending' and write_receipt_due_at is null and state = 'failed', false)
 			from message_deliveries where message_id = $1 and attempt = $2
 		`, message.ID, number), &answered)
@@ -1364,9 +1365,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	case input.Error != nil && attempt.State == "failed" && deref(attempt.WriteReceipt) != "unconfirmed":
 		response = attempt
 	case input.Error != nil:
+		// A host refusal settles the outcome even if native-write evidence arrived first.
+		// Keep written_at as independent evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
-				write_receipt = case when write_receipt = 'unconfirmed' then 'pending' else write_receipt end
+				write_receipt = case when write_receipt is not null then 'pending' end
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, *input.Error,

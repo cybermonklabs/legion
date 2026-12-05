@@ -15,11 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"golang.org/x/sync/errgroup"
 )
 
 const unconfirmedWriteError = "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes."
 const writeReceiptMinGap = 100 * time.Millisecond
 const writeReceiptLookupBound = 10 * time.Second
+const writeReceiptLookupWorkers = 4
 
 func (s *server) writeReceiptHorizon() time.Duration {
 	if s.deps.DeliveryGoneHorizon > 0 {
@@ -128,12 +130,13 @@ type dueWriteReceipt struct {
 	attempt int
 	session string
 	due     time.Time
+	gone    bool // Listener result, collected before due-order reconciliation.
 }
 
 func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select message_id::text, attempt, session_id, write_receipt_due_at
-		from message_deliveries where write_receipt_due_at <= now()
+		from message_deliveries where write_receipt_due_at <= now() and withdrawn_at is null
 		order by write_receipt_due_at, message_id, attempt limit 100`)
 	if err != nil {
 		return time.Time{}, err
@@ -152,23 +155,40 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	for _, row := range due {
-		// The authoritative listener call precedes the transaction. Failure means unknown,
-		// never gone. A live or unresponsive session may be in an arbitrarily long model step.
-		gone := false
-		if s.deps.Envoy != nil {
-			lookup, cancel := context.WithTimeout(ctx, writeReceiptLookupBound)
-			found, err := s.deps.Envoy.Session(lookup, row.session)
-			cancel()
-			gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
+	// Resolve independently, without a transaction or pooled connection held. Only the
+	// lookups run concurrently; reconciliation keeps the database's original due order.
+	if s.deps.Envoy != nil && len(due) != 0 {
+		group, lookups := errgroup.WithContext(ctx)
+		group.SetLimit(writeReceiptLookupWorkers)
+		for index := range due {
+			if lookups.Err() != nil {
+				break
+			}
+			group.Go(func() error {
+				lookup, cancel := s.clock().WithTimeout(lookups, writeReceiptLookupBound)
+				found, err := s.deps.Envoy.Session(lookup, due[index].session)
+				cancel()
+				// Failure means unknown, never gone. A live or unresponsive session
+				// may be in an arbitrarily long model step.
+				due[index].gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
+				return lookups.Err()
+			})
 		}
-		if err := s.reconcileWriteReceipt(ctx, row, gone); err != nil {
+		if err := group.Wait(); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	for _, row := range due {
+		if err := s.reconcileWriteReceipt(ctx, row, row.gone); err != nil {
 			return time.Time{}, err
 		}
 	}
 	var seconds *float64
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select extract(epoch from min(write_receipt_due_at) - now())
-		from message_deliveries where write_receipt_due_at is not null`).Scan(&seconds); err != nil {
+		from message_deliveries where write_receipt_due_at is not null and withdrawn_at is null`).Scan(&seconds); err != nil {
 		return time.Time{}, err
 	}
 	if seconds == nil {
@@ -189,7 +209,8 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt,
 	defer tx.Rollback(ctx)
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`
 		from message_deliveries where message_id = $1 and attempt = $2
-		and write_receipt_due_at = $3 and write_receipt = 'pending' and reply_id is null for update`,
+		and write_receipt_due_at = $3 and write_receipt = 'pending' and reply_id is null
+		and withdrawn_at is null for update`,
 		row.message, row.attempt, row.due))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

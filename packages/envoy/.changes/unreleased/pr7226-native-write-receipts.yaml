@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Dispatch distinguishes an accepted Send from a confirmed native transcript write. After the listener's gone horizon, it marks an unresolved Send not delivered only when the listener confirms that the session is gone.
   The deadline worker runs without the stopped host. A late native write or stored reply replaces the unresolved outcome. Clients that send no receipt metadata keep the earlier acceptance behavior.
+  An explicit host refusal or a committed Stop stays settled during recovery.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
