@@ -11,7 +11,7 @@ import (
 
 func TestSummarizeUngranted(t *testing.T) {
 	commit := func(query, blocker string) lockWait {
-		return lockWait{locktype: "advisory", target: "commit_order_lock", mode: "ExclusiveLock", query: query, blockerQuery: blocker}
+		return lockWait{locktype: "advisory", target: "100:200", mode: "ExclusiveLock", query: query, blockerQuery: blocker}
 	}
 	notify := lockWait{locktype: "object", target: "notify_commit_lock", mode: "AccessExclusiveLock", query: "COMMIT", blockerQuery: "COMMIT"}
 	row := lockWait{locktype: "transactionid", target: "row_wait", mode: "ShareLock", query: "update issues", blockerQuery: ""}
@@ -29,7 +29,7 @@ func TestSummarizeUngranted(t *testing.T) {
 		ShareWithAny: 0.75,
 		Groups: []ungrantedGroup{
 			{
-				LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
+				LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock",
 				// Waiters per sample: 0, 2, 1, 3.
 				WaitersP50: 1, WaitersMax: 3, ShareWithWaiter: 0.75,
 				TopPairs: []waitPair{
@@ -87,13 +87,13 @@ func TestLockSamplerCountsAFailedConnect(t *testing.T) {
 func TestResolveRelationsFallsBackToDatabaseAndOID(t *testing.T) {
 	ls := &lockSampler{samples: []ungrantedSample{{waits: []lockWait{
 		{locktype: "relation", mode: "AccessShareLock", relDB: "otherdb", relOID: 16384},
-		{locktype: "advisory", mode: "ExclusiveLock", target: "commit_order_lock"},
+		{locktype: "advisory", mode: "ExclusiveLock", target: "100:200"},
 	}}}}
 	ls.resolveRelations(unreachablePG)
 	if got := ls.samples[0].waits[0].target; got != "otherdb:16384" {
 		t.Fatalf("the relation that could not be named has target %q, want otherdb:16384", got)
 	}
-	if got := ls.samples[0].waits[1].target; got != "commit_order_lock" {
+	if got := ls.samples[0].waits[1].target; got != "100:200" {
 		t.Fatalf("a named target changed to %q", got)
 	}
 }

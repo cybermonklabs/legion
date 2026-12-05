@@ -145,7 +145,7 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 		Resources: &resourcesSummary{XIDsPerS: &xids},
 		Live:      liveSummary{Frames: 1200, OrderViolations: 2, FrameMsFromCreatedAt: stat{N: 1200, P50: 40, P99: 300}, FrameMsFromWriteResponse: stat{N: 400, P50: 5, P99: 60}},
 		UngrantedLocks: ungrantedSummary{Samples: 100, ShareWithAny: 0.97, Groups: []ungrantedGroup{{
-			LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock", WaitersP50: 12, WaitersMax: 40, ShareWithWaiter: 0.96,
+			LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock", WaitersP50: 12, WaitersMax: 40, ShareWithWaiter: 0.96,
 			TopPairs: []waitPair{{WaiterQuery: "select a | b", BlockerQuery: "", Count: 800}},
 		}}},
 		XIDHolds: &xactSummary{IntervalMs: 10, Samples: 17000, SamplesPerS: 94.4, XIDHolders: 640, CommittedEvents: 700,
@@ -153,14 +153,13 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 			IdleInXactWithXIDMs: stat{N: 640, P50: 120, P99: 1500, Max: 2000}, IdleInXactNoXIDMs: stat{N: 640, P50: 0, P99: 300, Max: 450},
 			LongestXIDHolders: []xidHolder{{HoldMs: 2400, XactMs: 3100, Query: "update a | b"}, {HoldMs: 2100, XactMs: 2500, Query: ""}}},
 	}
-	// Samplers that failed: the lock probe and the transaction-id hold sampler never connected, the
-	// ungranted-lock sampler's reads all failed, the transaction-id probe has no rate.
+	// Samplers that failed: the transaction-id hold sampler never connected, the ungranted-lock
+	// sampler's reads all failed, the transaction-id probe has no rate.
 	failed := summary{
-		Config:          summaryConfig{Step: "failed"},
-		Resources:       &resourcesSummary{},
-		CommitOrderLock: lockSummary{Errors: 1},
-		XIDHolds:        &xactSummary{IntervalMs: 10, Errors: 1},
-		UngrantedLocks:  ungrantedSummary{Errors: 160},
+		Config:         summaryConfig{Step: "failed"},
+		Resources:      &resourcesSummary{},
+		XIDHolds:       &xactSummary{IntervalMs: 10, Errors: 1},
+		UngrantedLocks: ungrantedSummary{Errors: 160},
 	}
 	// The transaction-id hold sampler turned off (-xact-interval 0).
 	off := summary{Config: summaryConfig{Step: "off"}, XIDHolds: &xactSummary{}}
@@ -168,8 +167,7 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 
 	for _, c := range []struct{ title, failed, cur string }{
 		{"Delivery from sending, and live socket frames", "| failed | - | - | - | 0 | 0 |", "| new | 120 / 900 | 40 / 300 | 5 / 60 | 1,200 | 2 |"},
-		{"Commit-order lock", "| failed (1 failed read) | - | - | - | - | - |", "| new | - | - | - | - | - |"},
-		{"Ungranted locks", "| failed (160 failed reads) | - | - | - |", `| new | 97% | advisory commit_order_lock ExclusiveLock 96%, 12 / 40 | select a \| b → (none) (800) |`},
+		{"Ungranted locks", "| failed (160 failed reads) | - | - | - |", `| new | 97% | advisory 100:200 ExclusiveLock 96%, 12 / 40 | select a \| b → (none) (800) |`},
 		{"Transaction ids", "| failed | - |", "| new | 412.3 |"},
 		{"Transaction-id holds", "| failed (1 failed read) | - | - | - | - | - | - | - |",
 			`| new | 10 (94) | 640 / 700 | 180 / 1,900 / 2,400 | 400 / 2,600 / 3,100 | 120 / 1,500 / 2,000 | 0 / 300 / 450 | 2,400 update a \| b; 2,100 (none) |`},
@@ -181,7 +179,6 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ title, view, key string }{
-		{"Commit-order lock", "pg_locks", "commit_order_lock.errors"},
 		{"Ungranted locks", "pg_locks", "ungranted_locks.errors"},
 		{"Transaction-id holds", "pg_stat_activity", "xid_holds.errors"},
 	} {
@@ -368,7 +365,7 @@ func TestTablesDoNotShowUnreadCommitsAsZero(t *testing.T) {
 		t.Errorf("the unread step's events/s: %q, want the target and offered rates and - committed", rate)
 	}
 	// The tables that no commit row feeds carry no mark.
-	for _, title := range []string{"Commit-order lock", "Ungranted locks", "Transaction ids"} {
+	for _, title := range []string{"Advisory locks", "Ungranted locks", "Transaction ids"} {
 		if strings.Contains(section(md, title), commitsUnreadMark) {
 			t.Errorf("section %q, which no commit row feeds, carries the mark:\n%s", title, md)
 		}

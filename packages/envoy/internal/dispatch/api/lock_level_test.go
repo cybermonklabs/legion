@@ -46,7 +46,7 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
 // ownerRowLockSites are the places allowed to lock an owner row, keyed by the file that declares
 // them, each named as a statement's locatedStatement names where it is: a function, or a
-// package-level value. They are the events' lockEventOwner, which takes the row `for no key
+// package-level value. They are store.QueueOwnerRow, which takes the row `for no key
 // update` when the transaction appends, under the owner's advisory lock it takes first; the
 // store's three owner lock levels, the package-level variables ownerLockExclusive,
 // ownerLockShared and ownerLockTry, whose row locks are the statements the owner lock runs right
@@ -61,8 +61,7 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // advisory lock. Every other declaration and function of ownerlock.go is under the rule.
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/store/ownerlock.go":  {"QueueOwnerRow", "ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
 }
 
 var (
@@ -93,7 +92,7 @@ var (
 // Its reach is the statement as this scan can assemble it: a lock clause spelled in a string
 // literal, or in a chain of literals and package-level constants, `var`s included, resolved to
 // a fixpoint so a constant written from another constant carries the inner text too. That is
-// how the owner-table locks left in this module are written - lockEventOwner's three plain
+// how the owner-table locks left in this module are written - QueueOwnerRow's three plain
 // `select ... for no key update` - and the chain is what would reach a lock welded into a
 // statement from a row shape of its own, as docs/ask_blocks.go's `select `+AskColumns+` ...`
 // is assembled.
@@ -161,7 +160,7 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			strings.Join(ownerLockTables, ", "), strings.Join(forUpdates, "\n\t"))
 	}
 	if len(rowLocks) > 0 {
-		t.Errorf("a row lock on %s is refused outside the owner lock's own owner-row locks (events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry, the owner lock levels):\n\t%s\n"+
+		t.Errorf("a row lock on %s is refused outside the owner lock's own owner-row locks (store.QueueOwnerRow; store.ownerLockExclusive, ownerLockShared and ownerLockTry, the owner lock levels):\n\t%s\n"+
 			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) "+
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))

@@ -27,8 +27,8 @@ import (
 // written nothing.
 //
 // Waiting alone would not tell the read-phase lock from the one the event's append takes: every
-// route here appends its owner's event, and appending takes that owner's lock (events.Broker's
-// lockEventOwner), so a route whose own lock was deleted still stops at the holder. It stops
+// route here appends its owner's event, and appending takes that owner's lock
+// (store.QueueOwnerRow), so a route whose own lock was deleted still stops at the holder. It stops
 // there with its first write already run, though, holding a transaction id, and that is what each
 // row's second question reads.
 

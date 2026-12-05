@@ -38,8 +38,8 @@
  * SQL writes them as the release before the block index does in
  * `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
  * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes its
- * transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
- * `lockEventOwner` keeps), inserts the comments, moves the issue's `last_seq` on by their count,
+ * transaction id first (`select pg_current_xact_id()`, the writer invariant `store.QueueOwnerRow`
+ * keeps), inserts the comments, moves the issue's `last_seq` on by their count,
  * and inserts one `comment.created` event for each in `seq` order, with no gap from the old
  * `last_seq`, `notify` false and published at once, whose payload is `model.CommentEventPayload`'s
  * fields, `id` among them (`api/events.go` reads it). The comments name no node, as that release's

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -367,13 +368,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
+	// publication or clear takes these locks in the same order. The read the lock guards reads
+	// the project's visibility again: a scoped caller's first read (projectVisibility, above) was
+	// on the pool before any lock, so a project that turned private since is refused here, with
+	// the same 404 as that read gives, under the owner lock a change of visibility takes
+	// (access.SetVisibility).
 	var number int
 	var artifactID string
+	var private bool
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+		select next_number, gen_random_uuid()::text, visibility = 'private' from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID, &private); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
 	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
@@ -428,6 +438,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
+	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
+	// lock-order recorder takes their takes as classes of their own.
+	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Change is one delivery_changes row (migration 0100): what changed, its run's kind when it is a
@@ -67,11 +68,12 @@ const ChangeRetention = 24 * time.Hour
 // settings row.
 const ChangesChannel = "delivery_changes"
 
-// lockChangesStatement takes, for the rest of its transaction, the change log's lock: the
-// transaction advisory lock (6900, 0) every insert into delivery_changes takes before it draws a
-// seq, and holds to its commit (migration 0100). A seq is therefore drawn only once every row below it has committed or
-// rolled back, so a reader's cursor never skips a change row: a reader that has read through seq
-// never meets a row below it later.
+// queueLockChanges queues the change log's lock (advisorystore.LockDeliveryChangeLog) into batch,
+// so the statements queued after it run under it in the batch's one round trip. The lock is, for
+// the rest of its transaction, the transaction advisory lock (6900, 0) every insert into
+// delivery_changes takes before it draws a seq, and holds to its commit (migration 0100). A seq is
+// therefore drawn only once every row below it has committed or rolled back, so a reader's cursor
+// never skips a change row: a reader that has read through seq never meets a row below it later.
 //
 // Each table whose rows a path that takes the lock locks has one position for the lock against
 // those row locks, and every writer of the table takes it there: first, before any row lock of
@@ -99,8 +101,8 @@ const ChangesChannel = "delivery_changes"
 //     store a job of. Each delivery line writes no row but those it locked and those it wrote
 //     since: a row stored naming an old name after its locks stays as it is for the next boot's
 //     pass, so the line never waits on it while it holds the lock.
-//   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
-//     the session groups (writeSessionGroup, after the reads that decide it).
+//   - First, queued ahead of its writes by this function: every write of the session
+//     groups (writeSessionGroup, after the reads that decide it).
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
 //     before it locks the pending rows it moves.
 //
@@ -120,12 +122,10 @@ const ChangesChannel = "delivery_changes"
 // No Legion facts or filings write takes it: their changes wait in the outbox
 // (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
 // a short transaction of its own after they commit.
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
-
-// queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
-// statements queued after it run under it in the batch's one round trip.
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
+	take := advisorystore.LockDeliveryChangeLog()
+	sql, args := take.SQL()
+	locks.Track(store.QueueExec(batch, "take the delivery change log's lock", sql, args...), take)
 }
 
 // drainBatch is the most pending rows one transaction of the drain moves. On the pod it was
@@ -148,7 +148,7 @@ const drainBatch = 250
 //
 // A pending row's id is drawn at its insert and not at its commit, so seq follows the order the
 // drains move rows in, not the order their writers committed in; every seq is still drawn under
-// the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers:
+// the lock (advisorystore.DeliveryChangeLog), so a reader's cursor never skips a moved row. Its callers:
 // each Legion facts pass, right after its commit; the live hub, before each read of the log; and
 // the server's boot, before it serves.
 //
@@ -185,16 +185,18 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 
 // drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,
 // and answers how many it moved (DrainPendingBatch).
+// The function takes the change log lock only when it finds pending rows; as with a trigger
+// take, the lock's wait and hold inside SQL are not timed.
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
-	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+	moved, err := advisorystore.DrainDeliveryChanges(ctx, pool, drainBatch)
+	if err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
 	}
 	return moved, nil
 }
 
 // ChangesSince reads up to limit changes after seq, oldest first. Every seq is drawn under the
-// change log's lock (lockChangesStatement), so a reader that has read through seq never meets a
+// change log's lock (advisorystore.DeliveryChangeLog), so a reader that has read through seq never meets a
 // row below it later: its cursor never skips a change row.
 func ChangesSince(ctx context.Context, q Querier, seq int64, limit int) ([]Change, error) {
 	rows, err := q.Query(ctx, `

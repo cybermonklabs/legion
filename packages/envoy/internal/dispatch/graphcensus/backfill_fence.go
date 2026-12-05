@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lockBlockDocuments takes the locks the fence's writers hold while they write a document's blocks
@@ -15,14 +15,13 @@ import (
 // document: the document's owner lock (store.LockOwner), then its document_block_versions row
 // `for no key update`.
 //
-// Over several documents it takes every owner lock first, each once, in the order of its owner
-// key (events.LockOwnerRows): the one order over owners, in which events.Broker.LockOwners takes
-// the owners of several events, "artifact:<id>" for a document no issue owns before
-// "issue:<key>". Only then does it take each document's document_block_versions row, in document
-// id order. Taking one document's owner lock and fence row before the next document's owner would
-// put an issue at a different place for each set of its documents: a batch over two documents of
-// two issues whose ids sort the other way round from their owner keys, and a transaction that
-// appends events under both, could each hold the owner lock the other waits for.
+// Over several documents it takes every owner lock first, each once, in store.LockOwners order:
+// documents no issue owns before issues, then by hash within each kind. Only then does it take
+// each document's document_block_versions row, in document ID order. Taking a document's owner
+// lock and fence row before the next document's owner would put an issue at a different place
+// for each set of its documents. A batch over two documents whose IDs sort opposite to their
+// owners, and a transaction that appends events under both, could each hold the lock the other
+// waits for.
 //
 // A document deleted since its batch was read has no owner left to read, and its block rows and
 // its document_block_versions row went with it (each cascades from artifacts), so there is
@@ -44,11 +43,11 @@ func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) erro
 	if err != nil {
 		return fmt.Errorf("load the owners of a batch's documents: %w", err)
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	for _, document := range owned {
 		owners.Add(document[1], document[0])
 	}
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+	if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 		return err
 	}
 	for _, document := range documents {

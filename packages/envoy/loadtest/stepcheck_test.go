@@ -120,9 +120,8 @@ func fixtureLoopSummary() summary {
 			PoolAcquireGoroutines: stat{N: 720, P50: 0, P90: 1, P99: 2, Max: 3},
 			PGConnsTotal:          stat{N: 720, P50: 120, Max: 240},
 			HeapLiveMiB:           stat{N: 240, P50: 900, Max: 1400}},
-		CommitOrderLock: lockSummary{Samples: 25_000, Waiters: stat{N: 25_000, P50: 0, P90: 2, Max: 7}, HeldFraction: 0.18},
-		UngrantedLocks:  ungrantedSummary{Samples: 900, ShareWithAny: 0.02},
-		Sessions:        sessionsSummary{Registered: 400, NATSSubscriptions: 800},
+		UngrantedLocks: ungrantedSummary{Samples: 900, ShareWithAny: 0.02},
+		Sessions:       sessionsSummary{Registered: 400, NATSSubscriptions: 800},
 		LoopSessions: &loopSessionsSummary{
 			UnitStartsPerS: fixStarts, UnitLifeS: fixUnitLifeS, ReceiptDeadlineMs: 1000, Listeners: 4,
 			Started: int64(units + 1), Stopped: int64(units), ExitMessages: int64(units),

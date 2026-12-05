@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -707,13 +706,13 @@ func partiesRefused(parties []string) bool {
 }
 
 // lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
-// once and in owner key order (events.LockOwnerRows, store.LockOwners).
+// once and in store.LockOwners order.
 func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
 	rows, err := tx.Query(ctx, kind.owners, ids)
 	if err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	var issue, document string
 	if _, err := pgx.ForEachRow(rows, []any{&issue, &document}, func() error {
 		owners.Add(issue, document)
@@ -721,7 +720,7 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 	}); err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // scopeKinds are the kinds whose writers stored nodes before a node named its project, each with

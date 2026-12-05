@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type userIssueState struct {
@@ -173,7 +174,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
 	// The read phase holds no transaction id (INFRA-636). The issue's project is read first and
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
-	// take (projectOwner, events' lockEventOwner), and a route that waited for that lock holding
+	// take (projectOwner, store.QueueOwnerRow), and a route that waited for that lock holding
 	// an id - which the row's `select ... for update` assigned before anything was judged - holds
 	// back every reader's snapshot for as long as it waits. A key no issue row holds is the error
 	// the insert's foreign key raised when that insert came first, and is answered as it was.
@@ -647,12 +648,6 @@ const (
 	marksBesideTheInbox
 )
 
-// personMarksLockNamespace is the first key of a person's marks lock ("MARK"), its second the
-// hashtext of the person's canonical login (lockPersonMarks), as an owner lock's are
-// (store.OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps
-// apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them.
-const personMarksLockNamespace int32 = 0x4D41524B
-
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
 // canonical login, as the first lock of a transaction that writes more than one of one
 // person's mark rows.
@@ -666,13 +661,11 @@ const personMarksLockNamespace int32 = 0x4D41524B
 // holding nothing; two people's never share such a row. It is held to the commit, as every
 // transaction-scoped advisory lock is.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	var err error
+	lockMode := advisorystore.Exclusive
 	if mode == marksBesideTheInbox {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	} else {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		lockMode = advisorystore.Shared
 	}
-	if err != nil {
+	if _, err := advisorystore.LockPersonMarks(login, lockMode).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil

@@ -610,7 +610,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 // it does not: the rule appendXidWindowFailure judges an append's queued statements by, which
 // stands in for the xid rig over a transaction the rig sees nothing of (room_appends.go's
 // appendRoomTx). The two an append's own writes do not cover are the pg_current_xact_id() an
-// event's write phase takes its id with (events.lockEventOwner) and a trailing row lock: neither
+// event's write phase takes its id with (store.QueueOwnerRow) and a trailing row lock: neither
 // writes a row, and each opens the window all the same, so a pipeline that queued one before the
 // commit would be a gap this guard must see. The call that asks whether an id was assigned
 // without assigning one is the near miss they must not drag in.

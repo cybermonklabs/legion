@@ -12,7 +12,7 @@ An `ask.opened` payload records its own event id through the events id sequence'
 So nothing is read back in Go between the statements, and the whole append goes to Postgres with the rest of the write phase in one round trip;
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
-`LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
+`LockOwners` takes the locks of several owners up front, one statement for each owner kind (documents, then issues, then projects), each kind's keys deduplicated and sorted (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 
 `message.withdrawn` is a receipt with no message body.
 It names the message, attempt, stopped session, original target and turn.
