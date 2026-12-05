@@ -68,7 +68,8 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 	return nil
 }
 
-// rereadLinks queues, in the transaction of the clear of issue's generation, the read of each pull
+// rereadLinks queues, in the transaction of the clear of issue's generation (ClearGeneration,
+// ClearTreeGeneration, and the start of a next change: StartNextChange), the read of each pull
 // request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
 // read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
 // that merged or closed in the old run and keeps its link (dispatch://INFRA-5910 decision 23), and

@@ -518,14 +518,15 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 
 // openCheckAtRead opens the production check of issue, which waits in verifying, at a fresh read
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
-// basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
-// pull request of its set holding its close (record.CloseWait.PullRequests: the merge of one can
-// change the merge the check is of), no reason of a next change waiting, a reported one or a check
-// Dispatch computes as failed, and no change open, where no check of the issue's generation and
-// merge stands (checkOfMerge, openCheck). So the bound never counts from a read that names an
-// earlier merge, and a fail's next change opens the check of its own merge. A merged root whose
-// children still run opens its check at the read its last child's leave queues, so its bound
-// counts from that open. A project that runs no production check opens nothing.
+// basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow and
+// no pull request of its set holding its close (checkHeldBack), no reason of a next change
+// waiting, a reported one or a check Dispatch computes as failed, and no change open, where no
+// check of the issue's generation and merge stands (checkOfMerge, openCheck). So the bound never
+// counts from a read that names an earlier merge, and a fail's next change opens the check of its
+// own merge. A merged root whose children still run opens its check at the read its last child's
+// leave queues, so its bound counts from that open, and an issue whose set held its close opens
+// its check at the read the end of that hold queues (judgeVerifyingSet). A project that runs no
+// production check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" {
 		return nil
@@ -538,7 +539,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	failed := slices.ContainsFunc(view.wait.Checks, func(check record.CheckWait) bool { return check.State == record.CheckStateFail })
-	if len(view.wait.Beneath) > 0 || len(view.wait.PullRequests) > 0 || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
+	if checkHeldBack(view.wait) || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
 		return nil
 	}
 	if e.checkOfMerge(view.facts.Production, issue.Generation, issue.Merge) {
@@ -549,6 +550,16 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	return e.openCheck(ctx, tx, issue, issue.Merge, lingers)
+}
+
+// checkHeldBack says whether wait, a reading of the close of an issue in verifying, holds back the
+// production check of its merge whatever its checks answer: an issue beneath it is still in the
+// workflow, or a pull request of its set holds its close (record.CloseWait.PullRequests,
+// dispatch://INFRA-5910 D4), whose merge can change the merge the check is of. It is the one
+// statement of that hold for each place that opens the check of an issue in verifying: the read
+// there (openCheckAtRead) and the end of a next change with no pull request (endChange).
+func checkHeldBack(wait record.CloseWait) bool {
+	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
 }
 
 // resultChanged is a change of what Dispatch computes for an issue's checks

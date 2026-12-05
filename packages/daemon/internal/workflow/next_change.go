@@ -52,7 +52,10 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // status todo, the merge snapshot, the number of the merge the change follows
 // (Issue.NextChangeFollows), the mark of the close on checks and the count of changes carried; the
 // generation's facts are cleared with the gate kept (record.Store.ClearChangeGeneration),
-// so the change asks no person to approve the design again; and the owning architect is told.
+// so the change asks no person to approve the design again; the read of each link of the issue is
+// queued, as after any clear of a generation (rereadLinks, dispatch://INFRA-5910 D3): the clear
+// deleted each pull request of the generation that is not open, a linked one's included, and the
+// marks of the links' reads; and the owning architect is told.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -126,6 +129,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
+		return err
+	}
+	if err := e.rereadLinks(ctx, tx, started.Key); err != nil {
 		return err
 	}
 	if err := e.publishWait(ctx, tx, started); err != nil {
@@ -403,10 +409,13 @@ func changeResolved(issue record.Issue, view closeView) bool {
 // is resolved (D7, B08): issues.next_change is cleared, the issue stands in verifying again with
 // a new entry in its stored wait, which says that the change ended and how, a read of the checks
 // is queued, and a production check of this generation opens at the retained merge where the
-// project runs one and nothing beneath it is in the workflow. A start row of the change's phases
-// is stale from then on, since the phase changed. Each task of the change's run ends where it
-// stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue stands in verifying
-// over the done of its tasks (derivedStanding), whatever the change's plan's count of tasks.
+// project runs one, nothing beneath it is in the workflow and no pull request of its set holds its
+// close (checkHeldBack, as the read in verifying holds it: openCheckAtRead); where one holds it,
+// the check opens at the read that follows the end of the hold (judgeVerifyingSet). A start row
+// of the change's phases is stale from then on, since the phase changed. Each task of the change's
+// run ends where it stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue
+// stands in verifying over the done of its tasks (derivedStanding), whatever the change's plan's
+// count of tasks.
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
@@ -450,7 +459,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err := e.waitEntered(ctx, tx, ended, after, nil); err != nil {
 		return err
 	}
-	if len(after.wait.Beneath) > 0 || e.checkRole() == "" {
+	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, ended.Tree)

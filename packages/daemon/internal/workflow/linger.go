@@ -776,10 +776,18 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 // while the issue waits included, becomes the snapshot (keepMergeOfRun), and the issue enters
 // verifying again at it (reenterVerifying), so no read made at the earlier merge counts. Otherwise
 // the close is judged (judgeClose), which closes the issue where the read already made decides it,
-// and tells the architect of each hold once (tellHolds). It answers whether the issue left
-// verifying, and the holds.
+// and tells the architect of each hold once (tellHolds). Where the issue still waits in verifying
+// and the stored wait named a pull request that held its close, which none holds now (its link
+// went, or it closed or merged with no newer merge), the checks are read again at once
+// (askCloseRead): a read made while the hold stood opened no production check (checkHeldBack), so
+// the check opens, or the issue closes, at that read, and not at a later one that something else
+// asks for. It answers whether the issue left verifying, and the holds.
 func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	held, err := storedWaitOf(issue)
 	if err != nil {
 		return judgedMerge{}, err
 	}
@@ -807,7 +815,17 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	return judgedMerge{moved: now == nil || now.Phase != phase.Verifying, holds: holds}, nil
+	if now == nil || now.Phase != phase.Verifying {
+		return judgedMerge{moved: true, holds: holds}, nil
+	}
+	if len(holds) == 0 && len(held.PullRequests) > 0 {
+		e.logOnCommit(ctx, "workflow: the last pull request that held the close of an issue in verifying holds it no more; its checks are read again at once",
+			"issue", issue.Key, "held", len(held.PullRequests), "why", why)
+		if err := e.askCloseRead(ctx, tx, *now); err != nil {
+			return judgedMerge{}, err
+		}
+	}
+	return judgedMerge{holds: holds}, nil
 }
 
 // reenterVerifying enters issue, which waits in verifying, into it again at its merge snapshot,

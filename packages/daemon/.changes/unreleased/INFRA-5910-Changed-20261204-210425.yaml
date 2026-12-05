@@ -11,7 +11,11 @@ body: |-
     request the issue links is open: the issue waits in `merging`, the architect is told once of each
     pull request that holds the close (`pr-holds-close`), with the way out, remove its link or have
     it merged. A pull request linked while the issue waits in `verifying` holds its close there too,
-    and close-wait.md and `closeWait.pullRequests` name each pull request that holds it.
+    and close-wait.md and `closeWait.pullRequests` name each pull request that holds it; while one
+    holds it, no production check opens, at a read of the checks or at the end of a next change
+    with no pull request, and when the last one stops holding it with no newer merge (its link
+    removed, or it closed without a merge) the checks are read again at once, so the check opens,
+    or the issue closes, at that read.
     No merge opens a production check while the issue is in the workflow: the move into `verifying`
     takes the newest merge of its pull requests, a linked one's included, newest by GitHub's merge
     time (a read of a link records it as a merge event does), among the merges GitHub made after the
@@ -20,10 +24,10 @@ body: |-
     starts its first look; a later merge of the set, recorded while the issue waits in `verifying`,
     takes its place, and a merge of an earlier run moves the issue into no `verifying`, is told once
     as `pr-merged`, and sets back no architect's `done` on a child. A person's `done` opens the check
-    of the same choice. A clear of the issue's pull requests, at a rerun or a re-admission, keeps
-    only the
-    open ones, and the read of each link it queues records the linked pull request only where
-    GitHub shows it open: a merge or a close of the earlier run does not come back, at that read or
+    of the same choice. A clear of the issue's pull requests, at a rerun, a re-admission or the
+    start of a next change, keeps only the open ones, and the read of each link it queues records
+    the linked pull request only where GitHub shows it open: a merge or a close of the earlier run
+    does not come back, at that read or
     at any later one, the boot's included, until a read finds the pull request open, opens no check
     and holds no close of the next run. The merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
