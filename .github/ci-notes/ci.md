@@ -32,7 +32,9 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
 
 - `event-fields`: extracts the event fields the selector reads, says whether the run selects as a
   pull request (#a-dispatch-that-selects-as-a-pull-request), and uploads them as `event-fields`.
-- `plan`: chooses the run's mode before any Bazel step starts:
+- `plan`: chooses the run's mode before any Bazel step starts, measuring the change from `BASE`,
+  the commit the base step found (on a merge group, main's commit under the group, so the change
+  holds every entry ahead of it: #the-commit-a-change-is-measured-against):
   - `two-builds`: `TWO_BUILDS_ALONE` is set (`workflow_dispatch` naming `two-builds-previous`):
     runs `dispatch-two-builds` alone, whole, with no Bazel step.
   - `every-job`: `EVERY_JOB` is set (`schedule`, a dispatch of `refs/heads/main`, `every-job`, or
@@ -47,8 +49,9 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     setup-bazel puts the head's Bazel alone in bazelisk's cache and holds any other download to
     the head's digest (`BAZELISK_VERIFY_SHA256`), so bazelisk's download of the base's Bazel would
     fail that check, the query with it, and every Bazel upgrade would end in `selector_failed`.
-  - `workflow`: a merge group changing any file under `.github/workflows/`, or a pull-request-like
-    run changing `.github/workflows/ci.yaml`: runs every job whole with no Bazel step.
+  - `workflow`: a merge group changing any file under `.github/workflows/` (in its own entry or
+    in one ahead of it), or a pull-request-like run changing `.github/workflows/ci.yaml`: runs
+    every job whole with no Bazel step.
   - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
     uses bazel-diff to hash both the base and the head commits in the first job (storing nothing
     between runs) and prints the reached test targets. On a pull-request-like run, a job whose own
@@ -333,7 +336,8 @@ no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft s
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
-by what the queued change touches against the queue base (the group's base_sha..head_sha), and
+by what the group's tree changes from main's commit under it, the entries ahead of it included
+(#the-commit-a-change-is-measured-against), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
 `push`: the queue tests every change on the tree it lands as, so a run on a push to main would
 only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
@@ -499,19 +503,25 @@ main selects every job; a dispatch of a branch selects what a merge group with t
 selects; a tag dispatch, `every-job` and a scheduled run select every job with no Bazel step.
 
 The changes job's step "Find the commit this run's change is measured against" runs on a branch
-dispatch, on a pull request, and on an approval's `pull_request_review`
+dispatch, on a pull request, on an approval's `pull_request_review` and on a merge group
 (#the-commit-a-change-is-measured-against), and on no run that selects every job. It runs
 `.github/scripts/edited-migrations-base.sh` with the dispatch's `migration-base` input as
 `MIGRATION_BASE`, the one place the script reads it. A dispatch that names `migration-base` is
 measured against that commit; one that names none against its merge base with main, which the
 script fetches main into `refs/remotes/origin/main` to find; a pull request and an approval's run
-against the first parent of the merge commit they checked out. `bazel/bazel-select.sh plan`
-takes that commit as `BASE` (on a merge group, `github.event.merge_group.base_sha`) and passes it
-to `bazel/affected.sh <base> <head>`.
+against the first parent of the merge commit they checked out; a merge group against main's
+commit under it, its merge base with main, which the script finds the same way.
+`bazel/bazel-select.sh plan` takes that commit alone as `BASE` and passes it to
+`bazel/affected.sh <base> <head>`.
 The base step stays off a dispatch of main, where `edited-migrations-base.sh` exits 2 for want of
 a `migration-base`, and comes before `plan` so `steps.base.outputs.sha` is already written.
-`ci-router-outputs.test.sh` holds the base handed to `plan` on each event, and the
-`migration-base` handed to the base step.
+`ci-router-outputs.test.sh` holds the base handed to `plan` on each event (its `--group-base` is a
+merge group event's own base_sha, apart from the base step's commit), and the `migration-base`
+handed to the base step, and these copies of ci.yaml fail it: one whose plan step reads no
+`steps.base.outputs.sha`, one whose plan step reads the merge group event's own `base_sha` first,
+one whose plan step reads the pull request event's own `base.sha` first, one whose base step runs
+on no pull request, on no approval's run or on no merge group, one whose base step runs on a
+dispatch of main, and one whose base step comes after the plan step.
 
 ## A dispatch that selects as a pull request
 
@@ -597,13 +607,14 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 ## The commit a change is measured against
 
 The changes job hands `bazel/bazel-select.sh plan` (and thus `bazel/affected.sh <base> <head>`)
-the commit the run's change lands onto: a merge group's `base_sha`; on a pull request, and on the
+the commit the run's change lands onto: on a merge group, main's commit under the group, the
+merge base of the group's head with main; on a pull request, and on the
 approval-time run of a large one, which runs under `pull_request_review` and checks out the same
 merge commit (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first
 parent of the merge commit the run checked out, which is main as GitHub merged the branch into it;
 on a dispatch of a branch, its merge base with main, or the commit its `migration-base` input
 names (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). The step "Find the
-commit this run's change is measured against" finds the last two with
+commit this run's change is measured against" finds all three with
 `.github/scripts/edited-migrations-base.sh`, which picks the base of envoy-go-build's migration
 check by the same rule.
 
@@ -612,6 +623,47 @@ from, older than the merge commit's first parent whenever main has moved since. 
 it, the diff to the merge
 commit includes main's own commits since then, selecting jobs and targets the pull request never
 touched.
+
+A merge group's own `merge_group.base_sha` is not that commit either. The queue builds each group
+on the head of the group ahead of it, so for every group behind the queue's front that base is the
+group ahead's head, and a diff from it holds the group's own entry alone: a group that passed had
+run its own entry's jobs and checks, and no other entry's. With the queue's "Only merge
+non-failing pull requests" setting off (`HEADGREEN` grouping), the queue merges the entries ahead of
+a passing group although their own groups failed, and an entry would land on the pass of a group
+that never checked it. Measured from main's commit under the group, a group runs the jobs and
+checks of every entry ahead of it too, so a group that passes has checked every entry it lands.
+A group of several entries thus selects the union of its entries' targets: bazel-diff from main's
+commit under the group to the group's head reaches every test target that any entry's change
+reaches, a job whose step files any entry changed runs whole, and the plan's workflow rule, which
+diffs from the same commit, runs every job whole when any entry changed a file under
+.github/workflows/.
+The cost: a group of several entries runs the union of its entries' jobs and checks, more than its
+own entry selects, and while the setting stays on every group must pass anyway, so until the
+setting is turned off that union is spent for nothing. Once the group ahead has merged, main's tip
+is that group's head, and the base moves up to it.
+
+Every step that checks a merge group's change against a base reads this one commit, which
+edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
+bazel/affected.sh's diff and the answer,
+envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
+daemon API contract check and its ShellCheck step, which both read the commit the job's step
+"Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
+merge base for its negative control, and the ratchet of dispatch-ui's clone gate
+(packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline. Each job
+finds it for itself: lint and text-checks run when the changes job failed too, and the changes
+job's `base` output is then empty.
+The steps whose purpose is the group's own entry keep the
+event's `base_sha`: the ci-ok job's hold, which waits until the queue's branch is at the group's
+parent, ci-ok's report (.github/actions/ci-ok-report), which names the group's parent and the
+queue's branch, and .github/scripts/priority-conflicts.sh, which names the pull requests the
+group's own commits carry. The changes job's event-fields artifact records it as a field of the
+event, and nothing selects by it.
+`bazel/bazel-select.test.sh` runs the base step's script, the plan and the answer over a group
+built on the head of the group ahead, whose payload names that head as its base_sha: the plan
+measures from main's commit, the target the entry ahead reached runs, and a workflow file the
+entry ahead changed runs every job whole.
+
 ## The commit main pointed at before the push the bypass check read
 
 The commit main pointed at before the push the bypass check read. It has two readers, and a
@@ -1447,7 +1499,8 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it fetches its base from origin with git,
+The daemon API contract check reads no pull request: it, or on a merge group the job's step "Find
+main's commit under this merge group", fetches its base from origin with git,
 with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
 routes read.
 
@@ -1483,15 +1536,21 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
 severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
 with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
+adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
 checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git and that image alone, so it adds no script, no harness and no gate file. When the
+inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
+script, no harness and no gate file. When the
 change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
 file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
 list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
 holds no error, the changed files are the whole set that can hold a new one. On a pull request the
 base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. `!cancelled()` lets the step report beside a failed
+adds files to the set, never removes one. On a merge group it is main's commit under the group,
+which the job's step "Find main's commit under this merge group" found with
+edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
+from one commit and the group checks the files of every entry ahead of it
+(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
+finds the commit itself. `!cancelled()` lets the step report beside a failed
 census step or any earlier failed step. When the `shell` class lists no tracked file, the step
 prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
 step, since every path still has a value, and would leave this step nothing to read and a pass. A

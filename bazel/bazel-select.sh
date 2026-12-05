@@ -16,7 +16,8 @@
 #   event-fields
 #       Prints, as one JSON object, the fields of the event this script and its harness read
 #       (the artifact event-fields): event_name, ref and sha, the merge group's base_sha and
-#       head_sha, the pull request's number, draft, base sha and label names, the
+#       head_sha (a record: the plan measures a group from BASE, never from that base_sha), the
+#       pull request's number, draft, base sha and label names, the
 #       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
 #       event and on a dispatch that gives the as-pull-request-labels input a list of label names,
 #       `[]` among them, and false on every other event: such a dispatch selects as a pull request
@@ -48,8 +49,9 @@
 #                      with the base's Bazel, which is not the one .github/actions/setup-bazel
 #                      verified: setup-bazel holds bazelisk to the digest of the head's Bazel alone,
 #                      so bazelisk's download of the base's fails, and with it the query.
-#         workflow     a merge group that changes any file under .github/workflows/, or a pull
-#                      request (and its pull_request_review run, and a dispatch of a branch) that
+#         workflow     a merge group that changes any file under .github/workflows/, in its own
+#                      entry or in one ahead of it (the diff runs from BASE), or a pull request
+#                      (and its pull_request_review run, and a dispatch of a branch) that
 #                      changes .github/workflows/ci.yaml: every job, whole, no query.
 #         query        bazel-diff between the base and the head (bazel/affected.sh).
 #                      On a pull-request-like run, each job whose own workflow (the file it
@@ -60,7 +62,11 @@
 #       The workflow rule reads the change's file list under .github/workflows/ alone: a workflow
 #       is no input of the targets that run the job it defines.
 #       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB,
-#       TWO_BUILDS_ALONE. The base is fetched where the checkout lacks it.
+#       TWO_BUILDS_ALONE. BASE is the commit ci.yaml's base step found: on a merge group main's
+#       commit under the group, never the event's base_sha, the head of the group ahead, so a
+#       group's change holds every entry ahead of it
+#       (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The base is fetched
+#       where the checkout lacks it.
 #
 #   answer
 #       Writes the outputs, and the files of the artifact bazel-reached under

@@ -21,7 +21,8 @@
 # (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job):
 # a dispatch of main selects every job whatever the tool answers, a dispatch of a branch selects
 # what a merge group with the same answer selects, the plan step measures a branch's dispatch
-# against its merge base with main as it measures a merge group against its base, and is handed
+# against its merge base with main as it measures a merge group against main's commit under it,
+# never the event's base_sha, the head of the group ahead, and is handed
 # that base only because the base step runs before it (the runner evaluates a step's env when the
 # step starts), a dispatch of a branch that names migration-base hands that commit to the base
 # step, which measures the dispatch against it, `every-job` selects every job on a branch, and a
@@ -722,14 +723,19 @@ plan_base_of() {
 merge_base=3333333333333333333333333333333333333333
 # A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
 event_base=4444444444444444444444444444444444444444
+# A merge group event's own base_sha: the head of the group ahead of it, for any group behind the
+# queue's front (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+group_ahead=6666666666666666666666666666666666666666
 echo "case: the plan step measures a change against the commit it lands onto"
 # The query compares the head with the base it is handed: a branch's dispatch handed none
 # could not ask, where its merge group does. A pull request's base is the first parent of its merge
-# commit, which the base step finds, and never the event's base.sha
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# commit, which the base step finds, and never the event's base.sha; a merge group's is main's
+# commit under it, which the base step finds too, and never the event's base_sha, the head of the
+# group ahead (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 check "a dispatch of a branch: the merge base the base step finds" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=$merge_base")"
-check "a merge group: its base" "$(is "$(plan_base_of "$ci" --event merge_group --base "$merge_base")" "base=$merge_base")"
+check "a merge group: main's commit under it, which the base step finds, not the event's base_sha, the head of the group ahead" \
+  "$(is "$(plan_base_of "$ci" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=$merge_base")"
 check "a pull request: the first parent the base step finds, not the event's own base" \
   "$(is "$(plan_base_of "$ci" --event pull_request --base "$merge_base" --pull-base "$event_base")" "base=$merge_base")"
 check "an approval's run (pull_request_review, large-pr-lanes.yaml's call): the same first parent" \
@@ -866,37 +872,52 @@ broken=$(copy_with "$work/no-schedule-key" ci.yaml "github.event_name == 'schedu
 check "a scheduled run then keys on its commit, the group a dispatch of main at that commit joins" \
   "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false ")"
 
-echo "case: a plan step handed no merge base fails the branch and pull-request cases"
+echo "case: a plan step handed no merge base fails the branch, pull-request and merge-group cases"
+# The copy reads the merge group event's own base, as the plan step read it before the base step
+# ran on a merge group.
 broken=$(copy_with "$work/no-merge-base" ci.yaml \
-  'BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
+  'BASE: ${{ steps.base.outputs.sha }}' \
   'BASE: ${{ github.event.merge_group.base_sha }}')
 check "a dispatch of a branch then hands the plan no base" \
   "$(is "$(plan_base_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=")"
 check "  nor does a pull request" \
   "$(is "$(plan_base_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "base=")"
-check "  while a merge group still hands its own" \
-  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base")" "base=$merge_base")"
+check "  and a merge group hands it the head of the group ahead" \
+  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=$group_ahead")"
+
+echo "case: a plan step that reads the merge group event's base first fails the merge-group case"
+# The expression the plan step held before a merge group was measured from main.
+broken=$(copy_with "$work/group-event-base" ci.yaml \
+  'BASE: ${{ steps.base.outputs.sha }}' \
+  'BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')
+check "a merge group then hands the plan the head of the group ahead" \
+  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=$group_ahead")"
+check "  while a dispatch of a branch still hands the merge base" \
+  "$(is "$(plan_base_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=$merge_base")"
 
 echo "case: a plan step that reads the pull request event's base fails the pull-request case"
 broken=$(copy_with "$work/event-base" ci.yaml \
-  'BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
-  'BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || steps.base.outputs.sha }}')
+  'BASE: ${{ steps.base.outputs.sha }}' \
+  'BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}')
 check "a pull request then hands the plan the event's older base" \
   "$(is "$(plan_base_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "base=$event_base")"
 
+# The base step's condition as the workflow holds it, which the copies below change.
+base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}"
 echo "case: a base step that runs on no pull request fails the pull-request case"
-broken=$(copy_with "$work/base-no-pull-request" ci.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}" \
-  "if: \${{ github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}")
+broken=$(copy_with "$work/base-no-pull-request" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}")
 check "a pull request then hands the plan no base" \
   "$(is "$(plan_base_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "base=")"
 
 echo "case: a base step that runs on no approval's run fails the approval case"
-broken=$(copy_with "$work/base-no-review" ci.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}" \
-  "if: \${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}")
+broken=$(copy_with "$work/base-no-review" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request_review' || "/}")
 check "an approval's run then hands the plan no base" \
   "$(is "$(plan_base_of "$broken" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "base=")"
+
+echo "case: a base step that runs on no merge group fails the merge-group case"
+broken=$(copy_with "$work/base-no-merge-group" ci.yaml "$base_if" "${base_if/"github.event_name == 'merge_group' || "/}")
+check "a merge group then hands the plan no base" \
+  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=")"
 
 echo "case: a base step that runs on every dispatch fails the dispatch-of-main case"
 # edited-migrations-base.sh exits 2 on a dispatch of main that names no migration-base, which would
@@ -908,23 +929,23 @@ check "a dispatch of main then runs the base step" \
 
 echo "case: a plan step that starts before the base step is handed no merge base"
 # The runner evaluates a step's env: when that step starts, over the outputs of the steps before it
-# alone. In this copy the base step comes after the plan step, so on a dispatch of a branch the plan
-# starts while steps.base.outputs.sha is still unwritten, and is handed no base, though the base
-# step runs later. A reader that evaluated the env after every step had run would hand it the merge
-# base here as in ci.yaml's own order; this case fails that reader.
-base_step=$(cat <<'YAML'
+# alone. In this copy the base step comes after the plan step, so on a dispatch of a branch and on a
+# merge group the plan starts while steps.base.outputs.sha is still unwritten, and is handed no
+# base, though the base step runs later. A reader that evaluated the env after every step had run
+# would hand it the merge base here as in ci.yaml's own order; this case fails that reader.
+base_step=$(cat <<YAML
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+        $base_if
         timeout-minutes: 3
         # A dispatch that names migration-base is measured against that commit, as its
         # envoy-go-build and text-checks are: the script reads the input from this variable alone.
         env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
+          MIGRATION_BASE: \${{ inputs.migration-base }}
         run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          sha=\$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
 YAML
 )
 plan_run='        run: bazel/bazel-select.sh plan'
@@ -934,8 +955,8 @@ check "ci.yaml's order: a dispatch of a branch hands the plan the merge base" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=$merge_base")"
 check "the base step after the plan: a dispatch of a branch hands it no base" \
   "$(is "$(plan_base_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=")"
-check "  while a merge group, whose base no step writes, still hands its own" \
-  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base")" "base=$merge_base")"
+check "  nor does a merge group" \
+  "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=")"
 
 echo "case: an expression this reader does not model is refused, never read as false"
 mkdir -p "$work/.github/workflows"

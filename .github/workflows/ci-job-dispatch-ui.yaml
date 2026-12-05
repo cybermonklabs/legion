@@ -56,9 +56,11 @@ jobs:
       # reads every file git tracks (the guidance group each one that names the package README's
       # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
       # clone gate reads the base commit's baseline out of git's history, fetching the commit where
-      # this checkout lacks it. Both run the workspace's own packages (typescript, jscpd), so the
-      # job installs it. //.github/ci/jobs:dispatch-ui_steps holds what the two read beyond the
-      # files this job's targets hold.
+      # this checkout lacks it; on a merge group that base is main's commit under the group, which
+      # .github/scripts/edited-migrations-base.sh finds and fetches
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
+      # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
+      # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read

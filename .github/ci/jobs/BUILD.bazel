@@ -650,8 +650,10 @@ job_steps_test(
 # dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the two steps
 # that run in the checkout read outside the files its targets hold: the census of the web
 # package's guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census
-# and the citing files of other packages; the clone gate reads only the two packages' sources and
-# its baseline, which the targets hold.
+# and the citing files of other packages; the clone gate reads the two packages' sources and its
+# baseline, which the targets hold, and on a merge group runs edited-migrations-base.sh, which
+# fetches through fetch-depth-if-shallow.sh, for main's commit under the group, whose baseline its
+# ratchet reads (packages/dispatch/web/scripts/clone-gate.ts).
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
@@ -661,6 +663,8 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         "//.github/scripts:dispatch-browser-reading-rows.sh",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:reads_dispatch_census",
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
@@ -1139,6 +1143,8 @@ job_steps_test(
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:tool-fallback-final-state.sh",
         "//.github/scripts:tool-fallback-installed-versions.sh",
         "//.github/scripts:tool-fallback-nowhere-controls.sh",

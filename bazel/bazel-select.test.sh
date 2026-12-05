@@ -5,7 +5,9 @@
 # Each row builds a small repository of its own: a router (ci.yaml) whose changes job answers
 # from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
 # .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel writes them, a
-# base commit and a head commit. The event is a payload the
+# base commit and a head commit; the merge-group rows of a group behind another add the head of
+# the group ahead between the two, and take the base from ci.yaml's base step's own script,
+# .github/scripts/edited-migrations-base.sh, as the first job does. The event is a payload the
 # script's own event-fields verb reads, which also says whether the run selects as a pull request
 # (a dispatch naming as-pull-request-labels does; .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
 # bazel-diff's answer is
@@ -338,7 +340,8 @@ payload() {
 
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
 # run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE,
-# OUTCOMES and STUB_FAIL may be given as env words. Sets `out` (both verbs' output), `outputs`
+# OUTCOMES and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
+# repository's `base` tag otherwise. Sets `out` (both verbs' output), `outputs`
 # (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
 # many Bazel calls the stand-in logged) and `reached` (the bazel-reached directory).
 run_select() {
@@ -358,7 +361,7 @@ run_select() {
     cd "$root" &&
       export GITHUB_EVENT_PATH="$run/event.json" GITHUB_EVENT_NAME="$event" GITHUB_REF=refs/heads/x GITHUB_SHA="$(git rev-parse head)" &&
       GITHUB_OUTPUT="$run/event.out" "$select_script" event-fields > "$run/event-fields.json" &&
-      env "$@" EVENT_FIELDS="$run/event-fields.json" BASE="$(git rev-parse base)" HEAD="$(git rev-parse head)" \
+      env BASE="$(git rev-parse base)" "$@" EVENT_FIELDS="$run/event-fields.json" HEAD="$(git rev-parse head)" \
         BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
         BAZEL_SELECT_DIR="$run/select" BAZEL_REACHED_DIR="$run/reached" BAZEL_AFFECTED_DIR="$run/affected" \
         GITHUB_OUTPUT="$run/plan.out" "$select_script" plan 2>&1 &&
@@ -438,6 +441,72 @@ check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
 check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
 check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+# queue <name> <ahead path> <behind path>: two groups of the merge queue in a repository of its
+# own (repo, change): main stays at the `base` commit M; the first group's head E1 changes <ahead
+# path> on M; the second group's head E2, checked out and tagged `head`, changes <behind path> on
+# E1, as the queue builds each group on the head of the group ahead of it. Origin is the
+# repository itself, whose main is still M while both groups wait. Sets root, ahead (E1) and
+# GROUP_BEHIND, the second group's payload, whose base_sha is E1, the head of the group ahead.
+queue() {
+  root=$(repo "$1")
+  git -C "$root" branch -q -M main
+  git -C "$root" checkout -q -b gh-readonly-queue/main/pr-2-behind
+  change "$root" "$2"
+  ahead=$(git -C "$root" rev-parse HEAD)
+  change "$root" "$3"
+  git -C "$root" remote add origin "$root"
+  GROUP_BEHIND="{\"merge_group\": {\"base_sha\": \"$ahead\", \"head_sha\": \"$(git -C "$root" rev-parse HEAD)\"}}"
+}
+
+# base_step <root>: the commit ci.yaml's step "Find the commit this run's change is measured
+# against" hands the plan as BASE on a merge-group run checked out at <root>'s HEAD: what the
+# repository's own .github/scripts/edited-migrations-base.sh prints there. Sets base_sha (empty
+# when the script fails) and base_said (its messages).
+base_step() {
+  base_sha=$(cd "$1" && GITHUB_EVENT_NAME=merge_group GITHUB_SHA="$(git rev-parse HEAD)" \
+    "$script_dir/../.github/scripts/edited-migrations-base.sh" 2>"$1.base-step.err") || base_sha=
+  base_said=$(cat "$1.base-step.err")
+}
+
+echo "case: merge_group behind another group: the base step's commit is main's under the group, and the plan and the answer measure from it"
+# The second group's own entry changes a file no target reads; the entry ahead of it changes the
+# Go leaf. bazel-diff from M to E2 holds the leaf's change, which the go-leaf answer stands for.
+queue mg-behind packages/daemon/internal/lookpath/lookpath.go notes.txt
+main_sha=$(git -C "$root" rev-parse base)
+base_step "$root"
+check "the base step prints main's commit under the group, not E1, the event's base_sha" \
+  "$(is "$base_sha" "$main_sha")"
+check "  and names it the merge base with main" \
+  "$(contains "$base_said" "^edited-migrations base: $main_sha, the merge base of HEAD ")"
+run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$base_sha"
+check "exits 0" "$(is "$status" 0)"
+check "the event fields keep the event's own base_sha, the head of the group ahead" \
+  "$(is "$(jq -r '.merge_group.base_sha' "$root.run/event-fields.json")" "$ahead")"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  from main's commit, the base bazel/affected.sh is handed" \
+  "$(is "$(plan_value base)/$(jq -r .base "$root.run/select/plan.json")" "$main_sha/$main_sha")"
+check "the daemon's job runs: the entry ahead's change reached its legs unit's test" \
+  "$(is "$(value daemon_go_tests)" true)"
+check "  and selector_failed is false" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group behind a group that changes a workflow file: every job, whole, no query"
+# A workflow is no input of the targets that run the job it defines, so the plan's workflow rule
+# runs every job whole; it diffs from the plan's base, so the entry ahead's workflow file counts.
+queue mg-behind-workflow .github/workflows/release.yaml packages/daemon/internal/lookpath/lookpath.go
+base_step "$root"
+check "the base step prints main's commit under the group, not E1" "$(is "$base_sha" "$(git -C "$root" rev-parse base)")"
+run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$base_sha"
+check "exits 0" "$(is "$status" 0)"
+check "plans no query: the workflow rule" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
+check "  naming the file the entry ahead changed" \
+  "$(is "$(jq -c .changed_workflows "$root.run/select/plan.json")" '[".github/workflows/release.yaml"]')"
+check "every output is true" "$(every_output_true)"
+check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
+check "calls no Bazel" "$(is "$queries" 0)"
+run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$ahead"
+check "control: measured from E1, the event's base_sha, the plan queries, so the group would run its own entry's targets alone" \
+  "$(is "$(plan_value mode)/$(jq -c .changed_workflows "$root.run/select/plan.json")" "query/[]")"
 
 echo "case: pull_request with ci.yaml changed: every job, whole, no query"
 root=$(repo pr-ci)
