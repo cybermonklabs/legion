@@ -697,6 +697,14 @@ func (r *statusOrderRig) send(req *orderRequest) {
 		req.skipped = true
 		return
 	}
+	// StatusSendAllowed promises that a tracked daemon row still owns its
+	// count when it sends. g6a1 removes that check from the guard.
+	if write.TracksCount && !write.CallFenced() {
+		got := issue(r.t, r.pool, req.key)
+		if got.StatusOwner != row.ID {
+			r.t.Errorf("invariant 2 at daemon-send: phase row %d sent a status it no longer owns on %s (owner %d)", row.ID, req.key, got.StatusOwner)
+		}
+	}
 	req.attempt = attempt.Number
 	if expected != r.dispatch[req.key].seq {
 		req.refusal = "changed"
