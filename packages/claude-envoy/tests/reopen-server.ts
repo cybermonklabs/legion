@@ -106,9 +106,7 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
   }
 }
 
-/** A secrets broker stand-in for a session that presents its broker token (`sessionBroker`). */
 export interface SessionBroker {
-  /** Every token the broker minted, in order. */
   readonly minted: readonly string[]
   /** The variables that make a server present the session's broker token, traded here. */
   readonly env: Readonly<Record<string, string>>
@@ -164,7 +162,6 @@ export interface ReopenServerOptions {
   /** The loopback address the hub and its gate listen on (fake-nats-server.ts's fakeHost), else
    *  one of the hub's own that the fake picks. */
   readonly brokerHost?: string
-  /** The host's variables and the credential's, given the server's state directory. */
   readonly env: (stateDirectory: string) => Readonly<Record<string, string>>
   /** Writes what the server reads before it registers into its state directory (a Codex
    *  session's record), before it starts. */
@@ -193,23 +190,14 @@ export interface ReopenServer {
   readonly gate: NatsGate
   readonly server: Bun.Subprocess<"pipe", "ignore", "pipe">
   readonly stateDirectory: string
-  /** Every listener call, as `METHOD path`. */
   readonly requests: readonly string[]
-  /** Each registration's session id and delivery request, in arrival order. */
   readonly sessions: readonly string[]
   readonly deliveries: readonly DeliveryRequest[]
   stderr(): string
-  /** Settles once the server's stderr has ended: what a row reads after the process exits. */
   readonly stderrEnded: Promise<void>
-  /** How many times the session's relay subject has been subscribed, over every connection. */
   relaySubscriptions(): number
-  /** What a wait that timed out reports: the process, its relay, its connections, its stderr. */
   state(): string
-  /** Each CONNECT the hub saw: its connection name, whether it presented a token, the port its
-   *  client dialed the gate from, and the process that owns that connection to the gate. */
   describeConnects(): Promise<string>
-  /** Fails naming every CONNECT the hub saw and the process each came from, unless `held`: a
-   *  CONNECT check that fails says whose CONNECT it read. */
   checkConnects(held: boolean, what: string): Promise<void>
   /** Closed for good: the hub refuses the session twice and nats.js gives up, and every redial is
    *  refused until the gate opens again. */
@@ -217,8 +205,6 @@ export interface ReopenServer {
   stop(): Promise<void>
 }
 
-/** Starts the server, and resolves once its session has registered and subscribed its relay, or
- *  once it has written its first stderr line (`awaitRegistration`). */
 export async function startReopenServer(options: ReopenServerOptions): Promise<ReopenServer> {
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({

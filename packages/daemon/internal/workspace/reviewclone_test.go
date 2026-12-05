@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // reviewFixture is a shared clone standing on an issue's branch at origin, made as the issue's
@@ -35,7 +36,7 @@ func newReviewFixture(t *testing.T) reviewFixture {
 	f := reviewFixture{git: fixturegit.CompiledGit(t), jj: fixturegit.CompiledJJ(t)}
 	root := t.TempDir()
 	f.setup = fixturegit.Isolated(t, filepath.Join(root, "home")).With("PATH=" + filepath.Dir(f.git) + ":/usr/bin:/bin")
-	f.run = NewRunnerIn(f.setup.Env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	f.run = NewRunnerIn(procgroup.NoReaper, f.setup.Env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
 	repo := ghrepo.MustParse("acme/widgets")
 	const issue = "ACME-4"
 	f.origin = filepath.Join(root, "origin")
@@ -614,7 +615,7 @@ printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
 printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 `)
 	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
-	run := NewRunnerIn(env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	run := NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
 
 	// The branch moves at GitHub, and the shared clone does not fetch it.
 	second := f.commit(t, "base\nfirst\nsecond\n")
