@@ -140,7 +140,7 @@ import {
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
 import { configureListTab, listTabPlugin } from './list-tab';
-import { emptyListParagraphSchema, emptySublistJoin } from './empty-list-paragraph';
+import { emptyListParagraphSchema, nonInterruptingSublistJoin } from './empty-list-paragraph';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -718,8 +718,8 @@ async function theConstruction(
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
         },
-        // A sublist that opens with an empty item is written after a blank line (./empty-list-paragraph.ts).
-        join: [...(prev.join ?? []), emptySublistJoin],
+        // A sublist that cannot interrupt a paragraph is written after a blank line (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })

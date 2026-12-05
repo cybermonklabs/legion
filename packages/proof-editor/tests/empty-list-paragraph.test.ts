@@ -87,10 +87,45 @@ test("a sublist that opens with words stays on the line after its parent's words
   expect(saved).toMatch(/^[-*+] Parent\n[ \t]+[-*+] Child\n$/);
 });
 
+// An ordered list starting past 1 interrupts no paragraph, so a tight item's words and such a
+// sublist on consecutive lines would read back as one paragraph holding both.
+test("an ordered sublist starting past 1 reads back under its parent's words", async () => {
+  const engine = await createHeadlessProof();
+  type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
+  // The editor's Enter and Tab make tight lists.
+  const tight = ({ attrs, content, ...rest }: Json): Json => ({
+    ...rest,
+    ...(attrs === undefined
+      ? {}
+      : { attrs: "spread" in attrs ? { ...attrs, spread: false } : attrs }),
+    ...(content === undefined ? {} : { content: content.map(tight) }),
+  });
+  const read = engine.parseMarkdown("- Parent\n\n  2. Child\n");
+  const doc = engine.schema.nodeFromJSON(tight(read.toJSON() as Json));
+  const reopened = engine.parseMarkdown(engine.serializeMarkdown(doc));
+  expect(reopened.childCount).toBe(1);
+  expect(reopened.firstChild?.type.name).toBe("bullet_list");
+  expect(reopened.firstChild?.childCount).toBe(1);
+  const parent = reopened.firstChild?.firstChild;
+  expect(parent?.childCount).toBe(2);
+  expect(parent?.firstChild?.type.name).toBe("paragraph");
+  expect(parent?.firstChild?.textContent).toBe("Parent");
+  const sublist = parent?.lastChild;
+  expect(sublist?.type.name).toBe("ordered_list");
+  expect(sublist?.attrs.order).toBe(2);
+  expect(sublist?.childCount).toBe(1);
+  expect(sublist?.firstChild?.textContent).toBe("Child");
+});
+
 // An empty item whose content starts on the next line holds its sublist there with no blank line:
 // CommonMark lets a list item begin with at most one blank line, so `-` then a blank line ends the
 // item, and the marker after it reads back as the next item of the outer list, not as its child.
-for (const markdown of ["- A\n-\n  -\n", "- A\n-\n  1.\n", "-\n  -\n    -\n", "> - A\n> -\n>   -\n"]) {
+for (const markdown of [
+  "- A\n-\n  -\n",
+  "- A\n-\n  1.\n",
+  "-\n  -\n    -\n",
+  "> - A\n> -\n>   -\n",
+]) {
   test(`a sublist under an empty item stays nested: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     // Node types and text alone: each parse draws new block ids.

@@ -103,8 +103,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 34. `src/lib.ts` and `src/lib-headless.ts` install `emptyListParagraphSchema` from `./empty-list-paragraph` after the block-id schemas.
     It keeps block ids and writes an empty paragraph directly inside a list item as an empty paragraph, without the preset's preserved-line `<br />`.
     Authored HTML and empty paragraphs outside list items keep the preset's serializer.
-    Both files also give their markdown writer that module's `emptySublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    It writes one blank line between a list item's paragraph and a sublist whose first item is empty, so the sublist's bare marker reads back as an empty item and not as more of the paragraph.
+    Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    It writes one blank line between a list item's paragraph holding text and a sublist that cannot interrupt a paragraph (an ordered one starting at a number other than 1, or one whose first item is empty), so the sublist reads back as a list and not as more of the paragraph.
 
 ## The two micromark copies
 
