@@ -96,8 +96,10 @@ export function RecordEntry({
         <span className="min-w-0 flex-1 leading-5" data-thread-byline="">
           <RecordAuthor actor={post.author} project={project} />
           {source}
+          <span className="whitespace-nowrap" {...pageChrome}>
+            {" · "}
+          </span>
           <span className="inline-flex h-5 items-center gap-2 whitespace-nowrap align-top">
-            <span {...pageChrome}>{" · "}</span>
             <Timestamp at={post.created_at} />
             <EditedMark at={post.edited_at} deleted={deleted} />
             {deleted !== null || edit !== undefined ? null : (
