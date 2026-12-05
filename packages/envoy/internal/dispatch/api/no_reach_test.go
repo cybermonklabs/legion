@@ -777,7 +777,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
@@ -786,6 +785,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/settings/new-issue":                           "the new-issue settings a person set",
+	"GET /api/v2/settings/delivery":                            "delivery settings",
+	"GET /api/v1/projects/{key}/controller":                    "a project's controller, which its controller session's own write records",
+	"GET /api/v2/projects/{key}/controller":                    "a project's controller, which its controller session's own write records",
 }
 
 // rowFields are the reads that answer an object holding their rows in fields of its own - a
