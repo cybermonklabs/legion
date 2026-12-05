@@ -360,8 +360,8 @@ var excerptsMovedQuery = `
 
 // ExcerptColumns is excerpts as the four parallel arrays a record statement unnests ($3 to $6 of
 // RecordExcerpts' and QueueRecordExcerpts' statements): each target's kind, id, block id and
-// text, at one index. The seed binds the record statement of the release before
-// reference_excerpt_freshness with it too.
+// text, at one index. The seed binds with it too the record statements of the releases before
+// reference_excerpt_freshness and before reference_excerpt_owed, on a schema migrated without them.
 func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
 	kinds = make([]string, 0, len(excerpts))
 	ids = make([]string, 0, len(excerpts))

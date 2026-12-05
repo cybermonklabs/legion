@@ -137,9 +137,11 @@ const owedWorkCounts = `
 // as it stood before reference_excerpt_owed (20261205112557), with no read of an owed row. The
 // rule now also leaves out a document whose owed row holds its latest version, but the seed writes
 // no owed row: it records every document's excerpts at its latest version
-// (refs.QueueRecordExcerpts). So this copy still counts every mention and document the rule would,
-// and it also runs on a schema that carries reference_excerpt_freshness and not
-// reference_excerpt_owed, where a statement naming that table would fail whole.
+// (refs.QueueRecordExcerpts, or recordExcerptsBeforeOwed on a schema with no
+// reference_excerpt_owed, which writes the freshness as that does). So this copy still counts
+// every mention and document the rule would, and it also runs on a schema that carries
+// reference_excerpt_freshness and not reference_excerpt_owed, where a statement naming that table
+// would fail whole.
 const staleExcerptCounts = `
 	select (select count(*) from refs r
 	         cross join lateral (select coalesce(max(v.number), 0) as number from artifact_versions v
