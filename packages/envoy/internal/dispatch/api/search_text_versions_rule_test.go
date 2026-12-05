@@ -765,16 +765,16 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 
 // r3RankOnStored is statement with each keyword arm's match ranked on the vector its row stores
 // (match_search) in place of its whole vector (search): each select of text_matched ranks on
-// match_search, and the first select's subquery carries match_search beside search for the select
-// over it to rank on (searchAsOfVersions). It is r3StoredRankSwitch's statement, and refuses a
-// statement that does not hold the subquery's columns once and text_matched's rank twice.
+// match_search, and each select's subquery carries match_search beside search for the select over
+// it to rank on (searchAsOfVersions). It is r3StoredRankSwitch's statement, and refuses a
+// statement that does not hold the subqueries' columns twice and text_matched's rank twice.
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
 	ranked := searchKeywordRank("v.search") + " as r\n"
-	if strings.Count(statement, carried) != 1 || strings.Count(statement, ranked) != 2 {
-		return "", fmt.Errorf("the keyword statement does not hold %q once and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
+	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
+		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
-	statement = strings.Replace(statement, carried, "v.search, v.match_search from text_versions v", 1)
+	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
 	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
 }
 

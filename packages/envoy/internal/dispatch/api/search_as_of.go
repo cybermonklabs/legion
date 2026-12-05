@@ -31,9 +31,10 @@ import (
 //     and keeps and ranks the versions whose whole vector (search) the query matches
 //     (searchAsOfVersions), since an issue version that the keyword fill's background pass
 //     narrowed stores its spec's lexemes without positions. The relation puts a whole vector
-//     together once for each version the index matched at the cut, and the recheck and the rank
-//     read that one value. A comment or a message that has a present deleted_at gives no hit
-//     (decision 14).
+//     together once for each version at the cut that text_matched reads - each version the index
+//     matched, or each version of the search's kinds where the query has no part the index can
+//     answer - and the test of the whole query and the rank read that one value. A comment or a
+//     message that has a present deleted_at gives no hit (decision 14).
 //   - The keyword arms of comments, asks and messages read each post's issue at the cut once for
 //     all its matched posts, and a post's own columns from its present row; a column a write
 //     changes they read from the shadow only where a filter or the page needs it
@@ -74,14 +75,15 @@ import (
 //     whole vector does, since the two hold the same lexemes. It tests the whole query, and ranks
 //     each match, on the version's whole vector, search, which the relation puts together for a
 //     narrowed row from the row and its spec version's vector (store.TextVersions), once for each
-//     version at the cut that the index matched. As one relation joined by each arm, the planner
-//     took the table's versions at the cut as the outer side, for an estimate of a few dozen rows
-//     (it cannot read how many versions a later version ends), joined each version to its item's
-//     shadow, and tested the match last: on a copy of production's event log, every comment of a
-//     cut, and more than two minutes for a search at the newest cut. It carries each match's rank
-//     (searchKeywordRank) in place of its vector, so its rows are small, and not the relation's
-//     deleted_at, which the relation reads from the post's present row by its primary key:
-//     text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
+//     version at the cut that a select of it reads: each version the index matched in the first,
+//     and each version of the search's kinds in the second (below). As one relation joined by each
+//     arm, the planner took the table's versions at the cut as the outer side, for an estimate of a
+//     few dozen rows (it cannot read how many versions a later version ends), joined each version
+//     to its item's shadow, and tested the match last: on a copy of production's event log, every
+//     comment of a cut, and more than two minutes for a search at the newest cut. It carries each
+//     match's rank (searchKeywordRank) in place of its vector, so its rows are small, and not the
+//     relation's deleted_at, which the relation reads from the post's present row by its primary
+//     key: text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
 //     that column from the row itself when not. When ranksFirst, it carries the version's
 //     project_key too, which text_standing narrows by.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
@@ -116,10 +118,16 @@ import (
 //
 // A query whose querytree is T - every part of it negated (-word), or an | with a negated
 // operand - has no part the index can answer, and T cast to tsquery is the lexeme T. The second
-// select reads such a query: it tests the whole query and ranks in one select over text_versions.
-// Each select is gated by the query's querytree (searchAsOfQueryTree), a scalar subquery of q that
-// PostgreSQL computes once and tests as a one-time filter, so the select that does not apply reads
-// nothing and casts nothing.
+// select reads such a query: its subquery reads the versions at the cut of the kinds the search
+// asks for, each with its whole vector, and the select over it tests the whole query on that
+// vector and ranks each match on it. The subquery ends in OFFSET 0, as the first select's does,
+// so the planner does not flatten the relation into the select: the relation puts each version's
+// whole vector together once, in the subquery, and the test and the rank both read that one
+// value. Flattened, the select would copy the relation's search expression into the test and the
+// rank, and so read twice, for each issue version at the cut, its mark and, for a narrowed one,
+// its spec version's vector. Each select is gated by the query's querytree (searchAsOfQueryTree),
+// a scalar subquery of q that PostgreSQL computes once and tests as a one-time filter, so the
+// select that does not apply reads nothing and casts nothing.
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
@@ -139,8 +147,10 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
-		"    from text_versions v, q\n" +
-		"   where " + searchAsOfQueryTree + " = 'T' and v.search @@ q.tsq" + onlyKinds + "\n" +
+		"    from (select " + columns + "v.search from text_versions v, q\n" +
+		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + "\n" +
+		"          offset 0) v, q\n" +
+		"   where v.search @@ q.tsq\n" +
 		"),\n" + posts + searchAsOfIssues
 }
 
