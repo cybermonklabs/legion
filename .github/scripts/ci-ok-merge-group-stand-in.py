@@ -88,6 +88,9 @@ The knobs, read at each request:
                generation, this one included (1 for the first). A rule's fields:
                  latency   fake seconds the request takes: the server moves the clock that far
                            before it answers (fractions allowed).
+                 lag       fake seconds the route's own answer lags the clock: it is the answer
+                           GitHub would have given that long before (fractions allowed), as one of
+                           GitHub's answers can trail another's.
                  answer    what it answers in place of the route's own answer:
                              502             a 502 Bad Gateway;
                              spent           a 403 with x-ratelimit-remaining: 0 and
@@ -127,8 +130,10 @@ one line for each job whose state is not its own listed conclusion, `<job>\tuplo
 It reads GitHub as the real script does, through the stand-in GitHub over http_proxy (its own run
 list, `attempts/1` and `attempts/1/jobs` of each replacement run it knows, and a failed or
 cancelled job's annotations), so its answers and the wait's can differ as GitHub's two answers
-can, writes each read and its status to <state dir>/replace-reads-<call>.json, and exits 1 when
-GitHub refuses one, as the real script does for a read refused at every attempt.
+can, writes each read and its status to <state dir>/replace-reads-<call>.json (with the status of
+the run an `attempts/1` read answered, and of each replacement run of this run a page of its run
+list gave), and exits 1 when GitHub refuses one, as the real script does for a read refused at
+every attempt.
 
 It follows the rules of the replacement work's plan (its rows WK and CL, named below), over the
 classes of a job it reads off the job and its annotations: `success` and `skipped` as listed
@@ -175,16 +180,21 @@ was cancelled from outside, else the job of ci.yaml it is under. Each call:
 Its state is CI_OK_REPLACE_STATE/stand-in-replace.json; the plan's `initial` starts it, a record
 already uploaded and dispatches already made. The plan:
   {"run_shape": "<a workflow_runs list whose first run each dispatched run is made from>",
+   "artifact_shape": "<an artifact list whose first artifact each artifact of a dispatched run is made from>",
    "initial": {"uploaded": true, "dispatched": [{"work": "<w>", "attempt": <n>, "at": <epoch>}]},
    "classes": {"<job id>": "<class>"},
    "works": {"<w>": [<attempt 1>, <attempt 2>]}}
 each attempt `{"run": <id>, "returns_id": true, "listed_after": <s>, "jobs": "<template file>",
 "latest": "<template file>", "suite": <check suite id>, "complete_after": <s>, "conclusion": "<c>",
-"refuse": "<status and message>"}`, all but `run` and `jobs` optional: a template is a JSON array
-of job objects whose times (and their steps') are seconds after the dispatch; `latest` is the
-listing of a re-run attempt 2, which jobs-<id>.json and the commit routes serve; the run completes
-`complete_after` seconds after its dispatch, or 2 seconds after the last of its attempt 1's jobs
-ends, as GitHub completed run 47327695112 (last job 13:35:56Z, attempt 1 `updated_at` 13:35:58Z).
+"refuse": "<status and message>", "artifacts": [{"id": <a>, "created_after": <s>}]}`, all but `run`
+and `jobs` optional: a template is a JSON array of job objects whose times (and their steps') are
+seconds after the dispatch; `latest` is the listing of a re-run attempt 2, which jobs-<id>.json and
+the commit routes serve; the run completes `complete_after` seconds after its dispatch, or 2
+seconds after the last of its attempt 1's jobs ends, as GitHub completed run 47327695112 (last job
+13:35:56Z, attempt 1 `updated_at` 13:35:58Z); `artifacts` are its `changes-outputs` artifacts, in
+the order its artifact list gives them, each created `created_after` seconds after the dispatch
+(the case writes each one's zip-<a>.zip), each the plan's artifact shape with its id, name, URLs,
+times and run.
 Read by `.github/scripts/ci-ok-merge-group.test.sh`.
 """
 
@@ -539,7 +549,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = 301
             self.send(301, b"moved", "text/plain; charset=utf-8", [("Location", rule["location"])])
         else:
-            status = self.route(target.path, dict(urllib.parse.parse_qsl(target.query)), if_none_match, data, now)
+            status = self.route(target.path, dict(urllib.parse.parse_qsl(target.query)), if_none_match, data,
+                                now - float(rule.get("lag", 0)))
         STAND.append("answers", f"{STAND.clock.read():.3f}\t{status}\t{self.command}\t{path_q}\t{latency}")
 
     def route(self, path: str, params: dict[str, str], if_none_match: str | None, data: bytes, now: float) -> int:
@@ -737,6 +748,11 @@ class Replace:
         while True:
             body, link = self.get(f"{route}&page={page}")
             items += body[key]
+            if key == "workflow_runs":
+                # The status the list gave each replacement run of this run: a case reads off it the
+                # read on which the stand-in first saw a run completed.
+                self.reads[-1]["runs"] = [{"id": r["id"], "status": r.get("status")} for r in body[key]
+                                          if str(r.get("display_title", "")).startswith(f"CI replacement: run {self.run}, ")]
             found = re.search(r'[?&]page=(\d+)[^>]*>; rel="next"', link)
             if not found:
                 return items
@@ -853,6 +869,19 @@ class Replace:
         write_json(os.path.join(self.srv, f"jobs-{run_id}-attempt1.json"), first)
         write_json(os.path.join(self.srv, f"jobs-{run_id}.json"), latest or first)
         write_json(os.path.join(self.srv, f"run-{run_id}.json"), run)
+        if "artifacts" in spec:
+            artifact: dict[str, Any] = {}
+            if "artifact_shape" in self.plan:
+                with open(self.plan["artifact_shape"], encoding="utf-8") as handle:
+                    artifact = {k: v for k, v in json.load(handle)["artifacts"][0].items() if k not in ("node_id", "digest")}
+            made = []
+            for a in spec["artifacts"]:
+                created, url = iso(at + float(a["created_after"])), f"{API}/repos/{self.repo}/actions/artifacts/{a['id']}"
+                made.append({**artifact, "id": a["id"], "name": "changes-outputs", "url": url, "archive_download_url": f"{url}/zip",
+                             "created_at": created, "updated_at": created,
+                             "workflow_run": {**artifact.get("workflow_run", {}), "id": run_id, "head_branch": self.branch,
+                                              "head_sha": self.head_sha}})
+            write_json(os.path.join(self.srv, f"artifacts-{run_id}.json"), made)
         listed = os.path.join(self.srv, "workflow-runs.json")
         with open(listed + ".lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
