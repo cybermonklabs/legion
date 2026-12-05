@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The retro of no phase (dispatch://INFRA-5602, dispatch://INFRA-6539). An issue Legion started
-// whose last run had no retro gets that retro after its close, and on the line of the retro beside
-// the merge the pass of its task's last step opens it beside the merger: the close or move keeps
-// the retro's agent and its session, starts its step row, and hands it a task with no phase,
-// fenced on the run's record (record.RunRetro) rather than on the issue's phase. Every close of an
+// The retro of no phase (dispatch://INFRA-5602). An issue Legion started whose last run had no
+// retro gets that retro after its close, and on the line of the retro beside the merge the pass of
+// its task's last step opens it beside the merger: the close or move keeps the retro's agent and
+// its session, starts its step row, and hands it a task with no phase, fenced on the run's record
+// (record.RunRetro) rather than on the issue's phase. Every close of an
 // issue runs through leave, which asks retroAtClose once and opens the retro with
 // openRetroAfterClose. The retro ends by its report (retroReported), at its bound
 // (retroBoundEnded), at the merger's return out of merging (endRetroAtReturn), or at the start of
