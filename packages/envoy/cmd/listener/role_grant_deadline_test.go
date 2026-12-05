@@ -22,8 +22,7 @@ func TestATakeoverGrantWaiterStopsWhenItsContextEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	consumer, _ := bus.SessionConsumerName("envoy-consumer-grant-probe")
-	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer)
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.LIST."+bus.Stream)
 	delivery, err := connectSessionDelivery([]string{relay.URL()}, 0, client, logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatal(err)
