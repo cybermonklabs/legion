@@ -7,7 +7,8 @@ GATE = harness("ci_ok_merge_group_test", "Test the merge-group verdict's wait (a
     (f"{SCRIPTS}/ci-ok-judged.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_judged` runs it: the declared set"),
     (f"{SCRIPTS}/ci-ok-ended.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_ended` runs it: the rule"),
     (f"{SCRIPTS}/ci-ok-merge-group-stand-in.py",
-     "the stand-in GitHub the harness starts, and the as-of transform `.github/scripts/ci-ok-merge-group.test.sh#as_of` runs"),
+     "the stand-in GitHub the harness starts, the as-of transform `.github/scripts/ci-ok-merge-group.test.sh#as_of` runs, "
+     "and the stand-in of the replacement script that the harness's own ci-ok-replace.sh runs (`replace`)"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/ci-ok-merge-group.sh#$script_dir/gh-read.sh` sources it for every read of the wait, "
                               "and the harness's NC rows run mutants of a copy of it"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-merge-group.sh#wait_inputs` reads ci-ok's classes through it, and "

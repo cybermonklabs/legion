@@ -141,7 +141,7 @@ jq -r --slurpfile src jobs-47317346894.json '
   ' jobs-47251097814.json | scrub > jobs-47251097814-recovery.json
 ```
 
-The replacement runs that those tests read are listings the test file builds of its own, not files here.
+The replacement runs that those tests read are built by the test file, as "What the rows of a replacement build" says.
 
 ## `jobs-47317346894.json`
 
@@ -415,3 +415,22 @@ At 2026-12-05T04:10:20Z, `ci.yaml` and `dispatch-browser.yaml` of each of those 
 | `workflows-b8f42b1fc540ba5cda25c534a4f5b34411bfe3b4/` | 47370278761 | planner's capture, version 6 | 2026-12-05 |
 | `workflows-f51e6e3b03071e3119489352b32bd600c61b0fa3/` | 47373433991 | planner's capture, version 6 | 2026-12-05 |
 | `workflows-0aea86f5657ece1119b3158ad967aa9f577590ed/` | 47376410725 | planner's capture, version 4 | 2026-12-04 |
+
+## What the rows of a replacement build
+
+No replacement run exists until the replacement script of the merge-group replacement work lands on `main`, so the rows of a replacement in `ci-ok-merge-group.test.sh` build what they serve from the captures here, with the edits below, each in the test file beside its row.
+Nothing below is a file here.
+
+- The run before is run 47251097814 through `jobs-47251097814-recovery.json`, with the row's edits of its times: `upto(s)` brings every time after T0 + s (T0 is 02:55:57Z) to T0 + s, so the jobs a row does not watch end by then and the row stays short; `cancel(name; s)` cancels a job from outside at T0 + s; `test_ok` ends `test / test` with `success`, for a row whose cancelled work is another one; and `bare_shard(s)` lists `dispatch-browser / shard` once, cancelled, in place of its six legs, as GitHub lists a matrix job cancelled before its legs were made, from run 47376410725's `dispatch-browser-pr / shard` (job 145204519983), the same job of the same file under the other caller.
+  The real cancel of `test / test` (job 144773559520, step 74 cancelled at 02:55:53Z, the job listed completed at 02:56:01Z) is kept wherever a row reads it.
+- That run's event is not captured: the rows give it the run's head, the base 8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e and the group's branch `gh-readonly-queue/main/pr-6921-<base>`.
+- That run's `changes-outputs.json` is built from the recovery listing and the `selected_by` that `ci-ok-classes.sh --outputs` reads off its head's workflow files: an output is `"true"` where no job it selects ended `skipped`, so a recovered NEEDS passes `ci-ok.sh`; it is served as artifact 900011, created at 02:38:00Z, while that run's `changes` ran.
+- A replacement run is made by the stand-in of the replacement script at the moment it dispatches, from a template the row writes: a JSON array of job objects of this directory's shapes, the jobs of `jobs-47251097814-recovery.json` (its `changes`, `test / test` with its cancelled step ended as the job ends, each job of a caller), with new ids and each time, and each of its steps' times, as seconds after the dispatch, so a dispatch that comes later makes a run that ends later.
+  A run completes 2 seconds after its last job ends, as GitHub completed run 47327695112 (last job 13:35:56Z, attempt 1 `updated_at` 13:35:58Z), unless the row gives another time.
+  Where a row needs a job on the second page of 100 of a replacement's attempt-1 jobs, the template adds jobs of a name no workflow declares (`padding <n>`) before it.
+- The replacement of row R14d is run 47327695112 itself, its check suite 127986082551: its attempt 1 is `jobs-47327695112-attempt1.json` and its re-run attempt 2 is `jobs-47327695112-latest.json`, each without the caller `test`, which that pull-request run skipped whole, and with this run's `test / test` added (new ids in each attempt), times as above, and 15 `padding <n>` jobs in attempt 1, so `test / test` is on its second page.
+- A dispatched run's object, and its entry in the run list the wait and the stand-in read, is the first run of `wfruns-dispatch-completed.json` with the fields a replacement has: its id, `display_title` the replacement title of this run, work, attempt and head, `head_branch` the group's branch, `head_sha` the group's head, `event` `workflow_dispatch`, `actor` and `triggering_actor` `github-actions[bot]`, its check suite, and its times; its `status` and `conclusion` are those of the moment each request reads it.
+  The capture's own actor, `legion-implementer[bot]`, is one the wait's filter refuses.
+- The other runs of row R42b's lists are the run of `wfruns-dispatch-short.json` moved onto the group's branch and head: one dispatched by a person (`monalisa`), one by `github-actions[bot]` whose title names another run, each with a running `lint / lint` of its own at the head, and, for the row whose replacement must be on the list's second page, 100 dispatches by the person, newer than it.
+- The check runs the polls read are not hand-edited pages: the stand-in GitHub lists, at the head, the check run of each job of each run the row serves (the run before and each replacement, both attempts of one), so a page holds the check runs of two suites, or three, as the row's runs make them.
+- The annotations of a job that failed on the marker of a cancel from outside upstream (row R7) have the shape GitHub gives a failure annotation of a check run, the message `cancelled from outside, upstream: <producer>`.

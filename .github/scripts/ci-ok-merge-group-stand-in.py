@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The stand-in GitHub of `.github/scripts/ci-ok-merge-group.test.sh`, and the as-of transform it
-serves captured job listings through.
+"""The stand-in GitHub of `.github/scripts/ci-ok-merge-group.test.sh`, the as-of transform it
+serves captured job listings through, and the stand-in of the replacement script's `verdict` call.
 
     python3 .github/scripts/ci-ok-merge-group-stand-in.py as-of <jobs json> <iso-or-epoch>
     python3 .github/scripts/ci-ok-merge-group-stand-in.py serve <state dir> <port file>
+    python3 .github/scripts/ci-ok-merge-group-stand-in.py replace <state dir> <call> <jobs file>
 
 The as-of transform shapes a captured listing (a JSON array of job objects, or a jobs-route page
 `{jobs: [...]}`) as GitHub listed it at a time `t`:
@@ -33,7 +34,22 @@ it with a rename, so a reader never sees half a time and two writers never lose 
 
 The data, by run id <id>, artifact id <a> and check-run id <c>:
   run-<id>.json        the run object `actions/runs/<id>` answers (its head_sha and check_suite_id
-                       place its jobs' check runs on the commit routes).
+                       place its jobs' check runs on the commit routes), and
+                       `actions/runs/<id>/attempts/1` too, with run_attempt 1. A run the stand-in
+                       of the replacement script dispatched (below) carries `stand_in_completed_at`
+                       (an epoch, or null for never) and `stand_in_conclusion`: both routes answer
+                       it `in_progress`, conclusion null, before that time, and `completed` with
+                       that conclusion from it on, with `updated_at` the time it changed, and take
+                       the two fields off.
+  jobs-<id>-attempt1.json  the listing of the run's attempt 1, as jobs-<id>.json is written:
+                       `actions/runs/<id>/attempts/1/jobs` answers it, or jobs-<id>.json where it
+                       is absent, as the jobs route answers its listing.
+  workflow-runs.json   a JSON array of run objects: `actions/workflows/ci.yaml/runs` lists those
+                       whose `event` and `head_branch` are its `event` and `branch` (each where it
+                       names one), listed while the clock is at or after their `listed_from` (taken
+                       off), each as the run route answers a run, newest `created_at` first as
+                       GitHub lists them, `per_page` (default 30, at most 100) a page with
+                       GitHub's `Link` header, `{total_count, workflow_runs}`.
   jobs-<id>.json       the run's whole listing, every job with its own times: the jobs route
                        answers it as of the clock (the as-of transform), `per_page` (default 30, at
                        most 100) jobs a page with GitHub's `Link` header, `{total_count, jobs}`.
@@ -47,7 +63,8 @@ The data, by run id <id>, artifact id <a> and check-run id <c>:
                        and before its `listed_until` (epochs or ISO times, each optional; both are
                        taken off the object served).
   annotations-<c>.json the annotations of a check run (an empty array where it is absent).
-`commits/<sha>/check-runs` lists the check run of each job of each run whose head_sha is <sha>, as
+`commits/<sha>/check-runs` lists the check run of each job of each run whose head_sha is <sha> (in
+jobs-<id>.json and, for a run with one, jobs-<id>-attempt1.json, each job once), as
 of the clock (its id the job's id, its check_suite.id the run's check_suite_id, its status and
 conclusion the job's, and its external_id a UUID made from the job's id, as GitHub gives a job's
 own check run one), and the extra ones, filtered by `status` and `check_name` as GitHub filters
@@ -61,9 +78,13 @@ route is answered 404.
 The knobs, read at each request:
   generation   a token the case writes for each run it drives: the counts of the rules below
                start again at each new token.
-  rules.json   a JSON array of rules; a request takes the first rule whose `route`, a Python
-               regular expression, matches `<METHOD> <path>?<query>` and whose `attempts`, where
-               it names them, hold the number of requests that rule's route has matched in this
+  rules.json   a JSON array of rules; a request takes the first rule that holds for it: its
+               `route`, a Python regular expression, matches `<METHOD> <path>?<query>`; its
+               `agent`, where it names one, a regular expression, matches the request's
+               User-Agent (gh sends `GitHub CLI <version>`, curl `curl/<version>`, and the
+               stand-in of the replacement script `ci-ok-replace-stand-in`); the clock is at or
+               after its `from` (an epoch or ISO time), where it names one; and its `attempts`,
+               where it names them, hold the number of requests that rule has held for in this
                generation, this one included (1 for the first). A rule's fields:
                  latency   fake seconds the request takes: the server moves the clock that far
                            before it answers (fractions allowed).
@@ -88,11 +109,82 @@ A request whose rule names no answer gets the route's own answer after its laten
 
 The logs:
   log       one line a request as it arrives: `<clock>\t<METHOD>\t<path>?<query>\t<If-None-Match
-            or ->`.
+            or ->\t<User-Agent>`.
   answers   one line a request as it is answered: `<clock>\t<status or ->\t<METHOD>\t<path>?<query>
             \t<latency>`, `-` for a request answered nothing (closed, or held until its client
             went away).
   patches   `<clock>\t<check run id>\t<body>` for each PATCH.
+
+`replace` is the stand-in of `.github/scripts/ci-ok-replace.sh verdict <jobs file>`, in the form
+the merge-group replacement work agreed for that script (not yet on main), which the test's own
+ci-ok-replace.sh runs where a row writes <state dir>/replace-plan.json. It reads the env of that
+call (CI_OK_REPLACE_STATE, MERGE_GROUP_WORK_UPLOAD, BASE_SHA, HEAD_SHA, HEAD_REF,
+GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the declared set the wait keeps in
+CI_OK_REPLACE_STATE/declared.json in place of the workflow files the real script reads. It prints
+one line for each job whose state is not its own listed conclusion, `<job>\tupload\t<dir>`,
+`<job>\treplacing\t<run id|pending>`, `<job>\treplaced\t<conclusion>\t<run id>` or
+`<job>\tno-replacement\t<cause>`, and a class line on stderr for each ended job of the jobs file.
+It reads GitHub as the real script does, through the stand-in GitHub over http_proxy (its own run
+list, `attempts/1` and `attempts/1/jobs` of each replacement run it knows, and a failed or
+cancelled job's annotations), so its answers and the wait's can differ as GitHub's two answers
+can, writes each read and its status to <state dir>/replace-reads-<call>.json, and exits 1 when
+GitHub refuses one, as the real script does for a read refused at every attempt.
+
+It follows the rules of the replacement work's plan (its rows WK and CL, named below), over the
+classes of a job it reads off the job and its annotations: `success` and `skipped` as listed
+(CL2, CL3); a cancelled job is cancelled from outside (CL7) unless an annotation starts "The job
+has exceeded the maximum execution time of" (its own limit, CL5); a failed job whose annotations
+hold one marker `cancelled from outside, upstream: <producer>` was cancelled from outside upstream
+(CL9), and any other failed job failed on its own (CL10); the plan's `classes` (by job id)
+overrides a class, for one the stand-in does not read, such as CL9b. The work of a job cancelled
+from outside is `changes` when changes is (WK20), else its producer's for a CL9 job whose producer
+was cancelled from outside, else the job of ci.yaml it is under. Each call:
+  - a failure of the entry (CL5, CL6, CL6b, CL6c, CL10) of a judged job of the jobs file fails the
+    group: every work gets `no-replacement`, "the group fails already: <job> failed", with no
+    dispatch and no read of a replacement (WK2, WK22); one of an owed job of a replacement, or of
+    its own changes, gives its work `no-replacement`, "the group fails already: <job> of
+    replacement run <id> ended <conclusion>" (WK14b); and a work's `no-replacement` gives every
+    other work `no-replacement` too (WK22). Each such line is for a job of the work the jobs file
+    lists completed, and a job still running gets none;
+  - a work with no replacement yet, before the record of merge-group-work is uploaded and with
+    MERGE_GROUP_WORK_UPLOAD empty, has the record (the base, the head and changes' result; no
+    outputs, which nothing these rows read takes) written into CI_OK_REPLACE_STATE/
+    merge-group-work and `upload` for each of its jobs (WK5); with MERGE_GROUP_WORK_UPLOAD
+    `failure`, `no-replacement`, "the upload of merge-group-work failed" (WK6); else it is
+    dispatched (WK7), and read from the next call on;
+  - a dispatch logs `<clock>\t<work>\t<attempt>\t<run id>\t<id|pending>` to <state dir>/
+    replace-dispatches and makes the run the plan gives that work and attempt: its run object, its
+    listings and its entry in workflow-runs.json, each time of its template moved to the clock of
+    the dispatch; a dispatch the plan refuses gives `no-replacement`, "GitHub refused the
+    dispatch: <the plan's status and message>" (WK9);
+  - a dispatch that returned no run id stays `replacing pending` until its run list shows a run of
+    github-actions[bot] at HEAD_SHA whose title is the replacement title of this run, work and
+    attempt (WK8);
+  - while the newest replacement runs, `replacing <its id>` for each job of the work in the jobs
+    file and in that replacement (WK11); an owed job of it, or its changes, cancelled from outside
+    dispatches attempt 2 (WK14), or, in attempt 2, gives `no-replacement`, "the third cancel from
+    outside of <work> in this group" (WK15);
+  - once its attempt 1 has completed: `no-replacement`, "replacement run <id> was cancelled", where
+    that attempt's conclusion is cancelled (WK12d); "replacement run <id>: changes ended <c>" or
+    "replacement run <id> has no changes job" where its changes did not succeed (WK12c);
+    `replacing` while a job of the work in the jobs file has not ended, or is a job its caller's
+    file declares that the jobs file does not list yet, or another replacement of the work runs,
+    or a dispatch of it is pending (WK12b); "replacement run <id> did not run <job>" for a job
+    cancelled from outside that it does not list, or lists skipped (WK13); else `replaced
+    <conclusion> <id>` for each job of the work it lists (WK12).
+Its state is CI_OK_REPLACE_STATE/stand-in-replace.json; the plan's `initial` starts it, a record
+already uploaded and dispatches already made. The plan:
+  {"run_shape": "<a workflow_runs list whose first run each dispatched run is made from>",
+   "initial": {"uploaded": true, "dispatched": [{"work": "<w>", "attempt": <n>, "at": <epoch>}]},
+   "classes": {"<job id>": "<class>"},
+   "works": {"<w>": [<attempt 1>, <attempt 2>]}}
+each attempt `{"run": <id>, "returns_id": true, "listed_after": <s>, "jobs": "<template file>",
+"latest": "<template file>", "suite": <check suite id>, "complete_after": <s>, "conclusion": "<c>",
+"refuse": "<status and message>"}`, all but `run` and `jobs` optional: a template is a JSON array
+of job objects whose times (and their steps') are seconds after the dispatch; `latest` is the
+listing of a re-run attempt 2, which jobs-<id>.json and the commit routes serve; the run completes
+`complete_after` seconds after its dispatch, or 2 seconds after the last of its attempt 1's jobs
+ends, as GitHub completed run 47327695112 (last job 13:35:56Z, attempt 1 `updated_at` 13:35:58Z).
 Read by `.github/scripts/ci-ok-merge-group.test.sh`.
 """
 
@@ -113,11 +205,18 @@ import socketserver
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from typing import Any
 
 API = "http://api.github.localhost"
+
+
+def iso(epoch: float) -> str:
+    """An epoch as GitHub writes a time, whole seconds in UTC."""
+    return dt.datetime.fromtimestamp(int(epoch), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_time(value: Any) -> float:
@@ -258,6 +357,20 @@ def paged(items: list[Any], params: dict[str, str], default: int, cap: int) -> t
     return items[(page - 1) * size:page * size], page, last
 
 
+def run_as_of(run: dict[str, Any], now: float) -> dict[str, Any]:
+    """A run object as of `now`: a run the replacement stand-in dispatched (`stand_in_completed_at`)
+    is `in_progress` until that time and `completed` with `stand_in_conclusion` from it on; the
+    stand-in's own fields are taken off, and any other run is served as it is."""
+    out = {k: v for k, v in run.items() if not k.startswith("stand_in_") and k != "listed_from"}
+    if "stand_in_completed_at" in run:
+        done = run["stand_in_completed_at"]
+        if done is not None and now >= float(done):
+            out.update(status="completed", conclusion=run.get("stand_in_conclusion"), updated_at=iso(done))
+        else:
+            out.update(status="in_progress", conclusion=None, updated_at=iso(now))
+    return out
+
+
 class Stand:
     """The state the threads share: the files of the state dir, and each generation's counts."""
 
@@ -289,13 +402,17 @@ class Stand:
         with self.lock, open(self.file(name), "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
 
-    def rule(self, request: str) -> dict[str, Any]:
+    def rule(self, request: str, agent: str, now: float) -> dict[str, Any]:
         """The first rule that holds for this request, counted in this generation."""
         generation = self.text("generation")
         chosen: dict[str, Any] = {}
         with self.lock:
             for index, rule in enumerate(self.json("rules.json", [])):
                 if not re.search(rule["route"], request):
+                    continue
+                if "agent" in rule and not re.search(rule["agent"], agent):
+                    continue
+                if "from" in rule and now < parse_time(rule["from"]):
                     continue
                 key = (generation, index)
                 self.counts[key] = self.counts.get(key, 0) + 1
@@ -310,8 +427,11 @@ class Stand:
                 run = json.load(handle)
             if run.get("head_sha") != sha:
                 continue
-            listing = self.json(f"jobs-{run['id']}.json", [])
-            for job in listing_as_of(listing, now):
+            listing = listing_as_of(self.json(f"jobs-{run['id']}.json", []), now)
+            seen = {job["id"] for job in listing}
+            listing += [job for job in listing_as_of(self.json(f"jobs-{run['id']}-attempt1.json", []), now)
+                        if job["id"] not in seen]
+            for job in listing:
                 runs.append({
                     "id": job["id"], "name": job["name"], "node_id": job.get("node_id"),
                     "head_sha": sha, "external_id": str(uuid.uuid5(uuid.NAMESPACE_OID, str(job["id"]))),
@@ -370,8 +490,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         request = f"{self.command} {path_q}"
         if_none_match = self.headers.get("If-None-Match")
         arrival = STAND.clock.read()
-        STAND.append("log", f"{arrival:.3f}\t{self.command}\t{path_q}\t{if_none_match or '-'}")
-        rule = STAND.rule(request)
+        agent = self.headers.get("User-Agent") or "-"
+        STAND.append("log", f"{arrival:.3f}\t{self.command}\t{path_q}\t{if_none_match or '-'}\t{agent}")
+        rule = STAND.rule(request, agent, arrival)
         latency = float(rule.get("latency", 0))
         answer = str(rule.get("answer", ""))
         if answer == "slow":
@@ -437,11 +558,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json_answer(200, {"id": int(m.group(1))})
         if self.command != "GET":
             return self.json_answer(404, {"message": "Not Found"})
-        if m := re.fullmatch(r"actions/runs/(\d+)", rest):
+        if m := re.fullmatch(r"actions/runs/(\d+)(/attempts/1)?", rest):
             run = STAND.json(f"run-{m.group(1)}.json")
-            return self.json_answer(200, run) if run is not None else self.json_answer(404, {"message": "Not Found"})
-        if m := re.fullmatch(r"actions/runs/(\d+)/jobs", rest):
+            if run is None:
+                return self.json_answer(404, {"message": "Not Found"})
+            run = run_as_of(run, now)
+            if m.group(2):
+                run["run_attempt"] = 1
+            return self.json_answer(200, run)
+        if m := re.fullmatch(r"actions/runs/(\d+)/(attempts/1/)?jobs", rest):
             listing = STAND.json(f"jobs-{m.group(1)}.json")
+            if m.group(2):
+                listing = STAND.json(f"jobs-{m.group(1)}-attempt1.json", listing)
             if listing is None:
                 return self.json_answer(404, {"message": "Not Found"})
             jobs = listing_as_of(listing, now)
@@ -449,6 +577,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kept = {k: v for k, v in params.items() if k != "page"}
             link = link_header(path, kept, number, last)
             return self.json_answer(200, {"total_count": len(jobs), "jobs": page}, [("Link", link)] if link else [])
+        if rest == "actions/workflows/ci.yaml/runs":
+            listed = sorted((run_as_of(r, now) for r in STAND.json("workflow-runs.json", [])
+                             if ("listed_from" not in r or parse_time(r["listed_from"]) <= now)
+                             and ("event" not in params or r.get("event") == params["event"])
+                             and ("branch" not in params or r.get("head_branch") == params["branch"])),
+                            key=lambda r: (parse_time(r["created_at"]), r["id"]), reverse=True)
+            page, number, last = paged(listed, params, 30, 100)
+            kept = {k: v for k, v in params.items() if k != "page"}
+            link = link_header(path, kept, number, last)
+            return self.json_answer(200, {"total_count": len(listed), "workflow_runs": page},
+                                    [("Link", link)] if link else [])
         if m := re.fullmatch(r"actions/runs/(\d+)/artifacts", rest):
             listed = [a for a in STAND.json(f"artifacts-{m.group(1)}.json", [])
                       if ("name" not in params or a.get("name") == params["name"]) and parse_time(a["created_at"]) <= now]
@@ -510,6 +649,369 @@ def serve(state: str, portfile: str) -> int:
     return 0
 
 
+MARKER = re.compile(r"^cancelled from outside, upstream: (.+)$")
+OWN_LIMIT = "The job has exceeded the maximum execution time of"
+OUTSIDE = ("CL7", "CL8", "CL9", "CL9b")
+
+
+class Refused(Exception):
+    """A read of the replacement stand-in that GitHub refused."""
+
+
+def write_json(path: str, value: Any) -> None:
+    """Writes the file whole, through a rename, so the stand-in GitHub never reads half of it."""
+    temporary = f"{path}.{os.getpid()}"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(value, handle)
+    os.replace(temporary, path)
+
+
+class Replace:
+    """The stand-in of `ci-ok-replace.sh verdict <jobs file>` (the docstring above)."""
+
+    def __init__(self, srv: str, call: str, jobs_file: str) -> None:
+        env = os.environ
+        self.srv, self.call = srv, call
+        self.state_dir = env["CI_OK_REPLACE_STATE"]
+        self.upload = env.get("MERGE_GROUP_WORK_UPLOAD", "")
+        self.repo, self.run = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"]
+        self.base_sha, self.head_sha = env.get("BASE_SHA", ""), env["HEAD_SHA"]
+        self.branch = env["HEAD_REF"].removeprefix("refs/heads/")
+        self.token = env.get("GH_TOKEN", "")
+        self.now = FakeClock(srv).read()
+        self.reads: list[dict[str, Any]] = []
+        self.run_list: list[dict[str, Any]] | None = None
+        self.dispatched_now: set[str] = set()
+        with open(jobs_file, encoding="utf-8") as handle:
+            self.before: list[dict[str, Any]] = json.load(handle)
+        with open(os.path.join(srv, "replace-plan.json"), encoding="utf-8") as handle:
+            self.plan: dict[str, Any] = json.load(handle)
+        with open(os.path.join(self.state_dir, "declared.json"), encoding="utf-8") as handle:
+            declared = json.load(handle)
+        # entry_of: the job of ci.yaml each name the declared set holds is under; legs_of: the legs
+        # of a matrix job by its whole names; callers: each caller's name and its called jobs.
+        self.entry_of: dict[str, str] = {}
+        self.legs_of: dict[str, list[str]] = {}
+        self.callers: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+        for entry in declared:
+            for name in entry["whole"]:
+                self.entry_of[name] = entry["id"]
+            for job in entry.get("jobs", [entry]):
+                for name in job.get("legs", []) + job["whole"]:
+                    self.entry_of[name] = entry["id"]
+                for name in job["whole"]:
+                    self.legs_of[name] = job.get("legs", [])
+            if "jobs" in entry:
+                self.callers[entry["id"]] = (entry["whole"][0], entry["jobs"])
+        self.path = os.path.join(self.state_dir, "stand-in-replace.json")
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                self.state: dict[str, Any] = json.load(handle)
+        except FileNotFoundError:
+            initial = self.plan.get("initial", {})
+            self.state = {"uploaded": bool(initial.get("uploaded")), "record": bool(initial.get("uploaded")),
+                          "works": {}, "classes": {}}
+            for made in initial.get("dispatched", []):
+                work = self.state["works"].setdefault(made["work"], {"attempts": [], "status": None, "lost": []})
+                self.dispatch(made["work"], work, made["attempt"], float(made["at"]), logged=False)
+
+    def get(self, route: str) -> tuple[Any, str]:
+        request = urllib.request.Request(f"{API}/repos/{self.repo}/{route}", headers={
+            "User-Agent": "ci-ok-replace-stand-in", "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as answer:
+                status, link, body = answer.status, answer.headers.get("Link") or "", json.load(answer)
+        except urllib.error.HTTPError as error:
+            self.reads.append({"route": route, "status": error.code})
+            raise Refused(f"{route} answered {error.code}") from error
+        except (OSError, ValueError) as error:
+            self.reads.append({"route": route, "status": None})
+            raise Refused(f"{route}: {error}") from error
+        self.reads.append({"route": route, "status": status})
+        return body, link
+
+    def pages(self, route: str, key: str) -> list[Any]:
+        items: list[Any] = []
+        page = 1
+        while True:
+            body, link = self.get(f"{route}&page={page}")
+            items += body[key]
+            found = re.search(r'[?&]page=(\d+)[^>]*>; rel="next"', link)
+            if not found:
+                return items
+            page = int(found.group(1))
+
+    def read_run(self, run_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        run, _ = self.get(f"actions/runs/{run_id}/attempts/1")
+        self.reads[-1].update(run_status=run.get("status"), run_conclusion=run.get("conclusion"))
+        return run, self.pages(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100", "jobs")
+
+    def classify(self, job: dict[str, Any]) -> tuple[str, str, str | None]:
+        """The class of an ended job (CL2 to CL10), its kind (success, skipped, outside or failure)
+        and, for CL9, the producer its marker names; kept for each job id, which never changes."""
+        key = str(job["id"])
+        if key in self.state["classes"]:
+            code, kind, producer = self.state["classes"][key]
+            return code, kind, producer
+        conclusion, producer = job.get("conclusion"), None
+        if key in self.plan.get("classes", {}):
+            code = self.plan["classes"][key]
+        elif conclusion in ("success", "skipped"):
+            code = "CL2" if conclusion == "success" else "CL3"
+        elif conclusion == "cancelled":
+            notes, _ = self.get(f"check-runs/{job['id']}/annotations")
+            code = "CL5" if any(str(n.get("message", "")).startswith(OWN_LIMIT) for n in notes) else "CL7"
+        elif conclusion == "failure":
+            notes, _ = self.get(f"check-runs/{job['id']}/annotations")
+            markers = [m.group(1) for n in notes if (m := MARKER.match(str(n.get("message", ""))))]
+            code, producer = ("CL9", markers[0]) if len(markers) == 1 else ("CL10", None)
+        else:
+            code = "CL10"
+        kind = {"CL2": "success", "CL3": "skipped"}.get(code, "outside" if code in OUTSIDE else "failure")
+        self.state["classes"][key] = [code, kind, producer]
+        return code, kind, producer
+
+    def of_work(self, name: str, work: str) -> bool:
+        return name in self.entry_of and (work == "changes" or self.entry_of[name] == work)
+
+    def work_of(self, name: str, lost: set[str], klass: dict[str, tuple[str, str, str | None]]) -> str:
+        if "changes" in lost:
+            return "changes"
+        for _ in range(len(lost)):
+            code, _, producer = klass[name]
+            if code != "CL9" or producer not in lost or producer == name:
+                break
+            name = producer
+        return self.entry_of[name]
+
+    def fail(self, work: dict[str, Any], cause: str) -> None:
+        work["status"], work["cause"] = "failed", cause
+
+    def record(self) -> None:
+        """The record of merge-group-work: the base, the head and changes' result (no outputs:
+        nothing these rows read takes them)."""
+        directory = os.path.join(self.state_dir, "merge-group-work")
+        os.makedirs(directory, exist_ok=True)
+        changes = next((j for j in self.before if j["name"] == "changes"), {})
+        write_json(os.path.join(directory, "merge-group-work.json"),
+                   {"base_sha": self.base_sha, "head_sha": self.head_sha, "changes": {"result": changes.get("conclusion")}})
+        self.state["record"] = True
+
+    def dispatch(self, name: str, work: dict[str, Any], attempt: int, at: float, logged: bool = True) -> None:
+        spec = self.plan["works"][name][attempt - 1]
+        returns = spec.get("returns_id", True)
+        if logged:
+            with open(os.path.join(self.srv, "replace-dispatches"), "a", encoding="utf-8") as handle:
+                handle.write(f"{at:.3f}\t{name}\t{attempt}\t{spec.get('run', '-')}\t{'id' if returns else 'pending'}\n")
+            self.dispatched_now.add(name)
+        if "refuse" in spec:
+            self.fail(work, f"GitHub refused the dispatch: {spec['refuse']}")
+            return
+        self.materialize(spec, name, attempt, at)
+        work["attempts"].append({"n": attempt, "run": spec["run"] if returns else None})
+        work["status"] = "replacing"
+
+    def materialize(self, spec: dict[str, Any], work: str, attempt: int, at: float) -> None:
+        """The run of a dispatch, in the stand-in GitHub's files, each time of its templates moved to
+        the time of the dispatch."""
+        run_id = int(spec["run"])
+
+        def template(name: str, run_attempt: int) -> list[dict[str, Any]]:
+            with open(os.path.join(self.srv, name), encoding="utf-8") as handle:
+                jobs = json.load(handle)
+            for job in jobs:
+                for step in [job, *(job.get("steps") or [])]:
+                    for field in ("created_at", "started_at", "completed_at"):
+                        if isinstance(step.get(field), (int, float)):
+                            step[field] = iso(at + step[field])
+                job.update(run_id=run_id, head_sha=self.head_sha, head_branch=self.branch, run_attempt=run_attempt,
+                           run_url=f"{API}/repos/{self.repo}/actions/runs/{run_id}")
+            return jobs
+
+        first = template(spec["jobs"], 1)
+        latest = template(spec["latest"], 2) if spec.get("latest") else None
+        ends = [parse_time(j["completed_at"]) for j in first if j.get("completed_at")]
+        if "complete_after" in spec:
+            completed: float | None = at + float(spec["complete_after"])
+        else:
+            completed = max(ends) + 2 if ends and len(ends) == len(first) else None
+        shape: dict[str, Any] = {}
+        if "run_shape" in self.plan:
+            with open(self.plan["run_shape"], encoding="utf-8") as handle:
+                shape = json.load(handle)["workflow_runs"][0]
+        bot = {**shape.get("actor", {}), "login": "github-actions[bot]", "type": "Bot"}
+        run = {k: v for k, v in shape.items() if k not in ("status", "conclusion", "updated_at")}
+        run.update(
+            id=run_id, name="CI", event="workflow_dispatch", head_branch=self.branch, head_sha=self.head_sha,
+            display_title=f"CI replacement: run {self.run}, work {work}, attempt {attempt}, head {self.head_sha}",
+            run_attempt=2 if latest else 1, check_suite_id=int(spec.get("suite", run_id + 1)),
+            created_at=iso(at), run_started_at=iso(at), actor=bot, triggering_actor=bot,
+            stand_in_completed_at=completed,
+            stand_in_conclusion=spec.get("conclusion")
+            or ("failure" if any(j.get("conclusion") == "failure" for j in first) else "success"))
+        write_json(os.path.join(self.srv, f"jobs-{run_id}-attempt1.json"), first)
+        write_json(os.path.join(self.srv, f"jobs-{run_id}.json"), latest or first)
+        write_json(os.path.join(self.srv, f"run-{run_id}.json"), run)
+        listed = os.path.join(self.srv, "workflow-runs.json")
+        with open(listed + ".lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(listed, encoding="utf-8") as handle:
+                    runs = json.load(handle)
+            except FileNotFoundError:
+                runs = []
+            write_json(listed, runs + [{**run, "listed_from": at + float(spec.get("listed_after", 0))}])
+
+    def find(self, work: str, attempt: int) -> int | None:
+        """WK8: the run of a dispatch that returned no run id, once its run list shows it."""
+        if self.run_list is None:
+            self.run_list = self.pages(
+                f"actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch={self.branch}&per_page=100",
+                "workflow_runs")
+        title = f"CI replacement: run {self.run}, work {work}, attempt {attempt}, head {self.head_sha}"
+        return next((r["id"] for r in self.run_list if (r.get("actor") or {}).get("login") == "github-actions[bot]"
+                     and r.get("head_sha") == self.head_sha and r.get("display_title") == title), None)
+
+    def unlisted(self, work: str, judged: dict[str, dict[str, Any]]) -> bool:
+        """WK12b: a job the work's caller's file declares that the jobs file does not list yet, the
+        caller listed by at least one job of it."""
+        if work not in self.callers:
+            return False
+        caller, jobs = self.callers[work]
+        if not any(self.entry_of.get(n) == work and n != caller for n in judged):
+            return False
+        return any(not any(w in judged for w in job["whole"]) and any(leg not in judged for leg in job["legs"])
+                   for job in jobs)
+
+    def decide(self, name: str, work: dict[str, Any], judged: dict[str, dict[str, Any]]) -> None:
+        if not work["attempts"]:
+            if not self.state["uploaded"]:
+                if self.upload == "failure":
+                    self.fail(work, "the upload of merge-group-work failed")
+                    return
+                if self.upload != "success":
+                    if not self.state["record"]:
+                        self.record()
+                    work["status"] = "upload"
+                    return
+                self.state["uploaded"] = True
+            self.dispatch(name, work, 1, self.now)
+        if name not in self.dispatched_now and work["status"] == "replacing":
+            self.follow(name, work, judged)
+
+    def follow(self, name: str, work: dict[str, Any], judged: dict[str, dict[str, Any]]) -> None:
+        for attempt in work["attempts"]:
+            if attempt["run"] is None:
+                attempt["run"] = self.find(name, attempt["n"])
+        known = {a["n"]: self.read_run(a["run"]) for a in work["attempts"] if a["run"] is not None}
+        owed = [(run, job) for run, jobs in known.values() for job in jobs
+                if job.get("status") == "completed" and (job["name"] == "changes" or self.of_work(job["name"], name))]
+        for run, job in owed:
+            if self.classify(job)[1] == "failure":
+                self.fail(work, f"the group fails already: {job['name']} of replacement run {run['id']} ended "
+                                f"{job.get('conclusion')}")
+                return
+        newest = work["attempts"][-1]
+        if newest["run"] is None:
+            return
+        run, jobs = known[newest["n"]]
+        work["listed"] = {j["name"]: j.get("conclusion") for j in jobs if self.of_work(j["name"], name)}
+        if any(r is run and self.classify(j)[1] == "outside" for r, j in owed):
+            if newest["n"] == 1:
+                self.dispatch(name, work, 2, self.now)
+            else:
+                self.fail(work, f"the third cancel from outside of {name} in this group")
+            return
+        if run.get("status") != "completed":
+            return
+        if run.get("conclusion") == "cancelled":
+            self.fail(work, f"replacement run {run['id']} was cancelled")
+            return
+        changes = next((j for j in jobs if j["name"] == "changes"), None)
+        if changes is None:
+            self.fail(work, f"replacement run {run['id']} has no changes job")
+            return
+        if changes.get("conclusion") != "success":
+            self.fail(work, f"replacement run {run['id']}: changes ended {changes.get('conclusion')}")
+            return
+        if (any(j.get("status") != "completed" for n, j in judged.items() if self.of_work(n, name))
+                or self.unlisted(name, judged)
+                or any(r.get("status") != "completed" for n, (r, _) in known.items() if n != newest["n"])
+                or any(a["run"] is None for a in work["attempts"])):
+            return
+        listed = {j["name"]: j for j in jobs}
+        for lost in work["lost"]:
+            if any(leg not in listed or listed[leg].get("conclusion") == "skipped" for leg in self.legs_of.get(lost) or [lost]):
+                self.fail(work, f"replacement run {run['id']} did not run {lost}")
+                return
+        work["status"], work["replaced"] = "replaced", newest["run"]
+
+    def lines(self) -> list[str]:
+        judged = {j["name"]: j for j in self.before if j["name"] in self.entry_of}
+        klass: dict[str, tuple[str, str, str | None]] = {}
+        for job in self.before:
+            if job.get("status") != "completed":
+                continue
+            klass_of = self.classify(job)
+            sys.stderr.write(f"ci-ok-replace: {job['name']}: {klass_of[0]} ({klass_of[1]})\n")
+            if job["name"] in judged:
+                klass[job["name"]] = klass_of
+        works: dict[str, dict[str, Any]] = self.state["works"]
+        lost = {n for n, (_, kind, _) in klass.items() if kind == "outside"}
+        for job in sorted(lost):
+            work = works.setdefault(self.work_of(job, lost, klass), {"attempts": [], "status": None, "lost": []})
+            if job not in work["lost"]:
+                work["lost"].append(job)
+        failure = next((n for n in judged if n in klass and klass[n][1] == "failure"), None)
+        if failure is not None:
+            for work in works.values():
+                if work["status"] != "failed":
+                    self.fail(work, f"the group fails already: {failure} failed")
+        else:
+            for name, work in works.items():
+                if work["status"] not in ("failed", "replaced"):
+                    self.decide(name, work, judged)
+            failed = next(((n, w["cause"]) for n, w in works.items() if w["status"] == "failed"), None)
+            for name, work in works.items():
+                if failed and work["status"] != "failed":
+                    self.fail(work, f"the group fails already: {failed[0]} has no replacement: {failed[1]}")
+        out: list[str] = []
+        for name, work in works.items():
+            owed = [n for n in judged if self.of_work(n, name)]
+            listed = work.get("listed", {})
+            owed += [n for n in listed if n not in judged]
+            if work["status"] == "upload":
+                out += [f"{n}\tupload\t{os.path.join(self.state_dir, 'merge-group-work')}" for n in owed]
+            elif work["status"] == "failed":
+                out += [f"{n}\tno-replacement\t{work['cause']}" for n in owed
+                        if n in judged and judged[n].get("status") == "completed"]
+            elif work["status"] == "replaced":
+                out += [f"{n}\treplaced\t{listed[n]}\t{work['replaced']}" for n in owed if n in listed]
+            else:
+                newest = work["attempts"][-1]["run"] if work["attempts"] else None
+                out += [f"{n}\treplacing\t{'pending' if newest is None else newest}" for n in owed]
+        return out
+
+    def save(self) -> None:
+        write_json(self.path, self.state)
+        write_json(os.path.join(self.srv, f"replace-reads-{self.call}.json"), self.reads)
+
+
+def replace(srv: str, call: str, jobs_file: str) -> int:
+    stand = Replace(srv, call, jobs_file)
+    status = 0
+    try:
+        lines = stand.lines()
+    except Refused as error:
+        sys.stderr.write(f"ci-ok-replace: GitHub refused a read: {error}\n")
+        lines, status = [], 1
+    stand.save()
+    for line in lines:
+        print(line)
+    return status
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "as-of":
         with open(argv[2], "r", encoding="utf-8") as fh:
@@ -520,9 +1022,12 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 4 and argv[1] == "serve":
         return serve(argv[2], argv[3])
+    if len(argv) == 5 and argv[1] == "replace":
+        return replace(argv[2], argv[3], argv[4])
     sys.stderr.write(
         "usage: ci-ok-merge-group-stand-in.py as-of <jobs json> <iso-or-epoch>\n"
         "       ci-ok-merge-group-stand-in.py serve <state dir> <port file>\n"
+        "       ci-ok-merge-group-stand-in.py replace <state dir> <call> <jobs file>\n"
     )
     return 2
 

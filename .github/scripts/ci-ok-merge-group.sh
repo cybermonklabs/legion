@@ -34,10 +34,14 @@
 #     `declared.json`, `created_at`, `check_suite_id`, `t0`, `jobs.json` and `ended.json` (the
 #     last whole full read and the rule's answer on it), `changes-outputs.json` and
 #     `changes-outputs.run` (the outputs of the changes job NEEDS takes, and the run they came
-#     from), and `poll/` (the kept answer of each poll route). It exits 0 whatever it found, so
-#     the verdict step always runs and fails on `refused`, or on a NEEDS that is not green; it
-#     exits non-zero, writing no `needs`, only when an input below is missing or ci.yaml cannot
-#     be read.
+#     from), `poll/` (the kept answer of each poll route), `upload_dir` (where the upload of
+#     merge-group-work was asked for), `replacements.json` and `replacement-<id>.json` (the
+#     group's replacement runs, and the attempt 1 of each, step 3), `lines-seen` and `nori` (the
+#     lines of ci-ok-replace.sh read so far, and the jobs whose replacement was dispatched with no
+#     run id), `poll-sets.json` (what the next poll counts, step 4) and `full-reads`. It exits 0
+#     whatever it found, so the verdict step always runs and fails on `refused`, or on a NEEDS that
+#     is not green; it exits non-zero, writing no `needs`, only when an input below is missing or
+#     ci.yaml cannot be read.
 #
 #     1. The run's own read, once: actions/runs/$GITHUB_RUN_ID through gh_read, each attempt cut
 #        at 30 s, with no job or step limit and GH_READ_NO_BUDGET_WAIT=1, so it waits for no spent
@@ -57,17 +61,37 @@
 #        read is due by then.
 #     3. A full read: every jobs page of the run (actions/runs/<id>/jobs?filter=latest, 30 a
 #        page) through gh_read, joined into one JSON array (`jobs.json`), then one call of
-#        replace_states over it, then the rule. A read that is not whole calls neither.
+#        replace_states over it, then the rule. A read that is not whole calls neither. The
+#        script's stdout holds one line for each job whose state is not its own listed
+#        conclusion: `upload <dir>`, `replacing <run id|pending>`, `replaced <conclusion> <run id>`
+#        or `no-replacement <cause>`, which the rule reads; its stderr, a class line for each ended
+#        job, goes to the log as it is. A `no-replacement` line ends the wait on that read, before
+#        any other read. An `upload` line ends `wait` with the ask for the upload (below). While a
+#        line says `replacing`, the read goes on to the group's replacement runs: every page of
+#        actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=<the branch's short name,
+#        which GitHub's filter matches>, each page its own read, keeping each run of
+#        github-actions[bot] at HEAD_SHA whose title is the replacement title of this run and
+#        head (`CI replacement: run <id>, work <job>, attempt <n>, head <sha>`), and each run id a
+#        line names, so a replacement no line names is kept too; then, for each kept run whose
+#        attempt 1 has not been seen completed, actions/runs/<id>/attempts/1 and every page of its
+#        attempts/1/jobs, never the latest attempt's.
 #     4. A poll: one conditional request (gh_read_conditional, no retry, no wait) to each of
 #        commits/$HEAD_SHA/check-runs?status=queued and ?status=in_progress, each under `timeout`
 #        of the time left to the next full read or to the bound, whichever is less. A check run
-#        whose id is the id of a judged job the last full read found unfinished means a judged
-#        job is still unfinished: the wait sleeps to the next full read. So does a poll that was
-#        refused, cut, or not made. Otherwise, a check run of this run's suite named as a judged
-#        job the last full read did not list, a page of 100 check runs none of which counts (a
-#        later page could hold one, and no later page is read), or no counted check run at all,
-#        starts a full read at once. A check run of any other suite, of a job the verdict does not
-#        judge, or of a job already ended, is left out.
+#        whose id is counted means a judged job is still unfinished: the wait sleeps to the next
+#        full read. Counted are the ids of the judged jobs the last full read found unfinished
+#        and not under replacement, and, while a line says `replacing`, the ids of the jobs of this
+#        run under replacement that have not ended and of the unfinished judged jobs of the
+#        attempt 1 of each kept replacement run. So does a poll that was refused, cut, or not made.
+#        Otherwise, a check run of a suite the wait knows (this run's, or that of a kept
+#        replacement run whose attempt 1 has not completed) named as a judged job that suite's
+#        last read did not list, a page of 100 check runs none of which counts (a later page could
+#        hold one, and no later page is read), or no counted check run at all, starts a full read
+#        at once. A check run of any other suite, of a job the verdict does not judge, or of a job
+#        already ended, a re-run attempt's new id among them, is left out. While every unfinished
+#        judged job waits for a replacement dispatched with no run id (its line, or its caller's,
+#        said `replacing pending`, and has said `replacing` since), each poll, refused or not,
+#        starts a full read at once, which alone, through the script's lines, decides.
 #     5. `changes`' outputs: at the first full read that finds this run's `changes` ended
 #        `success`, it lists the run's `changes-outputs` artifacts one page at a time, following
 #        each page's Link header, stops at the first page that holds one created while `changes`
@@ -78,7 +102,10 @@
 #     ci-ok-replace.sh) is timed: one ::warning:: for each full read, poll or run read names each
 #     of its reads that took more than 5 s or ran more than once (a retry, or a wait for a spent
 #     budget), with its time, and each jobs page past the fourth.
-#     It ends, writing `needs`:
+#     It ends, writing `needs` (and in `wait`, on an ask for the upload, writing none):
+#       - when ci-ok-replace.sh asks for the upload of merge-group-work (an `upload` line): `wait`
+#         writes upload_dir=<dir> to $GITHUB_OUTPUT, keeps t0 and `upload_dir`, and exits 0 with
+#         no `needs`, so the job runs its one upload step and the verdict step resumes the wait;
 #       - when every judged job has ended, with NEEDS from the last full read and the kept
 #         outputs;
 #       - when ci-ok-replace.sh answers `no-replacement` for a job, at once on that read, the job
@@ -93,11 +120,11 @@
 #         the bound and the read it cut or the jobs still unfinished.
 #     Its inputs: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, RUNNER_TEMP and GITHUB_EVENT_PATH,
 #     whose .merge_group gives BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF, which it exports for
-#     ci-ok-replace.sh. Its knobs, which only the tests set: CI_OK_WORKFLOW (the ci.yaml whose
-#     directory holds the files it calls; default .github/workflows/ci.yaml of this checkout),
-#     CI_OK_REPLACE_SCRIPT (default ci-ok-replace.sh beside this file), CI_OK_WAIT_AGE_SECONDS,
-#     CI_OK_WAIT_FULL_SECONDS (60) and CI_OK_WAIT_POLL_SECONDS (30), and gh-read.sh's
-#     GH_RETRY_SECONDS.
+#     ci-ok-replace.sh, and GITHUB_OUTPUT for an ask for the upload. Its knobs, which only the
+#     tests set: CI_OK_WORKFLOW (the ci.yaml whose directory holds the files it calls; default
+#     .github/workflows/ci.yaml of this checkout), CI_OK_REPLACE_SCRIPT (default ci-ok-replace.sh
+#     beside this file), CI_OK_WAIT_AGE_SECONDS, CI_OK_WAIT_FULL_SECONDS (60) and
+#     CI_OK_WAIT_POLL_SECONDS (30), and gh-read.sh's GH_RETRY_SECONDS.
 #
 #   refuse
 #     The step that refuses a re-run attempt of a merge-group run, which ci.yaml runs on an
@@ -106,11 +133,15 @@
 #
 #   verdict
 #     The verdict step. On an attempt other than the first ($GITHUB_RUN_ATTEMPT) it fails at once
-#     and reads nothing: the refusal step decided that attempt. Where the state directory holds
-#     `refused`, it fails naming it before ci-ok.sh runs: a wait that could not see the run
-#     through gives no pass, whatever the jobs it read did. Otherwise it runs ci-ok.sh as the
-#     ci-ok job's verdict step runs it, with no `timeout` around it: NEEDS from `needs`,
-#     SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN from `classes`, EVENT=$GITHUB_EVENT_NAME,
+#     and reads nothing: the refusal step decided that attempt. Where the wait asked for the
+#     upload of merge-group-work (`upload_dir`, and neither `needs` nor `refused`), it first
+#     resumes the wait, `wait2`, from what `wait` kept: MERGE_GROUP_WORK_UPLOAD the upload step's
+#     outcome, a full read at once, then the cadence on the same t0 grid within the same bound,
+#     leaving `needs` and `refused` as `wait` does. Where the state directory holds `refused`, it
+#     fails naming it before ci-ok.sh runs: a wait that could not see the run through gives no
+#     pass, whatever the jobs it read did. Otherwise it runs ci-ok.sh as the ci-ok job's verdict
+#     step runs it, with no `timeout` around it: NEEDS from `needs`, SELECTED_BY,
+#     PULL_REQUEST_ONLY and ALWAYS_RUN from `classes`, EVENT=$GITHUB_EVENT_NAME,
 #     HEAD_SHA=$GITHUB_SHA, and GH_READ_DEADLINE from `deadline`. The bound is on reads, never on
 #     judging what was read: ci-ok.sh reads GitHub only through runner-shutdown.sh, for a job that
 #     failed, and gh-read.sh holds each of those reads to the run's bound, where a refused read
@@ -135,8 +166,9 @@
 #
 # Reads: <dir>/ci.yaml, called workflow files, ci-ok-judged.jq, ci-ok-ended.jq, and the
 # files passed on the command line; `wait` also sources gh-read.sh and runs ci-ok-classes.sh and
-# ci-ok-replace.sh; `verdict`, `hold` and `reconcile` run ci-ok.sh, ci-ok-hold.sh and
-# ci-ok-reconcile.sh. Needs jq (1.7), mikefarah's yq v4, gh, curl and unzip.
+# ci-ok-replace.sh, as `verdict` runs ci-ok-replace.sh when it resumes the wait; `verdict`, `hold`
+# and `reconcile` run ci-ok.sh, ci-ok-hold.sh and ci-ok-reconcile.sh. Needs jq (1.7), mikefarah's
+# yq v4, gh, curl and unzip.
 # Tested by `.github/scripts/ci-ok-merge-group.test.sh`.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -356,16 +388,18 @@ mg_read() {
   fi
 }
 
-# wait_inputs: the inputs of the header's `wait`, its state directory, the event's four fields,
-# ci-ok's classes and the declared set.
-wait_inputs() {
+# wait_env <upload outcome>: the inputs both waits share (the header's `wait`, and `wait2` of
+# `verdict`), its knobs, its state directory and the event's four fields; <upload outcome> is
+# MERGE_GROUP_WORK_UPLOAD, empty in `wait`.
+wait_env() {
   local input
   for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID RUNNER_TEMP GITHUB_EVENT_PATH; do
     if [ -z "${!input:-}" ]; then
-      echo "::error::ci-ok-merge-group.sh wait needs $input in its environment; it writes no needs, so the verdict fails"
+      echo "::error::ci-ok-merge-group.sh's wait needs $input in its environment; it writes no needs, so the verdict fails"
       exit 1
     fi
   done
+  upload_outcome=$1
   full_ms=$((${CI_OK_WAIT_FULL_SECONDS:-60} * 1000))
   poll_ms=$((${CI_OK_WAIT_POLL_SECONDS:-30} * 1000))
   age=${CI_OK_WAIT_AGE_SECONDS:-10200}
@@ -373,7 +407,6 @@ wait_inputs() {
   replace_script=${CI_OK_REPLACE_SCRIPT:-$script_dir/ci-ok-replace.sh}
   state=$RUNNER_TEMP/ci-ok-merge-group
   mkdir -p "$state/poll"
-  rm -f "$state/needs" "$state/refused" "$state/ended.json" "$state/changes-outputs.json" "$state/changes-outputs.run"
   tmp=$(mktemp -d)
   # shellcheck disable=SC2064
   trap "rm -rf -- $(printf '%q' "$tmp")" EXIT
@@ -381,19 +414,27 @@ wait_inputs() {
   merge_group_fields
   for input in BASE_SHA BASE_REF HEAD_SHA HEAD_REF; do
     if [ -z "${!input}" ]; then
-      echo "::error::ci-ok-merge-group.sh wait reads $input from .merge_group of $GITHUB_EVENT_PATH, which holds none; it writes no needs, so the verdict fails"
+      echo "::error::ci-ok-merge-group.sh's wait reads $input from .merge_group of $GITHUB_EVENT_PATH, which holds none; it writes no needs, so the verdict fails"
       exit 1
     fi
   done
   export BASE_SHA BASE_REF HEAD_SHA HEAD_REF
+  notes=()
+}
 
+# wait_inputs: the header's `wait`: a state directory with nothing of an earlier attempt's wait in it,
+# ci-ok's classes and the declared set.
+wait_inputs() {
+  wait_env ''
+  rm -rf "$state/needs" "$state/refused" "$state/ended.json" "$state/changes-outputs.json" "$state/changes-outputs.run" \
+    "$state/upload_dir" "$state/replacements.json" "$state/replacement-"*.json "$state/lines-seen" "$state/nori" \
+    "$state/poll-sets.json" "$state/full-reads"
   if ! "$script_dir/ci-ok-classes.sh" "$workflow" --outputs > "$state/classes" \
     || ! (cmd_judged "$(dirname "$workflow")") > "$state/declared.json"; then
     echo "::error::ci-ok-merge-group.sh wait cannot read ci-ok's classes or the jobs it judges off $workflow; it writes no needs, so the verdict fails"
     exit 1
   fi
   selected_outputs=$(sed -n 's/^selected_by=//p' "$state/classes" | jq -c '[.[]] | unique')
-  notes=()
   read_n=0
 }
 
@@ -425,33 +466,80 @@ wait_run() {
     wait_end_refused "actions/runs/$GITHUB_RUN_ID, the read of this run that gives its creation time, so the wait has no bound to wait within"
   fi
   mg_warn
-  deadline=$((created + age))
-  deadline_ms=$((deadline * 1000))
   jq -r .created_at "$tmp/run.json" > "$state/created_at"
   echo "$suite" > "$state/check_suite_id"
-  echo "$deadline" > "$state/deadline"
-  export GH_READ_DEADLINE="$deadline"
+  echo $((created + age)) > "$state/deadline"
+  wait_bound
   mg_log "run $GITHUB_RUN_ID was created at $(<"$state/created_at"), so the wait ends at the latest at $(_gh_read_utc "$deadline"), when it is $age s old"
   t0_ms=$(($(mg_now_ms) / 1000 * 1000))
   echo $((t0_ms / 1000)) > "$state/t0"
 }
 
+# wait_bound: the run's bound, from `deadline` of the state directory, for this wait and for every
+# read it makes, the reads of ci-ok-replace.sh among them (gh-read.sh's GH_READ_DEADLINE).
+wait_bound() {
+  deadline=$(<"$state/deadline")
+  deadline_ms=$((deadline * 1000))
+  export GH_READ_DEADLINE="$deadline"
+}
+
+# wait_resume: `wait2` of the header's `verdict`: the wait again after the upload of merge-group-work,
+# from what `wait` kept (the run's creation, check suite and bound, t0, the classes and the declared
+# set), with MERGE_GROUP_WORK_UPLOAD the upload step's outcome. Its first full read starts at once,
+# and the reads after it keep t0's grid and the run's bound.
+wait_resume() {
+  local created
+  wait_env "${MERGE_GROUP_WORK_UPLOAD:-}"
+  if ! created=$(date -u -d "$(cat "$state/created_at" 2> /dev/null)" +%s 2> /dev/null) \
+    || ! suite=$(cat "$state/check_suite_id" 2> /dev/null) || [ ! -s "$state/deadline" ] || [ ! -s "$state/t0" ] \
+    || [ ! -s "$state/declared.json" ] || [ ! -s "$state/classes" ]; then
+    echo "::error::ci-ok-merge-group.sh verdict resumes the wait from its state directory, $state, which lacks what the wait kept; it writes no needs, so the verdict fails"
+    exit 1
+  fi
+  selected_outputs=$(sed -n 's/^selected_by=//p' "$state/classes" | jq -c '[.[]] | unique')
+  read_n=$(cat "$state/full-reads" 2> /dev/null || echo 0)
+  wait_bound
+  age=$((deadline - created))
+  t0_ms=$(($(<"$state/t0") * 1000))
+  mg_log "the wait resumes after the upload of merge-group-work, whose step ended ${upload_outcome:-with no outcome}"
+  wait_loop "the first after the upload"
+}
+
 # replace_states <jobs file> <lines file>: the one adapter of ci-ok-replace.sh: one call of
-# `ci-ok-replace.sh verdict <jobs file>`, its stdout (one line a job whose state is not its own
-# listed conclusion, read by the rule) in <lines file>, its stderr (a class line a job) passed to
-# the log as it is. A status other than 0 means the script could not read and class every ended
-# job: the wait ends on it (wait_end_refused).
+# `ci-ok-replace.sh verdict <jobs file>` with CI_OK_REPLACE_STATE and MERGE_GROUP_WORK_UPLOAD, its
+# stdout in <lines file>, one line a job whose state is not its own listed conclusion, in one of
+# the four states the rule reads (`upload`, `replacing`, `replaced`, `no-replacement`), its stderr
+# (a class line a job) passed to the log as it is. A status other than 0 means the script could not
+# read and class every ended job: the wait ends on it (wait_end_refused). It logs each `replacing`
+# and `replaced` line once, the first time it reads it, and keeps in `nori` the jobs whose
+# replacement was dispatched with no run id: a job whose line says `replacing pending`, until its
+# line is no longer `replacing`.
 replace_states() {
   local left start status=0
   left=$(mg_left) || wait_end_bound "the call of ci-ok-replace.sh verdict was not made: no time was left"
   start=$(mg_now_ms)
-  CI_OK_REPLACE_STATE=$state MERGE_GROUP_WORK_UPLOAD='' \
+  CI_OK_REPLACE_STATE=$state MERGE_GROUP_WORK_UPLOAD=$upload_outcome \
     timeout "$left" "$replace_script" verdict "$1" > "$2" || status=$?
   mg_note "the call of ci-ok-replace.sh verdict" $(($(mg_now_ms) - start)) 1
   if [ "$status" -ne 0 ]; then
     mg_left > /dev/null || wait_end_bound "the call of ci-ok-replace.sh verdict was cut at it"
     wait_end_refused "the call of ci-ok-replace.sh verdict, which exited $status"
   fi
+  touch "$state/lines-seen" "$state/nori"
+  jq -R -s -r --rawfile seen "$state/lines-seen" '
+    ($seen | split("\n")) as $s
+    | [split("\n")[] | select(. != "" and (. as $l | $s | index([$l]) | not)) | split("\t")
+       | select(.[1] == "replacing" or .[1] == "replaced")]
+    | group_by(.[1:]) | .[] | "ci-ok-replace.sh says \(.[0][1:] | join(" ")) for: \(map(.[0]) | join(", "))"' "$2" \
+    | while IFS= read -r line; do mg_log "$line"; done
+  sort -u "$state/lines-seen" "$2" > "$tmp/seen" && mv "$tmp/seen" "$state/lines-seen"
+  jq -R -s -r --rawfile nori "$state/nori" '
+    [split("\n")[] | split("\t") | select(length >= 3)] as $l
+    | ([$l[] | select(.[1] == "replacing") | .[0]]) as $replacing
+    | ([$nori | split("\n")[] | select(. != "")] | map(select(. as $j | $replacing | index([$j]))))
+      + [$l[] | select(.[1] == "replacing" and .[2] == "pending") | .[0]]
+    | unique[]' "$2" > "$tmp/nori"
+  mv "$tmp/nori" "$state/nori"
 }
 
 # full_read <why>: the header's step 3: the run's jobs, every page, the adapter's call and the rule,
@@ -459,6 +547,7 @@ replace_states() {
 full_read() {
   local page=1 past='' total
   read_n=$((read_n + 1))
+  echo "$read_n" > "$state/full-reads"
   notes_for="full read $read_n"
   mg_log "full read $read_n ($1) starts"
   : > "$tmp/jobs.ndjson"
@@ -475,6 +564,11 @@ full_read() {
   done
   jq -s . "$tmp/jobs.ndjson" > "$state/jobs.json"
   replace_states "$state/jobs.json" "$tmp/lines"
+  rule
+}
+
+# rule: the rule over the last whole full read and the adapter's lines, its answer in ended.json.
+rule() {
   if ! (cmd_ended "$state/declared.json" "$state/jobs.json" "$tmp/lines") > "$tmp/ended.json"; then
     wait_end_refused "the lines ci-ok-replace.sh verdict printed, which the rule could not read"
   fi
@@ -483,19 +577,161 @@ full_read() {
   mg_log "full read $read_n ends: $(jq -r '[.jobs[] | select(.state != "ended") | "\(.id) \(.why // .state)"] | if length == 0 then "every judged job has ended" else "still open: " + join(", ") end' "$state/ended.json")"
 }
 
-# judge <why>: a full read and what the wait does on it: it ends on a `no-replacement` line, then
-# keeps `changes`' outputs (step 5), then ends once every judged job has ended.
+# judge <why>: a full read and what the wait does on it: it ends on a `no-replacement` line before
+# any other read (exit case 3); pauses for the upload of merge-group-work on an `upload` line (exit
+# case 1); reads the group's replacement runs while a line says `replacing`; keeps `changes`'
+# outputs (step 5); and ends once every judged job has ended.
 judge() {
   full_read "$1"
   if [ "$read_state" = failed ]; then
     wait_end_failed
   fi
+  if [ "$(jq -r '.upload_dir // empty' "$state/ended.json")" != "" ]; then
+    wait_end_upload
+  fi
+  if grep -q $'\treplacing\t' "$tmp/lines"; then
+    replacements_read
+  fi
+  poll_sets
   changes_prefetch
   mg_warn
   if [ "$read_state" = ended ]; then
     mg_log "every judged job has ended"
     wait_end "$state/ended.json" ''
   fi
+}
+
+# The title GitHub gives a replacement run of this group: its run-name in ci.yaml, read as the
+# replacement script reads it (its run list, WK8 of its plan).
+title_re='^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40})$'
+
+# replacements_read: the header's step 3b. Every page of the group's list of dispatched runs of
+# ci.yaml on its branch (the short name, which GitHub's `branch` filter matches), keeping each run
+# of github-actions[bot] at HEAD_SHA whose title names this run and head, beside each run id a line
+# names: `replacements.json`, by run id, with its work and attempt (off its title) and whether a
+# line named it. Then, for each kept run whose attempt 1 has not been seen completed (a completed
+# attempt is never read again), its attempt 1 (`actions/runs/<id>/attempts/1`) and every page of
+# its jobs (`attempts/1/jobs`, never the latest attempt's): `replacement-<id>.json`.
+replacements_read() {
+  local id
+  [ -f "$state/replacements.json" ] || echo '{}' > "$state/replacements.json"
+  mg_pages "the list of this group's replacement runs" \
+    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=${HEAD_REF#refs/heads/}&per_page=100" \
+    '.workflow_runs[]' "$tmp/listed.ndjson"
+  jq -s . "$tmp/listed.ndjson" > "$tmp/listed.json"
+  jq -n -c --slurpfile kept "$state/replacements.json" --slurpfile listed "$tmp/listed.json" --rawfile lines "$tmp/lines" \
+    --arg run "$GITHUB_RUN_ID" --arg head "$HEAD_SHA" --arg re "$title_re" '
+    def title: (.display_title // "") | capture($re);
+    ([$lines | split("\n")[] | split("\t") | if .[1] == "replacing" then .[2] elif .[1] == "replaced" then .[3] else empty end
+      | select(test("^[0-9]+$"))] | unique) as $named
+    | [$listed[0][] | select(.actor.login == "github-actions[bot]" and .head_sha == $head) | (title // empty) as $t | select($t.run == $run and $t.head == $head)
+       | {id: (.id | tostring), work: $t.work, attempt: ($t.attempt | if . == null then null else tonumber end)}] as $found
+    | reduce $found[] as $f ($kept[0]; .[$f.id] = ((.[$f.id] // {id: $f.id, named: false}) + {work: $f.work, attempt: $f.attempt}))
+    | reduce $named[] as $n (.; .[$n] = ((.[$n] // {id: $n}) + {named: true}))' > "$tmp/kept.json"
+  jq -r -n --slurpfile old "$state/replacements.json" --slurpfile new "$tmp/kept.json" '
+    $new[0][] | . as $r | ($old[0][$r.id] // null) as $o
+    | if $o == null then "keeps replacement run \(.id) (work \(.work // "not read yet"), attempt \(.attempt // "not read yet")), which \(if .named then "a line names" else "no line names: the list of this group'\''s runs shows it" end)"
+      elif .named and ($o.named | not) then "a line now names replacement run \(.id)"
+      else empty end' | while IFS= read -r line; do mg_log "$line"; done
+  mv "$tmp/kept.json" "$state/replacements.json"
+  for id in $(jq -r '.[] | select(.done != true) | .id' "$state/replacements.json"); do
+    mg_read "the attempt 1 of replacement run $id" "$tmp/attempt.json" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/1"
+    mg_pages "the jobs of replacement run $id's attempt 1" \
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/1/jobs?per_page=100" '.jobs[]' "$tmp/attempt-jobs.ndjson"
+    jq -s . "$tmp/attempt-jobs.ndjson" > "$tmp/attempt-jobs.json"
+    jq -n --slurpfile a "$tmp/attempt.json" --slurpfile j "$tmp/attempt-jobs.json" '
+      $a[0] | {id, status, conclusion, suite: .check_suite_id, display_title,
+               jobs: [$j[0][] | {id, name, status, conclusion, started_at, completed_at}]}' > "$state/replacement-$id.json"
+    jq -c --arg id "$id" --slurpfile a "$state/replacement-$id.json" --arg re "$title_re" '
+      ([$a[0].display_title // "" | capture($re)] | first // {}) as $t
+      | .[$id] += {done: ($a[0].status == "completed"), work: (.[$id].work // $t.work),
+                   attempt: (.[$id].attempt // ($t.attempt | if . == null then null else tonumber end))}' \
+      "$state/replacements.json" > "$tmp/kept.json"
+    mv "$tmp/kept.json" "$state/replacements.json"
+  done
+}
+
+# poll_sets: what the poll counts after this full read (the header's step 4), in poll-sets.json:
+# `ids`, the check runs whose id means a judged job still unfinished: each unfinished judged job
+# not under replacement, by its id in this run; while a line says `replacing`, each job of this
+# run under replacement that has not ended, and each unfinished judged job of the attempt 1 of each
+# kept replacement run; `names`, by check suite, the names of judged jobs a full read has not listed
+# yet (this run's, and those of each kept replacement run whose attempt 1 has not completed);
+# `judged`, every name the declared set holds; and `nori_only`, whether every unfinished judged job
+# waits for a replacement dispatched with no run id (`nori`, by the job's name or its caller's).
+poll_sets() {
+  local -a kept=()
+  if grep -q $'\treplacing\t' "$tmp/lines"; then
+    mapfile -t kept < <(jq -r --arg d "$state" '.[] | "\($d)/replacement-\(.id).json"' "$state/replacements.json")
+  fi
+  jq -s '.' "${kept[@]}" < /dev/null > "$tmp/kept-runs.json" 2> /dev/null || echo '[]' > "$tmp/kept-runs.json"
+  jq -n -c --slurpfile e "$state/ended.json" --slurpfile j "$state/jobs.json" --slurpfile d "$state/declared.json" \
+    --slurpfile r "$tmp/kept-runs.json" --rawfile nori "$state/nori" --argjson suite "$suite" '
+    ([$d[0][] | .legs[]?, .whole[], ((.jobs // [])[] | .legs[], .whole[])] | unique) as $judged
+    | ([$d[0][] | select(has("jobs")) | {key: .id, value: .whole[0]}] | from_entries) as $caller
+    | ($j[0] | map({key: .name, value: .}) | from_entries) as $listed
+    | ($nori | split("\n") | map(select(. != ""))) as $n
+    | [$e[0].jobs[] | .id as $top | ((.legs // [])[] | {leg: ., caller: null}), ((.jobs // [])[] | .legs[] | {leg: ., caller: $caller[$top]})
+       | select(.leg.state == "unfinished")] as $open
+    | {ids: ([$open[].leg | select(.id != null)
+              | if .why == "replacing" or .why == "upload" then select($listed[.name].status != "completed") else . end | .id]
+             + [$r[0][] | .jobs[] | select(.status != "completed" and (.name as $x | $judged | index([$x]))) | .id]),
+       names: ({($suite | tostring): [$open[].leg | select(.id == null) | .name]}
+               + ([$r[0][] | select(.status != "completed") | {key: (.suite | tostring), value: ($judged - [.jobs[].name])}] | from_entries)),
+       judged: $judged,
+       nori_only: (($open | length) > 0
+                   and all($open[]; (.leg.name as $x | $n | index([$x])) or (.caller != null and (.caller as $c | $n | index([$c])))))}' \
+    > "$state/poll-sets.json"
+}
+
+# mg_http <file>: splits the answer of a `gh api -i` (the status line, the headers, a blank line and
+# the body) into <file>.headers and <file>.body.
+mg_http() {
+  : > "$1.headers"
+  : > "$1.body"
+  awk 'NR == 1 { next } !body && /^\r?$/ { body = 1; next } { print > (body ? B : H) }' H="$1.headers" B="$1.body" "$1"
+}
+
+# mg_next <headers file>: the page number of the Link header's rel="next" page; nothing on the last.
+mg_next() {
+  tr -d '\r' < "$1" | sed -n 's/^[Ll]ink: //p' | tr ',' '\n' | sed -n 's/.*[?&]page=\([0-9][0-9]*\)[^>]*>; rel="next".*/\1/p'
+}
+
+# mg_pages <what> <route> <jq filter> <out>: every page of a listing, each page its own read
+# (mg_read of `gh api -i`, so a page refused at every attempt is named), following each answer's
+# Link header to its rel="next" page; the filter's values of each page, one a line, in <out>.
+mg_pages() {
+  local what=$1 route=$2 filter=$3 out=$4 page=1
+  : > "$out"
+  while [ -n "$page" ]; do
+    mg_read "$what, page $page" "$tmp/pages" gh api -i "$route&page=$page"
+    mg_http "$tmp/pages"
+    if ! jq -c "$filter" "$tmp/pages.body" >> "$out" 2> /dev/null; then
+      wait_end_refused "$what, page $page, which GitHub answered with no listing"
+    fi
+    page=$(mg_next "$tmp/pages.headers")
+  done
+}
+
+# wait_end_upload: ci-ok-replace.sh asks for the upload of merge-group-work (exit case 1): `wait`
+# writes upload_dir=<dir> to $GITHUB_OUTPUT and to the state directory, and no needs, and exits 0,
+# so the job runs its upload step and the verdict step resumes the wait (`wait2`). The job runs that
+# step once, so in `wait2` the ask fails the verdict.
+wait_end_upload() {
+  local dir
+  dir=$(jq -r .upload_dir "$state/ended.json")
+  if [ -n "$upload_outcome" ]; then
+    wait_end_refused "the lines of ci-ok-replace.sh verdict, which ask for a second upload of merge-group-work after the one this job ran"
+  fi
+  if [ -z "${GITHUB_OUTPUT:-}" ]; then
+    echo "::error::ci-ok-replace.sh asks for the upload of merge-group-work, and ci-ok-merge-group.sh wait has no GITHUB_OUTPUT to ask the job for it; it writes no needs, so the verdict fails"
+    exit 1
+  fi
+  mg_warn
+  echo "upload_dir=$dir" >> "$GITHUB_OUTPUT"
+  echo "$dir" > "$state/upload_dir"
+  mg_log "ci-ok-replace.sh asks for the upload of merge-group-work from $dir: the wait pauses for the job's upload step, and the verdict step resumes it"
+  exit 0
 }
 
 # changes_prefetch: the header's step 5, for the changes job NEEDS takes, at the first full read
@@ -519,27 +755,21 @@ changes_prefetch() {
 changes_outputs() {
   # reading_for: read by mg_read, which this calls, to name changes as the job its refusal leaves unread.
   # shellcheck disable=SC2034
-  local run=$1 from=$2 to=$3 page=1 id='' next dir missing reading_for=changes
+  local run=$1 from=$2 to=$3 page=1 id='' dir missing reading_for=changes
   while :; do
     mg_read "the changes-outputs artifact list of run $run, page $page" "$tmp/artifacts" \
       gh api -i "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=changes-outputs&per_page=100&page=$page"
-    # gh api -i: the status line, the headers, a blank line and the body.
-    : > "$tmp/artifacts.headers"
-    : > "$tmp/artifacts.body"
-    awk 'NR == 1 { next } !body && /^\r?$/ { body = 1; next } { print > (body ? B : H) }' \
-      H="$tmp/artifacts.headers" B="$tmp/artifacts.body" "$tmp/artifacts"
+    mg_http "$tmp/artifacts"
     if ! id=$(jq -r --arg from "$from" --arg to "$to" \
       'first(.artifacts[] | select(.name == "changes-outputs" and .created_at >= $from and .created_at <= $to) | .id) // empty' \
       "$tmp/artifacts.body" 2> /dev/null); then
       wait_end_refused "the changes-outputs artifact list of run $run, page $page, which GitHub answered with no artifact list" changes
     fi
     [ -z "$id" ] || break
-    next=$(tr -d '\r' < "$tmp/artifacts.headers" | sed -n 's/^[Ll]ink: //p' | tr ',' '\n' \
-      | sed -n 's/.*[?&]page=\([0-9][0-9]*\)[^>]*>; rel="next".*/\1/p')
-    if [ -z "$next" ]; then
+    page=$(mg_next "$tmp/artifacts.headers")
+    if [ -z "$page" ]; then
       wait_end_outputs "no changes-outputs artifact of run $run was created while its changes job ran, from $from to $to"
     fi
-    page=$next
   done
   dir=$tmp/changes-outputs-$run
   mg_read "the changes-outputs artifact $id of run $run" /dev/null \
@@ -588,24 +818,29 @@ poll() {
     fi
   done
   if [ -n "$refused" ]; then
-    notes+=("so the poll reads as a judged job still unfinished, and the next full read comes at its time")
+    if [ "$(jq -r .nori_only "$state/poll-sets.json")" = true ]; then
+      notes+=("and a work waits for a replacement dispatched with no run id, with no other judged job unfinished, so the full read starts at once")
+      decision="full: the poll was refused, cut or not made, and a work waits for a replacement dispatched with no run id"
+    else
+      notes+=("so the poll reads as a judged job still unfinished, and the next full read comes at its time")
+      decision="unfinished: the poll was refused, cut or not made"
+    fi
     mg_warn
-    decision="unfinished: the poll was refused, cut or not made"
     return 0
   fi
   mg_warn
   if ! decision=$(jq -n -r --slurpfile q "$tmp/poll-queued.json" --slurpfile p "$tmp/poll-in_progress.json" \
-    --slurpfile e "$state/ended.json" --argjson suite "$suite" '
-    [$e[0].jobs[] | (.legs // [])[], ((.jobs // [])[] | .legs[]) | select(.state == "unfinished")] as $open
-    | [$open[] | select(.id != null and (.why == "upload" or .why == "replacing" | not)) | .id] as $ids
-    | [$open[] | select(.why == "not listed") | .name] as $unlisted
+    --slurpfile s "$state/poll-sets.json" '
+    $s[0] as $sets
     | [$q[0].check_runs[], $p[0].check_runs[]] as $runs
-    | [$runs[] | select(.id as $i | any($ids[]; . == $i))] as $counted
-    | [$runs[] | select(.check_suite.id == $suite and (.name as $n | any($unlisted[]; . == $n)))] as $named
-    | if ($counted | length) > 0 then
+    | [$runs[] | select(.id as $i | $sets.ids | index([$i]))] as $counted
+    | [$runs[] | select(.name as $n | ($sets.names[.check_suite.id | tostring] // []) | index([$n]))] as $named
+    | if $sets.nori_only then
+        "full: a work waits for a replacement dispatched with no run id, and no other judged job is unfinished"
+      elif ($counted | length) > 0 then
         "unfinished: \($counted | map("\(.name) \(.status)") | unique | join(", "))"
       elif ($named | length) > 0 then
-        "full: \($named | map(.name) | unique | join(", ")) of this run, not listed by the last full read"
+        "full: \($named | map(.name) | unique | join(", ")), not listed by the last full read"
       elif any($q[0], $p[0]; (.check_runs | length) >= 100) then
         "full: a page of 100 check runs holds no judged job still unfinished, and no later page is read"
       else
@@ -628,10 +863,15 @@ sleep_until() {
   mg_left > /dev/null || wait_end_bound "the wait reached it with a judged job still unfinished"
 }
 
-# wait_loop: the cadence of the header's step 2, from the first full read on.
+# wait_loop <why>: the cadence of the header's step 2, from a first full read that starts at once.
+# A poll due by the time that read starts is left to it; one that falls due while it runs comes
+# when it ends.
 wait_loop() {
-  local k=0 poll_k=-1 now late
-  judge "the first"
+  local k poll_k now late start
+  start=$(mg_now_ms)
+  judge "$1"
+  k=$(((start - t0_ms) / full_ms))
+  poll_k=$((start >= t0_ms + k * full_ms + poll_ms ? k : k - 1))
   while :; do
     due_full_ms=$((t0_ms + (k + 1) * full_ms))
     if [ "$poll_k" -lt "$k" ]; then
@@ -724,7 +964,7 @@ cmd_wait() {
   fi
   wait_inputs
   wait_run
-  wait_loop
+  wait_loop "the first"
 }
 
 # ---- refuse, verdict, hold and reconcile (the header's) ----
@@ -751,6 +991,14 @@ cmd_verdict() {
   if [ "${GITHUB_RUN_ATTEMPT:-}" != 1 ]; then
     echo "::error::this is attempt ${GITHUB_RUN_ATTEMPT:-(not named)} of this merge-group run, not its first, which the step that refuses a re-run attempt decided: this verdict reads nothing and fails"
     exit 1
+  fi
+  # wait2: the wait asked for the upload of merge-group-work, which the step before ran; it resumes
+  # here, and leaves needs and refused as `wait` does. One that exits non-zero leaves no needs. (Its
+  # subshell sits in no || list, which would turn errexit off inside it.)
+  if [ -n "$(state_read upload_dir)" ] && [ -z "$(state_read needs)" ] && [ -z "$(state_read refused)" ]; then
+    set +e
+    (set -e; wait_resume)
+    set -e
   fi
   refused=$(state_read refused)
   if [ -n "$refused" ]; then
