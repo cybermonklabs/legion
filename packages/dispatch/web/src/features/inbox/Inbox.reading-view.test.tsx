@@ -433,6 +433,14 @@ async function openSelectionActions(user: UserEvent) {
   return within(screen.getByRole("dialog", { name: "More selection actions" }));
 }
 
+/** The bar's Dismiss, pressed where the bar draws it while the phone's reading view stands in the
+ *  list's place: #6908's one control bar keeps the item's own controls in its leading there and
+ *  puts the selection's own actions in its More panel. */
+async function dismissSelectedThreads(user: UserEvent): Promise<void> {
+  const panel = await openSelectionActions(user);
+  await user.click(panel.getByRole("button", { name: "Dismiss selected threads" }));
+}
+
 /** The movable reading-column fixture does not match the phone media query. */
 function phoneViewport(): () => void {
   const { happyDOM, innerWidth } = window as unknown as {
@@ -445,8 +453,10 @@ function phoneViewport(): () => void {
 
 /** Opens `ask-b` of `SNOOZED_ROWS`, marks it in its reading view, and picks the bar's Snooze,
  *  whose write `serveHeldSnoozes` holds: the bar stays up, and the row stays drawn in its view,
- *  while the write is out. Answers the view's scroller. */
-async function snoozeOpenRow(user: UserEvent, phone = false): Promise<HTMLElement> {
+ *  while the write is out. The Snooze is the one in the bar's More panel, where #6908's bar keeps
+ *  the selection's actions while the reading view stands in the list's place. Answers the view's
+ *  scroller. */
+async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
   await user.click(shortRow("ask-b"));
   await screen.findByTestId("inbox-reading-view");
@@ -454,7 +464,7 @@ async function snoozeOpenRow(user: UserEvent, phone = false): Promise<HTMLElemen
   await user.click(mark);
   await user.keyboard("x");
   await screen.findByText("1 selected");
-  const actions = phone ? await openSelectionActions(user) : screen;
+  const actions = await openSelectionActions(user);
   await pickIn(user, () => actions.getByLabelText("Snooze selected asks"), "Tomorrow");
   await screen.findByText("Snoozing 1…");
   expect(viewRow()).toBe("ask-b");
@@ -550,8 +560,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
     ).toBeNull();
     const from = focus.landed.length;
 
-    const panel = await openSelectionActions(user);
-    await user.click(panel.getByRole("button", { name: "Dismiss selected threads" }));
+    await dismissSelectedThreads(user);
     await waitFor(() => expect(viewRow()).toBe("reply:c3"));
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
     expect(
@@ -578,7 +587,8 @@ test.each([false, true])(
   async (phone) => {
     const user = userEvent.setup();
     // Not a phone, and still the Inbox's phone layout: the widest window that draws it
-    // (`PHONE_LAYOUT_WIDTH`), where the bulk bar holds its own actions rather than a More.
+    // (`PHONE_LAYOUT_WIDTH`), where the bar stands in the reading strip's place just as it does
+    // on a phone, with the selection's actions in its More.
     const restoreViewport = phone
       ? phoneViewport()
       : movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
@@ -586,7 +596,7 @@ test.each([false, true])(
     const { unmount } = renderInbox();
     const focus = recordFocus();
     try {
-      await snoozeOpenRow(user, phone);
+      await snoozeOpenRow(user);
       const from = focus.landed.length;
 
       await snoozes.land();
@@ -652,7 +662,7 @@ test.each(["a wheel", "a key"] as const)(
       const apply = Promise.withResolvers<void>();
       const cancel = spyOn(queryClient, "cancelQueries").mockReturnValue(apply.promise);
       try {
-        await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+        await dismissSelectedThreads(user);
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
         await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
         if (reader === "a wheel") {
@@ -819,7 +829,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
       travel();
       // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
       moving = window.setInterval(travel, 100);
-      await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+      await dismissSelectedThreads(user);
       travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -919,7 +929,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
   try {
     const mark = await markTwoThreads(user);
     travel();
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await dismissSelectedThreads(user);
     travel();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     travel();
@@ -2120,7 +2130,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     const cancel = spyOn(queryClient, "cancelQueries").mockReturnValue(apply.promise);
     restores.push(() => cancel.mockRestore());
     const scrolledBefore = moves.scrolled.length;
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await dismissSelectedThreads(user);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     let released = false;
@@ -2233,7 +2243,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     travel();
     const moving = setInterval(travel, 100);
     restores.push(() => clearInterval(moving));
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await dismissSelectedThreads(user);
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     act(() => {
       mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));

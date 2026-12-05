@@ -478,6 +478,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | (tightPage) ? …", { reason: REASONS[16] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | phonePage && …", { reason: REASONS[13] }),
+  // The gap the region keeps between the bar and the list: none while the phone's bar stands over
+  // it (`bulkBarShown`), since the bar takes the slot itself.
+  ...answers("InboxBody | - | form | (phonePage && bulkBarShown) ? …", { reason: REASONS[13] }),
   // On a phone over an opened item the selection bar holds the item's controls and the
   // selection's Snooze and Dismiss in its own More (`phoneReading`), and a focus the strip or the
   // list bar held moves to the bar's match as it appears: each draws or moves a control of a bar,

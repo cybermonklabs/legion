@@ -850,20 +850,28 @@ test("an approval pane's document reads ask nothing the test does not answer", a
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
+  // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
+  // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`, as the row above
+  // reads it).
+  const recorded = {
+    ...ask,
+    answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
+    state: "answered",
+  } as unknown as Ask;
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
     await act(async () => {
       approve.click();
     });
-    await act(async () => answer.resolve({} as Ask));
+    await act(async () => answer.resolve(recorded));
     await waitFor(() => expect(answered).toContain(ask.id));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
     });
   } finally {
     view.unmount();
-    answer.resolve({} as Ask);
+    answer.resolve(recorded);
     answerAsk.mockRestore();
   }
 });

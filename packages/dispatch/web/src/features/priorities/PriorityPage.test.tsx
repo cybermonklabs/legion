@@ -944,14 +944,15 @@ test("going to another priority's page hands the title another person's change r
   await description();
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
-  await screen.findByRole("textbox", { name: "Description" });
+  // The arriving page's own editor, waited for the same way: `description` finds the box by its
+  // name, as a bare `findByRole` would, and lets the editor it belongs to commit inside the row.
+  await description();
   const line = await screen.findByTestId("pending-writes");
   expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(
     `${ROWS[1]?.title}, mine`
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 // The title's field writes what the reader typed as it leaves with the page, which happens after

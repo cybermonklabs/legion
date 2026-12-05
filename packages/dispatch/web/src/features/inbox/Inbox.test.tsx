@@ -65,6 +65,7 @@ import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { URGENCY_LABELS } from "./ask-urgency";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -992,15 +993,37 @@ test("an address with an agent and section=needs-you lists every ask of the agen
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const { unmount } = renderInbox([
-    "/agents",
-    "/?agent=session-1&section=needs-you&group=waiting-on",
-  ]);
-
+  // The Inbox mounts on its own route alone, as the app routes it (`a filter change replaces the
+  // history entry`, below): the column writes the row it shows into the Inbox's own entry, and
+  // nothing of it is mounted on the page Back leaves to.
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter
+      initialEntries={["/agents", "/?agent=session-1&section=needs-you&group=waiting-on"]}
+      initialIndex={1}
+    >
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <RouteProbe />
+          <Routes>
+            <Route element={<Inbox />} path="/" />
+            <Route element={null} path="/agents" />
+          </Routes>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
-    await screen.findByText("Planner question");
+    await waitFor(() => expect(rowIds()).toEqual(["ask-planner", "ask-planner-waits"]));
+    expect(within(shortRow("ask-planner")).getByText("Planner question")).toBeTruthy();
+    // `section` is gone. The column beside the list opens the first row and names it in the
+    // address (`item`), so the planner's question stands in its row and in the column alike.
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?agent=session-1&group=waiting-on")
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?agent=session-1&item=ask-planner&group=waiting-on"
+      )
     );
     expect(screen.getByText("Planner waits on alice")).toBeTruthy();
     expect(
@@ -1018,7 +1041,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
   } finally {
-    unmount();
+    view.unmount();
     listAgents.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -4677,7 +4700,6 @@ test("a bulk Dismiss of marked threads that all stood above the view hands the f
   const { unmount } = renderInbox("/?group=none");
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(12));
-    await readerScrolledTo(5 * LAID_ROW_PX);
     const order = rowIds();
     const marked = order.slice(2, 4);
     // The upper thread is marked last, as a reader marking upward does.
@@ -4691,8 +4713,12 @@ test("a bulk Dismiss of marked threads that all stood above the view hands the f
     expect(moves.focused.at(-1)?.target).toBe(landing);
     expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
     expect(landing.getBoundingClientRect().top).toBe(0);
-    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX);
-    expect(window.scrollY).toBe(0);
+    // The reader's place here is the page's own scroll: happy-dom lays out no scroller on the
+    // list column, so the least scroll falls to the window, which moves up by the three rows
+    // that stood above the landing. The column's own scroll, which carries the reader's place
+    // beside the reading column in a browser, is left where it was.
+    expect(window.scrollY).toBe(2 * LAID_ROW_PX);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(0);
     expect(moves.scrolled.length).toBe(0);
   } finally {
     await act(async () => {
@@ -7849,15 +7875,11 @@ test("the Inbox's range keys", async () => {
       ["previous-in-range", ["Shift+K"]],
     ]);
 
-    // Below the column's width the keys act on the focused row, and no row holds the focus: each
-    // of the three marks nothing, moves no hand and sets no anchor.
+    // From the split width the column shows a row of its own, and the keys act on that row
+    // rather than on a focused one ("the keys act on the selected row and the pane", above). No
+    // row holds the focus here; the three keys with no row in hand at all are read in the
+    // drawer below, which shows no row.
     expect(document.activeElement).toBe(document.body);
-    await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
-    expect(document.activeElement).toBe(document.body);
-    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
     // With no anchor, a shift-click marks its own row alone.
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
@@ -7898,12 +7920,16 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}");
     expect(status).toHaveTextContent("3 rows selected");
     expect(screen.getAllByText("3 selected")).toHaveLength(1);
+    // Shift+J and Shift+K take the hand to the next row and back. Beside the column the hand is
+    // the row the column shows, which the keys move while the focus stays where the reader left
+    // it, as `j` does here ("j onto a row the window's bottom edge cuts, beside the reading
+    // column, shows that row whole by the cut alone", above).
     await user.keyboard("{Shift>}J{/Shift}");
     expect(status).toHaveTextContent("2 rows selected");
-    expect(shortRow("ask-b")).toHaveFocus();
+    expect(selectedIds()).toEqual(["ask-b"]);
     await user.keyboard("{Shift>}K{/Shift}");
     expect(status).toHaveTextContent("3 rows selected");
-    expect(shortRow("ask-a")).toHaveFocus();
+    expect(selectedIds()).toEqual(["ask-a"]);
   } finally {
     page.unmount();
   }
@@ -7927,6 +7953,19 @@ test("the Inbox's range keys", async () => {
       ["next-in-range", ["Shift+J"]],
       ["previous-in-range", ["Shift+K"]],
     ]);
+
+    // With no row in hand - the drawer shows no row of its own and none holds the focus - each
+    // of the three marks nothing, moves no hand and sets no anchor. #6908 read this on the page,
+    // whose column held a row only once a reader opened one; from the split width this part's
+    // column always shows one, so the drawer is where the Inbox stands with nothing in hand.
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
+    ).toEqual([]);
+
     await user.click(markOf("ask-a"));
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
@@ -11127,6 +11166,9 @@ async function renderPhoneInbox(): Promise<() => void> {
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  // The card an opened row draws names the row's issue (`AskAnchorHeader`), so the issue is read
+  // as well as the ask; without it that read would reach the network.
+  const getIssue = mockIssueReads();
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=none");
   await screen.findByText("Which format?");
@@ -11135,6 +11177,7 @@ async function renderPhoneInbox(): Promise<() => void> {
     unmount();
     widthWas();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     getInbox.mockRestore();
   };
 }
@@ -11296,7 +11339,11 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
   }
 });
 
-test("on a phone the reading strip holds the question's urgency", async () => {
+// #6908 read the urgency as the notch the card hung over its own top edge, which a phone's
+// reading view moved into the strip. This part's card has no notch at all: its frame head draws
+// the urgency as one word over the question, in the one place the card names it
+// (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc), and the strip carries Back and the issue.
+test("on a phone the open item draws the question's urgency over it, beside the strip's Back", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
   try {
@@ -11305,7 +11352,16 @@ test("on a phone the reading strip holds the question's urgency", async () => {
     const strip = view.querySelector<HTMLElement>("[data-inbox-reading-bar]");
     if (strip === null) throw new Error("the opened item is missing its strip");
     expect(within(strip).getByRole("button", { name: "Back to the Inbox list" })).toBeTruthy();
-    expect(await within(strip).findByText("HIGH")).toBeTruthy();
+    // The head's word, the first the view draws: the card's own aria-label names the urgency
+    // too, so the word is found by the mark `UrgencyWord` carries.
+    const urgency = await waitFor(() => {
+      const drawn = view.querySelector<HTMLElement>("[data-ask-urgency]");
+      if (drawn === null) throw new Error("the open item draws no urgency");
+      return drawn;
+    });
+    expect(urgency).toHaveAttribute("data-ask-urgency", "high");
+    expect(urgency).toHaveAccessibleName(`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS.high}`);
+    expect(urgency.textContent).toBe(URGENCY_LABELS.high);
   } finally {
     done();
   }
