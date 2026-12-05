@@ -1370,14 +1370,17 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 
 // c-box, the half that waited on INFRA-3948 (decision 127): Threads mounts no box at the foot, so
 // under Threads Details draws neither control that would aim it - no Reply on a turn of its
-// history and no Edit in its facts of the focused row (`threads-open.ts`) - and Conversation
-// opened after Threads draws the box at rest, with no target line. Each control's absence is
-// read where it would stand, on a turn and in facts the row first finds drawn. The turn is the
-// daemon's, of Details' history. The facts are the reader's own comment's, which a person wrote,
-// so it is a row of the outline and no turn of the history. Threads draws no outline, so the focus
-// is put on that row in Conversation, Threads is opened by its chord with the focus still on it,
-// and the facts keep it. INFRA-3948's history and focused node in Details are under this part's
-// head.
+// history and no Edit in its facts (`threads-open.ts`) - and Conversation opened after Threads
+// draws the box at rest, with no target line. Each control's absence is read where it would
+// stand, on a turn and in facts the row first finds drawn. The turn is the daemon's, of Details'
+// history. Threads hands Details no entry of its own (no file of `threads/` sets the focused
+// node), so under Threads the facts are the issue's own: the focus is put on the reader's own
+// comment in Conversation, whose facts draw Edit there, and Threads opened from that row takes
+// the focus off the outline before it moves, whichever device opens it (`tree-focus.ts`'s
+// `leaveTheView`), so the outline lets the comment's facts go. The row read the comment's facts in
+// Threads until the move kept them by taking the focused row out with no blur
+// (dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730). INFRA-3948's history and
+// focused node in Details are under this part's head.
 test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
   browser,
 }) => {
@@ -1393,15 +1396,15 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
           message: `the reader's own comment did not take the focus ${at}`,
         })
         .toBe(seeded.own.id);
-      // The facts stay the row's only while the focus leaves the outline for nothing but Details
-      // or the box at the foot (`IssueTree.tsx`'s `useReleaseFocus`). A press of a view control
-      // takes the focus off the view it leaves before it moves (`IssuePresets.tsx`'s
-      // `leaveTheView`), so the outline's blur clears the facts, and Threads sets none (this
-      // part's architect, dispatch://INFRA-6968/comment/c0a8b785-5d4e-4e81-9b2c-0570db13a647). So at
-      // both sizes Threads is opened by `t t`, which leaves the focus on the row
-      // (`useIssueKeymap.ts`).
-      await page.keyboard.press("t");
-      await page.keyboard.press("t");
+      // At 1440 px Threads is opened by a press of its control, at 390 px by `t t`, which each
+      // take the focus off the outline before they move, so the outline's blur lets the comment's
+      // facts go at both sizes (`IssueTree.tsx`'s `useReleaseFocus`).
+      if (size === PHONE) {
+        await page.keyboard.press("t");
+        await page.keyboard.press("t");
+      } else {
+        await pickPreset(page, THREADS);
+      }
       await expectActivePreset(page, THREADS);
       await expect(composer(page), `the box at the foot is drawn in Threads ${at}`).toHaveCount(0);
       await openDetails(page);
@@ -1411,12 +1414,14 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
       ).toBeVisible();
       await expect(
         focusedNodeFacts(page),
-        `Details' facts in Threads are not the reader's own comment's, so the row proves nothing ${at}`
-      ).toHaveAttribute("data-focused-node", seeded.own.id);
-      await expect(
-        focusedNodeFacts(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit }),
-        `Details' facts of the reader's own comment draw Edit in Threads ${at}`
-      ).toHaveCount(0);
+        `Details' facts in Threads are not the issue's own ${at}`
+      ).toHaveAttribute("data-focused-node", seeded.key);
+      for (const name of [CONTROL_LABELS.edit, CONTROL_LABELS.reply]) {
+        await expect(
+          focusedNodeFacts(page).getByRole("button", { exact: true, name }),
+          `Details' facts draw ${name} in Threads ${at}`
+        ).toHaveCount(0);
+      }
       await expect(
         panelEntry(page, seeded.daemon.words),
         `Details' history draws no turn of the daemon's in Threads, so the row proves nothing ${at}`

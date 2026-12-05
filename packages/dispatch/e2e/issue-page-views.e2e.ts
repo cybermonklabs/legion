@@ -2894,7 +2894,7 @@ test("A17 a cold load of Threads or of Dashboard, no view that draws the pane op
 test("A17 a press of Threads from a focused Decisions row leaves Details on the issue's own facts, not the row's @views", async ({
   browser,
 }) => {
-  // The press takes the focus off the view it leaves before it navigates (`IssuePresets.tsx`'s
+  // The press takes the focus off the view it leaves before it navigates (`tree-focus.ts`'s
   // `leaveTheView`), so the view's own blur clears the node Details draws, as `focused-node.tsx`'s
   // rule says for a focus that leaves the tree for anywhere but Details, and Threads sets none:
   // "The row you are on" (root R14) then names no row that is off the screen (this issue's
@@ -2919,6 +2919,40 @@ test("A17 a press of Threads from a focused Decisions row leaves Details on the 
     await expect(
       facts,
       "Details still draws the facts of the Decisions row the press left, not the issue's own"
+    ).toHaveAttribute("data-focused-node", seed.key);
+  });
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, Details opened and a row focused,
+// then Threads opened by its chord.
+test("A17 t t from a focused Decisions row leaves Details on the issue's own facts, as a press of Threads does @views", async ({
+  browser,
+}) => {
+  // The chord takes the focus off the view it leaves before it navigates, as the pointer's press
+  // does (`useIssueKeymap.ts`, `tree-focus.ts`'s `leaveTheView`): one move, one end state, by any
+  // device (this issue's architect,
+  // dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730). Without it the commit
+  // took the focused row out, React ran no blur of the view, and Details kept the row's facts.
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions");
+    await openDetails(page);
+    const row = issuePage(page).locator("[data-decisions-body] [data-node-row]").first();
+    await expect(row, "Decisions draws no row at 1440×900").toHaveCount(1);
+    await row.focus();
+    const node = await focusedNodeId(page);
+    expect(node, "the focus is on no Decisions row").not.toBeNull();
+    const facts = page.getByTestId("desktop-margin-shell").getByTestId("focused-node-facts");
+    await expect(facts, "Details draws no facts of the focused Decisions row").toHaveAttribute(
+      "data-focused-node",
+      node ?? ""
+    );
+    await settleAfter(page, () => pressChord(page, ["t", "t"]));
+    await expect(threadsView(page), "t t drew no Threads view").toBeVisible();
+    await expect(
+      facts,
+      "Details still draws the facts of the Decisions row t t left, not the issue's own"
     ).toHaveAttribute("data-focused-node", seed.key);
   });
 });
