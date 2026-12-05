@@ -1261,10 +1261,10 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
-// PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
+// PhaseRowOf picks it (RowAbove): the highest entry, then the later step, by task and then place.
 // The statements that pick that row among many issues' rows order each issue's rows of a role by
 // it, and so does the fold of a new generation (clearGeneration), which keeps that row of each
-// role. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
+// role. The task is compared in the "C" collation, which is Go's byte order, the order RowAbove
 // compares two tasks in: the database's own collation (en_US.utf8 in CI) passes over a hyphen at
 // its first level, so it would put `a-c` above `ab` where Go puts it below, and the statements and
 // PhaseRowOf would pick different rows.

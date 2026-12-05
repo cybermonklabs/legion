@@ -363,7 +363,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
@@ -377,8 +376,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs. Where
-		// claims go by task the entry is the running step's own row's (record.StepRowOf), as admit's
-		// owedOf weighs that step's worker, since the role's row now can be another task's step's.
+		// claims go by task the entry is the running step's own row's (record.StepWorkerRow), as
+		// admit's owedOf weighs that step's worker, since the role's row now can be another task's
+		// step's.
 		stepsAt := issue.RunningAt(issue.Phase)
 		role := phase.RoleFor(issue.Phase)
 		if len(stepsAt) > 0 {
@@ -399,11 +399,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return entries[token]
 		}
 		if role != "" {
-			row := record.PhaseRowOf(rows, role)
-			if len(stepsAt) > 0 && stepsAt[0].ClaimsByTask {
-				row, _ = record.StepRowOf(rows, role, stepsAt[0].Task, stepsAt[0].Place.Position)
+			var step record.RunningStep
+			if len(stepsAt) > 0 {
+				step = stepsAt[0]
 			}
-			view.PhaseEntry, view.GivenEntry = row.Entry, workerEntry(role).given
+			view.PhaseEntry, view.GivenEntry = record.StepWorkerRow(rows, role, step).Entry, workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
@@ -425,8 +425,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 
 		prs := pullRequests[issue.Key]
 		if pr := prs.Merge; pr != nil {
+			var reviewer record.PhaseRow
 			if len(tasks) > 0 {
 				reviewer = reviewerOfTask(rows, pr.Task, len(tasks) == 1)
+			} else {
+				reviewer = record.PhaseRowOf(rows, claim.RoleReviewer)
 			}
 			view.PullRequest = pullRequestView(pr, reviewer)
 			if len(tasks) <= 1 {
@@ -1199,7 +1202,8 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 }
 
 // reviewerOfTask picks the latest review step of this task, not the latest review across the
-// issue. Only a one-task plan can attribute a review from before task identity to that task.
+// issue, by the order of a role's row now (record.RowAbove), the first of rows level by it. Only a
+// one-task plan can attribute a review from before task identity to that task.
 func reviewerOfTask(rows []record.PhaseRow, task string, alone bool) record.PhaseRow {
 	var best *record.PhaseRow
 	for i := range rows {
@@ -1207,8 +1211,7 @@ func reviewerOfTask(rows []record.PhaseRow, task string, alone bool) record.Phas
 		if row.Role != claim.RoleReviewer || (row.StepTask != task && !(alone && row.StepTask == "")) {
 			continue
 		}
-		if best == nil || row.Entry > best.Entry || (row.Entry == best.Entry &&
-			(row.StepTask > best.StepTask || (row.StepTask == best.StepTask && row.StepPlace > best.StepPlace))) {
+		if best == nil || record.RowAbove(row, best) {
 			best = row
 		}
 	}

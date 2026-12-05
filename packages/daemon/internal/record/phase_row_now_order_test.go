@@ -13,7 +13,7 @@ import (
 
 // The statements that pick a role's row now (phaseRowNowOrder) put first the row PhaseRowOf picks
 // in Go, whatever collation the database sorts text in by default. The rows stand level on one
-// entry, so the task decides, and their tasks sort one way in Go's byte order, which rowAbove
+// entry, so the task decides, and their tasks sort one way in Go's byte order, which RowAbove
 // compares, and another in a collation of a language: en_US passes over `-` and `_` at its first
 // level, and it and ICU sort `B` after `a`. Two rows stand level on entry and task at two places,
 // so the later place decides between them, and a row on a lower entry with a task above every

@@ -63,17 +63,16 @@ type NewsHolder struct {
 	step  RunningStep
 }
 
-// ownRow is the phases row of h's claim among rows, its issue's, and the plan task that row runs:
-// where claims go by task, the row of the step h holds (StepRowOf) and that step's task, since the
-// role's row now can be another task's step's, which names another agent's entry and task; and the
-// role's row now and the task it names otherwise (PhaseRowOf): a plan of one task, a run with no
+// ownRow is the phases row of h's claim among rows, its issue's, and the plan task that row runs
+// (StepWorkerRow): where claims go by task, the row of the step h holds and that step's task,
+// since the role's row now can be another task's step's, which names another agent's entry and
+// task; and the role's row now and the task it names otherwise: a plan of one task, a run with no
 // plan rows and an architect.
 func (h NewsHolder) ownRow(rows []PhaseRow) (PhaseRow, string) {
+	row := StepWorkerRow(rows, h.Role, h.step)
 	if h.step.ClaimsByTask {
-		row, _ := StepRowOf(rows, h.Role, h.step.Task, h.step.Place.Position)
 		return row, h.step.Task
 	}
-	row := PhaseRowOf(rows, h.Role)
 	return row, row.StepTask
 }
 

@@ -54,7 +54,7 @@ func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 // Rows that hold several of one role are read by every reader with no walk as one row, the row
 // with the highest entry, whichever step it runs and whatever order the rows come in: a row no
 // entry was raised on is below one that was, and of two rows on one entry the later step is above,
-// by task and then place (rowAbove). The claim of the role's worker is that row's (WorkerClaim).
+// by task and then place (RowAbove). The claim of the role's worker is that row's (WorkerClaim).
 // The rows here are written as a reader is handed them.
 func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
 	t.Parallel()

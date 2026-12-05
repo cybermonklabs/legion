@@ -4884,9 +4884,9 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // role works there, and need not be after the task moves on: a move back out of the retro to a
 // step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
 // retro's row. Rows level on one entry, which only a release before that rule wrote, are told
-// apart by their step, the later first, by task and then place (rowAbove). The statements that
+// apart by their step, the later first, by task and then place (RowAbove). The statements that
 // pick a role's row among many issues' rows, and the fold of a new generation, state the same
-// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
+// order (phaseRowNowOrder), so a change of the rule changes RowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	if i := PhaseRowIndex(rows, role); i >= 0 {
 		return rows[i]
@@ -4895,22 +4895,37 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 }
 
 // PhaseRowIndex is the index in rows of role's row now (PhaseRowOf), and -1 where rows hold no row
-// of role. Of rows that stand level by rowAbove, the first is the row now.
+// of role. Of rows that stand level by RowAbove, the first is the row now.
 func PhaseRowIndex(rows []PhaseRow, role claim.Role) int {
 	now := -1
 	for i := range rows {
-		if rows[i].Role == role && (now < 0 || rowAbove(&rows[i], &rows[now])) {
+		if rows[i].Role == role && (now < 0 || RowAbove(&rows[i], &rows[now])) {
 			now = i
 		}
 	}
 	return now
 }
 
-// rowAbove says whether row stands above than among one role's rows: a higher entry, or the same
+// RowAbove says whether row stands above than among one role's rows: a higher entry, or the same
 // entry and a later step, by step task and then step place. It is the order phaseRowNowOrder
-// states for the statements that pick a role's row now (PhaseRowOf).
-func rowAbove(row, than *PhaseRow) bool {
+// states for the statements that pick a role's row now (PhaseRowOf), and the order of every
+// reader that picks the latest of some of a role's rows (projection's reviewerOfTask), so the
+// rule changes in one place.
+func RowAbove(row, than *PhaseRow) bool {
 	return cmp.Or(cmp.Compare(row.Entry, than.Entry), cmp.Compare(row.StepTask, than.StepTask), cmp.Compare(row.StepPlace, than.StepPlace)) > 0
+}
+
+// StepWorkerRow is the phases row of the claim that works step for role, among rows, its issue's,
+// as StepWorkerClaim names that claim: where claims go by task (step.ClaimsByTask), the row of
+// that step (StepRowOf), since the role's row now can be another task's step's, which names another
+// agent's entry; otherwise the role's row now (PhaseRowOf): a plan of one task, a run with no plan
+// rows, and the zero step of a role no running step works, such as an architect.
+func StepWorkerRow(rows []PhaseRow, role claim.Role, step RunningStep) PhaseRow {
+	if step.ClaimsByTask {
+		row, _ := StepRowOf(rows, role, step.Task, step.Place.Position)
+		return row
+	}
+	return PhaseRowOf(rows, role)
 }
 
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
