@@ -1,6 +1,7 @@
 // A clock a row holds: a stand-in for the bare global `setTimeout` and `clearTimeout` that runs
 // no timer until the row steps it, so the row fixes the order timers run in and how long a batch
-// holds the thread.
+// holds the thread; and `withStandIn`, which puts that stand-in, or any other, in a global's place
+// for the length of a row's act.
 import { turn } from "@legion/test-fixtures/fake-clock";
 
 /** A timer on the held clock `createHeldClock` drives. */
@@ -60,4 +61,26 @@ export function createHeldClock() {
       now += ms;
     },
   };
+}
+
+/** Runs `act` with `value` standing in for `target`'s own `key`, and puts back whatever was
+ *  there. `undefined` runs it with no `key` on `target` at all. */
+export async function withStandIn<T>(
+  target: object,
+  key: string,
+  value: unknown,
+  act: () => Promise<T>
+): Promise<T> {
+  const had = Object.getOwnPropertyDescriptor(target, key);
+  if (value === undefined) {
+    Reflect.deleteProperty(target, key);
+  } else {
+    Object.defineProperty(target, key, { configurable: true, value, writable: true });
+  }
+  try {
+    return await act();
+  } finally {
+    Reflect.deleteProperty(target, key);
+    if (had !== undefined) Object.defineProperty(target, key, had);
+  }
 }

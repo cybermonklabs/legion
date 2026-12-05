@@ -238,13 +238,22 @@ func nonEmpty(s string) *string {
 // how much work one window is, and so how much a failed pass redoes. Every completed run costs
 // its own jobs request, so a window is far more work than its listing pages alone.
 //
+// beforePage, where it is not nil, is called before each page is asked for, so a caller can pace
+// the listing's requests and count them; an error it answers ends the walk with that error,
+// wrapped, as a failed page does. nil asks every page with no pause.
+//
 // Each page asks for its own installation token (fetchWorkflowRunsPage), as every read of more
 // than one page does: readGitHubPage states the rule.
-func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
+func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		page := 0
 		return func() ([]FetchedRun, int, error) {
+			if beforePage != nil {
+				if err := beforePage(); err != nil {
+					return nil, 0, err
+				}
+			}
 			page++
 			return fetchWorkflowRunsPage(ctx, client, owner, repo, workflowPath, since, until, page)
 		}

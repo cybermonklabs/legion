@@ -8203,10 +8203,11 @@ describe("rules check", () => {
       const recordSignals: AbortSignal[] = [];
       const client = {
         getProjectArtifact: () => Promise.reject(NO_DOCUMENT),
-        projectArtifact: () =>
-          new Promise<{ artifact: { id: string } }>((resolve) =>
-            setTimeout(() => resolve({ artifact: { id: "doc-1" } }), 800)
-          ),
+        projectArtifact: () => {
+          const upload = Promise.withResolvers<{ artifact: { id: string } }>();
+          setTimeout(() => upload.resolve({ artifact: { id: "doc-1" } }), 800);
+          return upload.promise;
+        },
         docEdit: async (_id, input) => ({ applied: (input.ops ?? []).length }),
       } satisfies RecordClient;
       const signals: AbortSignal[] = [];

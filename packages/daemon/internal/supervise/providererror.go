@@ -40,22 +40,17 @@ const (
 	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk, or Oh My Pi
 	// holding the request because such a refusal earlier in the session still holds OpenAI's
 	// routes. Oh My Pi sends it with retryable false and with whatever status a gateway relayed the
-	// refusal under, a 503 among them. It cannot clear: each copy of the content sent to OpenAI
-	// again adds a refusal to the organization's record, and the next prompt the daemon sends is
-	// input from outside the session, which ends Oh My Pi's own hold
-	// (packages/coding-agent/src/session/cyber-policy-closure.ts there). So it fails the claim
-	// under CauseCyberPolicy, whatever its status (classifyProviderError, providerErrorTurnEnded),
-	// on the result of a prompt's turn and on the report of a turn that ran none alike, and no
-	// retry of the daemon's own launches that claim's agent again (Claim.HeldForCyberPolicy).
+	// refusal under, a 503 or a 400 among them. It clears, as every model failure Oh My Pi falls
+	// back from does: the turn goes on in the same session on the next model of its chain, and the
+	// refused model waits out a fixed cooldown that only its time ends (no prompt, message or input
+	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
+	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
+	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
+	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
+	// notice at providerErrorRunTold says which refusal the run is made of.
 	//
-	// One send can still go before the claim fails. The report of a turn that ran no prompt of the
-	// daemon's comes over HTTP from pi-legion and the turn's end over the worker stream, both from
-	// the one agent_end, in no fixed order. Where the end arrives first and the claim holds a task
-	// (one queued while that turn ran, an architect's notice above all), turnEnded sends it at once,
-	// since no prompt is outstanding to wait for; so does a task delivered to the idle claim before
-	// the report lands. That prompt ends Oh My Pi's hold and costs one more refusal, and its own
-	// prompt result names cyber_policy, which fails the claim here: the race costs one send at most,
-	// never a second (TestARaceBetweenTheTurnsEndAndItsReportCostsOneSendAtMost).
+	// A daemon before this one failed the claim under CauseCyberPolicy instead, and that record
+	// still holds such a claim (Claim.HeldForCyberPolicy).
 	codeCyberPolicy = claim.TurnCodeCyberPolicy
 	// codeCostCap is the session reaching Oh My Pi's `session.maxCost`: Oh My Pi sent no request,
 	// and every later one ends the same way until the cap is raised, which applies to the next
@@ -128,9 +123,9 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // whose report carries no status, is counted and written down and nothing more, and the notice at
 // providerErrorRunTold says that nothing is sent again. The cause is built from the status and the
 // class the report carries (Code, pi-legion's reading of the refusal with the host's own
-// classifier), so a cyber-policy refusal fails the claim here as its prompt's result would, and
-// the notice names no model, since a report carries none. Whether the report failed the claim is
-// what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
+// classifier), so a cyber-policy refusal is named here and fails nothing, as its prompt's result
+// would, and the notice names no model, since a report carries none. Whether the report failed
+// the claim is what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
 	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code,
@@ -195,7 +190,9 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 }
 
 // HeldForCyberPolicy is whether the claim's last failure is OpenAI's cyber-policy refusal and no
-// run has started since (CyberPolicyHolds).
+// run has started since (CyberPolicyHolds). Only a daemon before this one failed a claim under
+// that cause: this one sends a cyber-policy refusal's task again on the ladder
+// (classifyProviderError), so the record stands only on a claim that daemon failed.
 func (c Claim) HeldForCyberPolicy() bool { return CyberPolicyHolds(c.State, c.FailureCause) }
 
 // CyberPolicyHolds is whether a claim in state whose last failure is cause is held for OpenAI's
@@ -296,12 +293,14 @@ type providerErrorClass struct {
 // prompt they are written into nor the controller's notice. A content filter's refusal carries no
 // status, so it is the last of these.
 //
-// The error fails the claim for a cyber-policy refusal (codeCyberPolicy), whatever its status,
-// under CauseCyberPolicy, and for a client error, 400 to 499, that is neither a credential (401
-// or 403) nor an outage (httpoutage.Is), under the cause derived from
-// runtime.OutcomeProviderError (failureCause: CauseProviderError). A malformed request is the
-// case the second exists for. Every other error sends the task again:
+// The error fails the claim for a client error, 400 to 499, that is neither a credential (401 or
+// 403) nor an outage (httpoutage.Is) nor OpenAI's cyber-policy refusal (codeCyberPolicy), under
+// the cause derived from runtime.OutcomeProviderError (failureCause: CauseProviderError). A
+// malformed request is the case it exists for. Every other error sends the task again:
 //
+//   - a cyber-policy refusal (codeCyberPolicy), whatever its status: the plugin has already moved
+//     the session to the next model of its chain, as for every refusal it falls back from, so the
+//     next prompt goes to another model, and the refused model's cooldown ends by its time alone;
 //   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out;
 //   - 401 and 403 are a credential, which is the fleet's and not this claim's work
 //     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
@@ -319,17 +318,9 @@ type providerErrorClass struct {
 //     worker's bridge names a status only for a result Claude Code marked api_error
 //     (internal/claudebridge's result), so its statusless turns go again here too.
 //
-// A cyber-policy refusal is the one class that decides alone. Sending it again on the ladder is
-// what Oh My Pi's hold exists to stop, and the ladder cannot stop it itself: each send is a prompt
-// from outside the session, which ends that hold, and the session's content goes to OpenAI again.
-// So the claim fails under a word of its own (CauseCyberPolicy), the one cause taken from Oh My
-// Pi's class rather than derived from an outcome (failureCause): the turn's outcome is
-// runtime.OutcomeProviderError all the same, which the policy charges nothing
-// (providerErrorTurnEnded). No retry of the daemon's own launches its agent again
-// (Claim.HeldForCyberPolicy): the architect gets the issue, and the retry it or a person decides
-// starts the agent in a new session (freshSession), which holds none of the refused content. What
-// this decides is the turn whose record arrived: the one send a report of a turn with no prompt
-// can race past is codeCyberPolicy's to state.
+// A cyber-policy refusal is decided by its class before its status: a gateway relays one as a 503
+// or a 400, and a 400 alone would fail the claim. It is named by its class too, so a run of them
+// tells the controller which refusal it is made of.
 func classifyProviderError(status int, code string) providerErrorClass {
 	withStatus := func(what string) string {
 		if status == 0 {
@@ -338,7 +329,7 @@ func classifyProviderError(status int, code string) providerErrorClass {
 		return what + " (HTTP " + strconv.Itoa(status) + ")"
 	}
 	if code == codeCyberPolicy {
-		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content"), fails: CauseCyberPolicy}
+		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content")}
 	}
 	class := providerErrorClass{cause: withStatus("a provider error")}
 	if code == codeCostCap {

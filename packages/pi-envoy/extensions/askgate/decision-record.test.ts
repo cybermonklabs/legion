@@ -537,9 +537,10 @@ describe("the AskGate decision record", () => {
     jest.useFakeTimers();
     try {
       /** Each append's answer, given 3 s after the write started, as a slow Dispatch answers. */
-      const slow = async (): Promise<{ applied: number }> => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
-        return { applied: 1 };
+      const slow = (): Promise<{ applied: number }> => {
+        const edit = Promise.withResolvers<{ applied: number }>();
+        setTimeout(() => edit.resolve({ applied: 1 }), 3_000);
+        return edit.promise;
       };
       const dispatch = fakeRecord({ docEdit: slow });
       const g = harness({ client: dispatch.client });

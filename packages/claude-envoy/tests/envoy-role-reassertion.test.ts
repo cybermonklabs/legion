@@ -3,6 +3,7 @@ import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -19,6 +20,7 @@ import {
   readPersistedRole,
   roleStateFile,
   SessionIdentity,
+  writePersistedRole,
 } from "../src/session-identity"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -58,7 +60,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -79,7 +80,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -157,7 +157,6 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
       return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => {
-      // Healthy ticks see this session; the listener then loses the claim once.
       const answer = { role: "legion-claim", holder, last_seen: 1, state: "live" } as const
       if (holder === "ses_current" && regains.length === 0) holder = "ses_lost"
       return answer
@@ -331,7 +330,6 @@ test("a refusal naming this session under another process keeps the record, asks
       if (staleClaimLive) return { claimed: false, holder: "ses_current" }
       return { claimed: true, interest: interest(), warnings: [] }
     },
-    // The lookup names this session, under the process that claimed it: the other `claude`.
     getRole: async () => ({
       role: "legion-claim",
       holder: "ses_current",
@@ -505,7 +503,6 @@ test("the age sweep does not reach the record of a process still pressing its re
   try {
     await session.rememberRole("legion-claim")
     await waitFor(async () => claims.length >= 1, "the first refusal")
-    // Aged as a record would be whose role nothing confirmed for thirty days.
     const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(roleFile, past, past)
     await waitFor(
@@ -535,7 +532,6 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
   const stateDirectory = scratchState()
   const OLD = "reviewer"
   const NEW = "legion-claim"
-  // The heartbeat's soft claim of the old role, held until the test answers it.
   const oldClaim = Promise.withResolvers<{ claimed: false; holder: string }>()
   const oldClaimAsked = Promise.withResolvers<void>()
   let interestReads = 0
@@ -565,6 +561,9 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
             state: "live" as const,
           },
   }
+  // The new role's record write, from the moment it starts: one made in order starts only once
+  // the heartbeat's claim is answered, and one made at once starts before.
+  let newRoleWriteDone: Promise<void> | undefined
   const session = await startChannelSession({
     identity: new SessionIdentity("ses_current", "/tmp"),
     connection: new IdleNats(),
@@ -577,6 +576,11 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    writePersistedRole: (file, record) => {
+      const written = writePersistedRole(file, record)
+      if (record.role === NEW) newRoleWriteDone = written
+      return written
+    },
   })
   const roleFile = roleStateFile(stateDirectory, "ses_current")
 
@@ -585,15 +589,12 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     await session.rememberRole(OLD)
     await oldClaimAsked.promise
 
-    // 2. The session takes the new role meanwhile. A write made at once lands now; one made in
-    //    order waits behind the heartbeat. Either way the claim is answered next: at once once
-    //    the write has landed, else after a second, which only bounds how long the test waits
-    //    for a write that is not coming before the claim is answered.
+    // 2. The session takes the new role meanwhile. A write made in order waits behind the
+    //    heartbeat, and has not started a turn later; a write made at once has, and the claim is
+    //    answered only once it has landed, so the heartbeat's refusal comes after it every time.
     const remembering = session.rememberRole(NEW)
-    const window = Promise.withResolvers<void>()
-    const timer = setTimeout(window.resolve, 1_000)
-    await Promise.race([remembering, window.promise])
-    clearTimeout(timer)
+    await turn()
+    if (newRoleWriteDone !== undefined) await newRoleWriteDone
 
     // 3. The old claim is refused: another live session holds that role.
     const readsBeforeRefusal = interestReads

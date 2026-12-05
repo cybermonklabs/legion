@@ -14,6 +14,7 @@ import * as Y from "yjs";
 import { collabCursorPlugin } from "../src/collab-cursor-plugin";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
+import { createHeldClock, withStandIn } from "./held-clock";
 
 const INWARD = "proof-collab-cursor__label--inward";
 
@@ -136,127 +137,142 @@ test("a caret label that would pass the end of its box hangs back from the caret
         configurable: true,
         value: KeptResizeObserver,
       });
-      await withCaretLayout(window, barAt, async () => {
-        const view = new EditorView(box as unknown as HTMLElement, {
-          state: EditorState.create({
-            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness)],
-            schema,
-          }),
-        });
-        // y-prosemirror draws the shared document, and each awareness change, in a task it
-        // queues (`setTimeout(0)`). Timeouts of one delay run in the order they were set, so a
-        // 0 ms timeout set now runs after every task queued so far. No fake clock can stand in:
-        // the task is y-prosemirror's own.
-        const queuedSoFar = () => {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          setTimeout(resolve, 0);
-          return promise;
-        };
-        const yieldUntil = async (drawn: () => boolean, what: string) => {
-          for (let task = 0; !drawn(); task++) {
-            if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
-            await queuedSoFar();
-          }
-        };
-        // The next animation frame, which the labels are decided in.
-        const nextFrame = async () => {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          window.requestAnimationFrame(() => resolve());
-          await promise;
-        };
-        const putCarets = async (carets: [Awareness, number][]) => {
-          const { mapping } = ySyncPluginKey.getState(view.state).binding;
-          for (const [peer, at] of carets) {
-            const position = absolutePositionToRelativePosition(at, fragment, mapping);
-            peer.setLocalStateField("cursor", { anchor: position, head: position });
-            applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
-          }
-          await yieldUntil(() => {
-            const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
-            return carets.every(
-              ([peer, at]) =>
-                drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1
-            );
-          }, "the carets where they were put");
-          await nextFrame();
-        };
-        try {
-          await yieldUntil(
-            () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
-            "the shared document"
-          );
-          const textEnd = view.state.doc.content.size - 1;
+      // y-prosemirror draws the shared document, and each awareness change, in a task it queues
+      // with the bare global `setTimeout` (`setTimeout(0)`), so the row holds that global on a
+      // clock of its own from the view's making to its end (`createHeldClock`): a task runs when
+      // the row steps it, in the order the tasks were set, and no real time passes between two.
+      // happy-dom's own timers, `requestAnimationFrame` among them, took the global when
+      // happy-dom loaded, and stay on the real clock.
+      const clock = createHeldClock();
+      await withCaretLayout(window, barAt, () =>
+        withStandIn(globalThis, "setTimeout", clock.setTimeout, () =>
+          withStandIn(globalThis, "clearTimeout", clock.clearTimeout, async () => {
+            const view = new EditorView(box as unknown as HTMLElement, {
+              state: EditorState.create({
+                plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness)],
+                schema,
+              }),
+            });
+            const yieldUntil = async (drawn: () => boolean, what: string) => {
+              for (let task = 0; !drawn(); task++) {
+                if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
+                if (!(await clock.runNext())) {
+                  throw new Error(
+                    `y-prosemirror never drew ${what}, and queued no task to draw it`
+                  );
+                }
+              }
+            };
+            // The next animation frame, which the labels are decided in.
+            const nextFrame = async () => {
+              const { promise, resolve } = Promise.withResolvers<void>();
+              window.requestAnimationFrame(() => resolve());
+              await promise;
+            };
+            const putCarets = async (carets: [Awareness, number][]) => {
+              const { mapping } = ySyncPluginKey.getState(view.state).binding;
+              for (const [peer, at] of carets) {
+                const position = absolutePositionToRelativePosition(at, fragment, mapping);
+                peer.setLocalStateField("cursor", { anchor: position, head: position });
+                applyAwarenessUpdate(
+                  awareness,
+                  encodeAwarenessUpdate(peer, [peer.clientID]),
+                  "peer"
+                );
+              }
+              await yieldUntil(() => {
+                const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
+                return carets.every(
+                  ([peer, at]) =>
+                    drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1
+                );
+              }, "the carets where they were put");
+              await nextFrame();
+            };
+            try {
+              await yieldUntil(
+                () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
+                "the shared document"
+              );
+              const textEnd = view.state.doc.content.size - 1;
 
-          await putCarets([
-            [bob, textEnd],
-            [carol, 10],
-          ]);
-          expect(
-            inward(view, "bob"),
-            "bob's label, 20 px from the box's end, still hangs toward the line's end"
-          ).toBe(true);
-          expect(
-            inward(view, "carol"),
-            "carol's label, with room ahead of it, hangs back from her caret"
-          ).toBe(false);
+              await putCarets([
+                [bob, textEnd],
+                [carol, 10],
+              ]);
+              expect(
+                inward(view, "bob"),
+                "bob's label, 20 px from the box's end, still hangs toward the line's end"
+              ).toBe(true);
+              expect(
+                inward(view, "carol"),
+                "carol's label, with room ahead of it, hangs back from her caret"
+              ).toBe(false);
 
-          barAt.bob = 100;
-          barAt.carol = BOX_WIDTH - 20;
-          await putCarets([
-            [bob, 10],
-            [carol, textEnd],
-          ]);
-          expect(
-            inward(view, "bob"),
-            "bob's label still hangs back after his caret moved away from the box's end"
-          ).toBe(false);
-          expect(
-            inward(view, "carol"),
-            "carol's label, moved 20 px from the box's end, still hangs toward the line's end"
-          ).toBe(true);
+              barAt.bob = 100;
+              barAt.carol = BOX_WIDTH - 20;
+              await putCarets([
+                [bob, 10],
+                [carol, textEnd],
+              ]);
+              expect(
+                inward(view, "bob"),
+                "bob's label still hangs back after his caret moved away from the box's end"
+              ).toBe(false);
+              expect(
+                inward(view, "carol"),
+                "carol's label, moved 20 px from the box's end, still hangs toward the line's end"
+              ).toBe(true);
 
-          boxWidth = 80;
-          barAt.bob = 59;
-          barAt.carol = 29;
-          await putCarets([
-            [bob, 20],
-            [carol, 30],
-          ]);
-          expect(
-            inward(view, "carol"),
-            "carol's label, with room on neither side of her caret, hangs back past the box's start"
-          ).toBe(false);
-          expect(
-            inward(view, "bob"),
-            "bob's label, with room behind his caret in the 80 px box, still hangs toward its end"
-          ).toBe(true);
+              boxWidth = 80;
+              barAt.bob = 59;
+              barAt.carol = 29;
+              await putCarets([
+                [bob, 20],
+                [carol, 30],
+              ]);
+              expect(
+                inward(view, "carol"),
+                "carol's label, with room on neither side of her caret, hangs back past the box's start"
+              ).toBe(false);
+              expect(
+                inward(view, "bob"),
+                "bob's label, with room behind his caret in the 80 px box, still hangs toward its end"
+              ).toBe(true);
 
-          boxWidth = BOX_WIDTH;
-          barAt.bob = BOX_WIDTH - 20;
-          await putCarets([[bob, textEnd]]);
-          expect(
-            inward(view, "bob"),
-            "bob's label, 20 px from the 350 px box's end, still hangs toward the line's end"
-          ).toBe(true);
-          boxWidth = 2 * BOX_WIDTH;
-          for (const resize of resizes) resize();
-          await nextFrame();
-          expect(
-            inward(view, "bob"),
-            "bob's label still hangs back after the box widened to 700 px around his caret"
-          ).toBe(false);
-        } finally {
-          // y-prosemirror hands each awareness change it hears to the view in a 0 ms timeout it
-          // queues (`setMeta`), and runs it on a view even once that view is destroyed. In CI one
-          // such task ran after the view was gone (`this.docView` null in prosemirror-view's
-          // `updateStateInner`), and one after this window was gone (`document is not defined`).
-          // So the case yields to every task queued so far first while the view still lives,
-          // then once more after the view is gone, while this window is still the document.
-          await queuedSoFar();
-          view.destroy();
-          await queuedSoFar();
-        }
-      });
+              boxWidth = BOX_WIDTH;
+              barAt.bob = BOX_WIDTH - 20;
+              await putCarets([[bob, textEnd]]);
+              expect(
+                inward(view, "bob"),
+                "bob's label, 20 px from the 350 px box's end, still hangs toward the line's end"
+              ).toBe(true);
+              boxWidth = 2 * BOX_WIDTH;
+              for (const resize of resizes) resize();
+              await nextFrame();
+              expect(
+                inward(view, "bob"),
+                "bob's label still hangs back after the box widened to 700 px around his caret"
+              ).toBe(false);
+            } finally {
+              // y-prosemirror hands each awareness change it hears to the view in a 0 ms timeout
+              // it queues (`setMeta`), and runs it on a view even once that view is destroyed. In
+              // CI one such task ran after the view was gone (`this.docView` null in
+              // prosemirror-view's `updateStateInner`), and one after this window was gone
+              // (`document is not defined`). So the case runs every task held so far while the
+              // view still lives, then every one held after the view is gone, while this window
+              // is still the document.
+              while (await clock.runNext()) {
+                // Each task held while the view lives.
+              }
+              view.destroy();
+              while (await clock.runNext()) {
+                // Each task held once the view is gone.
+              }
+            }
+          })
+        )
+      );
     });
   } finally {
     awareness.destroy();

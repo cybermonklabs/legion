@@ -13,10 +13,11 @@
 // `dispatch-proxy-process.test.ts` runs the real entry as its own process for what a call in this
 // process cannot hold: its standard streams, a signal, and its sockets.
 //
-// Each wait is bounded and says what it waited for, so a proxy that never makes its socket fails
-// its row in a few seconds and leaves nothing behind.
+// Each wait is bounded and says what it waited for: a proxy's socket through the shared wait
+// (`@legion/test-fixtures/wait`), which fails at once where the proxy exits first, and each answer
+// within a bound of its own, so a row that hangs names what it waited for and leaves nothing behind.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
@@ -29,6 +30,7 @@ import {
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -62,6 +64,12 @@ afterEach(async () => {
     4_000,
     "every proxy run this row started exited"
   ).catch(() => undefined);
+});
+
+// The three rows that hold the token client's clock, Date (`setSystemTime`), give it back to the
+// real clock whatever their outcome.
+afterEach(() => {
+  setSystemTime();
 });
 
 /** Each directory is `mkdtemp` under `os.tmpdir()`: a socket at `<it>/d.sock` is short of the
@@ -141,10 +149,18 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
   };
 }
 
-/** `promise`, or a failure naming `what` once `ms` have passed. */
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+/** `promise`, or a failure naming `what` once `ms` have passed. A `what` that is a function is
+ *  read then, so it says what was still pending at the failure. */
+async function within<T>(
+  promise: Promise<T>,
+  ms: number,
+  what: string | (() => string)
+): Promise<T> {
   const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
+  const timer = setTimeout(() => {
+    const said = typeof what === "string" ? what : what();
+    late.reject(new Error(`not done within ${ms} ms: ${said}`));
+  }, ms);
   try {
     return await Promise.race([promise, late.promise]);
   } finally {
@@ -209,9 +225,9 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits, at most `ms`, until the run's socket accepts a connection; fails at once, naming what
- *  it printed, where the run ends first. */
-async function untilAccepting(run: ProxyRun, ms = 5_000): Promise<void> {
+/** Waits through the shared wait, to the row's deadline, until the run's socket accepts a
+ *  connection; fails at once, naming what it printed, where the run ends first. */
+async function untilAccepting(run: ProxyRun): Promise<void> {
   let ended: number | undefined;
   run.exited.then(
     (code) => {
@@ -221,19 +237,14 @@ async function untilAccepting(run: ProxyRun, ms = 5_000): Promise<void> {
       ended = -1;
     }
   );
-  const deadline = Date.now() + ms;
-  while (true) {
+  await until(`the proxy's socket ${run.socket} accepts a connection`, async () => {
     if (ended !== undefined) {
       throw new Error(
         `dispatch proxy exited ${ended} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(run.printed.stdout)}; standard error: ${JSON.stringify(run.printed.stderr)}`
       );
     }
-    if (await accepts(run.socket)) return;
-    if (Date.now() > deadline) {
-      throw new Error(`the proxy's socket ${run.socket} accepted no connection within ${ms} ms`);
-    }
-    await Bun.sleep(20);
-  }
+    return await accepts(run.socket);
+  });
 }
 
 /** A proxy whose command waits for its done file, once its socket accepts. */
@@ -421,16 +432,87 @@ interface ToolSide {
   readonly hangUpAfter?: number;
 }
 
+/** What {@link untilClosed} shares with the gates of the hand-written Dispatch ({@link ToolTap})
+ *  on the connection it reads. */
+interface ToolSideTap {
+  /** Sees each read of the tool's, with every byte the tool read so far, before the tool acts on
+   *  it; absent on a connection no gate reads. */
+  readonly heard?: (bytes: Buffer) => void;
+  /** The gates still pending, which a failure names. */
+  readonly pending: () => string;
+}
+
+/**
+ * What the tool read on a row's connection, as the hand-written Dispatch's gates see it. A gate
+ * waits for a fact of the native client's own bytes ({@link read}) or of one of Dispatch's
+ * connections, a request read or a close ({@link at}), and a failure names each gate still
+ * pending. {@link untilClosed} hands it its own buffer at each read, so it keeps no bytes of its
+ * own.
+ */
+class ToolTap implements ToolSideTap {
+  #bytes: Buffer = Buffer.alloc(0);
+  readonly #reads = new Set<{
+    readonly test: (bytes: Buffer) => boolean;
+    readonly done: () => void;
+  }>();
+  readonly #waiting = new Set<string>();
+
+  readonly heard = (bytes: Buffer): void => {
+    this.#bytes = bytes;
+    for (const read of this.#reads) {
+      if (!read.test(bytes)) continue;
+      this.#reads.delete(read);
+      read.done();
+    }
+  };
+
+  /** How many bytes the tool had read by now. */
+  heardBytes(): number {
+    return this.#bytes.length;
+  }
+
+  /** Resolves once the bytes the tool read pass `test`. */
+  read(test: (bytes: Buffer) => boolean): Promise<void> {
+    if (test(this.#bytes)) return Promise.resolve();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#reads.add({ test, done: resolve });
+    return promise;
+  }
+
+  /** Waits for `gate`, named `name` among the pending gates until it resolves. */
+  async at(name: string, gate: Promise<void>): Promise<void> {
+    this.#waiting.add(name);
+    try {
+      await gate;
+    } finally {
+      this.#waiting.delete(name);
+    }
+  }
+
+  readonly pending = (): string =>
+    this.#waiting.size === 0
+      ? "no gate of Dispatch's was pending"
+      : `Dispatch was still waiting for: ${[...this.#waiting].join("; ")}`;
+}
+
+/** The bytes the tool read past the first answer's head; none before that head is whole. */
+function pastFirstHead(bytes: Buffer): Buffer {
+  const head = bytes.indexOf("\r\n\r\n");
+  return head < 0 ? Buffer.alloc(0) : bytes.subarray(head + 4);
+}
+
 /**
  * The bytes the proxy writes on one connection up to the connection's close, for `requests`
  * written as they stand: what a tool reads past an answer's own framing, a cut body included. A
- * connection that does not close within RAW_ANSWER_MS fails, naming `what` and the bytes that came.
+ * connection that does not close within RAW_ANSWER_MS fails, naming `what`, the bytes that came
+ * and, where `tap` is given, each gate of the hand-written Dispatch still pending.
  */
 function untilClosed(
   socket: string,
   what: string,
   requests: readonly string[],
-  side: ToolSide = {}
+  side: ToolSide = {},
+  tap?: ToolSideTap
 ): Promise<ToolRead> {
   const { promise, resolve, reject } = Promise.withResolvers<ToolRead>();
   const connection = connect(socket);
@@ -440,22 +522,23 @@ function untilClosed(
   let hungUp = false;
   const timer = setTimeout(() => {
     connection.destroy();
+    const gates = tap === undefined ? "" : `; ${tap.pending()}`;
     reject(
       new Error(
-        `${what}: the connection did not close within ${RAW_ANSWER_MS} ms; ${bytes.length} bytes came: ${JSON.stringify(bytes.toString("latin1").slice(0, 300))}`
+        `${what}: the connection did not close within ${RAW_ANSWER_MS} ms; ${bytes.length} bytes came: ${JSON.stringify(bytes.toString("latin1").slice(0, 300))}${gates}`
       )
     );
   }, RAW_ANSWER_MS);
   connection.on("data", (chunk: Buffer) => {
     bytes = Buffer.concat([bytes, chunk]);
     arrivals.push({ at: Date.now(), total: bytes.length });
+    tap?.heard?.(bytes);
     const whole = answersIn(bytes).filter((answer) => answer.whole).length;
     if (written < requests.length && whole >= written) {
       connection.write(requests[written] ?? "");
       written += 1;
     }
-    const head = bytes.indexOf("\r\n\r\n");
-    const body = head < 0 ? 0 : bytes.length - head - 4;
+    const body = pastFirstHead(bytes).length;
     if (side.hangUpAfter !== undefined && !hungUp && body >= side.hangUpAfter) {
       hungUp = true;
       connection.end();
@@ -547,10 +630,10 @@ interface BrokerTrade {
 
 /**
  * A secrets broker whose `answer` a row may change between trades: a random token good for a
- * given number of seconds, a 503, or the final refusal of "Fixtures from the real system". Each
- * answer waits `delayMs` first.
+ * given number of seconds, a 503, or the final refusal of "Fixtures from the real system". Where a
+ * row passes `order`, the broker's handler adds "trade answered" to it as it answers each trade.
  */
-function standInBroker(first: BrokerAnswer, delayMs = 0) {
+function standInBroker(first: BrokerAnswer, order?: string[]) {
   const broker = {
     url: "",
     answer: first,
@@ -565,7 +648,8 @@ function standInBroker(first: BrokerAnswer, delayMs = 0) {
     fetch: async (request) => {
       const form = new URLSearchParams(await request.text());
       const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0).jwk;
-      if (delayMs > 0) await Bun.sleep(delayMs);
+      // Nothing below awaits, so this is the turn in which the handler returns its answer.
+      order?.push("trade answered");
       const answer = broker.answer;
       if (answer.kind === "unavailable") {
         broker.trades.push({ form, jwk, status: 503, token: undefined, at: Date.now() });
@@ -722,31 +806,101 @@ function onTheWire(
   return Buffer.concat([Buffer.from(head, "latin1"), Buffer.from(body)]);
 }
 
-/** One step of an answer the hand-written Dispatch writes: bytes as they stand, or a wait of that
- *  many milliseconds. */
-type Step = Buffer | string | number;
+/** A span of real time that is its row's subject: why no fact can end it, and the sleep itself,
+ *  which stays in this file where the sleep rule reports it (`bun-sleep-allowlist.json`). */
+interface Span {
+  readonly span: string;
+  readonly sleep: () => Promise<void>;
+}
+
+/**
+ * One step of an answer the hand-written Dispatch writes: bytes as they stand; a gate, which
+ * writes nothing until the tool read what `read` looks for, until Dispatch was asked for the
+ * target `asked`, until its connection for the target `closed` has closed, or, for `hold`, until
+ * the proxy closes this connection; or a {@link Span}.
+ */
+type Step =
+  | Buffer
+  | string
+  | { readonly gate: string; readonly read: (bytes: Buffer) => boolean }
+  | { readonly gate: string; readonly asked: string }
+  | { readonly gate: string; readonly closed: string }
+  | { readonly gate: string; readonly hold: true }
+  | Span;
+
+/** A gate on what the tool read: Dispatch writes on once the bytes the tool read past the first
+ *  answer's head pass `read`. */
+function toolRead(gate: string, read: (body: Buffer) => boolean): Step {
+  return { gate, read: (bytes) => read(pastFirstHead(bytes)) };
+}
+
+/** A gate on the request for `target`: Dispatch writes on once it has read that request's head,
+ *  and written the first steps of its answer, up to their first gate. */
+function askedFirst(target: string): Step {
+  return { gate: `Dispatch was asked for ${target}`, asked: target };
+}
+
+/** A gate on the close of Dispatch's connection for `target`. */
+function closedFirst(target: string): Step {
+  return { gate: `Dispatch's connection for ${target} closed`, closed: target };
+}
+
+/** Holds the connection open, writing nothing, until the proxy closes it. */
+const UNTIL_THE_PROXY_CLOSES: Step = { gate: "the proxy closed this connection", hold: true };
+
+/** A fact of a connection that a gate waits for, and what that connection's handler calls once it
+ *  holds. */
+interface Fact {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+}
 
 /**
  * A Dispatch written by hand over `node:net`, for answers `Bun.serve` does not send as they
  * stand: once a request's head has come, it records the request's target, writes the steps
- * `answers` holds for that target, byte for byte with each wait between, and ends the connection.
- * Each answer says `Connection: close` ({@link onTheWire}), so the proxy's fetch sends each request
- * on a connection of its own. `ended` holds when it ended each target's connection, `cutShort`
- * each target whose connection the proxy closed before the steps were done, and `closed` resolves
- * once every connection it took so far has closed.
+ * `answers` holds for that target, byte for byte with each gate and span between, and ends the
+ * connection. Its gates wait at `tap`, which names those still pending. Each answer says
+ * `Connection: close` ({@link onTheWire}), so the proxy's fetch sends each request on a connection
+ * of its own. `ended` holds when it ended each target's connection, `heardAtCut` how many bytes
+ * the tool had read then, `cutShort` each target whose connection the proxy closed before the
+ * steps were done, and `closed` resolves once every connection it took so far has closed.
  */
-async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
+async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>, tap: ToolTap) {
   const targets: string[] = [];
   const ended = new Map<string, number>();
+  const heardAtCut = new Map<string, number>();
   const cutShort: string[] = [];
   const closings: Promise<void>[] = [];
   const sockets = new Set<Socket>();
-  // Real waits: the proxy reads each answer over a real connection, as its bytes arrive.
-  const write = async (socket: Socket, steps: readonly Step[]): Promise<void> => {
+  // Each target's request read and connection closed, made by the first gate or connection that
+  // names it, and resolved by that connection's own handlers.
+  const asks = new Map<string, Fact>();
+  const closes = new Map<string, Fact>();
+  const factOf = (facts: Map<string, Fact>, target: string): Fact => {
+    const known = facts.get(target);
+    if (known !== undefined) return known;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const made = { promise, resolve: () => resolve() };
+    facts.set(target, made);
+    return made;
+  };
+  // The proxy reads each answer over a real connection, as its bytes arrive.
+  const write = async (
+    socket: Socket,
+    target: string,
+    closing: Promise<void>,
+    steps: readonly Step[]
+  ): Promise<void> => {
     for (const step of steps) {
       if (socket.destroyed) return;
-      if (typeof step === "number") await Bun.sleep(step);
-      else socket.write(step);
+      if (typeof step === "string" || Buffer.isBuffer(step)) socket.write(step);
+      else if ("span" in step) await step.sleep();
+      else if ("read" in step) await tap.at(`${target}: ${step.gate}`, tap.read(step.read));
+      else if ("asked" in step) {
+        await tap.at(`${target}: ${step.gate}`, factOf(asks, step.asked).promise);
+      } else if ("closed" in step) {
+        await tap.at(`${target}: ${step.gate}`, factOf(closes, step.closed).promise);
+      } else await tap.at(`${target}: ${step.gate}`, closing);
     }
   };
   const server = createServer((socket) => {
@@ -759,6 +913,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
     let done = false;
     socket.on("close", () => {
       if (target !== undefined && !done) cutShort.push(target);
+      if (target !== undefined) factOf(closes, target).resolve();
       closing.resolve();
     });
     socket.on("data", (chunk: Buffer) => {
@@ -769,9 +924,13 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
       const asked = head.subarray(0, end).toString("latin1").split(" ")[1] ?? "";
       target = asked;
       targets.push(asked);
-      void write(socket, answers[asked] ?? []).then(() => {
+      // A gate on this request writes on after this handler, so after the answer's first steps.
+      factOf(asks, asked).resolve();
+      void write(socket, asked, closing.promise, answers[asked] ?? []).then(() => {
         if (socket.destroyed) return;
         done = true;
+        // What the tool had read at the cut, read in the turn that makes it.
+        heardAtCut.set(asked, tap.heardBytes());
         ended.set(asked, Date.now());
         socket.end();
       });
@@ -792,7 +951,7 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   const closed = async (): Promise<void> => {
     await Promise.all(closings);
   };
-  return { url: `http://127.0.0.1:${port}`, targets, ended, cutShort, closed };
+  return { url: `http://127.0.0.1:${port}`, targets, ended, heardAtCut, cutShort, closed };
 }
 
 /** A Dispatch URL nothing listens at: a server's port, once that server has stopped. */
@@ -845,8 +1004,9 @@ function leftBehindSocket(path: string): void {
   if (!lstatSync(path).isSocket()) throw new Error(`no socket was left at ${path}`);
 }
 
-// The hang guards below are limits on a row's waits, not budgets: each row fails at once where
-// the proxy never makes its socket.
+// A row that starts a proxy waits for its socket through the shared wait, so it sets no guard of
+// its own and runs under the command's (docs/testing.md). The guards the other rows keep are
+// limits on their waits, not budgets.
 
 test("makes its socket at the path it is given, with mode 0600", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -860,7 +1020,7 @@ test("makes its socket at the path it is given, with mode 0600", async () => {
   const { code } = await finish(run);
   expect(code).toBe(0);
   expect(existsSync(run.socket)).toBe(false);
-}, 15_000);
+});
 
 test("refuses a socket path that exists, a regular file and a socket a killed proxy left, with exit 2, and runs no command", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -970,7 +1130,7 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(500, 1, 0));
-}, 30_000);
+});
 
 test("sends a GET under /api/ with its method, path, query and end-to-end headers, the broker token and a new proof in place of the tool's, no Host or hop-by-hop header, and Accept-Encoding: identity", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1053,7 +1213,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
 
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("names the command in the User-Agent of a request whose tool names none, and sends a tool's own on", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1089,7 +1249,7 @@ test("names the command in the User-Agent of a request whose tool names none, an
     "work-cost/1",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends a comment POST that carries an Idempotency-Key, with its body and that header", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1140,7 +1300,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   expect(new Set(jtis).size).toBe(2);
 
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends the comment POST with no AskGate marker while the session holds a live AskGate record in block mode", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1162,7 +1322,7 @@ test("sends the comment POST with no AskGate marker while the session holds a li
   ]);
   expect(dispatch.received[0]?.body.toString("utf8")).toBe(body);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("refuses a target in absolute form and one that starts with // with 400 PROXY_TARGET_REFUSED, and sends nothing", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1212,7 +1372,7 @@ test("refuses a target in absolute form and one that starts with // with 400 PRO
   expect(dispatch.received).toEqual([]);
   expect(elsewhere.received).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 /**
  * The path Dispatch's server serves a request at when no API route takes it: Go's `url.URL.Path`,
@@ -1264,7 +1424,7 @@ test("sends no request whose target names a route its raw form does not: a # and
     .map((asked) => `${asked.method} ${asked.path} (served at ${routedPath(asked.path)})`);
   expect(outside).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends each target under the path of the Dispatch URL to that server, an @ and a // as data, and refuses a #, a percent-encoded / or \\ and a control character with 405 PROXY_METHOD_REFUSED", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1332,7 +1492,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   // None of them reached Dispatch.
   expect(dispatch.received).toHaveLength(sent.length);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back a 302 as it is and follows no redirect", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1352,7 +1512,7 @@ test("gives back a 302 as it is and follows no redirect", async () => {
     "/api/v1/moved-here",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back the status, the end-to-end headers and a binary body of 1 MiB and more with the same bytes", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1382,7 +1542,7 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
     "/api/v1/issues/DSP-404",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back Dispatch's Content-Length with a binary body and with its 403 and 404 refusals, unchunked", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1413,7 +1573,7 @@ test("gives back Dispatch's Content-Length with a binary body and with its 403 a
     NOT_FOUND
   );
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 /** One answer a row of the framing table must read, in order, on its connection. */
 interface Expected {
@@ -1454,6 +1614,9 @@ interface FramingRow {
   /** A start of the body of the answer to `FRAMED` that the tool must read before Dispatch ends
    *  that answer: the proxy streams a body as it comes. */
   readonly streamed?: string;
+  /** How many bytes the tool must have read when Dispatch cuts its answer to `FRAMED`: none,
+   *  where the proxy must read that answer's body before it gives back any of it. */
+  readonly heardBeforeCut?: number;
   /** The targets whose connection the proxy must close before Dispatch ends it, the answers it
    *  stops reading once the tool hung up; it reads every other answer to Dispatch's end. */
   readonly cutShort?: readonly string[];
@@ -1496,30 +1659,25 @@ const SECOND_STEPS: readonly Step[] = [
   chunk(SECOND_BODY) + LAST_CHUNK,
 ];
 
-/** A slow answer: 15 bytes in five writes over 400 ms. */
+/** A slow answer: 15 bytes, the last 12 once Dispatch's connection for `FRAMED` has closed, so the
+ *  answer to `FRAMED` queued behind it on the tool's connection is cut while it is on its way. */
 const SLOW_STEPS: readonly Step[] = [
   onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
   "aaa",
-  100,
-  "bbb",
-  100,
-  "ccc",
-  100,
-  "ddd",
-  100,
-  "eee",
+  closedFirst(FRAMED),
+  "bbbcccdddeee",
 ];
 
-/** An answer of 100000 bytes still on its way when the tool hangs up: 100 bytes, 100 more 100 ms
- *  later, then nothing for 2 s. */
+/** The head of an answer of 100000 bytes. */
+const LONG_HEAD = onTheWire("HTTP/1.1 200 OK", [
+  "Content-Type: text/plain",
+  "Content-Length: 100000",
+]);
+
+/** An answer of 100000 bytes still on its way when the tool hangs up: 200 bytes, then nothing,
+ *  with its connection held open until the proxy closes it. */
 function longSteps(fill: string): readonly Step[] {
-  return [
-    onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
-    fill.repeat(100),
-    100,
-    fill.repeat(100),
-    2_000,
-  ];
+  return [LONG_HEAD, fill.repeat(100), fill.repeat(100), UNTIL_THE_PROXY_CLOSES];
 }
 
 /** Dispatch's answer with its status line and headers, cut before the first byte of the body
@@ -1528,13 +1686,24 @@ function cutBeforeBody(statusLine: string, length: number): readonly Step[] {
   return [onTheWire(statusLine, ["Content-Type: application/json", `Content-Length: ${length}`])];
 }
 
+/** Why a JSON 401 cut after 10 of its 100 bytes is silent 300 ms before the cut: the proxy reads
+ *  that body for BROKER_TOKEN_NOT_ACTIVE before it gives back anything, so the tool reads no byte
+ *  while the body is incomplete, and no event of the proxy's says when that read took the 10. */
+const JSON_401_SILENCE =
+  "the 300 ms in which the tool must read nothing of a JSON 401 whose body is incomplete";
+
 /** Dispatch's JSON 401 of 100 bytes, cut after its first 10: they come in a write of their own
- *  after the head, and the close 300 ms after them. */
-const JSON_401_CUT_AFTER_10: readonly Step[] = [
-  onTheWire("HTTP/1.1 401 Unauthorized", ["Content-Type: application/json", "Content-Length: 100"]),
-  TEN_OF_100,
-  300,
-];
+ *  after the head, and the cut after the row's `silence`. */
+function json401CutAfter10(silence: Span): readonly Step[] {
+  return [
+    onTheWire("HTTP/1.1 401 Unauthorized", [
+      "Content-Type: application/json",
+      "Content-Length: 100",
+    ]),
+    TEN_OF_100,
+    silence,
+  ];
+}
 
 const SECOND_ANSWER: Expected = { status: 200, chunked: true, body: SECOND_BODY, cut: false };
 const SLOW_ANSWER: Expected = {
@@ -1581,7 +1750,6 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Transfer-Encoding: chunked"]),
           chunk("hello "),
-          50,
           chunk("world"),
           LAST_CHUNK,
         ],
@@ -1704,26 +1872,32 @@ function framingRows(): readonly FramingRow[] {
       ],
     },
     // A proxy that gives back a JSON 401 before it reads the 401's body for
-    // BROKER_TOKEN_NOT_ACTIVE. Where that body breaks off, the proxy's read of it reaches the
-    // break-off first, and on Bun 1.4.4 the body it then gives back yields none of the 10 bytes
-    // Dispatch sent: the tool reads the 401's status line and headers, no body byte, then the
-    // close.
+    // BROKER_TOKEN_NOT_ACTIVE: the tool reads its head and bytes of its body while that body is
+    // incomplete. Where that body breaks off, the proxy's read of it reaches the break-off first,
+    // and on Bun 1.4.4 the body it then gives back yields none of the 10 bytes Dispatch sent: the
+    // tool reads the 401's status line and headers, no body byte, then the close.
     {
       name: "a JSON 401 cut after 10 of its 100 bytes, on a connection that asks for a close",
-      dispatch: { [FRAMED]: JSON_401_CUT_AFTER_10 },
+      dispatch: {
+        [FRAMED]: json401CutAfter10({ span: JSON_401_SILENCE, sleep: () => Bun.sleep(300) }),
+      },
       requests: [rawGet(FRAMED)],
       answers: [
         { status: 401, length: "100", chunked: false, headers: JSON_TYPE, body: "", cut: "exact" },
       ],
+      heardBeforeCut: 0,
     },
     // The same, on a connection the tool keeps.
     {
       name: "a JSON 401 cut after 10 of its 100 bytes, on a keep-alive connection",
-      dispatch: { [FRAMED]: JSON_401_CUT_AFTER_10 },
+      dispatch: {
+        [FRAMED]: json401CutAfter10({ span: JSON_401_SILENCE, sleep: () => Bun.sleep(300) }),
+      },
       requests: [keptGet(FRAMED)],
       answers: [
         { status: 401, length: "100", chunked: false, headers: JSON_TYPE, body: "", cut: "exact" },
       ],
+      heardBeforeCut: 0,
     },
     // A catch that destroys only the response's socket, which a queued response does not have. The
     // tool reads the slow answer whole, then the close, and nothing of the queued 503.
@@ -1745,7 +1919,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: application/json", "Content-Length: 100"]),
           TEN_OF_100,
-          300,
+          toolRead("the tool read the 10 body bytes", (body) => body.includes(TEN_OF_100)),
         ],
       },
       requests: [rawGet(FRAMED)],
@@ -1783,7 +1957,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Transfer-Encoding: chunked"]),
           chunk("hello "),
-          300,
+          toolRead("the tool read the chunk hello", (body) => body.includes("hello ")),
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1800,11 +1974,11 @@ function framingRows(): readonly FramingRow[] {
             "Transfer-Encoding: chunked",
           ]),
           chunk("data: one\n\n"),
-          100,
+          toolRead("the tool read frame 1", (body) => body.includes("data: one\n\n")),
           chunk("data: two\n\n"),
-          100,
+          toolRead("the tool read frame 2", (body) => body.includes("data: two\n\n")),
           chunk("data: three\n\n"),
-          300,
+          toolRead("the tool read frame 3", (body) => body.includes("data: three\n\n")),
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1830,7 +2004,7 @@ function framingRows(): readonly FramingRow[] {
             `Content-Length: ${MIB}`,
           ]),
           FIRST_64_KIB,
-          300,
+          toolRead("the tool read 64 KiB of the body", (body) => body.length >= 64 * 1024),
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1847,7 +2021,10 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: application/json", "Content-Length: 100"]),
           TEN_OF_100,
-          100,
+          {
+            span: "the 100 ms in which the proxy queues the 10 body bytes on the response behind the slow answer, before the cut: no public event says the queued response took them",
+            sleep: () => Bun.sleep(100),
+          },
         ],
       },
       requests: [keptGet(SLOW), keptGet(FRAMED)],
@@ -1869,7 +2046,24 @@ function framingRows(): readonly FramingRow[] {
     // then the close, and nothing of the queued one.
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      dispatch: { [FRAMED]: longSteps("x"), [NEXT]: longSteps("y") },
+      // The first answer's body waits until Dispatch was asked for the second. Its last 100 bytes,
+      // past which the tool hangs up, come 100 ms after its first, so the tool hangs up once the
+      // queued second response holds Dispatch's answer: the row's subject, and the moment the
+      // proxy counts that request in its exit line.
+      dispatch: {
+        [FRAMED]: [
+          LONG_HEAD,
+          askedFirst(NEXT),
+          "x".repeat(100),
+          {
+            span: "the 100 ms that puts the tool's hang-up after the queued second response holds Dispatch's answer, the row's subject: nothing outside the proxy shows when it takes that answer, which is also when the proxy counts the request",
+            sleep: () => Bun.sleep(100),
+          },
+          "x".repeat(100),
+          UNTIL_THE_PROXY_CLOSES,
+        ],
+        [NEXT]: longSteps("y"),
+      },
       requests: [keptGet(FRAMED), keptGet(NEXT)],
       side: { pipelined: true, hangUpAfter: 150 },
       answers: [
@@ -1954,16 +2148,25 @@ function readRule(expected?: Expected): {
 }
 
 // Each row reads the tool's side byte for byte up to the connection's close, then asks for a
-// second answer on a new connection, so every row also shows that the proxy serves on. Each read
-// fails within RAW_ANSWER_MS, naming the row, where the connection does not close; and Bun's test
-// runner fails a row in which the proxy leaves an unhandled rejection.
+// second answer on a new connection, so every row also shows that the proxy serves on. The
+// hand-written Dispatch's gates read what the tool read on the row's connection ({@link ToolTap}).
+// Each read fails within RAW_ANSWER_MS, naming the row and each gate still pending, where the
+// connection does not close; and Bun's test runner fails a row in which the proxy leaves an
+// unhandled rejection.
 for (const row of framingRows()) {
   test(`gives back each answer as Dispatch framed it, and a cut one as cut: ${row.name}`, async () => {
     const broker = standInBroker({ kind: "token", seconds: 3600 });
-    const dispatch = await rawDispatch({ [SECOND]: SECOND_STEPS, ...row.dispatch });
+    const tap = new ToolTap();
+    const dispatch = await rawDispatch({ [SECOND]: SECOND_STEPS, ...row.dispatch }, tap);
     const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-    const read = await untilClosed(run.socket, row.name, row.requests, row.side);
+    const read = await untilClosed(run.socket, row.name, row.requests, row.side, tap);
+    if (row.heardBeforeCut !== undefined) {
+      expect(
+        dispatch.heardAtCut.get(FRAMED),
+        `${row.name}: the bytes the tool read before Dispatch cut its answer to ${FRAMED}`
+      ).toBe(row.heardBeforeCut);
+    }
     expect(
       answersIn(read.bytes).map((seen, at) => seenAs(seen, row.answers[at])),
       row.name
@@ -1976,9 +2179,13 @@ for (const row of framingRows()) {
       expect(text.startsWith(row.streamed), `${row.name}: before the drop, ${text}`).toBe(true);
     }
 
-    const next = await untilClosed(run.socket, `${row.name}, then a new connection`, [
-      rawGet(SECOND),
-    ]);
+    const next = await untilClosed(
+      run.socket,
+      `${row.name}, then a new connection`,
+      [rawGet(SECOND)],
+      {},
+      { pending: tap.pending }
+    );
     expect(
       answersIn(next.bytes).map((seen) => seenAs(seen, SECOND_ANSWER)),
       row.name
@@ -1987,7 +2194,7 @@ for (const row of framingRows()) {
     await within(
       dispatch.closed(),
       RAW_ANSWER_MS,
-      `${row.name}: each connection to Dispatch closed`
+      () => `${row.name}: each connection to Dispatch closed; ${tap.pending()}`
     );
     expect([...dispatch.cutShort].sort(), row.name).toEqual([...(row.cutShort ?? [])].sort());
     expect([...dispatch.targets].sort(), row.name).toEqual(
@@ -1998,7 +2205,7 @@ for (const row of framingRows()) {
       code: 0,
       line: exitLine(dispatch.targets.length, 1, 0),
     });
-  }, 15_000);
+  });
 }
 
 test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades once more, sends the request once more, and counts r = 1", async () => {
@@ -2019,11 +2226,13 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
-}, 15_000);
+});
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
-  // The trade takes a while, so a command started before it lands starts before its answer.
-  const broker = standInBroker({ kind: "token", seconds: 3600 }, 300);
+  // What happened, in order: the broker's answer to each trade, and the start of this row's
+  // command with whether its socket was there by then.
+  const order: string[] = [];
+  const broker = standInBroker({ kind: "token", seconds: 3600 }, order);
   const dispatch = standInDispatch();
   const dir = makeDirectory("command");
   const script = join(dir, "first-request.mjs");
@@ -2045,22 +2254,50 @@ test("starts its command only once the socket accepts and its first trade is mad
     ].join("\n")
   );
   const socket = socketPath();
-  const run = launch(
-    ["proxy", "--socket", socket, "--", process.execPath, script, report],
-    podProxyEnvironment(broker.url, dispatch.url),
-    socket
-  );
+  const command = [process.execPath, script, report];
+  // A call-through observer of Bun.spawn: it notes this row's command alone, by its argv, and
+  // starts every command with the native spawn. It notes nothing of the environment.
+  const nativeSpawn = Bun.spawn;
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((...args: unknown[]) => {
+    const [first] = args;
+    const argv: unknown = Array.isArray(first)
+      ? first
+      : first !== null && typeof first === "object" && "cmd" in first
+        ? first.cmd
+        : undefined;
+    if (
+      Array.isArray(argv) &&
+      argv.length === command.length &&
+      argv.every((word, at) => word === command[at])
+    ) {
+      order.push(`command started, its socket ${existsSync(socket) ? "made" : "not made"}`);
+    }
+    return Reflect.apply(nativeSpawn, Bun, args);
+  }) as typeof Bun.spawn);
+  try {
+    const run = launch(
+      ["proxy", "--socket", socket, "--", ...command],
+      podProxyEnvironment(broker.url, dispatch.url),
+      socket
+    );
 
-  const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
-  expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
-  const seen: unknown = JSON.parse(readFileSync(report, "utf-8"));
-  // The command's one connection, made as it started, was accepted and answered.
-  expect(seen).toMatchObject({ socket, status: "200" });
-  const started = seen !== null && typeof seen === "object" && "started" in seen ? seen.started : 0;
-  expect(broker.tokens()).toHaveLength(1);
-  expect(Number(started)).toBeGreaterThanOrEqual(broker.trades[0]?.at ?? Number.POSITIVE_INFINITY);
-  expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
-  expect(existsSync(socket)).toBe(false);
+    const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+    expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
+    expect(order).toEqual(["trade answered", "command started, its socket made"]);
+    const seen: unknown = JSON.parse(readFileSync(report, "utf-8"));
+    // The command's one connection, made as it started, was accepted and answered.
+    expect(seen).toMatchObject({ socket, status: "200" });
+    const started =
+      seen !== null && typeof seen === "object" && "started" in seen ? seen.started : 0;
+    expect(broker.tokens()).toHaveLength(1);
+    expect(Number(started)).toBeGreaterThanOrEqual(
+      broker.trades[0]?.at ?? Number.POSITIVE_INFINITY
+    );
+    expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
+    expect(existsSync(socket)).toBe(false);
+  } finally {
+    spawned.mockRestore();
+  }
 }, 15_000);
 
 test("writes nothing to the session's records", async () => {
@@ -2084,16 +2321,19 @@ test("writes nothing to the session's records", async () => {
   const session = join(stateDir, "sessions", SESSION);
   expect(existsSync(join(session, "results.jsonl"))).toBe(false);
   expect(existsSync(join(session, "state.json"))).toBe(false);
-}, 15_000);
+});
 
 test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing when the token has ended and the broker refuses a new one", async () => {
+  // The token client's clock is Date's: held at T from before the first trade, the 2 s token
+  // lapses at T + 2 s.
+  const T = Date.now();
+  setSystemTime(new Date(T));
   const broker = standInBroker({ kind: "token", seconds: 2 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   broker.answer = { kind: "refused" };
-  // A real wait: the token's life is the broker's `expires_in`, counted by the one client's
-  // clock, so the row waits it out rather than move a clock the client does not share.
-  await Bun.sleep(Math.max(0, (broker.trades[0]?.at ?? Date.now()) + 2_500 - Date.now()));
+  // The first instant the token is not live: `now < expiresAt` no longer holds.
+  setSystemTime(new Date(T + 2_000));
 
   const read = await viaSocket(run.socket, "/api/v1/issues");
   const write = await viaSocket(run.socket, COMMENTS, {
@@ -2116,15 +2356,20 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(0, 1, 0));
-}, 20_000);
+});
 
 test("goes on with the live token when its renewal fails", async () => {
-  // 200 s is inside the 300 s renewal window from the trade on, so every request asks for a
-  // renewal, and the broker answers each 503.
+  // The token client's clock is Date's, held at T from before the first trade. A 200 s token
+  // renews at half its life, T + 100 s, since 300 s before its end is before its trade
+  // (`renewalAt`): the row moves the clock there, so the first request asks for a renewal, the
+  // broker answers it 503, and every request goes on with the live token.
+  const T = Date.now();
+  setSystemTime(new Date(T));
   const broker = standInBroker({ kind: "token", seconds: 200 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   broker.answer = { kind: "unavailable" };
+  setSystemTime(new Date(T + 100_000));
 
   const statuses: number[] = [];
   for (let page = 0; page < 5; page += 1) {
@@ -2140,7 +2385,7 @@ test("goes on with the live token when its renewal fails", async () => {
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(5, 1, 0));
-}, 15_000);
+});
 
 test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -2164,7 +2409,7 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
     });
   }
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 /** A request the proxy refuses with 405, how it is sent, and the one command its answer names;
  *  its answer names no command where `names` is not set. */
@@ -2328,7 +2573,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
 
   expect(dispatch.received).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 20_000);
+});
 
 /** One request but a GET that a DispatchClient method sends, as the client sends it. */
 interface ClientWrite {
@@ -2504,10 +2749,14 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const exit = await finish(run);
   expect(exit.code).toBe(0);
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
-}, 20_000);
+});
 
 test("answers each refusal of its own with 400, 405 or 502 and a code that starts with PROXY_", async () => {
-  // Dispatch does not answer, and the token lives 2 s: one run meets every refusal the proxy makes.
+  // Dispatch does not answer, and the token lives 2 s on the token client's clock, Date's, held
+  // at T from before the first trade: one run meets every refusal the proxy makes. Before T + 1 s,
+  // the token's renewal, the reads below trade no more.
+  const T = Date.now();
+  setSystemTime(new Date(T));
   const broker = standInBroker({ kind: "token", seconds: 2 });
   const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
   const answers: { readonly what: string; readonly status: number; readonly code: string }[] = [];
@@ -2528,8 +2777,8 @@ test("answers each refusal of its own with 400, 405 or 502 and a code that start
     )
   );
   broker.answer = { kind: "refused" };
-  // A real wait, as the trade-refused row's: the last token traded lapses 2 s after its trade.
-  await Bun.sleep(Math.max(0, (broker.trades.at(-1)?.at ?? Date.now()) + 2_500 - Date.now()));
+  // As the trade-refused row's: the first instant the one token traded, at T, is not live.
+  setSystemTime(new Date(T + 2_000));
   record(
     "a read once the token has ended and the broker refuses a new one",
     await viaSocket(run.socket, "/api/v1/issues")
@@ -2549,7 +2798,7 @@ test("answers each refusal of its own with 400, 405 or 502 and a code that start
     ).toContainEqual(listed);
   }
   expect((await finish(run)).code).toBe(0);
-}, 20_000);
+});
 
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });

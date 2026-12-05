@@ -102,6 +102,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `buildParser` builds each parser with `unified().use(...)` of that list, leaving out `remarkRawHtmlAsText` unless `rawHtml === 'text'`, and then installs the soft-break policy and the read-only or typed-block plugins as before; the list's doc comment and the comment beside `buildParser` say so.
     So `tests/going-answer-no-link.test.ts` parses with the app's own list rather than a copy of it.
 
+34. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

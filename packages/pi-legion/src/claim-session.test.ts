@@ -192,21 +192,22 @@ describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
     const { claim, context, claims, exits } = pane();
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    // On Bun's fake clock the bound runs only once the row moves the clock past it.
+    jest.useFakeTimers();
     try {
       await claim.bootstrap(context);
       // The bound is armed and has not run: the stop begins first.
       claim.stop();
-      // A timer armed after the bound, with the same delay of 0 ms, runs after the bound's: had the
-      // stop left the bound armed, its claim would have started by then. It costs no wait.
-      const afterBound = Promise.withResolvers<void>();
-      setTimeout(afterBound.resolve, 0);
-      await afterBound.promise;
+      // The clock moves past the bound's 0 ms: had the stop left the bound armed, its claim would
+      // have started by then.
+      jest.advanceTimersByTime(1);
       await settled();
 
       expect(claims).toEqual([]);
       expect(exits).toEqual([]);
       expect(lines).not.toHaveBeenCalled();
     } finally {
+      jest.useRealTimers();
       lines.mockRestore();
     }
   });
