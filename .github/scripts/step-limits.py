@@ -2,27 +2,29 @@
 """Inventory, limit checking, fetch mapping, bun-install audit, retry audit, and the Actions API reading for CI
 workflows.
 
-Subcommands (W1):
+The inventories:
   list [--json]            Every step of every file under .github/workflows with one disposition
                            (`in:<rule>`, `out:<rule>`, or `work`), its own limit (or command bound),
                            and its job's limit across matrix legs (360 where none; `unresolved` where
                            an expression cannot be resolved).
-  check [--limits <tsv>]   Refuses any `in` step with no limit, an `unresolved` limit, a limit not at
-                           least 1 minute below the smallest applicable job limit, or a bounded step
-                           whose limit is below `max(2, ceil(bound_seconds / 60))`. With `--limits`,
-                           also refuses any `in` step missing from `<tsv>` or whose limit differs from
-                           `<tsv>`'s computed value.
+  check [--limits <tsv>]   Refuses any `in` step with no timeout-minutes of its own (a command's bound
+                           is none), an `unresolved` limit, a limit not at least 1 minute below the
+                           smallest applicable job limit, or a bounded step whose limit is below
+                           `max(2, ceil(bound_seconds / 60))`. With `--limits`, also refuses any `in`
+                           step missing from `<tsv>` or whose limit differs from `<tsv>`'s computed
+                           value.
   fetches                  Every line matching NETWORK_CLIENTS in workflow steps, actions, and reached
                            scripts, mapped to one disposition (`read:*`, `write:*`, `no-network:*`,
                            `no-fetch:*`). Fails on any unmapped line.
   bun-installs             Every `bun install` in .github and in scripts (`scripts/`,
                            `packages/*/scripts/`), classed as `wrapped-frozen`, `lockfile-only`,
                            `not-hosted`, or `unwrapped-frozen` (fails).
-  retries                  Every retry construct in .github/workflows, .github/actions and
-                           .github/scripts with the command it repeats. Fails when that command runs
-                           a test (`bun test`, `go test`, `*.test.sh`, `harness-pool.sh`).
+  retries                  Every retry construct in .github/workflows, .github/actions (their action
+                           files and scripts) and .github/scripts with the command it repeats. Fails
+                           when that command runs a test (`bun test`, `go test`, `*.test.sh`,
+                           `harness-pool.sh`).
 
-Subcommand (W2), the reading:
+The reading:
   read --end <T0> --days <n> --cache <dir> [--files <file>...]
       Reads GitHub's Actions API for the runs created in [T0 - n days, T0): `gh api -i` for REST and
       `gh api -i graphql` for GraphQL, never more than 4 calls at once. It keeps each answer verbatim
@@ -95,7 +97,7 @@ Subcommand (W2), the reading:
                            "gone"; "blobs": each blob oid to the answer file that holds its text,
                            at data.repository.b<oid>.text.
 
-Subcommands (W2), what a reading's cache gives, read from the cache alone (but for job logs):
+What a reading's cache gives, read from the cache alone (but for job logs):
   The join: each run of a reading whose steps were read, each of its check runs resolved by name
       to its leaf job in the files at the run's head: one " / " for each workflow call, followed
       through the calling job of each file; the leg is the matrix entry whose rendering of the
@@ -108,9 +110,9 @@ Subcommands (W2), what a reading's cache gives, read from the cache alone (but f
       at a revision is its key at the head where the head has that key, else the ALIASES row's.
       A successful run is a step whose conclusion is success, in a job of any conclusion; for a
       step that continues on error at that revision, its job's log decides: its samples are read
-      longest first, up to LOG_SAMPLES of them, and one is kept when the log holds no ##[error]
-      line from the step's started_at to a second past its completed_at; a log GitHub does not
-      give makes the sample unknown and unused.
+      longest first until one is kept, and one is kept when the log holds no ##[error] line from
+      the step's started_at to a second past its completed_at; a log GitHub does not give makes the
+      sample unknown and unused.
   limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>]
       Each `in` step's limit at the head (the working tree), as `check --limits` reads it (below),
       from the reading `read --end <T0> --days <n>` kept in <dir>: min(job - 1, max(2, ceil(1.5 x
@@ -120,13 +122,15 @@ Subcommands (W2), what a reading's cache gives, read from the cache alone (but f
       kind's longest in STEP_KINDS, the longest run of its action or command in any file of those
       readings, or 5 minutes. A step that bounds its own attempts (BOUNDS) takes ceil(bound / 60),
       or ceil((bound + 1.5 x longest) / 60) where it does other work too, at least 2; where that
-      does not fit below the job's limit less 1, smaller bounds (D11). After the rows, `#` lines:
-      the named steps (clamped, 30-day, step-kind, same-command, 5-minute, bounded), each log
-      sample dropped or unknown, each identity with runs but no head step in a job whose steps
-      have none (the rows ALIASES may lack), each unread file, the 30-day read each file needs,
-      the unmatched records and unresolved jobs, and the counts. A row is `unread`, `pending`
-      (its 30-day read) or `unmatched` until it can be computed, and limits exits 1 while any is,
-      or while any file of the reading is unread; 2 where the cache holds no such reading.
+      does not fit below the job's limit less 1, smaller bounds down to the least of its BOUNDS row,
+      since no job's limit rises; below that least the step is named for the architect. After the
+      rows, `#` lines: the named steps (clamped, 30-day, step-kind, same-command, 5-minute,
+      bounded), each log sample dropped or unknown, each identity with runs but no head step in a
+      job whose steps have none (the rows ALIASES may lack), each unread file, the 30-day read each
+      file needs, the unmatched records and unresolved jobs of each reading, and the counts. A row
+      is `unread`, `pending` (its 30-day read) or `unmatched` (a step with no successful run that
+      unmatched records of any reading name) until it can be computed, and limits exits 1 while
+      any is, or while any file of the reading is unread; 2 where the cache holds no such reading.
   audit --start <t> --end <t> --cache <dir>
       The reader of c-setup-production: reads the runs of [start, end) as `read --files ci.yaml`
       does (or takes that reading from the cache), and prints each `in` step at the head of the
@@ -134,7 +138,7 @@ Subcommands (W2), what a reading's cache gives, read from the cache alone (but f
       many ran past its limit, then a `#` line for each run past it and for each such step that
       ran in none. It exits 1 where any ran past its limit or a file is unread.
 
-Subcommand (W8a), the second paths:
+The second paths:
   pairs
       Each step that continues on error and reads a source a second read can read again (this
       repository's checkout, or an artifact of the run by name, through actions/download-artifact or
@@ -151,9 +155,6 @@ Subcommand (W8a), the second paths:
       guarded first step whose display name another step of its job has; on a guard in a job with
       a `container:` that does not mount the runner's home read-only at the same path; and on a
       first step or second path with no limit of its own, which prints `none`.
-
-Extension points for later work items:
-  Later items add rows to BOUNDS and ALIASES as the workflows change.
 
 TSV format for `check --limits <tsv>` (written by `limits`):
   Tab-separated, no quoting, with a header row naming at least `key` and `limit_minutes`; a line
@@ -174,7 +175,6 @@ import argparse
 import csv
 import functools
 import hashlib
-import heapq
 import itertools
 import json
 import math
@@ -190,13 +190,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import yaml  # noqa: E402
 from workflow_paths import (  # noqa: E402
+    HEREDOC_START,
+    LANGUAGE_SUFFIXES,
     LOCAL_ACTION,
     YAML_LOADER,
     events,
@@ -205,13 +207,14 @@ from workflow_paths import (  # noqa: E402
     is_test_script,
     local_action_dir,
     mapping_get,
+    one_line,
     repository_scripts,
-    scalar,
     shell_lines,
+    shell_parts,
 )
 
 # ---------------------------------------------------------------------------
-# R2 classification rules and bounded-attempt table (BOUNDS)
+# The dispositions' rules and the bounded-attempt table (BOUNDS)
 # ---------------------------------------------------------------------------
 
 IN_USES: dict[str, str] = {
@@ -258,36 +261,74 @@ class BoundSpec:
     bound_seconds: int
     case: str  # "alone" or "other work"
     note: str
-    attempt_bound: int | None = None  # install-frozen-bun.sh's B, the bound `limits` makes smaller when it must (D11)
+    min_seconds: int  # the least bound that keeps a second attempt, which `limits` makes the bound no smaller than
+    attempt_bound: int | None = None  # install-frozen-bun.sh's B, the bound `limits` makes smaller when it must
 
     @property
     def min_minutes(self) -> int:
         return max(2, math.ceil(self.bound_seconds / 60))
 
 
-# BOUNDS: each bounded action or command at the base, with its bound in seconds and case
-# ("alone" or "other work"), per W2 "A step that bounds its own attempts".
-# Later work items (W5-W8) add rows as paths gain bounds.
+# ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time 120` started its last
+# attempt at about 127 s against a local server that refused at once (measured 2026-12-05), so a ladder's new
+# attempts take 130 s, then that last attempt runs to the call's `--max-time`.
+LADDER_NEW_ATTEMPTS = 130
+# The max_time of every row of .github/ci-tools.yaml, each ci_tools_fetch ladder's `--max-time`.
+CI_TOOLS_MAX_TIME = 60
+
+
+def _ladders(*max_times: int) -> int:
+    """The seconds of ci_tools_curl ladders, one for each `--max-time` given: 130 s of new attempts, then a last
+    attempt of that max-time."""
+    return sum(LADDER_NEW_ATTEMPTS + t for t in max_times)
+
+
+def _second_attempts(*max_times: int) -> int:
+    """The least of those ladders that keeps a second attempt: each one attempt of its max-time, and a second."""
+    return sum(2 * t for t in max_times)
+
+
+# oven-sh/setup-bun's own download (@actions/tool-cache's downloadTool, at the pin of .github/actions/setup-bun):
+# 3 attempts, 10 to 20 s apart, each cut after 3 minutes with no data. None of them is this repository's to make
+# fewer, so its least is its whole bound.
+SETUP_BUN_ACTION_SECONDS = 3 * 180 + 2 * 20
+_FETCH_ROW = _ladders(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)  # ci_tools_fetch of a row: its primary, then its second
+_FETCH_ROW_LEAST = _second_attempts(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)
+_ONE_SOURCE = _ladders(CI_TOOLS_MAX_TIME)  # ci_tools_fetch_fallback, or ci_tools_fetch_primary: one source
+_ONE_SOURCE_LEAST = _second_attempts(CI_TOOLS_MAX_TIME)
+
+
+def _fetch_row_action(what: str) -> dict[str, Any]:
+    """The row of an action that runs one ci_tools_fetch of a row whose primary and second source it can try."""
+    return {"kind": "action", "bound_seconds": _FETCH_ROW, "min_seconds": _FETCH_ROW_LEAST, "case": "other work",
+            "note": f"{what}: ci_tools_fetch of one row, its primary and its second source, each (130 s of new "
+                    f"attempts + {CI_TOOLS_MAX_TIME} s last attempt) + the unpack"}
+
+
+# BOUNDS: each action or command that bounds its own attempts, with its bound in seconds, the least bound that
+# keeps a second attempt, and its case: "alone" where the step runs it and nothing else, "other work" where the
+# step does more.
 BOUNDS: dict[str, dict[str, Any]] = {
     "install-frozen-bun.sh": {
         "kind": "command",
         "case": "alone",
         "formula": lambda b: 2 * (b + 5) + 10,
+        # 90 s is the B #6900's throttled controls proved: an install of 88.5 s passed in one attempt, and a stalled
+        # first attempt was cut and the second passed.
+        "min_attempt_bound": 90,
         "note": "#6900's install-frozen-bun.sh <B>: 2 attempts * (B + 5 s kill grace) + 10 s wrapper",
     },
     "install-zsh": {
         "kind": "action",
         "bound_seconds": 2 * 22,
+        "min_seconds": _second_attempts(10, 10),
         "case": "other work",
         "note": "install-noble-packages.sh zsh: two package fetches, each capped at 22 s (#6900's cap), + dpkg",
     },
-    # ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time
-    # 120` started its last attempt at about 127 s against a local server that refused at once
-    # (measured 2026-12-05), so a ladder's new attempts take 130 s, then that last attempt runs to
-    # the call's `--max-time`.
     "install-omp": {
         "kind": "action",
-        "bound_seconds": 130 + 60,
+        "bound_seconds": _ladders(60),
+        "min_seconds": _second_attempts(60),
         "case": "other work",
         "note": "install-omp.sh (ci_tools_curl): 130 s of new attempts + 60 s last attempt + sha256/tar unpack",
     },
@@ -296,25 +337,31 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-tmux": {
         "kind": "action",
         "bound_seconds": 3 * (130 + 10),
+        "min_seconds": _second_attempts(10, 10, 10),
         "case": "other work",
         "note": ("install-noble-packages.sh tmux (ci_tools_curl): 3 packages x (130 s of new attempts + 10 s last "
                  "attempt) + dpkg"),
     },
     "install-pgdg-key.sh": {
         "kind": "command",
-        "bound_seconds": 130 + 30,
+        "bound_seconds": _ladders(30),
+        "min_seconds": _second_attempts(30),
         "case": "other work",
         "note": "install-pgdg-key.sh (ci_tools_curl): 130 s of new attempts + 30 s last attempt + sha256/apt",
     },
     "go-install-archive.sh": {
         "kind": "command",
-        "bound_seconds": (130 + 15) + (130 + 45),
+        "bound_seconds": _ladders(15, 45),
+        "min_seconds": _second_attempts(15, 45),
         "case": "other work",
         "note": "go-install-archive.sh (ci_tools_curl): listing (130 + 15 s) + archive (130 + 45 s) + sha256/tar unpack",
     },
+    # A registry read's attempts and an image's pulls carry no bound of their own, so no window smaller than theirs
+    # is shown to keep a second attempt: their least is their bound.
     "registry-read": {
         "kind": "command",
         "bound_seconds": 120,
+        "min_seconds": 120,
         "case": "other work",
         "note": "registry read (120 s ladder window) + surrounding step work",
     },
@@ -323,17 +370,73 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "pull-test-images": {
         "kind": "action",
         "bound_seconds": 120,
+        "min_seconds": 120,
         "case": "other work",
         "note": "pull-test-images.sh: waits of 5, 10, 20, 40 s within 120 s of an image's first pull + the pulls",
     },
-    # build-dispatch-build.sh runs install-frozen-bun.sh 90 in the archive of the commit it builds
-    # (INFRA-7846), beside the build itself; its --resolve builds and installs nothing.
+    # build-dispatch-build.sh runs install-frozen-bun.sh 90 in the archive of the commit it builds, beside the
+    # build itself; its --resolve builds and installs nothing. 90 s is the proved B, so its least is its bound.
     "build-dispatch-build.sh": {
         "kind": "command",
         "bound_seconds": 2 * (90 + 5) + 10,
+        "min_seconds": 2 * (90 + 5) + 10,
         "case": "other work",
         "note": ("build-dispatch-build.sh: install-frozen-bun.sh 90 in the commit's archive, 2 attempts * (90 + 5 s "
                  "kill grace) + 10 s, + the build"),
+    },
+    # The steps that fetch through ci_tools_fetch (.github/scripts/ci-tools.sh): a ladder for each source a fetch
+    # can try, a row's primary and then its second source, or its second source alone where the row names no
+    # primary or the step fetches through ci_tools_fetch_fallback. A ghcr-mirror source's token, blob and store
+    # requests count as its one ladder.
+    **{action: _fetch_row_action(action) for action in (
+        "install-changie", "install-crane", "install-docker-plugin", "install-elan", "install-gotestsum",
+        "install-helm", "install-pulumi", "install-uv")},
+    "install-jj": {
+        "kind": "action",
+        "bound_seconds": _FETCH_ROW + _ONE_SOURCE,
+        "min_seconds": _FETCH_ROW_LEAST + _ONE_SOURCE_LEAST,
+        "case": "other work",
+        "note": ("install-jj: ci_tools_fetch of the mise row (primary and second source) + ci_tools_fetch_fallback of "
+                 "the jj row where mise did not install it, each source 130 s of new attempts + 60 s last attempt, "
+                 "+ mise's own install of jj"),
+    },
+    "install-model-tools": {
+        "kind": "action",
+        "bound_seconds": 2 * _FETCH_ROW,
+        "min_seconds": 2 * _FETCH_ROW_LEAST,
+        "case": "other work",
+        "note": ("install-model-tools/install.sh: ci_tools_fetch of quint and quint-evaluator, each its primary and "
+                 "its second source, each 130 s of new attempts + 60 s last attempt, + the unpack"),
+    },
+    "install-model-tools java": {
+        "kind": "action",
+        "bound_seconds": 4 * _FETCH_ROW,
+        "min_seconds": 4 * _FETCH_ROW_LEAST,
+        "case": "other work",
+        "note": ("install-model-tools/install.sh with java: ci_tools_fetch of quint, quint-evaluator, temurin-jre and "
+                 "apalache, each its primary and its second source, each 130 s of new attempts + 60 s last attempt, "
+                 "+ the unpack"),
+    },
+    "setup-bun": {
+        "kind": "action",
+        "bound_seconds": SETUP_BUN_ACTION_SECONDS + _ONE_SOURCE,
+        "min_seconds": SETUP_BUN_ACTION_SECONDS + _ONE_SOURCE_LEAST,
+        "case": "other work",
+        "note": ("setup-bun: oven-sh/setup-bun's 3 attempts of at most 3 minutes with no data, 10 to 20 s apart "
+                 "(3 x 180 + 2 x 20 s), then ci_tools_fetch_fallback from npm (130 s of new attempts + 60 s last "
+                 "attempt), + the checks"),
+    },
+    # ci-tools-proof.sh stage fetches each row of its STAGED_ROWS: crane, changie, gotestsum, mise, elan,
+    # pulumi-docker, pulumi-cli and helm through ci_tools_fetch (primary and second source, 16 ladders), jj and
+    # bun-linux-x64, which name no primary (2), and uv through ci_tools_fetch_primary alone, since its digest is of
+    # a member of the primary's archive (1).
+    "ci-tools-proof.sh stage": {
+        "kind": "command",
+        "bound_seconds": 8 * _FETCH_ROW + 3 * _ONE_SOURCE,
+        "min_seconds": 8 * _FETCH_ROW_LEAST + 3 * _ONE_SOURCE_LEAST,
+        "case": "other work",
+        "note": ("ci-tools-proof.sh stage: 19 ladders of 130 s of new attempts + 60 s last attempt over its 11 "
+                 "staged rows, + the packing"),
     },
 }
 
@@ -344,10 +447,6 @@ _INSTALL_FROZEN_BUN_ANY_RE = re.compile(r"\binstall-frozen-bun\.sh\s+(\d+)\b")
 # A call of the wrapper by any path, quoted or not, its seconds a number or a variable
 # (ci-filters-generate.sh's base-tree install, build-dispatch-build.sh, scripts/e2e/lib/live-rig.sh).
 _INSTALL_FROZEN_BUN_CALL_RE = re.compile(r"\binstall-frozen-bun\.sh[\"']?\s+\S")
-_BUILD_DISPATCH_BUILD_CMD_RE = re.compile(r"\bbuild-dispatch-build\.sh\b[^\n]*\s--out\b")
-_INSTALL_OMP_CMD_RE = re.compile(r"\binstall-omp\.sh\b")
-_INSTALL_PGDG_KEY_CMD_RE = re.compile(r"\binstall-pgdg-key\.sh\b")
-_GO_INSTALL_ARCHIVE_CMD_RE = re.compile(r"\bgo-install-archive\.sh\b")
 _REGISTRY_READ_CMD_RE = re.compile(
     r"\bregistry_read\b"
     r"|release-push\.sh[\"']?\s+registry-read\b"
@@ -356,68 +455,54 @@ _REGISTRY_READ_CMD_RE = re.compile(
     r"|\bmirror-ci-images\.sh\b"
     r"|\bcheck-ci-images\.sh\s+package\b"
 )
+# The BOUNDS rows of commands a step's run: text names, in the order they are tried.
+_BOUND_COMMANDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("install-omp", re.compile(r"\binstall-omp\.sh\b")),
+    ("install-pgdg-key.sh", re.compile(r"\binstall-pgdg-key\.sh\b")),
+    ("go-install-archive.sh", re.compile(r"\bgo-install-archive\.sh\b")),
+    ("registry-read", _REGISTRY_READ_CMD_RE),
+    ("build-dispatch-build.sh", re.compile(r"\bbuild-dispatch-build\.sh\b[^\n]*\s--out\b")),
+    ("ci-tools-proof.sh stage", re.compile(r"\bci-tools-proof\.sh\s+stage\b")),
+)
 
 
-def match_bound(uses: str, run: str) -> BoundSpec | None:
-    """Return the BoundSpec for a step if it matches BOUNDS, else None."""
-    uses_clean = uses.strip()
-    m_local = LOCAL_ACTION.match(uses_clean)
+def _frozen_bun_bound(b: int, case: str, note: str = "") -> BoundSpec:
+    entry = BOUNDS["install-frozen-bun.sh"]
+    return BoundSpec(name=f"install-frozen-bun.sh {b}", bound_seconds=entry["formula"](b), case=case,
+                     note=entry["note"] + note, min_seconds=entry["formula"](entry["min_attempt_bound"]),
+                     attempt_bound=b)
+
+
+def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None) -> BoundSpec | None:
+    """The BoundSpec of a step that uses a BOUNDS action (with `inputs`, its `with:` map) or runs a BOUNDS command;
+    None for any other step."""
+    m_local = LOCAL_ACTION.match(uses.strip())
+    name: str | None = None
     if m_local:
-        action_name = m_local.group(1)
-        if action_name in BOUNDS and BOUNDS[action_name]["kind"] == "action":
-            entry = BOUNDS[action_name]
-            return BoundSpec(
-                name=action_name,
-                bound_seconds=int(entry["bound_seconds"]),
-                case=entry["case"],
-                note=entry["note"],
-            )
-    if run:
-        lines = [line for line in shell_lines(run)]
+        name = m_local.group(1)
+        if name == "install-model-tools" and str((inputs or {}).get("java", "")).strip().lower() == "true":
+            name = "install-model-tools java"
+        if BOUNDS.get(name, {}).get("kind") != "action":
+            name = None
+    elif run:
+        lines = shell_lines(run)
         if len(lines) == 1:
             m = _INSTALL_FROZEN_BUN_CMD_RE.match(lines[0])
             if m:
-                b = int(m.group(1))
-                entry = BOUNDS["install-frozen-bun.sh"]
-                return BoundSpec(
-                    name=f"install-frozen-bun.sh {b}",
-                    bound_seconds=entry["formula"](b),
-                    case=entry["case"],
-                    note=entry["note"],
-                    attempt_bound=b,
-                )
+                return _frozen_bun_bound(int(m.group(1)), "alone")
         for line in lines:
             m = _INSTALL_FROZEN_BUN_ANY_RE.search(line)
             if m:
-                b = int(m.group(1))
-                entry = BOUNDS["install-frozen-bun.sh"]
-                return BoundSpec(
-                    name=f"install-frozen-bun.sh {b}",
-                    bound_seconds=entry["formula"](b),
-                    case="other work",
-                    note=entry["note"] + " (with other commands in step)",
-                    attempt_bound=b,
-                )
+                return _frozen_bun_bound(int(m.group(1)), "other work", " (with other commands in step)")
         joined = "\n".join(lines)
-        for name, pat in (
-            ("install-omp", _INSTALL_OMP_CMD_RE),
-            ("install-pgdg-key.sh", _INSTALL_PGDG_KEY_CMD_RE),
-            ("go-install-archive.sh", _GO_INSTALL_ARCHIVE_CMD_RE),
-            ("registry-read", _REGISTRY_READ_CMD_RE),
-            ("build-dispatch-build.sh", _BUILD_DISPATCH_BUILD_CMD_RE),
-        ):
-            if pat.search(joined):
-                entry = BOUNDS[name]
-                return BoundSpec(
-                    name=name,
-                    bound_seconds=int(entry["bound_seconds"]),
-                    case=entry["case"],
-                    note=entry["note"],
-                )
-    return None
-
+        name = next((n for n, pattern in _BOUND_COMMANDS if pattern.search(joined)), None)
+    if name is None:
+        return None
+    entry = BOUNDS[name]
+    return BoundSpec(name=name, bound_seconds=int(entry["bound_seconds"]), case=entry["case"], note=entry["note"],
+                     min_seconds=int(entry["min_seconds"]))
 # ---------------------------------------------------------------------------
-# NETWORK_CLIENTS and fetch classification tables (W1, D8, D9)
+# NETWORK_CLIENTS and the fetch classification tables
 # ---------------------------------------------------------------------------
 
 NETWORK_CLIENTS: tuple[tuple[str, str], ...] = (
@@ -431,22 +516,12 @@ NETWORK_CLIENTS: tuple[tuple[str, str], ...] = (
     ("action-fetch", r"uses: +actions/(checkout|cache|download-artifact)"),
 )
 
-# Combined regex matching W1's exact git-grep pattern (plus JS fetch restricted to .ts/.mts/.js/.mjs/.cjs).
-NETWORK_CLIENTS_RE = re.compile(
-    r"\b(curl|wget|skopeo|crane|oras|regctl)\b"
-    r"|\bdocker +(pull|image +pull|buildx +imagetools|manifest)\b"
-    r"|\bgh +(release|run) +download\b"
-    r"|ci_tools_(fetch|curl)"
-    r"|\bgit( +(-C|-c) +[^ ]+| +--[a-z-]+(=[^ ]+)?)* +(fetch|clone|ls-remote)\b"
-    r"|urlopen|http\.client"
-    r"|\brequests\.(get|post|head|put|request|Session)\b"
-    r"|\bfetch\("
-    r"|uses: +actions/(checkout|cache|download-artifact)"
-)
+# The clients of NETWORK_CLIENTS as one regex (JS `fetch(` counts in a .ts/.mts/.js/.mjs/.cjs file alone).
+NETWORK_CLIENTS_RE = re.compile("|".join(pattern for _, pattern in NETWORK_CLIENTS))
 
 JS_EXTENSIONS = {".ts", ".mts", ".js", ".mjs", ".cjs"}
 
-# Actions that make their own fetches, with the retry each action makes itself (section 4.2).
+# Actions that make their own fetches, with the retry each action makes itself.
 ACTION_SELF_RETRIES: dict[str, str] = {
     "actions/checkout": "actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart",
     "actions/cache": "actions/cache internal HTTP retry on transient errors",
@@ -459,40 +534,40 @@ ACTION_SELF_RETRIES: dict[str, str] = {
 # Each row is (file_path_suffix, regex_on_line, disposition, reason).
 # A message naming a client passes ONLY because its row is in this table.
 FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
-    # --- Section 4.2 fetch implementations ---
+    # --- The fetch implementations ---
     (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-sSL\s+--retry\b", "read:impl:ci_tools_curl",
-     "ci_tools_curl implementation (section 4.2)"),
+     "ci_tools_curl implementation"),
     (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-q\s+-sS\s+--retry\b", "read:impl:ci_tools__curl_held",
-     "ci_tools__curl_held implementation (section 4.2)"),
+     "ci_tools__curl_held implementation"),
     (".github/scripts/ci-tools.sh", r"^\s*curl\s+-q\s+-sS\s+-o\s+/dev/null\s+-D\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head HEAD probe in ci-tools.sh"),
     (".github/scripts/ci-tools.sh", r"^\s*status=\$\(curl\s+-sS\s+--proto\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head redirected HEAD probe in ci-tools.sh"),
     (".github/scripts/pull-test-images.sh", r"^\s*docker\s+pull\b", "read:impl:pull-test-images",
-     "pull-test-images.sh retry loop (section 4.2)"),
+     "pull-test-images.sh retry loop"),
     (".github/scripts/release-push.sh", r"^\s*code=\$\(curl\s+--silent\s+--show-error\s+--location\s+--retry\b",
      "read:impl:release-push-leak-engine",
-     "release-push.sh leak-engine download (section 4.2)"),
+     "release-push.sh leak-engine download"),
     (".github/scripts/dispatch-browser-fetch-artifact.sh",
      r"^\s*(?:code=\$\()?curl\s+-sS\s+(?:--connect-timeout|--location)\b",
      "read:impl:dispatch-browser-fetch-artifact",
-     "dispatch-browser-fetch-artifact.sh download/list curl (section 4.2)"),
+     "dispatch-browser-fetch-artifact.sh download/list curl"),
     (".github/workflows/image-candidate.yaml",
      r'^\s*if\s+skopeo\s+inspect\s+--raw\s+"docker://\$IMAGE@\$digest"\s+>\s+"\$RUNNER_TEMP/pushed-manifest\.json"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
      "read:impl:skopeo-inspect",
-     "image-candidate.yaml R1 skopeo inspect --raw retry loop (section 4.2)"),
+     "image-candidate.yaml skopeo inspect --raw retry loop"),
     (".github/workflows/release-envoy-listener.yaml",
      r'^\s*if\s+skopeo\s+inspect\s+--raw\s+"docker://\$IMAGE@sha256:\$hex"\s+>\s+"\$RUNNER_TEMP/pushed-manifest\.json"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
      "read:impl:skopeo-inspect",
-     "release-envoy-listener.yaml R1 skopeo inspect --raw retry loop (section 4.2)"),
+     "release-envoy-listener.yaml skopeo inspect --raw retry loop"),
     (".github/workflows/release-envoy-listener.yaml",
      r'^\s*if\s+docker\s+buildx\s+imagetools\s+inspect\s+"\$IMAGE@\$digest"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
      "read:impl:buildx-inspect",
-     "release-envoy-listener.yaml R1 buildx imagetools inspect retry loop (section 4.2)"),
+     "release-envoy-listener.yaml buildx imagetools inspect retry loop"),
     (".github/scripts/check-ci-images.sh",
      r'^\s*(?:CRANE_CONFIG\s*=\s*\("crane",\s*"config"|with\s+urllib\.request\.urlopen\()',
      "read:impl:registry_read_py",
-     "check-ci-images.sh registry_read_py implementation (section 4.2)"),
+     "check-ci-images.sh registry_read_py implementation"),
     (".github/scripts/cancel-started-act.sh", r"^\s*timeout\s+30\s+git\s+ls-remote\b", "read:call:gh_read",
      "continuation line of report_read (which invokes gh_read) in cancel-started-act.sh"),
     # --- Registry writes (pushes) ---
@@ -534,8 +609,6 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "install-noble-packages.sh exports ci_tools_curl to the bash -c that runs each capped zsh fetch"),
     (".github/scripts/pull-test-images.sh", r"^\s*sed\s+-e\b.*docker pull:", "no-fetch:message",
      "pull-test-images.sh prefixes stderr lines with 'docker pull: '"),
-    (".github/workflows/ci-job-tool-fallback.yaml", r"^\s*CI_TOOLS_PROOF_FULL_LADDER:", "no-fetch:env-value",
-     "ci-job-tool-fallback.yaml names crane-head case"),
     (".github/workflows/ci-job-tool-fallback.yaml", r"\.github/scripts/ci-tools-proof\.sh\s+(?:corrupt|report)\b",
      "no-fetch:proof-arg",
      "ci-job-tool-fallback.yaml passes row name 'crane' to ci-tools-proof.sh"),
@@ -597,7 +670,6 @@ _WRITE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bskopeo\s+copy\b"), "write:skopeo-copy"),
     (re.compile(r"\bcrane\s+(?:copy|tag|push|append|mutate)\b"), "write:crane-write"),
     (re.compile(r"\bdocker\s+buildx\s+imagetools\s+create\b"), "write:buildx-imagetools-create"),
-    (re.compile(r"uses:\s+actions/cache/save\b"), "write:actions-cache-save"),
 )
 
 _NO_NETWORK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -617,6 +689,33 @@ _READ_CALL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from)\s+")
+# git clone's options that take their value as the next word, and the sources that are a path of this machine.
+_CLONE_VALUE_OPTIONS = frozenset({
+    "-b", "--branch", "-o", "--origin", "-c", "--config", "-u", "--upload-pack", "-j", "--jobs", "--depth",
+    "--reference", "--reference-if-able", "--template", "--separate-git-dir", "--shallow-since", "--shallow-exclude",
+    "--filter", "--server-option", "--bundle-uri", "--ref-format",
+})
+_LOCAL_SOURCE_RE = re.compile(r"^(?:/|\./|\.\./|file://)")
+
+
+def _clone_source(line: str) -> str | None:
+    """The source of a `git clone` on a line: the first operand after `clone`, each option's value skipped; None
+    where the line names none."""
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        words = line.split()
+    if "clone" not in words:
+        return None
+    rest = words[words.index("clone") + 1:]
+    k = 0
+    while k < len(rest):
+        if rest[k] == "--":
+            return rest[k + 1] if k + 1 < len(rest) else None
+        if not rest[k].startswith("-"):
+            return rest[k]
+        k += 2 if rest[k] in _CLONE_VALUE_OPTIONS else 1
+    return None
 
 
 def classify_fetch_line(rel_path: str, line: str) -> tuple[str, str]:
@@ -651,10 +750,9 @@ def classify_fetch_line(rel_path: str, line: str) -> tuple[str, str]:
         action = m_uses.group(1)
         if action == "actions/cache/save":
             return "write:actions-cache-save", "actions/cache/save writes cache"
-        if action in ACTION_SELF_RETRIES:
-            return f"read:action:{action}", ACTION_SELF_RETRIES[action]
+        return f"read:action:{action}", ACTION_SELF_RETRIES[action]
 
-    # Calls to an R1 fetch implementation (gh_read, ci_tools_fetch, ci_tools_curl, registry_read, etc.).
+    # Calls to a fetch implementation (gh_read, ci_tools_fetch, ci_tools_curl, registry_read, etc.).
     for pat, disp in _READ_CALL_PATTERNS:
         if pat.search(line):
             # Ignore shell function definitions like `registry_read() {` or `ci_tools_fetch() {`
@@ -672,9 +770,11 @@ def classify_fetch_line(rel_path: str, line: str) -> tuple[str, str]:
         if pat.search(line):
             return disp, f"no-network command ({disp.split(':', 1)[1]})"
 
-    # Clone of a local filesystem path (e.g. `git clone /path` or `git clone ./dir` or `git clone file://`).
+    # A clone whose source is a path of this machine (`git clone /path <dir>`, `./dir`, `../dir`, `file://`); a
+    # clone of `"$remote"` into `/tmp/dir` is a network read.
     if re.search(r"\bgit\b.*\bclone\b", line):
-        if re.search(r"\bclone\b[^\n]*\s(?:/|\./|\.\./|file://)", line) and not re.search(r"https?://|git@|ssh://", line):
+        source = _clone_source(line)
+        if source is not None and _LOCAL_SOURCE_RE.match(source):
             return "no-network:local-clone", "git clone of a local path"
 
     return "unmapped", "unmapped network client line"
@@ -691,23 +791,67 @@ def _load_yaml_file(path: Path) -> Any:
         return None
 
 
-def _compose_yaml_file(path: Path) -> Any:
+@dataclass
+class _YamlText:
+    """A workflow or action file read once: its lines, its document as yaml.load gives it, and the 1-based numbers
+    of the lines of every step's `uses:` and `run:`."""
+    lines: list[str]
+    data: Any
+    step_lines: frozenset[int]
+
+
+def _read_yaml(path: Path) -> _YamlText:
     try:
-        return yaml.compose(path.read_text(errors="replace"), Loader=YAML_LOADER)
-    except (OSError, yaml.YAMLError):
-        return None
+        text = path.read_text(errors="replace")
+    except OSError:
+        return _YamlText([], None, frozenset())
+    try:
+        node = yaml.compose(text, Loader=YAML_LOADER)
+        data = YAML_LOADER("").construct_document(node) if node is not None else None
+    except yaml.YAMLError:
+        node = data = None
+    return _YamlText(text.splitlines(), data, _step_lines(node))
+
+
+def _workflow_files(root: Path) -> list[Path]:
+    """The workflow files under root's .github/workflows, by name."""
+    wf_dir = root / ".github/workflows"
+    return sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"}) if wf_dir.is_dir() else []
 
 
 def _parse_int(val: Any) -> int | None:
+    """A whole number above 0 written as an int or a string of digits; None for anything else."""
     if isinstance(val, bool):
         return None
     if isinstance(val, int):
-        return val
+        return val if val > 0 else None
     if isinstance(val, str):
         s = val.strip()
-        if re.fullmatch(r"\d+", s):
+        if re.fullmatch(r"\d+", s) and int(s) > 0:
             return int(s)
     return None
+
+
+def _e2e_legs(text: str) -> list[dict[str, Any]] | None:
+    """The legs of e2e.yaml's proof job from the text of .github/e2e-scripts.json: each hosted row as
+    select-e2e-proofs.sh writes it into the matrix, its `apt` list joined with spaces and `proof` the name of its
+    script without `.sh`. None for a text that holds no hosted rows."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    hosted = data.get("hosted") if isinstance(data, dict) else None
+    legs = []
+    for row in hosted if isinstance(hosted, list) else []:
+        if not isinstance(row, dict):
+            continue
+        leg = dict(row)
+        if isinstance(leg.get("apt"), list):
+            leg["apt"] = " ".join(str(package) for package in leg["apt"])
+        if isinstance(leg.get("script"), str):
+            leg["proof"] = leg["script"].removesuffix(".sh")
+        legs.append(leg)
+    return legs or None
 
 
 def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path | None,
@@ -731,13 +875,7 @@ def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path | None,
                 except OSError:
                     return None
             if e2e_text is not None:
-                try:
-                    data = json.loads(e2e_text)
-                except json.JSONDecodeError:
-                    return None
-                hosted = data.get("hosted") if isinstance(data, dict) else None
-                if isinstance(hosted, list) and hosted:
-                    return [row for row in hosted if isinstance(row, dict)]
+                return _e2e_legs(e2e_text)
         return None
 
     # Base cartesian product of list-valued axes (excluding include/exclude).
@@ -793,39 +931,68 @@ def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path | None,
 
 
 _EXPR_RE = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.S)
-_MATRIX_FIELD_RE = re.compile(r"^matrix\.([A-Za-z_][A-Za-z0-9_-]*)$")
+_MATRIX_REF_RE = re.compile(r"^\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*$")
+_LEG_TERM_RE = re.compile(
+    r"^(?P<not>!\s*)?matrix\.(?P<key>[A-Za-z_][\w-]*)$"
+    r"|^matrix\.(?P<ckey>[A-Za-z_][\w-]*)\s*(?P<op>==|!=)\s*(?:'(?P<sq>(?:[^']|'')*)'|\"(?P<dq>[^\"]*)\"|(?P<num>\d+))$"
+    r"|^contains\(\s*matrix\.(?P<hkey>[A-Za-z_][\w-]*)\s*,\s*'(?P<needle>(?:[^']|'')*)'\s*\)$"
+)
+
+
+def _expression_text(value: Any) -> str:
+    """A matrix value as an expression compares it: null as '', a boolean as true or false, in lower case, since
+    GitHub compares strings with no regard to case."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value).lower()
+
+
+def _leg_term(term: str) -> tuple[str, Callable[[dict[str, Any]], bool]] | None:
+    """One term of a step's `if:` over a matrix key: `matrix.k`, `!matrix.k`, `matrix.k == 'v'`, `matrix.k != 'v'`
+    or `contains(matrix.k, 's')`, as the key and a test of a leg; None for any other term."""
+    m = _LEG_TERM_RE.match(term.strip())
+    if m is None:
+        return None
+    if m.group("key"):
+        key, negated = m.group("key"), bool(m.group("not"))
+        return key, lambda leg: (leg.get(key) not in (None, False, 0, "")) != negated
+    if m.group("ckey"):
+        key, op = m.group("ckey"), m.group("op")
+        literal = m.group("num") or (m.group("sq").replace("''", "'") if m.group("sq") is not None else m.group("dq"))
+        want = literal.lower()
+        return key, lambda leg: (_expression_text(leg.get(key)) == want) == (op == "==")
+    key, needle = m.group("hkey"), m.group("needle").replace("''", "'").lower()
+
+    def holds(leg: dict[str, Any]) -> bool:
+        value = leg.get(key)
+        if isinstance(value, list):
+            return any(_expression_text(item) == needle for item in value)
+        return needle in _expression_text(value)
+
+    return key, holds
 
 
 def _filter_legs_by_if(legs: list[dict[str, Any]], step_if: Any) -> list[dict[str, Any]]:
-    """Narrow matrix legs for simple `matrix.<key>` step `if:` conditions."""
+    """The legs a step's `if:` runs on, where it is a conjunction (`&&`) of terms _leg_term reads, each over a key the
+    legs hold; every leg for any other condition, or where it runs on none."""
     if not step_if or not legs or legs == [{}]:
         return legs
     expr = str(step_if).strip()
     m_wrap = _EXPR_RE.match(expr)
     if m_wrap:
-        expr = m_wrap.group(1).strip()
-
-    # Simple `matrix.k`
-    m = _MATRIX_FIELD_RE.match(expr)
-    if m:
-        key = m.group(1)
-        if any(key in leg for leg in legs):
-            matched = [leg for leg in legs if bool(leg.get(key))]
-            return matched if matched else legs
-
-    # Simple `matrix.k != ''` or `matrix.k == '...'` or `matrix.k == <int>`
-    m_cmp = re.match(r"^matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*(==|!=)\s*(?:'([^']*)'|\"([^\"]*)\"|(\d+))$", expr)
-    if m_cmp:
-        key, op, sq, dq, num = m_cmp.groups()
-        val: Any = int(num) if num is not None else (sq if sq is not None else dq)
-        if any(key in leg for leg in legs):
-            if op == "==":
-                matched = [leg for leg in legs if leg.get(key) == val or str(leg.get(key, "")) == str(val)]
-            else:
-                matched = [leg for leg in legs if str(leg.get(key, "")) != str(val)]
-            return matched if matched else legs
-
-    return legs
+        expr = m_wrap.group(1)
+    if "||" in expr:
+        return legs
+    tests = []
+    for term in expr.split("&&"):
+        read = _leg_term(term)
+        if read is None or not any(read[0] in leg for leg in legs):
+            return legs
+        tests.append(read[1])
+    matched = [leg for leg in legs if all(test(leg) for test in tests)]
+    return matched or legs
 
 
 def _resolve_timeout(raw: Any, legs: list[dict[str, Any]] | None) -> tuple[list[int] | None, str]:
@@ -845,7 +1012,7 @@ def _resolve_timeout(raw: Any, legs: list[dict[str, Any]] | None) -> tuple[list[
         m_expr = _EXPR_RE.match(raw.strip())
         if m_expr:
             inner = m_expr.group(1).strip()
-            m_mat = _MATRIX_FIELD_RE.match(inner)
+            m_mat = _MATRIX_REF_RE.match(inner)
             if m_mat and legs is not None:
                 field_name = m_mat.group(1)
                 vals: list[int] = []
@@ -876,7 +1043,7 @@ def step_display_name(step: dict[str, Any]) -> str:
 
 
 def step_identity(step: dict[str, Any]) -> str:
-    """Stable step identity within a job (shared with W2's reading):
+    """Stable step identity within a job (shared with the reading's join):
     `id` where it has one, else `uses` without `@ref` plus canonical `with` map,
     else `run` text with whitespace folded."""
     step_id = step.get("id")
@@ -914,161 +1081,150 @@ class StepRecord:
     job_limits: list[int] | None  # distinct sorted int limits across applicable legs
     job_limit_status: str  # "default", "resolved", "unresolved"
     bound: BoundSpec | None = None
-    reached_scripts: list[str] = field(default_factory=list)
     uses: str = ""  # the step's `uses`, for the reading's step kind and same-command rules
     run: str = ""  # the step's `run` text, for the same
 
 
-def _scan_text_for_acquisition(rel_path: str, text: str, is_shell: bool = True) -> str | None:
-    """Return the first acquisition rule matched in `text`, or None."""
-    if is_shell:
-        lines = shell_lines(text)
-    else:
-        lines = [line for line in text.splitlines() if line.strip()]
+_JS_FETCH_RE = re.compile(r"\bfetch\(")
+
+
+def _names_network_client(line: str, js: bool) -> bool:
+    """Whether a line names a client of NETWORK_CLIENTS, JS `fetch(` counted only in JavaScript or TypeScript."""
+    if not NETWORK_CLIENTS_RE.search(line):
+        return False
+    return js or bool(NETWORK_CLIENTS_RE.search(_JS_FETCH_RE.sub("", line)))
+
+
+def _matches_network_client_for_file(rel_path: str, line: str) -> bool:
+    """True when `line` in `rel_path` matches NETWORK_CLIENTS with JS `fetch(` scoped to JS/TS files."""
+    return _names_network_client(line, Path(rel_path).suffix in JS_EXTENSIONS)
+
+
+def _acquisition_in(rel_path: str, lines: list[str], shell: bool, js: bool) -> str | None:
+    """The first acquisition rule a line of `lines` holds: an install command in shell, or a read of a network client
+    (a mapped read or an unmapped line); None where none does."""
     for line in lines:
-        if is_shell:
+        if shell:
             for rule_name, rx in ACQUISITION_COMMANDS:
                 if rx.search(line):
                     return f"run:{rule_name}"
-        # Check NETWORK_CLIENTS reads (both mapped reads and unmapped lines count as reads)
-        if NETWORK_CLIENTS_RE.search(line):
-            # Restrict JS `fetch(` matches to JS/TS files so Python `def fetch(` isn't misread
-            if not _matches_network_client_for_file(rel_path, line):
-                continue
+        if _names_network_client(line, js):
             disp, _ = classify_fetch_line(rel_path, line)
             if disp.startswith("read:") or disp == "unmapped":
                 return f"fetch:{disp}"
     return None
 
 
-def _matches_network_client_for_file(rel_path: str, line: str) -> bool:
-    """True when `line` in `rel_path` matches NETWORK_CLIENTS with JS `fetch(` scoped to JS/TS files."""
-    if not NETWORK_CLIENTS_RE.search(line):
-        return False
-    # Check if the ONLY match was `\bfetch\(` in a non-JS/TS file
-    ext = Path(rel_path).suffix
-    if ext not in JS_EXTENSIONS:
-        without_fetch = re.sub(r"\bfetch\(", "", line)
-        if not NETWORK_CLIENTS_RE.search(without_fetch):
-            return False
-    return True
+def _scan_text_for_acquisition(rel_path: str, text: str, is_shell: bool = True) -> str | None:
+    """The first acquisition rule in `text`, or None. Shell text is read outside comments and data heredocs
+    (`cat <<EOF`), and the program of each heredoc an interpreter runs (`python3 - <<'PY'`) after it, in that
+    interpreter's language."""
+    js = Path(rel_path).suffix in JS_EXTENSIONS
+    if not is_shell:
+        return _acquisition_in(rel_path, [line for line in text.splitlines() if line.strip()], False, js)
+    lines, programs = shell_parts(text)
+    found = _acquisition_in(rel_path, lines, True, js)
+    for interpreter, body in programs:
+        if found is not None:
+            break
+        if interpreter in ("bash", "sh"):
+            found = _scan_text_for_acquisition(rel_path, "\n".join(body))
+        else:
+            found = _acquisition_in(rel_path, [line for line in body if line.strip()], False,
+                                    interpreter in ("bun", "node"))
+    return found
 
 
-def _classify_local_action(
-    uses: str,
-    root: Path,
-    candidates: set[str],
-    visited: set[Path],
-    edges_cache: dict[str, set[str]],
-    action_cache: dict[str, tuple[str | None, str | None, set[str]]],
-) -> tuple[str | None, str | None, set[str]]:
-    """Inspect a local action recursively.
-    Returns (in_reason, out_reason, reached_scripts)."""
-    if not visited and uses in action_cache:
-        return action_cache[uses]
-    act_dir = local_action_dir(uses, root)
-    if act_dir is None:
-        return None, None, set()
-    resolved_dir = act_dir.resolve()
-    if resolved_dir in visited:
-        return None, None, set()
-    visited = visited | {resolved_dir}
+def _action_file(action_dir: Path) -> Path | None:
+    """An action directory's action.yml, else its action.yaml; None where it holds neither."""
+    return next((f for f in (action_dir / "action.yml", action_dir / "action.yaml") if f.is_file()), None)
 
-    act_file = act_dir / "action.yml"
-    if not act_file.is_file():
-        act_file = act_dir / "action.yaml"
-    if not act_file.is_file():
-        return None, None, set()
-    rel_act = act_file.resolve().relative_to(root.resolve()).as_posix()
-    doc = _load_yaml_file(act_file)
-    runs = doc.get("runs") if isinstance(doc, dict) else None
-    steps = runs.get("steps") if isinstance(runs, dict) else None
-    if not isinstance(steps, list):
-        return None, None, set()
 
-    out_reason: str | None = None
-    all_scripts: set[str] = set()
-    for sub in steps:
-        if not isinstance(sub, dict):
-            continue
-        sub_uses = str(sub.get("uses", "")).strip()
-        if sub_uses:
-            base = sub_uses.split("@", 1)[0]
-            if base in IN_USES:
-                res = (f"action:{act_dir.name}:uses:{IN_USES[base]}", None, all_scripts)
-                if len(visited) == 1:
-                    action_cache[uses] = res
-                return res
-            if base in OUT_USES and out_reason is None:
-                out_reason = f"action:{act_dir.name}:uses:{OUT_USES[base]}"
-            if LOCAL_ACTION.match(sub_uses):
-                sub_in, sub_out, sub_scripts = _classify_local_action(
-                    sub_uses, root, candidates, visited, edges_cache, action_cache
-                )
-                all_scripts |= sub_scripts
-                if sub_in:
-                    res = (f"action:{act_dir.name}:{sub_in}", None, all_scripts)
-                    if len(visited) == 1:
-                        action_cache[uses] = res
-                    return res
-                if sub_out and out_reason is None:
-                    out_reason = f"action:{act_dir.name}:{sub_out}"
+class _Reach:
+    """The scripts a tree's steps reach, and the acquisition each reached script and each local action holds, each
+    read once."""
 
-        sub_run = str(sub.get("run", ""))
-        if sub_run:
-            acq = _scan_text_for_acquisition(rel_act, sub_run, is_shell=True)
-            if acq:
-                res = (f"action:{act_dir.name}:{acq}", None, all_scripts)
-                if len(visited) == 1:
-                    action_cache[uses] = res
-                return res
-            wd = sub.get("working-directory")
-            direct = find_reached_scripts(sub_run, candidates, root, current_dir=act_dir, working_dir=wd)
-            reached = expand_reached_scripts(direct, candidates, root, edges_cache=edges_cache)
-            all_scripts |= reached
-            for script in sorted(reached):
-                sp = root / script
-                stext = sp.read_text(errors="replace")
-                is_sh = sp.suffix not in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs")
-                sacq = _scan_text_for_acquisition(script, stext, is_shell=is_sh)
-                if sacq:
-                    res = (f"action:{act_dir.name}:script:{script}:{sacq}", None, all_scripts)
-                    if len(visited) == 1:
-                        action_cache[uses] = res
-                    return res
-            if BUN_LOCKFILE_ONLY_RE.search(sub_run) and out_reason is None:
-                out_reason = f"action:{act_dir.name}:run:bun-lockfile-only"
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.candidates = repository_scripts(root)
+        self.edges: dict[str, set[str]] = {}
+        self.scripts: dict[str, str | None] = {}
+        self.actions: dict[str, tuple[str | None, str | None]] = {}
 
-    res = (None, out_reason, all_scripts)
-    if len(visited) == 1:
-        action_cache[uses] = res
-    return res
+    def reached(self, text: str, current_dir: Path | None, working_dir: str | None) -> set[str]:
+        """Every script a run: text runs or sources, and those they run or source in turn."""
+        direct = find_reached_scripts(text, self.candidates, self.root, current_dir=current_dir, working_dir=working_dir)
+        return expand_reached_scripts(direct, self.candidates, self.root, edges_cache=self.edges)
+
+    def script_acquisition(self, scripts: set[str]) -> str | None:
+        """`script:<path>:<rule>` of the first of `scripts`, by path, that holds an acquisition; None for none."""
+        for script in sorted(scripts):
+            if script not in self.scripts:
+                path = self.root / script
+                try:
+                    text = path.read_text(errors="replace")
+                except OSError:
+                    self.scripts[script] = None
+                else:
+                    self.scripts[script] = _scan_text_for_acquisition(script, text,
+                                                                      is_shell=not script.endswith(LANGUAGE_SUFFIXES))
+            if self.scripts[script]:
+                return f"script:{script}:{self.scripts[script]}"
+        return None
+
+    def action(self, uses: str, visited: frozenset[Path] = frozenset()) -> tuple[str | None, str | None]:
+        """A local action's (in_reason, out_reason), through its nested local actions and the scripts its steps
+        reach."""
+        if not visited and uses in self.actions:
+            return self.actions[uses]
+        act_dir = local_action_dir(uses, self.root)
+        act_file = _action_file(act_dir) if act_dir is not None else None
+        if act_dir is None or act_file is None or act_dir.resolve() in visited:
+            return None, None
+        visited = visited | {act_dir.resolve()}
+        result = self._action(act_dir, act_file, visited)
+        if len(visited) == 1:
+            self.actions[uses] = result
+        return result
+
+    def _action(self, act_dir: Path, act_file: Path, visited: frozenset[Path]) -> tuple[str | None, str | None]:
+        rel_act = act_file.relative_to(self.root).as_posix()
+        doc = _load_yaml_file(act_file)
+        runs = doc.get("runs") if isinstance(doc, dict) else None
+        steps = runs.get("steps") if isinstance(runs, dict) else None
+        out_reason: str | None = None
+        for sub in steps if isinstance(steps, list) else []:
+            if not isinstance(sub, dict):
+                continue
+            sub_uses = str(sub.get("uses", "")).strip()
+            if sub_uses:
+                base = sub_uses.split("@", 1)[0]
+                if base in IN_USES:
+                    return f"action:{act_dir.name}:uses:{IN_USES[base]}", None
+                if base in OUT_USES and out_reason is None:
+                    out_reason = f"action:{act_dir.name}:uses:{OUT_USES[base]}"
+                if LOCAL_ACTION.match(sub_uses):
+                    sub_in, sub_out = self.action(sub_uses, visited)
+                    if sub_in:
+                        return f"action:{act_dir.name}:{sub_in}", None
+                    if sub_out and out_reason is None:
+                        out_reason = f"action:{act_dir.name}:{sub_out}"
+            sub_run = str(sub.get("run", ""))
+            if sub_run:
+                acq = _scan_text_for_acquisition(rel_act, sub_run) or self.script_acquisition(
+                    self.reached(sub_run, act_dir, sub.get("working-directory")))
+                if acq:
+                    return f"action:{act_dir.name}:{acq}", None
+                if BUN_LOCKFILE_ONLY_RE.search(sub_run) and out_reason is None:
+                    out_reason = f"action:{act_dir.name}:run:bun-lockfile-only"
+        return None, out_reason
 
 
 def inventory_steps(root: Path) -> list[StepRecord]:
     """Build the full step inventory for all workflow files under `root/.github/workflows`."""
-    wf_dir = root / ".github/workflows"
-    if not wf_dir.is_dir():
-        return []
-    candidates = repository_scripts(root)
-    edges_cache: dict[str, set[str]] = {}
-    action_cache: dict[str, tuple[str | None, str | None, set[str]]] = {}
-    script_acq_cache: dict[str, str | None] = {}
-    def script_acq(script_rel: str) -> str | None:
-        if script_rel not in script_acq_cache:
-            sp = root / script_rel
-            try:
-                stext = sp.read_text(errors="replace")
-            except OSError:
-                script_acq_cache[script_rel] = None
-            else:
-                is_sh = sp.suffix not in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs")
-                script_acq_cache[script_rel] = _scan_text_for_acquisition(script_rel, stext, is_shell=is_sh)
-        return script_acq_cache[script_rel]
-
+    reach = _Reach(root)
     records: list[StepRecord] = []
-    wf_files = sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"})
-    for wf in wf_files:
+    for wf in _workflow_files(root):
         rel_wf = wf.relative_to(root).as_posix()
         doc = _load_yaml_file(wf)
         if not isinstance(doc, dict):
@@ -1104,7 +1260,6 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                 wd = step.get("working-directory") or job_wd
 
                 disposition = "work"
-                reached: set[str] = set()
                 if uses:
                     base = uses.split("@", 1)[0]
                     if base in IN_USES:
@@ -1112,31 +1267,18 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                     elif base in OUT_USES:
                         disposition = f"out:uses:{OUT_USES[base]}"
                     elif LOCAL_ACTION.match(uses):
-                        in_reason, out_reason, act_scripts = _classify_local_action(
-                            uses, root, candidates, set(), edges_cache, action_cache
-                        )
-                        reached |= act_scripts
+                        in_reason, out_reason = reach.action(uses)
                         if in_reason:
                             disposition = f"in:{in_reason}"
                         elif out_reason:
                             disposition = f"out:{out_reason}"
                 elif run:
-                    acq = _scan_text_for_acquisition(rel_wf, run, is_shell=True)
-                    direct = find_reached_scripts(run, candidates, root, current_dir=None, working_dir=wd)
-                    reached = expand_reached_scripts(direct, candidates, root, edges_cache=edges_cache)
+                    acq = _scan_text_for_acquisition(rel_wf, run) or reach.script_acquisition(
+                        reach.reached(run, None, wd))
                     if acq:
                         disposition = f"in:{acq}"
-                    else:
-                        found_script_acq = None
-                        for sc in sorted(reached):
-                            sacq = script_acq(sc)
-                            if sacq:
-                                found_script_acq = f"in:script:{sc}:{sacq}"
-                                break
-                        if found_script_acq:
-                            disposition = found_script_acq
-                        elif BUN_LOCKFILE_ONLY_RE.search(run):
-                            disposition = "out:run:bun-lockfile-only"
+                    elif BUN_LOCKFILE_ONLY_RE.search(run):
+                        disposition = "out:run:bun-lockfile-only"
 
                 # Resolve job limit & step limit for applicable legs
                 app_legs = _filter_legs_by_if(all_legs, step.get("if")) if all_legs is not None else None
@@ -1145,7 +1287,8 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                 if job_status == "default":
                     job_lims = [360]
 
-                bound = match_bound(uses, run)
+                with_map = step.get("with")
+                bound = match_bound(uses, run, with_map if isinstance(with_map, dict) else None)
                 raw_step_timeout = step.get("timeout-minutes")
                 step_lims, step_status = _resolve_timeout(raw_step_timeout, app_legs)
                 if step_status == "resolved" and step_lims:
@@ -1176,7 +1319,6 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                         job_limits=job_lims,
                         job_limit_status=job_status,
                         bound=bound,
-                        reached_scripts=sorted(reached),
                         uses=uses,
                         run=run,
                     )
@@ -1290,8 +1432,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         if r.job_limit_status == "unresolved" or r.job_limits is None:
             failures.append(f"{where}: job timeout-minutes is unresolved")
             continue
-        if r.own_limit_status == "none" or r.own_limit is None:
-            failures.append(f"{where}: no limit (job limit {min(r.job_limits)}m)")
+        if r.own_limit_status != "timeout" or r.own_limit is None:
+            bound = f"; its command's bound ({r.bound.name}) is none of its own" if r.own_limit_status == "bound" else ""
+            failures.append(f"{where}: no limit (job limit {min(r.job_limits)}m){bound}")
             continue
         min_job = min(r.job_limits)
         if r.own_limit > min_job - 1:
@@ -1324,13 +1467,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 # Subcommand: fetches
 # ---------------------------------------------------------------------------
 
-def _step_line_ranges(yaml_path: Path) -> list[tuple[int, int]]:
-    """Return 1-based inclusive (start_line, end_line) spans of every step's `uses:` and `run:`
-    in a workflow or composite action YAML file."""
-    node = _compose_yaml_file(yaml_path)
+def _step_lines(node: Any) -> frozenset[int]:
+    """The 1-based numbers of the lines of every step's `uses:` and `run:` in a composed workflow or composite action."""
     if not isinstance(node, yaml.MappingNode):
-        return []
-    spans: list[tuple[int, int]] = []
+        return frozenset()
+    covered: set[int] = set()
 
     def add_steps(steps_node: Any) -> None:
         if not isinstance(steps_node, yaml.SequenceNode):
@@ -1343,7 +1484,7 @@ def _step_line_ranges(yaml_path: Path) -> list[tuple[int, int]]:
                     start = k_node.start_mark.line + 1
                     # end_mark.line is 0-based; if end_mark.column == 0 it sits on the line after
                     end = v_node.end_mark.line + (0 if v_node.end_mark.column == 0 else 1)
-                    spans.append((start, max(start, end)))
+                    covered.update(range(start, max(start, end) + 1))
 
     jobs = mapping_get(node, "jobs")
     if isinstance(jobs, yaml.MappingNode):
@@ -1352,41 +1493,38 @@ def _step_line_ranges(yaml_path: Path) -> list[tuple[int, int]]:
     runs = mapping_get(node, "runs")
     if isinstance(runs, yaml.MappingNode):
         add_steps(mapping_get(runs, "steps"))
-    return spans
+    return frozenset(covered)
 
 
-def _in_spans(line_no: int, spans: list[tuple[int, int]]) -> bool:
-    return any(start <= line_no <= end for start, end in spans)
+@dataclass
+class _Reached:
+    """What the workflows of a tree reach: each workflow and each local action file they use, each read once, and
+    every repository script they run or source, with the reach's candidates and edges for a further closure."""
+    workflows: list[Path]
+    action_files: list[Path]
+    yamls: dict[Path, _YamlText]
+    scripts: set[str]
+    candidates: set[str]
+    edges: dict[str, set[str]]
 
 
-def _collect_all_reached(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
-    """Return (workflows, reached_action_files, reached_script_files) under `root`."""
-    wf_dir = root / ".github/workflows"
-    workflows = sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"}) if wf_dir.is_dir() else []
+def _collect_all_reached(root: Path) -> _Reached:
+    workflows = _workflow_files(root)
     candidates = repository_scripts(root)
-
-    reached_action_dirs: dict[Path, Path] = {}
+    yamls = {wf: _read_yaml(wf) for wf in workflows}
+    reached_action_files: dict[Path, Path] = {}
     direct_scripts: set[str] = set()
 
     def walk_action(uses: str) -> None:
         ad = local_action_dir(uses, root)
-        if ad is None:
+        af = _action_file(ad) if ad is not None else None
+        if ad is None or ad.resolve() in reached_action_files or af is None:
             return
-        res = ad.resolve()
-        if res in reached_action_dirs:
-            return
-        reached_action_dirs[res] = ad
-        af = ad / "action.yml"
-        if not af.is_file():
-            af = ad / "action.yaml"
-        if not af.is_file():
-            return
-        doc = _load_yaml_file(af)
-        runs = doc.get("runs") if isinstance(doc, dict) else None
+        reached_action_files[ad.resolve()] = af
+        yamls[af] = _read_yaml(af)
+        runs = yamls[af].data.get("runs") if isinstance(yamls[af].data, dict) else None
         steps = runs.get("steps") if isinstance(runs, dict) else None
-        if not isinstance(steps, list):
-            return
-        for sub in steps:
+        for sub in steps if isinstance(steps, list) else []:
             if not isinstance(sub, dict):
                 continue
             su = str(sub.get("uses", "")).strip()
@@ -1399,7 +1537,7 @@ def _collect_all_reached(root: Path) -> tuple[list[Path], list[Path], list[Path]
                 )
 
     for wf in workflows:
-        doc = _load_yaml_file(wf)
+        doc = yamls[wf].data
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
         if not isinstance(jobs, dict):
             continue
@@ -1421,30 +1559,22 @@ def _collect_all_reached(root: Path) -> tuple[list[Path], list[Path], list[Path]
                     wd = step.get("working-directory") or job_wd
                     direct_scripts.update(find_reached_scripts(r, candidates, root, current_dir=None, working_dir=wd))
 
-    all_scripts = expand_reached_scripts(direct_scripts, candidates, root)
-    action_files: list[Path] = []
-    for ad in sorted(reached_action_dirs.values(), key=lambda p: p.as_posix()):
-        af = ad / "action.yml"
-        if not af.is_file():
-            af = ad / "action.yaml"
-        if af.is_file():
-            action_files.append(af)
-    script_files = [root / s for s in sorted(all_scripts)]
-    return workflows, action_files, script_files
+    edges: dict[str, set[str]] = {}
+    scripts = expand_reached_scripts(direct_scripts, candidates, root, edges_cache=edges)
+    action_files = sorted(reached_action_files.values(), key=lambda p: p.parent.as_posix())
+    return _Reached(workflows, action_files, yamls, scripts, candidates, edges)
 
 
 def cmd_fetches(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    workflows, action_files, script_files = _collect_all_reached(root)
+    reached = _collect_all_reached(root)
 
     mapped: list[tuple[str, int, str, str, str]] = []
     failing: list[tuple[str, int, str, str]] = []
 
-    def scan_yaml(path: Path) -> None:
-        rel = path.relative_to(root).as_posix()
-        spans = _step_line_ranges(path)
-        for line_no, line in enumerate(path.read_text(errors="replace").splitlines(), start=1):
-            if not _in_spans(line_no, spans):
+    def scan(rel: str, lines: list[str], covered: frozenset[int] | None) -> None:
+        for line_no, line in enumerate(lines, start=1):
+            if covered is not None and line_no not in covered:
                 continue
             if not _matches_network_client_for_file(rel, line):
                 continue
@@ -1454,23 +1584,10 @@ def cmd_fetches(args: argparse.Namespace) -> int:
             else:
                 mapped.append((rel, line_no, disp, reason, line.strip()))
 
-    def scan_script(path: Path) -> None:
-        rel = path.relative_to(root).as_posix()
-        for line_no, line in enumerate(path.read_text(errors="replace").splitlines(), start=1):
-            if not _matches_network_client_for_file(rel, line):
-                continue
-            disp, reason = classify_fetch_line(rel, line)
-            if disp == "unmapped":
-                failing.append((rel, line_no, line.strip(), reason))
-            else:
-                mapped.append((rel, line_no, disp, reason, line.strip()))
-
-    for wf in workflows:
-        scan_yaml(wf)
-    for af in action_files:
-        scan_yaml(af)
-    for sf in script_files:
-        scan_script(sf)
+    for path in reached.workflows + reached.action_files:
+        scan(path.relative_to(root).as_posix(), reached.yamls[path].lines, reached.yamls[path].step_lines)
+    for script in sorted(reached.scripts):
+        scan(script, (root / script).read_text(errors="replace").splitlines(), None)
 
     for rel, line_no, disp, reason, text in mapped:
         print(f"{disp}\t{rel}:{line_no}\t{reason}\t{text}")
@@ -1499,7 +1616,7 @@ BUN_INSTALL_NOT_HOSTED_LINES: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _hosted_e2e_scripts(root: Path, candidates: set[str]) -> set[str]:
+def _hosted_e2e_scripts(root: Path, reached: _Reached) -> set[str]:
     """Hosted scripts declared in .github/e2e-scripts.json (run by e2e.yaml) plus their transitive reach."""
     e2e_json = root / ".github/e2e-scripts.json"
     if not e2e_json.is_file():
@@ -1512,29 +1629,27 @@ def _hosted_e2e_scripts(root: Path, candidates: set[str]) -> set[str]:
     for row in data.get("hosted") or []:
         if isinstance(row, dict) and isinstance(row.get("script"), str):
             rel = f"scripts/e2e/{row['script']}"
-            if rel in candidates:
+            if rel in reached.candidates:
                 hosted_initial.add(rel)
-    return expand_reached_scripts(hosted_initial, candidates, root)
+    return expand_reached_scripts(hosted_initial, reached.candidates, root, edges_cache=reached.edges)
 
 
 def cmd_bun_installs(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    workflows, action_files, script_files = _collect_all_reached(root)
-    candidates = repository_scripts(root)
-    reached_set = {p.relative_to(root).as_posix() for p in script_files}
-    hosted_e2e = _hosted_e2e_scripts(root, candidates)
-    hosted_scripts = reached_set | hosted_e2e
+    reached = _collect_all_reached(root)
+    hosted_scripts = reached.scripts | _hosted_e2e_scripts(root, reached)
 
     rows: list[tuple[str, str, int, str]] = []
     failing: list[tuple[str, int, str]] = []
 
+    def step_lines(path: Path) -> Iterator[tuple[int, str]]:
+        y = reached.yamls[path]
+        return ((n, line) for n, line in enumerate(y.lines, start=1) if n in y.step_lines)
+
     # 1. Workflow steps (run: spans)
-    for wf in workflows:
+    for wf in reached.workflows:
         rel = wf.relative_to(root).as_posix()
-        spans = _step_line_ranges(wf)
-        for line_no, line in enumerate(wf.read_text(errors="replace").splitlines(), start=1):
-            if not _in_spans(line_no, spans):
-                continue
+        for line_no, line in step_lines(wf):
             stripped = line.lstrip()
             if stripped.startswith("#"):
                 continue
@@ -1554,12 +1669,9 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
                 rows.append(("non-frozen", rel, line_no, stripped))
 
     # 2. Actions
-    for af in action_files:
+    for af in reached.action_files:
         rel = af.relative_to(root).as_posix()
-        spans = _step_line_ranges(af)
-        for line_no, line in enumerate(af.read_text(errors="replace").splitlines(), start=1):
-            if not _in_spans(line_no, spans):
-                continue
+        for line_no, line in step_lines(af):
             stripped = line.lstrip()
             if stripped.startswith("#") or _BUN_MESSAGE_RE.match(stripped):
                 continue
@@ -1573,12 +1685,11 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
                     failing.append((rel, line_no, stripped))
 
     # 3. All candidate repository scripts under .github/scripts, .github/actions, scripts/, packages/*/scripts/
-    for rel in sorted(candidates):
-        sp = root / rel
-        if sp.suffix in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs"):
+    for rel in sorted(reached.candidates):
+        if rel.endswith(LANGUAGE_SUFFIXES):
             continue
         in_heredoc: str | None = None
-        for line_no, line in enumerate(sp.read_text(errors="replace").splitlines(), start=1):
+        for line_no, line in enumerate((root / rel).read_text(errors="replace").splitlines(), start=1):
             if in_heredoc is not None:
                 if line.strip() == in_heredoc:
                     in_heredoc = None
@@ -1586,9 +1697,9 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
             stripped = line.lstrip()
             if stripped.startswith("#"):
                 continue
-            m_hd = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+            m_hd = HEREDOC_START.match(line)
             if m_hd:
-                in_heredoc = m_hd.group(1)
+                in_heredoc = m_hd.group("end")
             if _BUN_MESSAGE_RE.match(stripped) or "|| fail " in line and not re.search(r"(?:&&|\|\||^|\()\s*(?:timeout\b[^&|;]*\s+)?bun\s+install\b", line):
                 continue
             if rel == ".github/scripts/install-frozen-bun.sh" and _BUN_INSTALL_CMD_RE.search(line):
@@ -1679,46 +1790,34 @@ def _extract_py_loop_body(lines: list[str], start_idx: int) -> str:
 
 def cmd_retries(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    targets: list[tuple[Path, bool]] = []  # (path, is_yaml_steps)
-
-    wf_dir = root / ".github/workflows"
-    if wf_dir.is_dir():
-        for wf in sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"}):
-            targets.append((wf, True))
+    # (path, its lines, the lines of its steps' uses: and run: where it is a workflow or an action file)
+    targets: list[tuple[Path, list[str], frozenset[int] | None]] = []
     act_dir = root / ".github/actions"
-    if act_dir.is_dir():
-        for af in sorted(act_dir.rglob("action.y*ml")):
-            if af.is_file():
-                targets.append((af, True))
+    yaml_files = _workflow_files(root) + (sorted(af for af in act_dir.rglob("action.y*ml") if af.is_file())
+                                          if act_dir.is_dir() else [])
+    for path in yaml_files:
+        y = _read_yaml(path)
+        targets.append((path, y.lines, y.step_lines))
     self_path = Path(__file__).resolve()
-    scripts_dir = root / ".github/scripts"
-    if scripts_dir.is_dir():
-        for sp in sorted(scripts_dir.rglob("*")):
-            if not sp.is_file() or sp.resolve() == self_path:
-                continue
-            rel_sp = sp.relative_to(root)
-            if is_test_script(rel_sp):
-                continue
-            if sp.suffix in {".sh", ".bash", ".py"}:
-                targets.append((sp, False))
+    for scripts_dir in (act_dir, root / ".github/scripts"):
+        for sp in sorted(scripts_dir.rglob("*")) if scripts_dir.is_dir() else []:
+            if (sp.is_file() and sp.suffix in {".sh", ".bash", ".py"} and sp.resolve() != self_path
+                    and not is_test_script(sp.relative_to(root))):
+                targets.append((sp, sp.read_text(errors="replace").splitlines(), None))
     found: list[tuple[str, str, int, str, bool]] = []  # (kind, rel, line_no, cmd_text, is_test)
 
-    for path, is_yaml in targets:
+    for path, lines, covered in targets:
         rel = path.relative_to(root).as_posix()
-        lines = path.read_text(errors="replace").splitlines()
-        spans = _step_line_ranges(path) if is_yaml else None
-
         for idx, line in enumerate(lines):
             line_no = idx + 1
-            if spans is not None and not _in_spans(line_no, spans):
+            if covered is not None and line_no not in covered:
                 continue
             stripped = line.lstrip()
             if not stripped or stripped.startswith("#"):
                 continue
 
             if _PULL_IMAGES_USES_RE.search(line):
-                cmd = "docker pull (pull-test-images)"
-                found.append(("pull-test-images", rel, line_no, cmd, bool(TEST_COMMAND_RE.search(cmd))))
+                found.append(("pull-test-images", rel, line_no, "docker pull (pull-test-images)", False))
                 continue
 
             if _INSTALL_FROZEN_BUN_CALL_RE.search(line) and not re.match(r"^\s*(?:echo|printf)\b", stripped):
@@ -1732,7 +1831,7 @@ def cmd_retries(args: argparse.Namespace) -> int:
                 continue
 
             m_gh = _GH_READ_CALL_RE.search(line)
-            if m_gh and not re.match(r"^\s*(?:echo|printf|die|note|gh_read\(\))\b", stripped):
+            if m_gh and not re.match(r"^\s*(?:echo|printf|die|note)\b", stripped):
                 cmd = m_gh.group(1).strip()
                 found.append(("gh_read", rel, line_no, cmd, bool(TEST_COMMAND_RE.search(cmd))))
                 continue
@@ -1758,7 +1857,7 @@ def cmd_retries(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: pairs (W8a), the second paths
+# Subcommand: pairs, the second paths
 # ---------------------------------------------------------------------------
 
 # A guard reads the runner's trace of its own job (.github/scripts/first-try-cut.sh), which a job in a container
@@ -1768,7 +1867,6 @@ GUARD_SCRIPT = "first-try-cut.sh"
 # The env of a guard written in its own step, in a job where no checkout has run yet (ci-job-dispatch-two-builds.yaml).
 GUARD_ENV = ("FIRST_STEP", "FIRST_STEP_MINUTES")
 TOOL_FALLBACK_FILES = ("ci-job-tool-fallback.yaml", "ci-job-tool-fallback-arm.yaml")
-_WRAPPED_EXPR_RE = re.compile(r"^\$\{\{(.*)\}\}$", re.S)
 _GUARD_IF_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outcome != 'success'$")
 _CUT_IF_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outputs\.cut == 'true'$")
 _FETCH_ARTIFACT_RE = re.compile(r"\bdispatch-browser-fetch-artifact\.sh\b")
@@ -1780,8 +1878,8 @@ def _condition(step: dict[str, Any]) -> str:
     if raw is None:
         return ""
     text = str(raw).strip()
-    m = _WRAPPED_EXPR_RE.match(text)
-    return _fold(m.group(1) if m else text)
+    m = _EXPR_RE.match(text)
+    return one_line(m.group(1) if m else text)
 
 
 def _continues_on_error(step: dict[str, Any]) -> bool:
@@ -1847,11 +1945,9 @@ def _minutes(limit: int | None) -> str:
 
 def cmd_pairs(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    wf_dir = root / ".github/workflows"
-    wf_files = sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"}) if wf_dir.is_dir() else []
     failures: list[str] = []
     pairs = installs = 0
-    for wf in wf_files:
+    for wf in _workflow_files(root):
         rel = wf.relative_to(root).as_posix()
         doc = _load_yaml_file(wf)
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
@@ -1950,7 +2046,7 @@ def cmd_pairs(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: read (W2), the Actions API reading
+# Subcommand: read, the Actions API reading
 # ---------------------------------------------------------------------------
 
 REPO_OWNER = "cybermonklabs"
@@ -2244,16 +2340,18 @@ class ActionsReader:
                 try:
                     answer = json.loads(body)
                 except ValueError:
-                    answer, err = None, "an answer that is no JSON"
+                    answer = None
                 if answer is not None:
                     self._keep(name, body, {"kind": kind, "request": path, **subject})
                     return answer
+                reason = "HTTP 200 and an answer that is no JSON"
             elif self._rate_limited(status, headers, body, path):
                 continue
             elif status is not None and status < 500:
                 raise Unread(f"HTTP {status} on {path}: {_said(body, err)}", transient=False)
+            else:
+                reason = f"HTTP {status}" if status else err
             tries += 1
-            reason = f"HTTP {status}" if status else err
             if tries >= ATTEMPTS:
                 raise Unread(f"{reason} on {path}, {ATTEMPTS} tries", transient=True)
             self._retry_wait(tries, f"{reason} on {path}")
@@ -2418,13 +2516,10 @@ class ReadFile:
 def reading_files(root: Path, names: list[str] | None) -> dict[str, ReadFile]:
     """The files `read` reads: each named file (by default each file with an `in` step), and each workflow that
     calls one of them, through every level, with the files that call each."""
-    wf_dir = root / ".github/workflows"
     docs: dict[str, dict[Any, Any]] = {}
-    if wf_dir.is_dir():
-        for p in sorted(wf_dir.iterdir()):
-            if p.is_file() and p.suffix in (".yaml", ".yml"):
-                doc = _load_yaml_file(p)
-                docs[p.name] = doc if isinstance(doc, dict) else {}
+    for p in _workflow_files(root):
+        doc = _load_yaml_file(p)
+        docs[p.name] = doc if isinstance(doc, dict) else {}
     calls = {name: _local_calls(doc) for name, doc in docs.items()}
     called_by = {name: sorted(c for c, called in calls.items() if name in called) for name in docs}
     if names:
@@ -3053,17 +3148,15 @@ def run_reading(root: Path, end: datetime, days: float, cache: Path, names: list
 
 
 # ---------------------------------------------------------------------------
-# The join (W2): each run's steps, paired with the steps of its leaf job in the files at the run's head
+# The join: each run's steps, paired with the steps of its leaf job in the files at the run's head
 # ---------------------------------------------------------------------------
 
 LONG_DAYS = 30  # the second reading, of the files whose steps have no successful run in the first
-LOG_SAMPLES = 8  # continue-on-error samples of one step whose logs are read, longest first, until one is kept
 # The steps the runner adds to a job's own, which pair with no step of the file: these by name, and each step whose
 # name starts with "Pre " or "Post " where it does not agree with the file's next step.
 RUNNER_STEPS = frozenset({"Set up job", "Initialize containers", "Stop containers", "Complete job"})
 _RUNNER_PREFIXES = ("Pre ", "Post ")
 _EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-_MATRIX_REF_RE = re.compile(r"^\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*$")
 _QUOTED_RE = re.compile(r"'((?:[^']|'')*)'")
 _LOG_TIME_RE = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z ")
 
@@ -3080,15 +3173,15 @@ def _pull(image: str) -> str:
 
 
 _NATS_PULL = _pull(_NATS_IMAGE)
-_PULL_AGAIN = "INFRA-7846 put the pull behind pull-test-images, which pulls again within 120 s"
+_PULL_AGAIN = "the pull went behind pull-test-images, which pulls again within 120 s"
 _E2E_APT_OLD = ("run:sudo apt-get update # Each word is one package name of .github/e2e-scripts.json. "
                 "# shellcheck disable=SC2086 sudo apt-get install -y --no-install-recommends $PACKAGES")
 _E2E_APT_NEW = ('run:packages=() # Each word is one package name of .github/e2e-scripts.json. for package in '
                 '$PACKAGES; do [ "$package" = tmux ] || packages+=("$package") done sudo apt-get update '
                 'sudo apt-get install -y --no-install-recommends "${packages[@]}"')
 
-# The jobs of each frozen install INFRA-7846 put behind install-frozen-bun.sh 90 (by its leaf file), which kept its
-# display name; the two of ci-job-proof-sdk-offline.yaml are known by their `id`, which did not change.
+# The jobs whose frozen install went behind install-frozen-bun.sh 90 (by its leaf file), each keeping its display
+# name; the two of ci-job-proof-sdk-offline.yaml are known by their `id`, which did not change.
 _FROZEN_INSTALL_JOBS: tuple[tuple[str, str], ...] = (
     ("ci-caches-changes.yaml", "fill"), ("ci-job-broker-client.yaml", "broker-client"),
     ("ci-job-conflicts-script.yaml", "conflicts-script"), ("ci-job-contracts.yaml", "contracts"),
@@ -3142,28 +3235,28 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("dispatch-browser.yaml", "visual", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
      _PULL_AGAIN),
     ("dispatch-unit-repeat.yaml", "repeat", _ZSH_APT, "uses:./.github/actions/install-zsh",
-     "INFRA-7846 moved the apt install of zsh into install-zsh"),
+     "the apt install of zsh moved into install-zsh"),
     ("e2e.yaml", "proof", _E2E_APT_OLD, _E2E_APT_NEW,
-     "INFRA-7846 moved tmux out of the apt step into install-tmux"),
+     "tmux moved out of the apt step into install-tmux"),
     *((file, job, "run:bun install --frozen-lockfile", "run:.github/scripts/install-frozen-bun.sh 90",
-       "INFRA-7846 put the frozen install behind install-frozen-bun.sh 90") for file, job in _FROZEN_INSTALL_JOBS),
+       "the frozen install went behind install-frozen-bun.sh 90") for file, job in _FROZEN_INSTALL_JOBS),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 
 # The longest successful run of each step kind in the merge-group jobs of the spec's window (its Design, "Step
 # limits"), in seconds: the value of a step with no successful run in 30 days.
-STEP_KINDS: tuple[tuple[str, int], ...] = (
-    ("Install tmux", 38),
-    ("Install zsh", 34),
-    ("Pull … image(s)", 214),
-    ("actions/cache/restore", 405),
-    ("actions/checkout", 58),
-    ("actions/setup-go", 111),
-    ("setup-bun", 112),
-    ("install-omp", 31),
-    ("the other install-* actions", 65),
-    ("bun install --frozen-lockfile", 870),
-)
+STEP_KINDS: dict[str, int] = {
+    "Install tmux": 38,
+    "Install zsh": 34,
+    "Pull … image(s)": 214,
+    "actions/cache/restore": 405,
+    "actions/checkout": 58,
+    "actions/setup-go": 111,
+    "setup-bun": 112,
+    "install-omp": 31,
+    "the other install-* actions": 65,
+    "bun install --frozen-lockfile": 870,
+}
 _PULL_IMAGES_NAME_RE = re.compile(r"\bpull\b.*\bimages?\b", re.I)
 _FROZEN_INSTALL_RE = re.compile(r"\bbun\s+install\b[^\n]*--frozen-lockfile\b|\binstall-frozen-bun\.sh\b")
 
@@ -3196,11 +3289,7 @@ def step_command(uses: str, run: str) -> str:
     """The same-command rule's key: a step's action without its @ref, else its run text with the white space folded."""
     if uses.strip():
         return "uses:" + uses.strip().split("@", 1)[0]
-    return "run:" + _fold(run)
-
-
-def _fold(text: str) -> str:
-    return " ".join(text.split())
+    return "run:" + one_line(run)
 
 
 def _scalar_text(value: Any) -> str | None:
@@ -3218,7 +3307,7 @@ def _name_pattern(template: str, leg: dict[str, Any] | None, quoted: bool = Fals
     """A regex for GitHub's rendering of a name: each ${{ matrix.<key> }} as the leg's value where the leg is known,
     each other ${{ … }} as any text, the white space folded. With `quoted`, an expression that holds quoted strings
     is one of them, as `${{ cond && 'a' || 'b' }}` is: the job names of ci.yaml's pr-title and ci-ok are such."""
-    template = _fold(template)
+    template = one_line(template)
     parts, pos = [], 0
     for m in _EXPRESSION_RE.finditer(template):
         parts.append(re.escape(template[pos:m.start()]))
@@ -3306,9 +3395,8 @@ def _compile_jobs(name: str, text: str | None, e2e_text: str | None) -> dict[str
             ident = step_identity(step)
             counts[ident] = counts.get(ident, 0) + 1
             display = step_display_name(step)
-            coe = step.get("continue-on-error")
             steps.append(_DefStep(ident, counts[ident], re.compile(_name_pattern(display, None)), display,
-                                  coe is not None and coe is not False and str(coe).strip().lower() != "false",
+                                  _continues_on_error(step),
                                   step_command(str(step.get("uses") or ""), str(step.get("run") or ""))))
         out[job_id] = _DefJob(job_id, m.group(1) if m else None, names, loose, steps)
     return out
@@ -3421,7 +3509,7 @@ def _pair(api_steps: list[dict[str, Any]], defs: list[_DefStep]) -> tuple[list[t
     unmatched: list[tuple[dict[str, Any], _DefStep | None]] = []
     k = 0
     for s in sorted((s for s in api_steps if isinstance(s.get("number"), int)), key=lambda s: s["number"]):
-        name = _fold(str(s.get("name") or ""))
+        name = one_line(s.get("name") or "")
         if name in RUNNER_STEPS:
             continue
         if k < len(defs) and defs[k].pattern.fullmatch(name):
@@ -3546,7 +3634,7 @@ class Join:
                     return None
 
     def _job(self, run: dict[str, Any], check: dict[str, Any], visit: Callable[[Sample], None]) -> None:
-        name = _fold(str(check.get("name") or ""))
+        name = one_line(check.get("name") or "")
         found = self.defs.resolve(run.get("head_sha") or "", run["file"], name)
         if found is None:
             record = self.unresolved.setdefault((run["file"], name), [0, run["id"], check.get("databaseId") or 0])
@@ -3557,7 +3645,7 @@ class Join:
         pairs, unmatched = _pair(check["steps"], job.steps)
         for s, d in unmatched:
             leaf = f"{path}#{job.job_id}"
-            record = self.unmatched.setdefault((leaf, _fold(str(s.get("name") or "")), d.display if d else ""),
+            record = self.unmatched.setdefault((leaf, one_line(s.get("name") or ""), d.display if d else ""),
                                                [0, run["id"], check.get("databaseId") or 0, s["number"]])
             record[0] += 1
             if d is not None:
@@ -3623,14 +3711,13 @@ class _LogCheck:
 
 class _Samples:
     """The successful samples of one step, or of one command: how many, the longest that continues on no error, and
-    the LOG_SAMPLES longest that continue on error, which their logs decide."""
+    each that continues on error, which their logs decide, longest first."""
     __slots__ = ("count", "best", "coe", "found")
-    _order = itertools.count()  # breaks a tie of seconds, so that a heap never compares two samples
 
     def __init__(self) -> None:
         self.count = 0
         self.best: Sample | None = None
-        self.coe: list[tuple[int, int, Sample]] = []
+        self.coe: list[Sample] = []
         self.found: tuple[Sample | None] | None = None
 
     def add(self, s: Sample) -> None:
@@ -3641,20 +3728,17 @@ class _Samples:
             if self.best is None or s.seconds > self.best.seconds:
                 self.best = s
             return
-        item = (s.seconds, next(self._order), s)
-        if len(self.coe) < LOG_SAMPLES:
-            heapq.heappush(self.coe, item)
-        elif item[0] > self.coe[0][0]:
-            heapq.heapreplace(self.coe, item)
+        self.coe.append(s)
 
     def longest(self, check: _LogCheck, events: list[tuple[str, Sample, str]]) -> Sample | None:
         """The longest successful run: the longest sample that continues on no error, unless a longer one that
-        continues on error has a log with no error in its time. Each sample dropped or unknown goes to `events`, the
-        first time it is asked."""
+        continues on error has a log with no error in its time. Their logs are read longest first (the later of two
+        of one length first), up to the first one kept. Each sample dropped or unknown goes to `events`, the first
+        time it is asked."""
         if self.found is None:
             self.found = (self.best,)
-            for seconds, _, s in sorted(self.coe, reverse=True):
-                if self.best is not None and self.best.seconds >= seconds:
+            for s in sorted(reversed(self.coe), key=lambda s: s.seconds, reverse=True):
+                if self.best is not None and self.best.seconds >= s.seconds:
                     break
                 verdict, why = check.verdict(s)
                 if verdict == "kept":
@@ -3665,12 +3749,19 @@ class _Samples:
 
     def top(self) -> Sample | None:
         """The longest successful run by the API, logs unread."""
-        return max([s for _, _, s in self.coe] + ([self.best] if self.best else []), key=lambda s: s.seconds,
-                   default=None)
+        return max(self.coe + ([self.best] if self.best else []), key=lambda s: s.seconds, default=None)
+
+
+def _samples_of(table: dict[str, _Samples], key: str) -> _Samples:
+    """The samples of `key` in `table`, made on its first sample."""
+    got = table.get(key)
+    if got is None:
+        got = table[key] = _Samples()
+    return got
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: limits (W2), each in step's limit at the head
+# Subcommand: limits, each in step's limit at the head
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -3701,12 +3792,19 @@ def rule_limit(longest: float, job_minutes: int | None) -> LimitCalc:
 
 
 def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int | None,
-                  attempt_bound: int | None = None, other: float | None = None) -> LimitCalc:
+                  attempt_bound: int | None = None, other: float | None = None,
+                  minimum: int | None = None) -> LimitCalc:
     """A step that bounds its own attempts: ceil(bound / 60) minutes where it runs its bounded command alone, and
     ceil((bound + 1.5 x longest) / 60) where it does other work too (`other` seconds in place of 1.5 x longest where
     the step has no successful run); both at least 2. Where that does not fit below the job's limit less 1, the job's
-    limit stays (D11): the step takes smaller bounds that fit, named with its bounds before and after (a smaller B for
-    install-frozen-bun.sh <B>, whose bound is 2 x (B + 5) + 10 s); where none fits, it goes to the architect."""
+    limit stays, since no job's limit rises (dispatch://INFRA-7846/comment/76a6c445-1d5e-44ad-8ed5-eba2c07d3b27): the
+    step takes smaller bounds that fit, named with its bounds before and after (a smaller B for install-frozen-bun.sh
+    <B>, whose bound is 2 x (B + 5) + 10 s), down to `minimum`, the least bound that keeps a second attempt (by
+    default 2 x (90 + 5) + 10 s for install-frozen-bun.sh, 90 s being the B its controls proved, and the bound itself
+    for any other). Where only a bound below that least fits, the step goes to the architect."""
+    frozen = BOUNDS["install-frozen-bun.sh"]
+    if minimum is None:
+        minimum = frozen["formula"](frozen["min_attempt_bound"]) if attempt_bound is not None else bound
     bound_text = f"2 × ({attempt_bound} + 5) + 10 s" if attempt_bound is not None else f"{bound} s"
     if case == "alone":
         second, text = 0.0, bound_text
@@ -3720,20 +3818,21 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
     fit = 60 * (job_minutes - 1) - second
     if attempt_bound is not None:
         smaller = math.floor((fit - 10) / 2 - 5)
-        new = 2 * (smaller + 5) + 10
+        new = frozen["formula"](smaller)
         before = f"install-frozen-bun.sh {attempt_bound} ({bound} s)"
         after = f"install-frozen-bun.sh {smaller} ({new} s)"
-        fits = smaller >= 1
+        least = f"install-frozen-bun.sh {frozen['min_attempt_bound']} ({minimum} s)"
     else:
         new = math.floor(fit)
-        before, after, fits = f"bounds of {bound} s", f"bounds of at most {new} s", new >= 1
+        before, after, least = f"bounds of {bound} s", f"bounds of at most {new} s", f"{minimum} s"
     where = f"does not fit below the job's limit less 1 ({job_minutes - 1} min)"
-    if not fits:
-        calc.note = (f"{before} {where}, and no smaller bounds keep a second attempt: it goes to the architect "
-                     f"before it changes; the job's limit stays {job_minutes} (D11)")
+    stays = f"the job's limit stays {job_minutes}, since no job's limit rises"
+    if new < minimum:
+        calc.note = (f"{before} {where}, and a bound below {least} keeps no second attempt: it goes to the "
+                     f"architect before it changes; {stays}")
         return calc
     calc.final = min(job_minutes - 1, max(2, math.ceil((new + second) / 60 - 1e-9)))
-    calc.note = f"{before} {where}: it takes {after}; the job's limit stays {job_minutes} (D11)"
+    calc.note = f"{before} {where}: it takes {after}; {stays}"
     return calc
 
 
@@ -3757,10 +3856,11 @@ def _step_name(r: StepRecord) -> str:
 
 
 class _Pool:
-    """The samples of one reading's steps by key and by command, and of the identities with no step at the head."""
+    """The samples of one reading's steps by key and by command, and, with `orphans`, of the identities with no step
+    at the head."""
 
     def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head_keys: set[str],
-                 log: Callable[[str], None]) -> None:
+                 log: Callable[[str], None], orphans: bool = False) -> None:
         self.join = Join(cache, reading, head_keys, log)
         self.check = _LogCheck(self.join.gh)
         self.steps: dict[str, _Samples] = {}
@@ -3769,10 +3869,13 @@ class _Pool:
 
         def visit(s: Sample) -> None:
             if s.key in keys:
-                self.steps.setdefault(s.key, _Samples()).add(s)
-            self.commands.setdefault(s.command, _Samples()).add(s)
-            if s.key not in head_keys:
-                self.orphans.setdefault(s.leaf, {}).setdefault(s.key, _Samples()).add(s)
+                _samples_of(self.steps, s.key).add(s)
+            _samples_of(self.commands, s.command).add(s)
+            if orphans and s.key not in head_keys:
+                leaf = self.orphans.get(s.leaf)
+                if leaf is None:
+                    leaf = self.orphans[s.leaf] = {}
+                _samples_of(leaf, s.key).add(s)
 
         self.join.run(visit)
 
@@ -3807,7 +3910,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
         return None if f.get("status") == "read" else list(f.get("unread") or ["unread"])
 
     unread = {Path(r.workflow).name: unread_reasons(reading, Path(r.workflow).name) for r in records}
-    pool7 = _Pool(cache, reading, in_keys, head_keys, log)
+    pool7 = _Pool(cache, reading, in_keys, head_keys, log, orphans=True)
     events: list[tuple[str, Sample, str]] = []
     longest: dict[str, tuple[Sample | None, int, str]] = {}  # key -> (longest, samples, the reading it came from)
     for r in records:
@@ -3821,19 +3924,20 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 and not pool7.join.unmatched_keys.get(r.key))
 
     need30 = [r for r in records if needs_run(r)]
-    readings30 = [rd for rd in _readings(cache30).values()
-                  if rd.get("end") == _iso(end) and rd.get("days") == LONG_DAYS]
-    covered = {name for rd in readings30 for name, f in (rd.get("files") or {}).items() if f.get("status") == "read"}
+    readings30 = {key30: rd for key30, rd in _readings(cache30).items()
+                  if rd.get("end") == _iso(end) and rd.get("days") == LONG_DAYS}
+    covered = {name for rd in readings30.values() for name, f in (rd.get("files") or {}).items()
+               if f.get("status") == "read"}
     pending = sorted({Path(r.workflow).name for r in need30} - covered)
-    pools30: list[_Pool] = []
-    for rd in readings30:
+    pools30: dict[str, _Pool] = {}
+    for key30, rd in readings30.items():
         if any(unread_reasons(rd, Path(r.workflow).name) is None for r in need30):
-            pools30.append(_Pool(cache30, rd, {r.key for r in need30}, head_keys, log))
+            pools30[key30] = _Pool(cache30, rd, {r.key for r in need30}, head_keys, log)
     for r in need30:
         if Path(r.workflow).name not in covered:
             continue
         best: tuple[Sample | None, int, str] = (None, 0, "30-day")
-        for p in pools30:
+        for p in pools30.values():
             samples = p.steps.get(r.key)
             got = samples.longest(p.check, events) if samples else None
             if got is not None and (best[0] is None or got.seconds > best[0].seconds):
@@ -3843,7 +3947,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
     def same_command(r: StepRecord) -> tuple[Sample | None, int]:
         command = step_command(r.uses, r.run)
         best: tuple[Sample | None, int] = (None, 0)
-        for p in [pool7, *pools30]:
+        for p in [pool7, *pools30.values()]:
             samples = p.commands.get(command)
             got = samples.longest(p.check, events) if samples else None
             if got is not None and (best[0] is None or got.seconds > best[0].seconds):
@@ -3878,9 +3982,9 @@ def cmd_limits(args: argparse.Namespace) -> int:
             note.append(f"its longest run came through the alias table: {sample.alias}")
         bounded_alone = r.bound is not None and r.bound.case == "alone"
         if sample is None and not bounded_alone:
-            if pool7.join.unmatched_keys.get(r.key):
-                note.append(f"{pool7.join.unmatched_keys[r.key]} unmatched records name this step, so its runs are "
-                            f"unknown, not none")
+            unmatched = sum(p.join.unmatched_keys.get(r.key, 0) for p in [pool7, *pools30.values()])
+            if unmatched:
+                note.append(f"{unmatched} unmatched records name this step, so its runs are unknown, not none")
                 row.update(limit_minutes="unmatched", fallback="unmatched", note="; ".join(note))
                 status = 1
                 continue
@@ -3890,8 +3994,8 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 continue
             kind = step_kind(r)
             if kind is not None:
-                fallback, other = f"step-kind {kind}", 1.5 * dict(STEP_KINDS)[kind]
-                arithmetic = f"1.5 × {dict(STEP_KINDS)[kind]} s ({kind}, the spec's table)"
+                fallback, other = f"step-kind {kind}", 1.5 * STEP_KINDS[kind]
+                arithmetic = f"1.5 × {STEP_KINDS[kind]} s ({kind}, the spec's table)"
             else:
                 sample, count = same_command(r)
                 row["samples"] = count
@@ -3903,7 +4007,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
         if r.bound is not None:
             rule = f"bounded {r.bound.case}"
             calc = bounded_limit(r.bound.bound_seconds, r.bound.case, sample.seconds if sample else None, job_limit,
-                                 r.bound.attempt_bound, None if sample is not None else other)
+                                 r.bound.attempt_bound, None if sample is not None else other, r.bound.min_seconds)
         elif sample is not None:
             rule, calc = "1.5x", rule_limit(sample.seconds, job_limit)
         else:
@@ -3955,6 +4059,10 @@ def cmd_limits(args: argparse.Namespace) -> int:
               f"--end {_iso(end)} --days {LONG_DAYS} --cache {cache30} --files {' '.join(pending)}")
     for line in pool7.join.notes():
         print(line)
+    for key30, p in pools30.items():
+        print(f"# the reading {key30}:")
+        for line in p.join.notes():
+            print(line)
     by_rule: dict[str, int] = {}
     for row in rows:
         label = f"{row.get('rule') or '-'} / {row.get('fallback') or '-'}"
@@ -3968,7 +4076,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: audit (W2), the reader of c-setup-production
+# Subcommand: audit, the reader of c-setup-production
 # ---------------------------------------------------------------------------
 
 AUDIT_FILE = "ci.yaml"

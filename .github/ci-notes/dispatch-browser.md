@@ -246,15 +246,16 @@ instead of running `bun run build:web`. The action writes to
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
 `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
 
-The first read uses `actions/download-artifact` and has a two-minute limit. In
-[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
-the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
-If the first read's limit cuts it, the job has two minutes to read the same caller's artifact from the
-same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`; a first read that ends in any other way fails the job, since a second read of the same artifact would get the same answer (the section on why a second read runs only after its limit cut the first read). The first attempt writes
-outside the served directory: a process that outlives its timeout cannot alter the fallback's
-files. The job moves only the successful attempt's directory into `web/dist`. Its budget
-allows one second for the move, using the shard census's binary placement as a reference.
-No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+The first read uses `actions/download-artifact` and has a two-minute limit.
+In [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205), the thirteen reads took 0–3 seconds each.
+That run does not measure the rate of stalled reads.
+If the first read's own limit cuts it, the job has two minutes to read the same caller's artifact from the same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`.
+A first read that ends in any other way fails the job, since a second read of the same artifact would get the same answer (the section on why a second read runs only after its limit cut the first read).
+The first attempt writes outside the served directory: a process that outlives its timeout cannot alter the fallback's files.
+The job moves only the successful attempt's directory into `web/dist`.
+Its budget allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard.
+If neither read completes, the job fails before the tests.
 
 ## The shard job, its stacks and its container
 

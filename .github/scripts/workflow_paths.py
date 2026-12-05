@@ -474,7 +474,14 @@ _NON_SCRIPT_SUFFIXES = (
     ".md", ".mdx", ".txt", ".json", ".jsonc", ".jsonl", ".yaml", ".yml", ".go", ".jq", ".toml",
     ".golden", ".patch", ".tsv", ".csv", ".log", ".png", ".jpg", ".svg", ".lock", ".html", ".css",
 )
-_HEREDOC_START = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# The heredoc a line of shell starts: its first `<<` or `<<-` outside quotes that is no here-string
+# (`<<<`), with the text before it (`before`, whose last command reads the body) and its delimiter
+# (`end`), quoted or not. `echo "notes<<EOF" >> "$GITHUB_OUTPUT"` and `tr a b <<< foo` start none.
+HEREDOC_START = re.compile(
+    r"""^(?P<before>(?:[^'"\\<]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|<<<|<(?!<))*)"""
+    r"""<<-?\s*(?P<quote>['"]?)(?P<end>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"""
+)
+_LAST_COMMAND = re.compile(r"&&|\|\||[;&|`]|\$\(|(?<!\$)[({]")
 _SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)")
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=(.*)$")
 _SHELL_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "exec", "time", "!", "sudo"}
@@ -543,23 +550,64 @@ def local_action_dir(uses: str, root: Path = Path(".")) -> Path | None:
     return None
 
 
-def shell_lines(text: str) -> list[str]:
-    """Non-empty shell lines outside `#` comments and heredoc bodies."""
-    out: list[str] = []
+def heredoc_interpreter(before: str) -> str | None:
+    """The interpreter whose program a heredoc's body is, from the text before its `<<`: `python3`
+    for `python3 - <<'PY'` or `out=$(python3 <<'PY'`, `bash` for `sudo bash -s <<EOF`; None for a
+    body that is data, as `cat <<EOF`'s is, or that a script file or `-c` program reads."""
+    words = _split_shell_words(_LAST_COMMAND.split(before)[-1])
+    idx = 0
+    while idx < len(words) and (words[idx] in _SHELL_KEYWORDS or words[idx] == "env" or _ENV_ASSIGN.match(words[idx])):
+        idx += 1
+    if idx < len(words) and words[idx] == "timeout":
+        idx += 1
+        while idx < len(words) and words[idx].startswith("-"):
+            idx += 2 if words[idx] in ("-k", "-s", "--kill-after", "--signal") else 1
+        idx += 1
+    if idx >= len(words) or posixpath.basename(words[idx]) not in _INTERPRETERS:
+        return None
+    interpreter = posixpath.basename(words[idx])
+    options = [w for w in words[idx + 1:] if w.startswith("-") and w not in ("-", "--")]
+    operands = [w for w in words[idx + 1:] if w == "-" or not w.startswith("-")]
+    if {"-c", "-e"} & set(options):
+        return None
+    if "-s" in options or not operands or operands[0] == "-":
+        return interpreter
+    return None
+
+
+def shell_parts(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """The non-empty lines of shell text outside `#` comments and heredoc bodies, and the body of
+    each heredoc that is an interpreter's program (heredoc_interpreter), with that interpreter."""
+    lines: list[str] = []
+    programs: list[tuple[str, list[str]]] = []
     heredoc_end: str | None = None
+    interpreter: str | None = None
+    body: list[str] = []
     for line in text.splitlines():
         if heredoc_end is not None:
             if line.strip() == heredoc_end:
-                heredoc_end = None
+                if interpreter is not None:
+                    programs.append((interpreter, body))
+                heredoc_end, interpreter, body = None, None, []
+            elif interpreter is not None:
+                body.append(line)
             continue
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
             continue
-        out.append(line)
-        match = _HEREDOC_START.search(line)
+        lines.append(line)
+        match = HEREDOC_START.match(line)
         if match:
-            heredoc_end = match.group(1)
-    return out
+            heredoc_end = match.group("end")
+            interpreter = heredoc_interpreter(match.group("before"))
+    if heredoc_end is not None and interpreter is not None:
+        programs.append((interpreter, body))
+    return lines, programs
+
+
+def shell_lines(text: str) -> list[str]:
+    """Non-empty shell lines outside `#` comments and heredoc bodies."""
+    return shell_parts(text)[0]
 
 
 def _split_clauses(line: str) -> list[str]:
@@ -778,23 +826,28 @@ def _extract_clause_scripts(
     return found
 
 
+# The suffixes of scripts of another language than shell, whose lines run or source no script.
+LANGUAGE_SUFFIXES = (".py", ".ts", ".mts", ".js", ".mjs", ".cjs")
+
+
 def find_reached_scripts(
     text: str,
     candidates: set[str],
     root: Path = Path("."),
     current_dir: Path | None = None,
     working_dir: str | None = None,
-    file_ext: str = ".sh",
 ) -> set[str]:
-    """Every script in `candidates` that `text` directly runs, sources or assigns as a path."""
-    if file_ext in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs"):
-        return set()
+    """Every script in `candidates` that `text` directly runs, sources or assigns as a path.
+    `current_dir`, the directory the text lives in, is read relative to `root`."""
     current_rel: str | None = None
     if current_dir is not None:
         try:
-            current_rel = current_dir.resolve().relative_to(root.resolve()).as_posix()
+            current_rel = current_dir.relative_to(root).as_posix()
         except ValueError:
-            current_rel = current_dir.as_posix()
+            try:
+                current_rel = current_dir.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                current_rel = current_dir.as_posix()
     found: set[str] = set()
     for line in shell_lines(text):
         for clause in _split_clauses(line):
@@ -809,7 +862,6 @@ def expand_reached_scripts(
     edges_cache: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Transitive closure of scripts reached from `initial` through run/source/assign."""
-    resolved_root = root.resolve()
     seen = set(initial)
     queue = list(initial)
     while queue:
@@ -817,18 +869,15 @@ def expand_reached_scripts(
         if edges_cache is not None and cur in edges_cache:
             neighbors = edges_cache[cur]
         else:
-            path = resolved_root / cur
-            try:
-                text = path.read_text(errors="replace")
-            except OSError:
-                neighbors = set()
-            else:
-                cur_parent = posixpath.dirname(cur)
-                neighbors = set()
-                if path.suffix not in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs"):
-                    for line in shell_lines(text):
-                        for clause in _split_clauses(line):
-                            neighbors.update(_extract_clause_scripts(clause, candidates, cur_parent, None))
+            neighbors = set()
+            if not cur.endswith(LANGUAGE_SUFFIXES):
+                path = root / cur
+                try:
+                    text = path.read_text(errors="replace")
+                except OSError:
+                    pass
+                else:
+                    neighbors = find_reached_scripts(text, candidates, root, current_dir=path.parent)
             if edges_cache is not None:
                 edges_cache[cur] = neighbors
         for nxt in neighbors:
