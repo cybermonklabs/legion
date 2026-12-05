@@ -14,6 +14,7 @@ import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import { recordedRowOf } from "./body";
 import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
@@ -28,7 +29,7 @@ export function ViewDecisionsSlot({
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
@@ -49,6 +50,10 @@ export function ViewDecisionsSlot({
   // person's write-up of an answered question (below); the entry it names takes the focus, once
   // per address (R6).
   const { named, reveal } = useAddressTarget(root, address);
+  // The row the entry of the reader's history records they had there (`recordedRowOf`), which
+  // the list lands on, where it draws it, before the entry or the part the address names: Back
+  // from a press of a line of the view's index or of a Contents entry.
+  const readerRow = recordedRowOf(state);
   // Whether the list draws the node the address names, which the stage is told by the rule for
   // refused reads (`useTellsAddressDrawn`). The list draws a line of its own for the decisions
   // read and the asks read (`DecisionsFilterBody`). Where the view may tell, the body says
@@ -95,6 +100,9 @@ export function ViewDecisionsSlot({
           {...(tells ? { onRevealDrawn: onAddressDrawn } : {})}
           published={published}
           reader={viewer}
+          // The row the reader had, given once every read the tree is built from has settled, as
+          // the part is: the parts above it may grow until then.
+          {...(readsSettled && readerRow !== undefined ? { readerRow } : {})}
           request={request}
           reveal={reveal?.at(-1)?.id}
           root={root}

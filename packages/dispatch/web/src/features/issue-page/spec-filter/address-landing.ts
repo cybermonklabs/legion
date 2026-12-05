@@ -1,17 +1,33 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { placeInView } from "../../doc/readers-place";
+import { placeInView, putTheBoxAt } from "../../doc/readers-place";
+import { focusOnDocument } from "../../shell/roving";
 import { landOnRow } from "../IssueTree";
+import { FOOT_HEIGHT_PROPERTY } from "../identity-block";
 import { abortOnReaderAct, followingOf } from "../reader-acts";
+import type { ReaderRow } from "../slots/body";
 import { useFollowing } from "../slots/following";
 import { focusAsOpening } from "../tree-focus";
+import { holdWhereItStands } from "./hold-where-it-stands";
 
 /**
  * Puts the focus on the item of `tree` that draws node `id`, the node the address names, once
  * per following of the address (R19), as the outline lands on one (`IssueTree.tsx`'s
  * `landOnRow`): the focus comes in the next frame and brings the item on screen, and the hold
  * keeps it there, until the reader acts, while the page grows around it. It is the landing of the
- * Spec view and of the Verification view.
+ * Spec view and of the Verification view, and each view with an index lands by it on the row the
+ * reader had (`readerRow`).
+ *
+ * Coming back to an entry of their history that records the row the reader had there
+ * (`slots/body.tsx`'s `ReaderRow`) - Back from a press of a Contents entry or of a line of the
+ * view's index, which recorded it on the entry the press left (`slots/contents.tsx`'s
+ * `writeEntry`), and Forward to the entry such a press wrote - the view gives that row as `id`,
+ * where it draws it, in place of the node or the group the address names, as the outline lands
+ * on it (`slots/body.tsx`'s `BodySlot`), and the landing gives the reader that row and the place
+ * they had there (`landOnReadersRow`) rather than bringing the row on screen. Without it, Back
+ * from a line of Spec's index put the page back where the reader had it and left the focus on
+ * the statement the press had landed on, 7,837 px above the screen at 390 px (check
+ * `c-contents-back`, row B6).
  *
  * A view gives `id` only once every read the page's tree is built from has settled
  * (`readsSettled`), for one reason the hold and the reader's acts do not cover: until then the
@@ -42,6 +58,7 @@ export function useAddressLanding({
   acts,
   drawn,
   id,
+  readerRow,
   tree,
 }: {
   /** The reader's acts since they followed the address: a controller their first act aborts
@@ -51,14 +68,26 @@ export function useAddressLanding({
   /** The ids of the rows the view draws, joined by spaces, and empty while it draws none: a
    *  string, which compares by value, so the landing looks again only when the rows change. */
   drawn: string;
-  /** The node the address names, once the view may land on it; undefined until then. */
+  /** The node the view lands on, once it may: the row the entry of the reader's history records
+   *  they had (`readerRow`), where the view draws it, else the node the address names; undefined
+   *  until then. */
   id: string | undefined;
+  /** What the entry of the reader's history records of the row they had there, where the view
+   *  draws that row (`slots/body.tsx`'s `recordedRowOf`): where `id` is that row, the landing
+   *  gives the reader the row and their place back (`landOnReadersRow`). */
+  readerRow?: ReaderRow | undefined;
   tree: RefObject<HTMLElement | null>;
 }): RefObject<AbortController | undefined> {
   const held = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => held.current?.abort(), []);
   const following = useFollowing();
   const taken = useRef<string | undefined>(undefined);
+  // Where `id` is the row the entry records, whether the reader had the page's very top there;
+  // undefined where `id` is the node the address names.
+  const hadTop =
+    readerRow !== undefined && readerRow.readerRow === id
+      ? readerRow.readerTop === true
+      : undefined;
   useEffect(() => {
     if (id === undefined || drawn === "") return;
     const landingKey = `${following}:${id}`;
@@ -69,9 +98,68 @@ export function useAddressLanding({
     // The landing ends as it starts: the reader has acted since the following, and the page
     // stays as they left it.
     if (acts?.current?.signal.aborted === true) return;
-    landOnRow(item, held);
-  }, [acts, drawn, following, id, tree]);
+    if (hadTop === undefined) landOnRow(item, held);
+    else landOnReadersRow(item, held, hadTop);
+  }, [acts, drawn, following, hadTop, id, tree]);
   return held;
+}
+
+/**
+ * Lands the reader on `row`, the row the entry of their history records they had there
+ * (`slots/body.tsx`'s `ReaderRow`), in the next frame, on the terms `landOnRow` lands on the row
+ * an address names: until the frame the landing is what `held` holds, so a later landing or the
+ * reader's own act ends it, and a focus moved before the frame to a control that does not hold
+ * the row stays there. In the frame the row takes the focus as a view's opening focus does
+ * (`focusAsOpening`), which it does not place itself on screen for, and the page keeps the place
+ * the reader had. A row whose top stands on the screen (`topOnScreen`) - the row the focus was
+ * last on, where it stood there as the reader left the entry - stays where it stands. A row whose
+ * top the band at the screen's top cuts, as the row at the column's top - the reader's place -
+ * mostly is, or that stands off the screen, comes to the column's top, its top at the view row's
+ * foot (`placeInView`), where it is still the row at the column's top. Placed by the page's one
+ * rule (`bringOnScreen`), as a node the address names is, that row would stand 8 px under the
+ * band, under the heading line too where it heads no group, and the row above it would then be
+ * the row at the column's top: Back would give the reader the place of a row above theirs. The
+ * row is then held where it stands while the page grows (`holdWhereItStands`), until the
+ * reader's act or the focus leaving it.
+ *
+ * `atTop` is a reader who had the page's very top there: the page goes back to its top with the
+ * focus on the row, which is neither placed nor held, as `landOnRow` lands such a reader.
+ */
+function landOnReadersRow(
+  row: HTMLElement,
+  held: RefObject<AbortController | undefined>,
+  atTop: boolean
+): void {
+  held.current?.abort();
+  const landing = abortOnReaderAct();
+  held.current = landing;
+  const from = document.activeElement;
+  const frame = requestAnimationFrame(() => {
+    landing.abort();
+    if (!row.isConnected) return;
+    const now = document.activeElement;
+    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    if (atTop) {
+      focusAsOpening(row);
+      putTheBoxAt(null, 0);
+      return;
+    }
+    if (!topOnScreen(row)) placeInView(row, { block: "start" });
+    focusAsOpening(row);
+    holdWhereItStands(row, held);
+  });
+  landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
+}
+
+/** Whether the top of `row` stands on the screen: at or below what stays at the screen's top,
+ *  the page's `scroll-padding-top`, which `placeInView` places under, and above the box at its
+ *  foot, by the height the page publishes for that box (`FOOT_HEIGHT_PROPERTY`). */
+function topOnScreen(row: HTMLElement): boolean {
+  const published = getComputedStyle(document.documentElement);
+  const stays = Number.parseFloat(published.scrollPaddingTop) || 0;
+  const foot = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
+  const { top } = row.getBoundingClientRect();
+  return top >= stays && top < window.innerHeight - foot;
 }
 
 /**
@@ -139,7 +227,9 @@ export function landOnGroup(group: HTMLElement): boolean {
  * per following of the address, in the next frame, as the landing of a node does (`landOnRow`):
  * a cold load of the address, a copy of it in a new tab, and the browser's Back and Forward to an
  * entry a press of the view's index or a part's link in its header wrote. A group is no node, so
- * the stage swaps nothing for the outline over it, and the view lands on it alone.
+ * the stage swaps nothing for the outline over it, and the view lands on it alone. Where the
+ * entry records a row the reader had that the view draws, the view gives no `id`: it lands on
+ * that row instead (`useAddressLanding`'s `readerRow`).
  *
  * The group is not on the page until the reads that hold it have answered, so this looks again
  * each time the view draws other rows (`drawn`, as `useAddressLanding` reads it) and waits while

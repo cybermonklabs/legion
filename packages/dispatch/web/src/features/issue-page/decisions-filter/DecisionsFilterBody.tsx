@@ -61,8 +61,9 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
+import type { ReaderRow } from "../slots/body";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
-import { landOnGroup, useGroupLanding } from "../spec-filter/address-landing";
+import { landOnGroup, useAddressLanding, useGroupLanding } from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -251,6 +252,11 @@ interface DecisionsFilterBodyProps {
   /** Who is reading, whose own answer carries the ink rule (R34). Another person's decision
    *  stands under "Your decisions" too, with that person's name on its row. */
   reader: string | undefined;
+  /** What the entry of the reader's history records of the row they had there
+   *  (`slots/body.tsx`'s `recordedRowOf`), given once every read the tree is built from has
+   *  settled: where the list draws that row, it takes the landing and the focus before the entry
+   *  or the part the address names (`useAddressLanding`). */
+  readerRow?: ReaderRow;
   /** What the page last asked of the outline: go to a node, which the Contents pane's list
    *  asks (`outline-request.tsx`). Each ask is acted on once. */
   request?: OutlineRequest;
@@ -284,6 +290,7 @@ function DecisionsBody({
   onRevealDrawn,
   published,
   reader,
+  readerRow,
   request,
   reveal,
   root,
@@ -401,17 +408,25 @@ function DecisionsBody({
     const trail = [view.id];
     return drawn.map((entry) => ({ level: 1, node: entry.node, trail }));
   }, [drawn, view.id]);
+  // The row the entry of the reader's history records they had there (`readerRow`), where the
+  // list draws a row of it (`had`, its place in `rows` `hadAt`): coming back to the entry, the list
+  // lands on it before the entry or the part the address names, as the Spec view does
+  // (`SpecFilterBody`).
+  const recorded = readerRow?.readerRow;
+  const hadAt = recorded === undefined ? -1 : rows.findIndex(({ node }) => node.id === recorded);
+  const had = hadAt === -1 ? undefined : readerRow;
+  const hadRow = had?.readerRow;
   // The rows drawn now (`useRowChunks`): at a cold open the rows that fill two screens, as the
   // tree lays them out, and every row up to the ones the page is taking the reader to of its own
   // accord - the entry the address names, the entry the Contents list or a key asked for
-  // (`wanted`), the tab stop (`stop`), and the first entry of the part it names with a first
-  // commit's rows below it, since that part's landing brings it to the column's top once
-  // (`rowsForLanding`) - so the landing, the focus and the reader's place find their row in the
-  // first frame; the rest come in chunks, each in a task of its own, below those. Each part draws
-  // the entries of its own that the count reaches, and the foot, which stands after every part
-  // above it, once every entry of those parts is drawn. A key that goes to a row not drawn yet
-  // draws through it first (`chunks.drawThrough`), and a press on a part's index line draws its
-  // landing's rows (`jumpToPart`). An entry is a tall card, so the first commit draws
+  // (`wanted`), the tab stop (`stop`), and the first entry of the part it names and the row the
+  // reader had, each with a first commit's rows below it, since its landing may bring it to the
+  // column's top (`rowsForLanding`) - so the landing, the focus and the reader's place find their
+  // row in the first frame; the rest come in chunks, each in a task of its own, below those. Each
+  // part draws the entries of its own that the count reaches, and the foot, which stands after
+  // every part above it, once every entry of those parts is drawn. A key that goes to a row not
+  // drawn yet draws through it first (`chunks.drawThrough`), and a press on a part's index line
+  // draws its landing's rows (`jumpToPart`). An entry is a tall card, so the first commit draws
   // `TALL_ROWS_FIRST_CHUNK` of them before it measures.
   const headed = headedRows(parts);
   const restated = reveal === undefined ? undefined : writeUps?.get(reveal);
@@ -421,7 +436,8 @@ function DecisionsBody({
     rows.length,
     Math.max(
       rowsThrough(rows, [revealed, wanted, request?.id, stop]),
-      group === undefined ? 0 : rowsForLanding(groupPlace(parts, group), window.innerHeight)
+      group === undefined ? 0 : rowsForLanding(groupPlace(parts, group), window.innerHeight),
+      hadAt === -1 ? 0 : rowsForLanding(hadAt, window.innerHeight)
     ),
     tree,
     TALL_ROWS_FIRST_CHUNK
@@ -521,9 +537,24 @@ function DecisionsBody({
     return parted;
   }, [parts]);
   // The address's part, which the body lands on (`useGroupLanding`): a cold load of
-  // `#part-<part>`, a copy of it in a new tab, and Back and Forward to an entry a press wrote.
+  // `#part-<part>`, a copy of it in a new tab, and Back and Forward to an entry a press wrote,
+  // where that entry records no row the reader had. Where it records one the list draws, the
+  // list lands on that row before the part, and gives the reader their place back
+  // (`useAddressLanding`).
   const drawnEntries = useMemo(() => [...partOf.keys()].join(" "), [partOf]);
-  useGroupLanding({ acts: addressActs, drawn: drawnEntries, id: group, tree: body });
+  useAddressLanding({
+    acts: addressActs,
+    drawn: drawnEntries,
+    id: hadRow,
+    readerRow: had,
+    tree: body,
+  });
+  useGroupLanding({
+    acts: addressActs,
+    drawn: drawnEntries,
+    id: had === undefined ? group : undefined,
+    tree: body,
+  });
   // Takes the reader to one entry: the foot is unfolded where the entry is one of its own, and
   // the row takes the focus once this render has drawn it.
   const goTo = useCallback(
@@ -555,10 +586,11 @@ function DecisionsBody({
   // focus on the first row the list draws of a question it answers, and lands nowhere where the
   // list draws none of them. A decision the list draws before the asks read has answered may
   // yet turn out to be a write-up, which leaves the list once it does, so the address lands on
-  // no decision until the seam can tell.
+  // no decision until the seam can tell. A row the reader had, recorded on the entry, comes
+  // before it (`hadRow`).
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (reveal === undefined || taken.current === reveal) return;
+    if (reveal === undefined || hadRow !== undefined || taken.current === reveal) return;
     const restated = writeUps?.get(reveal);
     const entry =
       restated === undefined
@@ -573,7 +605,7 @@ function DecisionsBody({
     if (row === null) return;
     taken.current = reveal;
     row.focus();
-  }, [drawn, partOf, reveal, writeUps]);
+  }, [drawn, hadRow, partOf, reveal, writeUps]);
   // Whether the list draws the node the address names, which the page is told
   // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
   // lands on it as the outline does. The list draws every node the tree holds that an address

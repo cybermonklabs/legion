@@ -84,7 +84,8 @@ import {
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
 import { abortOnReaderAct } from "../reader-acts";
-import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "../row-chunks";
+import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
+import type { ReaderRow } from "../slots/body";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -251,6 +252,10 @@ interface SpecFilterBodyProps {
   published: PublishedReferences;
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
   reader: string | undefined;
+  /** What the entry of the reader's history records of the row they had there
+   *  (`slots/body.tsx`'s `recordedRowOf`): where the body draws that row, it takes the landing,
+   *  the focus and the tab stop before the node the address names (`useAddressLanding`). */
+  readerRow?: ReaderRow;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure (`useOutlineReads`'s `readsSettled`), which the node the address names waits on
    *  before it takes the focus (`reveal`). */
@@ -464,6 +469,7 @@ function SpecBody({
   on,
   onEditing,
   published,
+  readerRow,
   reads,
   readsSettled,
   request,
@@ -655,16 +661,29 @@ function SpecBody({
     onOwnEdit: noteEdit,
     onReport: reportHere,
   });
+  // The row the entry of the reader's history records they had there (`readerRow`), where the
+  // view draws a row of it (`had`, its place in `rows` `hadAt`): coming back to the entry, the
+  // view lands on it before the node the address names, as the outline does (`slots/body.tsx`),
+  // and it takes the tab stop as the address's row does. The view lands on `landsOn`.
+  const recorded = readerRow?.readerRow;
+  const hadAt = recorded === undefined ? -1 : rows.findIndex(({ node }) => node.id === recorded);
+  const had = hadAt === -1 ? undefined : readerRow;
+  const landsOn = had?.readerRow ?? reveal;
   // The statements drawn now (`useRowChunks`): at a cold open the statements that fill two
   // screens, as the tree lays them out, and every statement up to the ones the page is taking
   // the reader to of its own accord - the one the address names and the one the Contents list
   // asked for - so the landing, the focus and the reader's place find their row in the first
-  // frame; the rest come in chunks, each in a task of its own, below those. A key that goes to a
-  // statement not drawn yet draws through it first (`chunks.drawThrough`). A statement is a tall
-  // card, so the first commit draws `TALL_ROWS_FIRST_CHUNK` of them before it measures.
+  // frame, and the row the reader had with a first commit's rows below it, since its landing may
+  // bring it to the column's top (`rowsForLanding`); the rest come in chunks, each in a task of
+  // its own, below those. A key that goes to a statement not drawn yet draws through it first
+  // (`chunks.drawThrough`). A statement is a tall card, so the first commit draws
+  // `TALL_ROWS_FIRST_CHUNK` of them before it measures.
   const chunks = useRowChunks(
     rows.length,
-    rowsThrough(rows, [reveal, request?.id]),
+    Math.max(
+      rowsThrough(rows, [reveal, request?.id]),
+      hadAt === -1 ? 0 : rowsForLanding(hadAt, window.innerHeight)
+    ),
     tree,
     TALL_ROWS_FIRST_CHUNK
   );
@@ -850,12 +869,14 @@ function SpecBody({
   // change, and the landing's hold keeps it on screen while the page grows above it - with the
   // statements, which the coverage read draws (`tree-drafts.ts`'s `addRequirements`), or the
   // spec's blocks where they answer first, and with what the page draws after the reads (the
-  // names, the cuts once measured).
+  // names, the cuts once measured). The row the reader had takes the address's place where the
+  // entry records one, and the landing gives them that row and their place back.
   const drawn = useMemo(() => drawnRows.map(({ node }) => node.id).join(" "), [drawnRows]);
   const landingHold = useAddressLanding({
     acts: addressActs,
     drawn,
-    id: readsSettled ? reveal : undefined,
+    id: readsSettled ? landsOn : undefined,
+    readerRow: had,
     tree,
   });
 
@@ -925,23 +946,23 @@ function SpecBody({
     zoom: undefined,
   });
 
-  // The tree's one tab stop: the row the focus last rested on (R9), else the row the address
-  // names once the reads have settled, where the reader has not acted since they followed the
-  // address, else the first statement. The address's row is the tab stop from the render that
-  // lands on it, as the Plan view's is: the stage gives a focus that rests on nothing to the
-  // tab-stop row as that render is drawn (`slots/stage.tsx`), before the landing's frame, and a
-  // landing whose row lost the focus to another row by then leaves the focus there
-  // (`landOnRow`). Whether the reader has acted since the following is read in the render that
-  // first finds the address's row in that following, and held for the rest of it, under the key
-  // the landing takes (the following and the row, `addressStop`): for a reader who acted the
-  // landing does nothing, but the stage still gives a focus they left on nothing - a turn of the
-  // wheel, or a key pressed on the page, before any statement was drawn - to the tab-stop row as
-  // the statements come, where the address's row would take it off screen; the first statement
-  // takes it instead. An act aborts `addressActs` and draws nothing, so a tab stop that read it
-  // at every render would move at whatever render came next. A row the reader moved to holds the
-  // tab stop itself (`stop`).
+  // The tree's one tab stop: the row the focus last rested on (R9), else the row the view lands
+  // on once the reads have settled - the row the reader had, else the row the address names -
+  // where the reader has not acted since they followed the address, else the first statement.
+  // The address's row is the tab stop from the render that lands on it, as the Plan view's is:
+  // the stage gives a focus that rests on nothing to the tab-stop row as that render is drawn
+  // (`slots/stage.tsx`), before the landing's frame, and a landing whose row lost the focus to
+  // another row by then leaves the focus there (`landOnRow`). Whether the reader has acted since
+  // the following is read in the render that first finds the address's row in that following,
+  // and held for the rest of it, under the key the landing takes (the following and the row,
+  // `addressStop`): for a reader who acted the landing does nothing, but the stage still gives a
+  // focus they left on nothing - a turn of the wheel, or a key pressed on the page, before any
+  // statement was drawn - to the tab-stop row as the statements come, where the address's row
+  // would take it off screen; the first statement takes it instead. An act aborts `addressActs`
+  // and draws nothing, so a tab stop that read it at every render would move at whatever render
+  // came next. A row the reader moved to holds the tab stop itself (`stop`).
   const { acted, following } = useAddressActed(addressActs);
-  const addressed = readsSettled ? statements.find((node) => node.id === reveal) : undefined;
+  const addressed = readsSettled ? statements.find((node) => node.id === landsOn) : undefined;
   const addressKey = addressed === undefined ? undefined : `${following}:${addressed.id}`;
   const [addressStop, setAddressStop] = useState<{
     readonly gives: boolean;

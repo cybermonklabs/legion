@@ -78,7 +78,7 @@ import { publishedNames } from "../projection-fixture";
 import * as rowTexts from "../RowText";
 import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
-import { drawStage } from "../slots/stage-fixtures";
+import { drawStage, focusedRow } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
@@ -1422,6 +1422,89 @@ test("the Spec view opened at a statement after a press on the outline gives tha
   } finally {
     view.unmount();
     names.mockRestore();
+  }
+});
+
+/** The page's stage with the Spec view at its own address with `after` after it, a fragment,
+ *  under every read the page's tree is built from, answered, the spec holding the statements r1
+ *  to r4; `held.navigate` moves the router, as a press of a line of the view's index and the
+ *  browser's Back do. `restore` takes the page off and gives the names read back. */
+function drawSpecStage(after: string): {
+  readonly held: { navigate?: NavigateFunction };
+  readonly restore: () => void;
+  readonly view: RenderResult;
+} {
+  const issue = issueDetails();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
+  holdTreeReads(client);
+  client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead(["r1", "r2", "r3", "r4"]));
+  for (const id of treeDocumentIds(issue)) {
+    client.setQueryData(artifactBlocksQuery(id).queryKey, []);
+  }
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const held: { navigate?: NavigateFunction } = {};
+  const view = drawStage(after, { client, held, issue, preset: "spec" });
+  return {
+    held,
+    restore: () => {
+      view.unmount();
+      names.mockRestore();
+    },
+    view,
+  };
+}
+
+// Check `c-contents-back`, row B6: a press of a line of the view's index records the row the
+// reader had on the entry of their history it leaves, and writes an entry of its own that records
+// the line's statement (`slots/contents.tsx`'s `writeEntry`). The browser's Back to the entry the
+// press left puts the focus on the row it records (`useAddressLanding`'s `readerRow`), before the
+// node the entry's address names, as Back from a Contents entry does in the outline
+// (`slots/body.tsx`). Here the address the reader was at names r1, the row they had is r3, and
+// the line they pressed is r4's: read from the address alone, Back put the focus on r1 again.
+test("Back to an entry of the Spec view that records the row the reader had puts the focus on that row and not on the node its address names", async () => {
+  const { held, restore, view } = drawSpecStage("#b-r1");
+  const spec = presetPath(KEY, "spec");
+  try {
+    await waitFor(() => expect(rowOf(view, "spec#b-r1")).toHaveFocus());
+    // The press, as `writeEntry` writes it: the row the reader had on the entry they leave, then
+    // the line's own entry, in one act.
+    await act(async () => {
+      held.navigate?.(`${spec}#b-r1`, {
+        replace: true,
+        state: { readerRow: "spec#b-r3", readerTop: false },
+      });
+      held.navigate?.(`${spec}#b-r4`, { state: { readerRow: "spec#b-r4" } });
+    });
+    await waitFor(() => expect(rowOf(view, "spec#b-r4")).toHaveFocus());
+    await act(async () => held.navigate?.(-1));
+    await waitFor(() =>
+      expect(rowOf(view, "spec#b-r3"), `Back put the focus on ${focusedRow()}`).toHaveFocus()
+    );
+    // The frame every landing asked for has come, and the focus stays on the row they had.
+    await act(() => nextFrame());
+    expect(rowOf(view, "spec#b-r3"), `the focus went on to ${focusedRow()}`).toHaveFocus();
+  } finally {
+    restore();
+  }
+});
+
+// Back to an entry of the Spec view that records no row the reader had - a link to a statement
+// records none - lands as it did: on the node the entry's address names.
+test("Back to an entry of the Spec view that records no row puts the focus on the node its address names", async () => {
+  const { held, restore, view } = drawSpecStage("#b-r1");
+  try {
+    await waitFor(() => expect(rowOf(view, "spec#b-r1")).toHaveFocus());
+    await act(async () => held.navigate?.(`${presetPath(KEY, "spec")}#b-r4`));
+    await waitFor(() => expect(rowOf(view, "spec#b-r4")).toHaveFocus());
+    await act(async () => held.navigate?.(-1));
+    await waitFor(() =>
+      expect(rowOf(view, "spec#b-r1"), `Back put the focus on ${focusedRow()}`).toHaveFocus()
+    );
+  } finally {
+    restore();
   }
 });
 

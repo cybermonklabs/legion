@@ -99,7 +99,9 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // the entry, by Back or Forward, lands on that row before the node the address names, where the
   // whole tree holds it, and the view keeps it as it keeps the address's own node. A reader who
   // had the page's very top there is given the top back, the focus on that row (`readerTop`).
-  const readerRow = readerRowOf(state);
+  // It is read as each view with an index reads it (`recordedRowOf`).
+  const record = recordedRowOf(state);
+  const readerRow = record?.readerRow;
   const recorded = useMemo(
     () => (readerRow === undefined ? undefined : pathTo(root, readerRow)),
     [readerRow, root]
@@ -212,7 +214,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
             reveal={recorded ?? ancestor ?? addressed.reveal}
-            revealAtTop={recorded !== undefined && readerTopOf(state)}
+            revealAtTop={recorded !== undefined && record?.readerTop === true}
             root={view.root}
             rootRow={view.rootRow}
             statementNumbers={numbers}
@@ -224,11 +226,13 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   );
 }
 
-/** What a choice of a Contents entry records on an entry of the reader's history, beside what
- *  the entry's state already holds (`slots/contents.tsx`): the node id of the row the reader had
- *  there, which the outline lands on when the reader comes back to the entry (`BodySlot`), and
- *  whether they had the page's very top there, scrolled 0 px, which is then theirs and not the
- *  row's place: the landing gives the top back and focuses the row where it stands. */
+/** What a choice of a Contents entry or a press of a line of a view's index records on an entry
+ *  of the reader's history, beside what the entry's state already holds (`slots/contents.tsx`):
+ *  the node id of the row the reader had there, which the outline (`BodySlot`) and each view with
+ *  an index (`spec-filter/address-landing.ts`'s `useAddressLanding`) land on when the reader comes
+ *  back to the entry, and whether they had the page's very top there, scrolled 0 px, which is
+ *  then theirs and not the row's place: the landing gives the top back and focuses the row where
+ *  it stands. */
 export interface ReaderRow {
   readonly readerRow: string;
   readonly readerTop?: boolean;
@@ -243,6 +247,14 @@ export function readerRowOf(state: unknown): string | undefined {
     typeof state.readerRow === "string"
     ? state.readerRow
     : undefined;
+}
+
+/** What the history state `state` records of the row the reader had (`ReaderRow`): the row, and
+ *  whether they had the page's very top there; undefined where it records no row. The one reader
+ *  of the record, which the outline and each view with an index read it by. */
+export function recordedRowOf(state: unknown): ReaderRow | undefined {
+  const readerRow = readerRowOf(state);
+  return readerRow === undefined ? undefined : { readerRow, readerTop: readerTopOf(state) };
 }
 
 /** Whether the history state `state` records that the reader had the page's very top

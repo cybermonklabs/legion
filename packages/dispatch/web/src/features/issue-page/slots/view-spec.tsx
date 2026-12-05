@@ -17,6 +17,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { recordedRowOf } from "./body";
 import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
@@ -30,7 +31,7 @@ import type { ViewSlotProps } from "./stage";
  * names, which the view keeps whatever the words filter leaves and puts the focus on.
  */
 export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
   // The body watches the reads it draws from itself, under the keys the tree fills, so it waits
@@ -59,6 +60,10 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // (`useAddressTarget`, as the outline reads it).
   const { named, reveal } = useAddressTarget(root, address);
   const revealed = reveal?.at(-1)?.id;
+  // The row the entry of the reader's history records they had there (`recordedRowOf`), which
+  // the body lands on, where it draws it, before the node the address names: Back from a press of
+  // a line of the view's index or of a Contents entry.
+  const readerRow = recordedRowOf(state);
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`), from the outline's reads above. The body
   // draws a line of its own for the coverage, the spec's blocks, the results, the Verification
@@ -126,6 +131,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
             onEditing={onEditing}
             published={published}
             reader={viewer}
+            {...(readerRow === undefined ? {} : { readerRow })}
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
             {...(revealed === undefined ? {} : { reveal: revealed })}

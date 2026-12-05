@@ -78,6 +78,7 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding } from "../row-chunks";
+import type { ReaderRow } from "../slots/body";
 import { FailedReadLine } from "../slots/failed-read-line";
 import {
   useAddressActed,
@@ -276,6 +277,11 @@ interface VerificationFilterBodyProps {
    *  the page is asking for waits on the page's answer from a row's first render, rather than
    *  being read again by the row (R8). */
   published: PublishedReferences;
+  /** What the entry of the reader's history records of the row they had there
+   *  (`slots/body.tsx`'s `recordedRowOf`): where the tree draws a row of its own for that node,
+   *  it takes the landing, the focus and the tab stop before the row or the group the address
+   *  names (`useAddressLanding`). */
+  readerRow?: ReaderRow;
   /** How the three reads the body is drawn from stand (the slot's `reads`): the coverage read,
    *  the results read and the blocks read of the Verification document. Until all three hold an
    *  answer the body draws its tree with no row and no line in it, so it never says that an
@@ -315,6 +321,7 @@ function VerificationBody({
   group,
   namesLine,
   published,
+  readerRow,
   reads,
   readsSettled = false,
   reveal,
@@ -446,12 +453,13 @@ function VerificationBody({
   // The row that holds the tree's one tab stop, by its id in `rows`: the issue's at first. A
   // row the reader's narrowing took out hands it back to the issue's row, in this render rather
   // than in an effect after it, so the tree is never drawn without its stop.
-  // Once every read the page's tree is built from has settled, the row the address names takes
-  // the stop, once per following of the address, only while the tree draws that row and only
-  // where the reader has not acted since they followed the address, as the Spec view's does
-  // (`SpecFilterBody`); a key the reader presses moves it on from there, Home to the issue's row
-  // included, as from any row, and a narrowing that takes the row out hands it back to the
-  // issue's row as above. With no address naming a row the stop is as it was.
+  // Once every read the page's tree is built from has settled, the row the view lands on - the
+  // row the reader had (`had`), else the row the address names - takes the stop, once per
+  // following of the address, only while the tree draws that row and only where the reader has
+  // not acted since they followed the address, as the Spec view's does (`SpecFilterBody`); a key
+  // the reader presses moves it on from there, Home to the issue's row included, as from any row,
+  // and a narrowing that takes the row out hands it back to the issue's row as above. With no
+  // address naming a row and no row recorded the stop is as it was.
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
   // The tree's element, which the first drawing measures to see how far down the groups drawn
@@ -470,12 +478,33 @@ function VerificationBody({
   const landing = group === undefined ? undefined : groups.find((each) => each.id === group);
   const landingFirst = landing === undefined ? undefined : firstRowOf(landing);
   const landingPlace = landingFirst === undefined ? -1 : rows.indexOf(landingFirst);
+  // The row the entry of the reader's history records they had there (`readerRow`), where the
+  // tree draws one row of its own for it (`had`): coming back to the entry, the view lands on it
+  // before the row or the group the address names, as the Spec view does (`SpecFilterBody`), with
+  // a first commit's rows below it, since its landing may bring it to the column's top
+  // (`rowsForLanding`). The view lands on `landsOn`. A check that serves several statements is
+  // drawn whole under one and as a line under each other (`DrawnUnder`), every one of them under
+  // the check's node id, which is all the entry records: it names no one row of them, so the view
+  // lands as where the entry records none, and the page stays where the browser put it back.
+  const recorded = readerRow?.readerRow;
+  const had =
+    recorded !== undefined &&
+    rows.includes(recorded) &&
+    !groups.some((each) =>
+      each.entries.some(
+        ({ check, drawnUnder }) => drawnUnder !== undefined && check.node.id === recorded
+      )
+    )
+      ? readerRow
+      : undefined;
+  const landsOn = had?.readerRow ?? reveal;
   const chunks = useRowChunks(
     rows.length,
     Math.max(
       rowThrough(reveal),
       rowThrough(rovingId),
-      landingPlace === -1 ? 0 : rowsForLanding(landingPlace, window.innerHeight)
+      landingPlace === -1 ? 0 : rowsForLanding(landingPlace, window.innerHeight),
+      had === undefined ? 0 : rowsForLanding(rows.indexOf(had.readerRow), window.innerHeight)
     ),
     tree
   );
@@ -508,7 +537,7 @@ function VerificationBody({
   // `stop`).
   const { acted, following } = useAddressActed(addressActs);
   const addressRow =
-    readsSettled && reveal !== undefined && rows.includes(reveal) ? reveal : undefined;
+    readsSettled && landsOn !== undefined && rows.includes(landsOn) ? landsOn : undefined;
   const [stopGiven, setStopGiven] = useState<string | undefined>(undefined);
   const [keyMovedIn, setKeyMovedIn] = useState<string | undefined>(undefined);
   if (addressRow !== undefined && stopGiven !== `${following}:${addressRow}`) {
@@ -517,12 +546,20 @@ function VerificationBody({
   }
   const tabIndexFor = (id: string): 0 | -1 => (id === rovingId ? 0 : -1);
   // An address that names a row puts the focus on it once every read the page's tree is built
-  // from has settled, as the Spec view's does (`useAddressLanding`).
-  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
+  // from has settled, as the Spec view's does (`useAddressLanding`), and so does a recorded row
+  // the reader had, which gives them their place back. The group the address names is landed on
+  // only where no row the reader had is: that row comes before it.
+  useAddressLanding({
+    acts: addressActs,
+    drawn: rows.join(" "),
+    id: addressRow,
+    readerRow: had,
+    tree,
+  });
   useGroupLanding({
     acts: addressActs,
     drawn: rows.join(" "),
-    id: readsSettled ? group : undefined,
+    id: readsSettled && had === undefined ? group : undefined,
     tree,
   });
   // The body's one reading of its width, which every group's heading cuts its statement's first

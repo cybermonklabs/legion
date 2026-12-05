@@ -18,6 +18,7 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { recordedRowOf } from "./body";
 import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
@@ -31,7 +32,7 @@ export function ViewVerificationSlot({
 }: ViewSlotProps): ReactNode {
   // The Verification view: the issue's one tree as the Verification view leaves it, each statement
   // with the checks that serve it and each check beside its newest result.
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
   // of those reads has settled (`useOutlineReads`), each under the key and with the freshness the
@@ -51,6 +52,10 @@ export function ViewVerificationSlot({
   // `SpecFilterBody` gives, and makes that row its tab stop.
   // It is the last node of the hook's `reveal`, read from `named`: the slot takes only `named`.
   const revealed = [...named].at(0);
+  // The row the entry of the reader's history records they had there (`recordedRowOf`), which
+  // the body lands on, where it draws it, before the row or the group the address names: Back
+  // from a press of a line of the view's index or of a Contents entry.
+  const readerRow = recordedRowOf(state);
   // The body is drawn at the page's first frame (`useFirstFrame`), and the views of the tree it
   // draws from are made then and not before: the stage is told by the body (`addressed`) and no
   // part of the view is read sooner.
@@ -102,6 +107,7 @@ export function ViewVerificationSlot({
             {...(address.group === undefined ? {} : { group: address.group })}
             namesLine={names}
             published={published}
+            {...(readerRow === undefined ? {} : { readerRow })}
             reads={reads}
             readsSettled={readsSettled}
             {...(revealed === undefined ? {} : { reveal: revealed })}
