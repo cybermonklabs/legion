@@ -170,7 +170,6 @@ for (const row of newerAttributes) {
     attribute,
     since,
     value,
-    markdown: editor.serializeMarkdown(unset),
     unset_yjs_update_v1_b64: yjsUpdate(unset),
     set_yjs_update_v1_b64: yjsUpdate(transform.doc),
   });

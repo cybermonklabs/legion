@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch's document editor no longer writes a key for a typed block attribute that the block does not set when a build before the attribute's schema version does not read that attribute: a plan task's `steps`, a check's `ci_check`, and each attribute a later schema version adds. Such a build refused the whole document over that key, so a document the editor wrote stopped reading after a rollback to that build. A value the block sets is still written, and that build still refuses it.
+  Dispatch's editor omits unset attributes without a default when an earlier schema does not declare them. This includes a plan task's `steps` and a check's `ci_check`. A rollback then keeps those documents readable. Defaults and explicit values keep their existing behavior. Earlier schemas still refuse unknown attributes with explicit values.
 time: 2026-12-05T18:54:15Z
 custom:
     Issue: INFRA-1253

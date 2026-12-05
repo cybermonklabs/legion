@@ -36,13 +36,10 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	}
 }
 
-// A typed block written without an attribute a later version added must not put that attribute
-// into Yjs, even as an unset key: a build that reads the block but not the attribute refuses the
-// key itself. Each row reads every browser fixture that holds a block of its type with the
-// manifest as of the version before the one that reads its attribute: plan_task's steps at 4,
-// its merges at 10 and its parent at 6, ask's shaped at 11, the version of the release before the
-// one that took an ask's answer out of the markdown, and check's ci_check at 3 and its ci_repo at
-// 13.
+// A typed block written without an attribute that has no default and that a later version added
+// must not put that attribute into Yjs, even as an unset key: a build that reads the block but not
+// the attribute refuses the key itself. Each row reads every browser fixture that holds a block of
+// its type with the manifest of the version before its attribute's since.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
 	fixtures := loadFixtures(t)
@@ -111,12 +108,11 @@ type newerAttribute struct {
 	Set       string          `json:"set_yjs_update_v1_b64"`
 }
 
-// The browser editor writes no key for an attribute a block does not set when the build before
-// the attribute's since does not read it, so that build reads the block. A value a block sets is
-// still written, and that build refuses it as an attribute it does not declare. The rows are
-// plan_task's steps and check's ci_check, requirement's serves and parent, plan_task's size, skills
-// and docs, and check's parent: each written by this build's editor where this build's manifest
-// declares it, and otherwise by an editor one schema version on, whose manifest adds it.
+// The browser editor writes no key for an attribute without a default that a block does not set
+// when the build before the attribute's since does not read it, so that build reads the block. A
+// value a block sets is still written, and that build refuses it as an attribute it does not
+// declare. This build's editor writes each row whose attribute this build's manifest declares. An
+// editor one schema version on, whose manifest adds the attribute, writes every other row.
 func TestTheBuildBeforeAnAttributeReadsABlockThatDoesNotSetIt(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
 	raw, err := os.ReadFile(filepath.Join("testdata", "newer-attributes.json"))
