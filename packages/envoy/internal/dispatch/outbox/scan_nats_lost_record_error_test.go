@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,10 +23,11 @@ import (
 
 // silentConnection is a test publisher with no NATS behind it, standing for a connection that has
 // gone silent: it still reads connected and its connection never changes (publishOnly), NATS
-// acknowledges none of its sends, each answered as a window answers a publish whose
-// acknowledgement ran out on a connection that stayed current (bus.ErrNotAcknowledged), and every
-// probe of it fails as a flush probe that ran out of time does (bus.ErrUnavailable). probes counts
-// the probes made.
+// acknowledges none of its publishes (PublishAsync), each answered as a window answers a publish
+// whose acknowledgement ran out on a connection that stayed current (bus.ErrNotAcknowledged), and
+// every probe of it fails as a flush probe that ran out of time does (bus.ErrUnavailable). It
+// serves no Request and no stored publish (publishOnly), which the event its test appends, with no
+// route and no followers, never makes. probes counts the probes made.
 type silentConnection struct {
 	publishOnly
 	probes atomic.Int32
@@ -46,10 +46,11 @@ func (p *silentConnection) Probe(time.Duration) error {
 	return fmt.Errorf("bus: %w: the flush probe failed: %w", bus.ErrUnavailable, natsgo.ErrTimeout)
 }
 
-// batchRecord is the phrases that name recordBatch's statement among those a pool runs: the head
-// the fallback record (recordFallbackCopies) shares with it, and the update of events that is its
-// own, as recordStatement names it in pg_stat_activity.
-var batchRecord = []string{"with hold as", "recorded as (", "update events e set"}
+// batchRecord is the phrase that names recordBatch's statement among those a pool runs: no other
+// statement updates events as e. The tracer sees each statement whole, so the phrase alone names
+// it, where recordStatement needs the statement's head as well, since pg_stat_activity cuts a
+// statement short.
+const batchRecord = "update events e set"
 
 // recordPastItsTimeout records every statement its pool runs (statementTracer), and hands
 // recordBatch's statement (batchRecord) a context whose deadline has already passed. pgx sends
@@ -61,7 +62,7 @@ type recordPastItsTimeout struct {
 
 func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
-	if slices.ContainsFunc(batchRecord, func(phrase string) bool { return !strings.Contains(data.SQL, phrase) }) {
+	if !strings.Contains(data.SQL, batchRecord) {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
@@ -74,11 +75,10 @@ func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Co
 // fails: the scan marks the record's failure, and logs it, beside NATS lost. serve ends the turn
 // on NATS lost before anything else a scan found (Outbox.serve), so the release names NATS lost at
 // once and the process probes its connection before it takes the hold again (probeBeforeHold).
-// The rule before ecf2dae85 read the batch's error before its natsLost, so the scan ended as
-// failed alone: serve kept the hold and backed off, the release waited for a later end - the
-// grace, or the hold's loss - and when that end was not NATS lost, the process could take the hold
-// again without a probe of the connection the batch had found dead. Under that rule this test
-// fails.
+// A scan that read a batch's error before its natsLost would end as failed alone: serve would keep
+// the hold and back off, the release would wait for a later end - the grace, or the hold's loss -
+// and when that end was not NATS lost, the process could take the hold again without a probe of
+// the connection the batch had found dead. Under that rule this test fails.
 //
 // The batch sends through a stand-in for a connection gone silent (silentConnection), and its
 // record runs on a pool whose tracer ends that one statement's context before it is sent
@@ -98,25 +98,28 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	tracer := &recordPastItsTimeout{}
 	outbox := holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher})
 
-	ended := make(chan scanEnd, 1)
-	go func() { ended <- outbox.scan(ctx, unfenced{}) }()
-	end := testwait.Receive(t, "the scan returning", ended)
+	var end scanEnd
+	testwait.Returns(t, "the scan returning", func() { end = outbox.scan(ctx, unfenced{}) })
 
-	// What the row forces, read before how the scan ended, so that the row cannot pass without
-	// both events: the batch found NATS lost by the one probe its unanswered sends call for, and
+	// What the row forces, read before how the scan ended, so a failure names the precondition the
+	// row missed: the batch found NATS lost by the one probe its unanswered sends call for, and
 	// its record ran once and wrote nothing.
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once, after NATS acknowledged none of its sends", probes)
 	}
-	if records := len(tracer.matching(batchRecord...)); records != 1 {
+	if records := len(tracer.matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
-	attempts, failure, destinations := eventState(t, database, event.ID)
-	if published := publishedAt(t, database, event.ID); attempts != 0 || failure != nil || len(destinations) != 0 || published != nil {
-		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v and published_at %v, want it as it was appended: its record failed",
-			event.ID, attempts, publishFailure(failure), destinations, published)
+	// A record by the hold's holder writes owed_seq on every event its batch read (recordBatch),
+	// and owed_seq is null on an event no record has written yet (migration 20261117190118).
+	var recorded bool
+	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from events where id = $1`, event.ID).Scan(&recorded); err != nil {
+		t.Fatalf("read event %d's owed_seq: %v", event.ID, err)
 	}
-	if !end.natsLost || !end.failed || end.fenced {
-		t.Fatalf("the scan ended %+v, want NATS lost, with the record's failure marked beside it", end)
+	if recorded {
+		t.Fatalf("event %d has an owed_seq, which a record by the holder writes, want it null as it was appended: its record wrote where it must fail", event.ID)
+	}
+	if want := (scanEnd{natsLost: true, failed: true}); end != want {
+		t.Fatalf("the scan ended %+v, want %+v: NATS lost, with the record's failure marked beside it", end, want)
 	}
 }
