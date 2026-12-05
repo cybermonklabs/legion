@@ -4128,6 +4128,26 @@ The constant default rewrites no row, so the ALTER holds `issue_role_holders` `A
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
 The migration's census answers `0`.
 
+Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an expand-then-contract change, so it drops, renames and narrows nothing.
+`issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
+A new table `issue_role_session_holders`, keyed by `(issue_key, session)`, holds each session with the role it holds, the claim it holds the role by, whether that claim works the role's step and when the pair was recorded;
+the migration fills it from `issue_role_holders`, one row per stored pair, with no claim, `works_step` false and the stored `recorded_at`.
+A server of this release writes both tables:
+it replaces the issue's rows in `issue_role_session_holders` and writes `issue_role_holders` one row per role, the holder whose claim works the role's step, else the newest (`recorded_at`, then `session`).
+It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
+`/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the previous release serves too, keep their one-session-per-role shape and answer the fold (Routes below).
+A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds that serve while this release rolls out both answer `200`;
+its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads and skips it.
+A new table and a trigger: nothing existing is refused or rewritten, and its census answers `0`.
+The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
+There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
+The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
+The contracting half is a later migration:
+once every running Dispatch server and every daemon that publishes role holders runs this release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from `issue_role_session_holders`.
+It ships no earlier than then.
+`20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
+it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
+
 Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
 `ran_at` is when the fix wrote the row, by the database's clock.
@@ -7425,7 +7445,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
     Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
-    That session is the one that the parent's own `architect` row of `issue_role_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
+    That architect is a session that one of the parent's own `architect` rows of `issue_role_session_holders` names (`PUT /api/v2/issues/{key}/role-holder-session-set`, below), in whatever project the parent is.
     While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
     The architect of an issue further above, a session that holds another role of the parent, and the holder of the parent's claim do not count.
     If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` naming `p0` before the duplicate check and writes nothing.
@@ -8127,7 +8147,7 @@ Each item below names a path with its method and identity, then its purpose.
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
 
-  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_holders`, `PUT /api/v1/issues/{key}/role-holders` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
+  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
     While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
     It is the recording issue's role, not the check's issue's: a child's session that records its parent's check records it on the child, under its role there.
     A `role` the request names is never stored and refuses nothing: the answer says what Dispatch recorded instead (`role_notice` below), and each such write is counted in `envoy_dispatch_result_roles_named_total`, labelled `held="yes"` where the named role is the role Dispatch stored and `held="no"` where it is not (the session holds another role or none, or its credential does not prove it on a project that records proven sessions), and logged as `dispatch: a result write named its role` with the issue, the session and `held`.
@@ -8266,11 +8286,11 @@ Each item below names a path with its method and identity, then its purpose.
   The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
 
   - **The change event.**
-    A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
-    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
+    A write that changes the fold appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
+    Its payload is `{key, holders, previous_holders}`: the fold the write stored and the fold it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
     The event's actor and `created_at` are the write's actor, the daemon's session, and the time of the write.
     `GET /api/v1/issues/{key}/events` serves it, so the issue's log says which session held each role at a past time; the log holds no change made before the release that writes the event.
-    A write that stores the set already stored, as the daemon's publication at each boot does, appends nothing.
+    A write that leaves the fold as it stands, as the daemon's publication at each boot does, appends nothing.
     The event is quiet (`events.Quiet`): it wakes nobody, and the daemon's intake reads no fact from it.
 
   - **Two writes of one issue.**
@@ -8297,8 +8317,16 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
+  The fold of the set the daemon last published: `{issue, holders}`, one session per role, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
+
+- `/api/v2/issues/{key}/role-holder-session-set` (PUT, GET; cookie, trusted header, or bearer; the PUT as `PUT /api/v1/issues/{key}/role-holders` above)
+
+  The whole set of an issue's role holders by session: `{holders: [{role, session, claim?, works_step?}], actor}` on the `PUT`, and `{issue, holders}` on the `GET`, each holder `{role, session, claim, works_step, recorded_at}`, ordered by role then session, and `[]` when no session holds a role.
+  A role may name two sessions, the agent that works a role's step beside that role's own claim among them, so the set holds both; `claim` is the Legion claim token the session holds its role by, and `works_step` whether that claim works the role's step.
+  The previous release does not serve the route, so a publication there that reaches it is answered `404 NO_ROUTE`, which a publisher must read as a wait.
+  The `PUT` writes as `PUT /api/v1/issues/{key}/role-holders` does, both role-holder tables and the project's mark, and folds to the one-session-per-role set the `/api/v1` and `role-holder-set` routes answer; its no-op rule compares the body with the whole stored set by session, `claim` and `works_step` among its members, and the stored fold with the fold of that set.
+  A body without `holders`, a session or a `claim` named twice, a `claim` that is no claim token of the issue, an empty session, `works_step` with no claim, and a session that is no session id or is over 256 bytes, are each `400 INVALID_ROLE_HOLDER`, as are the `role-holders` refusals this route shares — a role that is no role of an issue; a role named by two sessions is taken here, not refused.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
 

@@ -29,7 +29,7 @@ const BODY = exclusions(
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].role holders.[].session mentions.[].target target",
+    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
