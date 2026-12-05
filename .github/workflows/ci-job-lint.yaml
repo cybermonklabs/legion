@@ -22,8 +22,9 @@ name: CI job lint
 # under a lock, so no second such fetch may run beside it; after it none of those three fetches a
 # commit. Before the five commands that run go: setup-go and the go-notices restore, since each
 # pooled command takes the PATH the steps before it left, and no go command may write the module
-# cache while the restore extracts into it. The quality report's build is a plain step after those
-# five are queued, and runs while they do.
+# cache while the restore extracts into it. The quality report's build, and the worktree of HEAD
+# the report reads, are plain steps after those five are queued, and run while they do; the report
+# reads that worktree and writes nothing in the checkout.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -473,6 +474,19 @@ jobs:
         run: go -C tools/quality/cmd/quality build .
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      # The report reads and writes a tree of its own, a worktree of HEAD, never the job's checkout:
+      # its tools write the tree they are given (tsc builds and cleans packages/dispatch/.tsbuild/,
+      # PrepareJS installs and builds packages/contracts) while the pooled required checks read the
+      # checkout. A plain step, so the worktree is whole before the report is queued; it writes the
+      # worktree and .git/worktrees/quality-head, which no pooled command reads. The report reads
+      # its base, the head's first parent, from the object store the two trees share.
+      - id: quality-head
+        name: Make the worktree the quality report reads
+        if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
+        continue-on-error: true
+        run: git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # Queued in a pool of its own, in $RUNNER_TEMP/harness-pool/quality: the job's pool counts
       # and judges only the entries of its own directory, so the report runs beside the required
       # checks and only its own wait below, under continue-on-error, judges it. --minutes 15 is the
@@ -481,14 +495,15 @@ jobs:
       # .github/scripts/ci_filter_coverage.py. The command is single-quoted, so the pooled shell
       # expands GITHUB_STEP_SUMMARY: the report then appends its summary to its entry's step
       # summary, which that wait adds to the job summary, where the file this step's own shell
-      # names is read by the runner when this step ends.
+      # names is read by the runner when this step ends. --repo points the report at the worktree
+      # the step above made.
       - id: quality-report
         name: Report each tool's findings on the base and the head
-        if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.quality-head.outcome == 'success' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
+        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and

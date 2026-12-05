@@ -2780,12 +2780,21 @@ The build and report steps run on `pull_request` alone, never on a merge group o
 the merge queue runs none of it. The build step runs synchronously after the Go-using checks are
 queued, while the job's pool works, and the report runs in a second harness pool of its own
 (`$RUNNER_TEMP/harness-pool/quality`, bounded by `--minutes 15` beside the report's own deadline
-of 14 minutes) with its own wait step after the job pool's wait; the build, queuing, quality-wait
-and cancelled-job steps each carry `continue-on-error`, so the report overlaps the required checks
-while a finding, a tool that cannot read its input or a hang never fails lint, and ci-ok never
-depends on the report. The deadline starts with the report, so it covers the git reads, the base
-worktree's checkout (the base commit itself is already in the checkout from the job's base-fetch
-step, and a partial clone fetches each base blob then) and the queue read as well as the tools.
+of 14 minutes) with its own wait step after the job pool's wait; the build, worktree
+(`quality-head`), queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so
+the report overlaps the required checks while a finding, a tool that cannot read its input or a
+hang never fails lint, and ci-ok never depends on the report. Between the build and the report's
+queuing, the worktree step, a plain step, makes a worktree of HEAD under
+`$RUNNER_TEMP/quality-head`, and the report reads it through `--repo`, because the report's tools
+write the tree they read (tsc's composite builds into `packages/dispatch/.tsbuild/`, PrepareJS's
+install and the contracts build) and the job's pooled required checks read the checkout,
+`check-ts-filters` among them, which lists `packages/dispatch/.tsbuild/` when it exists. The
+report reads its base, the head's first parent, from the object store the worktree shares with the
+checkout. The cost is the worktree's checkout of the tree, and, when tsc, dependency-cruiser or
+Knip run, an install into the worktree. The deadline starts with the report, so it covers the git
+reads, the base worktree's checkout (the base commit itself is already in the checkout from the
+job's base-fetch step, and a partial clone fetches each base blob then) and the queue read as well
+as the tools.
 The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
@@ -3221,12 +3230,13 @@ with a depth); and five after setup-go and the `go-notices` restore (every comma
 takes the PATH and cache they leave). The daemon API contract check and ShellCheck share one
 pooled command (the contract check only while `JOB_STATUS` is `success`, then ShellCheck whatever
 the contract check did, failing when either failed), and the citation check's test and check share
-one command (`&&`, so the check runs only when its test passes). The quality report's build stays a
-plain step after those five are queued (running while the pool works), and the report itself runs
-in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own
-`continue-on-error` wait after the job pool's wait, so it overlaps the required checks without
-entering their verdict. Both waits come before the quality-report upload and check-run post, and
-before "Keep the bun test reports".
+one command (`&&`, so the check runs only when its test passes). The quality report's build and
+its worktree step (a worktree of HEAD under `$RUNNER_TEMP/quality-head`) stay plain steps after
+those five are queued (running while the pool works), and the report itself, which reads that
+worktree, runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`)
+with its own `continue-on-error` wait after the job pool's wait, so it overlaps the required
+checks without entering their verdict and writes nothing in the checkout they read. Both waits
+come before the quality-report upload and check-run post, and before "Keep the bun test reports".
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need
