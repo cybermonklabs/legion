@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/origin.sh TestSampleModeGzipped, TestSampleModePlainJSONAndWorktree, TestBoundMode and TestReplayRefusesEmptyTarget call buildFixture, whose mergewindowtest.NewOrigin runs bash on ../mergewindow/testdata/origin.sh to build the fixture commit graph
+
 import (
 	"bytes"
 	"compress/gzip"
