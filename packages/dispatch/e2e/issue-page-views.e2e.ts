@@ -5892,11 +5892,13 @@ interface TypefaceLoad {
  *  may still be held. */
 const TYPEFACE_AFTER_HOLD_MS = 30_000;
 
-/** One cold load of `view` for A31, its frames read once the typeface has arrived and the load
- *  has settled. `heldUpTo` is the latest the typeface's file may be held, in ms from the
+/** One cold load of `view` for A31, its frames read once the typeface has arrived and the page
+ *  has drawn its rows. `heldUpTo` is the latest the typeface's file may be held, in ms from the
  *  navigation's start, 0 for a load whose file is not held. Until the typeface has arrived the
- *  load waits for nothing else: the load event waits for a held file, and `openView`'s wait for
- *  a quiet page counts it in flight and gives up after 30 s, before a hold of up to 60 s ends. */
+ *  load waits for nothing else: the load event waits for a held file. It waits for no quiet page
+ *  at all: A31 reads no load's cost, each load is a new document with a recorder of its own, and
+ *  the next navigation ends whatever this one left in flight; a quiet page's 30 s wait
+ *  (`expectLoadSettled`, which `openView` makes) failed a load whose file was held to the cap. */
 async function typefaceLoad(
   page: Page,
   seed: ViewsSeed,
@@ -5904,7 +5906,6 @@ async function typefaceLoad(
   where: string,
   heldUpTo: number
 ): Promise<TypefaceLoad> {
-  const traffic = watchApiRequests(page);
   await page.goto(presetPath(seed.key, view), { waitUntil: "commit" });
   // The typeface arrives only once the route lets its file go, at `heldUpTo` at the latest.
   await expect
@@ -5913,10 +5914,9 @@ async function typefaceLoad(
       timeout: heldUpTo + TYPEFACE_AFTER_HOLD_MS,
     })
     .toBe(true);
-  // With the file through, the load settles as `openView`'s does: its reads go quiet, the page
-  // draws the view row's controls and the view's rows (a page that waits for the typeface only
-  // now), and the outline draws the rest of its rows, so the next load starts from a quiet page.
-  await expectLoadSettled(traffic);
+  // With the file through, the page draws the view row's controls and the view's rows (a page
+  // that waits for the typeface only now), and the outline draws the rest of its rows: the row
+  // waits for those frames, not for a quiet page, since it reads frames and no load's cost.
   await expect
     .poll(
       () =>
