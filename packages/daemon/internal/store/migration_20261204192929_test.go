@@ -41,11 +41,11 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 // writes and reads by. The database it runs over holds two pull requests of LEGION-208, which has
 // no plan rows, on its one branch, legion/LEGION-208, in its repository (#41, merged, and #44,
 // open), a pull request of another repository on the same branch name that the issue links
-// (acme/gadgets#7), what each remembers of a settled head, a review decision, LEGION-209 held for
-// pull-requests, and the outbox's rows this release writes and the release before cannot read: a
-// read of a linked pull request, a read of the branches of the issue's tasks, a notice of each of
-// the three new kinds, and a merge-queue read that names its repository. It holds two more issues,
-// each with two open pull requests on one branch in one repository:
+// (acme/gadgets#7), what each remembers of a settled head, a review decision, and the outbox's
+// rows this release writes and the release before cannot read: a read of a linked pull request, a
+// read of the branches of the issue's tasks, a notice of each of the three new kinds, and a
+// merge-queue read that names its repository. It holds two more issues, each with two open pull
+// requests on one branch in one repository:
 //   - LEGION-210, the record of dispatch://INFRA-1276 under neutral names, with no plan rows and
 //     the default branch main: #3654 onto main and the draft #3955 onto legion/LEGION-210-ci-base,
 //     at one head, #3955 changed later;
@@ -59,11 +59,11 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 // a merged one, then the row on the issue's default branch, then the lowest number), and the other
 // is gone: #44 stays over the merged #41, #3654 over the draft #3955, and #52 over #50. The linked
 // one in acme/gadgets is gone too, each with its settled head, and #44 keeps its own, by the issue
-// and the branch again; the links, the review decisions and the hold's reason are gone, LEGION-209
-// stays held from merging; the rows of the new kinds and the row with a repository are gone, while
-// a merge-queue read of the release before and an older notice stay; outbox_kinds refuses each new
-// kind again (23503); and the version row is gone, so the roll-forward's Migrate runs the
-// migration again and the record reads #44 by its repository and number.
+// and the branch again; the links and the review decisions are gone; the rows of the new kinds and
+// the row with a repository are gone, while a merge-queue read of the release before and an older
+// notice stay; outbox_kinds refuses each new kind again (23503); and the version row is gone, so
+// the roll-forward's Migrate runs the migration again and the record reads #44 by its repository
+// and number.
 //
 // The faults it catches: a way back that keeps the row of the newest head or the highest number,
 // under which LEGION-210 keeps the draft #3955 and LEGION-211 keeps #50; and one that keeps the
@@ -104,10 +104,6 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets')`)
-	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo,
-		held_from, hold_reason)
-		values ('LEGION-209', 'LEGION-209', 'LEGION', 'the held issue', 'held', 1, 'in_progress', 'B', 1, 'acme/widgets', 'acme/widgets',
-		'merging', 'pull-requests')`)
 	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
 		values ('LEGION-210', 'LEGION-210', 'LEGION', 'the replayed issue', 'reviewing', 1, 'needs_review', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
 		('LEGION-211', 'LEGION-211', 'LEGION', 'the planned issue', 'reviewing', 1, 'needs_review', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
@@ -176,10 +172,6 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 	if shape := columnShape(t, store, "pull_requests", "review_decision"); shape != "" {
 		t.Fatalf("pull_requests.review_decision after the way back = %s, want it dropped", shape)
-	}
-	if got, want := rowsAsText(t, store, `select coalesce(held_from, '') || ' ' || coalesce(hold_reason, 'none') from issues where key = 'LEGION-209'`),
-		[]string{"merging none"}; strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("LEGION-209's hold after the way back = %q, want %q: held from merging, with no reason the release before cannot read", got, want)
 	}
 	if got, want := rowsAsText(t, store, `select kind || ' ' || payload::text from outbox order by id`), []string{
 		`merge_queue_read {"head": "h44", "number": 44}`,

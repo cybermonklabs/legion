@@ -783,14 +783,6 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason())); err != nil {
 				return err
 			}
-		case record.HeldFor(held, record.HoldForPullRequests):
-			if _, err := e.putScope(ctx, tx, &s); err != nil {
-				return err
-			}
-			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status,
-				fmt.Sprintf("the close of %s waits for the pull requests of its set that hold it", issue.Key))); err != nil {
-				return err
-			}
 		default:
 			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
 			switch {

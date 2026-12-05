@@ -679,12 +679,6 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
-// HoldForPullRequests is a hold that stands in place of an issue's close while a pull request of
-// its set holds that close, where no merge is in hand: a linked pull request still open, its read
-// still owed, or its repository unserved or unreadable. From is phase.Merging, and the hold ends
-// where no pull request of the set holds the close any longer, which closes the issue.
-const HoldForPullRequests HoldReason = "pull-requests"
-
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
@@ -1908,6 +1902,7 @@ type PullRequest struct {
 	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
 	// naming the read.
 	readBy string
+	// Pushes are the branch's pushes the daemon still reads: every push whose own move, its two
 	// heads, the record has not made (Moves) - a push still on its way from the head, a link of a
 	// chain still to complete, or one that returns the branch to a commit it held before
 	// (classify.unspentPushes) - in the order they were delivered, two pushes of the same two heads
@@ -1939,6 +1934,7 @@ type PullRequest struct {
 	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
 	ReviewDecision *ReviewDecision
 	State          PullRequestState
+	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's
 	// nullable `mergeable` field: MergeabilityUnknown while GitHub is still computing it (never a

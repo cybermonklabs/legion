@@ -384,7 +384,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		judged, err := e.judgeClose(ctx, tx, listed.Key, nil, "the boot's sweep")
+		judged, err := e.judgeClose(ctx, tx, listed.Key, "the boot's sweep")
 		if err != nil {
 			return err
 		}

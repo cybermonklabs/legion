@@ -1059,14 +1059,12 @@ const legionIssue = z.object({
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
   /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-   * the controller; from contract 219 `task-stopped` once its owner stopped its task with
+   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children; and from entry 20261204221307 (pull-requests) `pull-requests` while its
-   * close waits, from merging, for a pull request of its set with no merge in hand. A caller whose
-   * contract (the one it states, else its pod's lowest) is below the contract that added a reason
-   * is served an issue held for it with no `holdReason` (the daemon's value strip
-   * `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * open Dispatch children. A caller whose contract (the one it states, else its pod's
+   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
+   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held. The linger
    * suppression is `holdReason`'s alone:
    * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
@@ -1075,7 +1073,7 @@ const legionIssue = z.object({
    * stopped, whatever its tree is doing. A caller in a pod whose plugin declares a contract
    * below 75 is served every issue without `heldFrom` (the daemon's `withoutRecordFields`), so
    * every reader takes it as optional. */
-  holdReason: z.enum(["escalated", "task-stopped", "children", "pull-requests"]).optional(),
+  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
    * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
@@ -1348,9 +1346,7 @@ const legionBlockedIssue = z.object({
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
  * served each such row as `children_first`, the one word that strip stands another in for
- * (`heldReasonStandIn`). `pull_requests`, an issue whose close waits for a pull request of its set
- * with no merge in hand, came with entry 20261204221307 (pull-requests); a caller below it is
- * served each such row as `unclassified` with no `heldBy`.
+ * (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -1367,7 +1363,6 @@ export const LEGION_HELD_REASONS = [
   "accepted_ancestor",
   "children_before_retro",
   "task_stopped",
-  "pull_requests",
   "at_work",
   "unclassified",
 ] as const;

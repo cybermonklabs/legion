@@ -4328,7 +4328,9 @@ func designReview(decision DecisionKind) bool {
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
 // into a non-default branch recorded as the head of another issue's pull request
-// in the same project and repository. It closes no issue and moves no phase. The notice tells the architect
+// in the same project and repository. The merge of the issue's own pull request closes no issue
+// and moves no phase; the merge of a pull request the issue links holds its close no longer, so
+// the close is judged again (dispatch://INFRA-5910 D4). The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production
 // check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
 // of migration 20261130100000 deletes its unsent rows before rollback.

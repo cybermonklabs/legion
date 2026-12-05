@@ -647,7 +647,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 				return intake.Result{}, err
 			}
-			if _, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
+			if _, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -676,7 +676,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 		if pr.Linked {
-			if _, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged", prName(pr.Repo, pr.Number))); err != nil {
+			if _, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its linked pull request %s merged", prName(pr.Repo, pr.Number))); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -1238,7 +1238,7 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // (waitingForTree). Where no merge of the issue's task is in hand, the architect gets
 // `pr-closed-unmerged`.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, closed string) error {
-	judged, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
+	judged, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
 	switch {
 	case err != nil || judged.closed || len(judged.wait.holds) > 0:
 		return err

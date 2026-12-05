@@ -893,19 +893,14 @@ type Issue struct {
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
 	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not the
-	// owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest on
-	// its approval or its open Dispatch children (record.HoldForChildren), and `pull-requests` while
-	// its close waits, from merging, for a pull request of its set with no merge in hand
-	// (record.HoldForPullRequests). A hold of `task-stopped` or `children` is no architect's to retry
-	// or escalate: a later version of the plan starts a stopped task again, and a parent's retro
-	// starts once none of those holds it. A hold of `pull-requests` ends once no pull request of the
-	// set holds the close, which closes the issue. A caller below OwnerPlanContract is served no
-	// reason for `task-stopped` and `children`, and a caller below the contract entry that added
-	// `pull-requests` (pullRequestsContract) none for that one, held from merging all the same
-	// (withoutUnadmittedHoldReason). Absent otherwise, and absent while the issue's tree lingers or
-	// is closed: the record keeps the reason, and the view shows it again once the tree is
-	// re-admitted.
+	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
+	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
+	// on its approval or its open Dispatch children (record.HoldForChildren). A hold of either of
+	// the last two is no architect's to retry or escalate: a later version of the plan
+	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
+	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
+	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
+	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held. Unlike HoldReason it is shown whatever the issue's tree is doing:

@@ -15,9 +15,6 @@
         "pullRequests.*.task"
       ],
       "addValues": {
-        "holdReason": [
-          "pull-requests"
-        ],
         "pullRequests.*.mergeState": [
           "behind",
           "blocked",
@@ -50,12 +47,6 @@
         "issues.*.pullRequests.*.task"
       ],
       "addValues": {
-        "admission.held.*.reason": [
-          "pull_requests"
-        ],
-        "issues.*.holdReason": [
-          "pull-requests"
-        ],
         "issues.*.pullRequests.*.mergeState": [
           "behind",
           "blocked",
@@ -77,27 +68,6 @@
   "routes": [],
   "answerRows": [],
   "enumeratedRows": [
-    {
-      "answer": "state",
-      "keyPath": "admission.held.*.reason",
-      "values": [
-        "pull_requests"
-      ]
-    },
-    {
-      "answer": "state",
-      "keyPath": "issues.*.holdReason",
-      "values": [
-        "pull-requests"
-      ]
-    },
-    {
-      "answer": "issue-record",
-      "keyPath": "holdReason",
-      "values": [
-        "pull-requests"
-      ]
-    },
     {
       "answer": "state",
       "keyPath": "issues.*.pullRequests.*.state",

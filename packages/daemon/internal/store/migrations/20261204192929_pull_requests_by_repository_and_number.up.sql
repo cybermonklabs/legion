@@ -69,35 +69,33 @@
 -- before the way back of any earlier migration. The release before decodes an outbox row strictly
 -- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
 -- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the
--- payloads that name a pull request by its number; it reads no hold reason pull-requests; and it
--- writes pull_requests with `on conflict (issue, branch)`, which needs the key (issue, branch). So
--- the block deletes each row of the new kinds and removes them from outbox_kinds, deletes each
--- unsent notice of the three kinds and each row whose payload names a repo; ends the reason of
--- each hold for pull-requests, which leaves the issue held from merging with no reason; drops
--- pull_request_links; keeps, of each issue, the rows on the branch of a task of its plan at its
--- generation, in the issue's own repository (on legion/<KEY> where the issue has no plan rows
--- there, as 20261202072700's way back reads it), and of two rows on one branch the task's own pull
--- request by the plan's rule: an open row before a merged one, and a merged one before one closed
--- unmerged; then the row on the issue's default branch where the record holds one; then the lowest
--- number, so the record of INFRA-1276 keeps #3654 onto main and not the draft #3955 onto
--- legion/INFRA-1276-ci-base, which GitHub changed later at the same head. It deletes the others,
--- which takes the settled heads of each with them; keys pull_request_settled_heads by (issue,
--- branch, kind, head) again, filled from pull_requests by the repository and the number, with the
--- foreign key 20261202072700 wrote; drops pull_requests_issue and keys pull_requests by (issue,
--- branch) again with 0004's unique pull_requests_repo_branch, 20261102095707's index of the
--- repository and the number and 20261029120300's index of the open rows; drops review_decision;
--- and deletes its version row, which is owed to the roll-forward, so that it runs this file again.
+-- payloads that name a pull request by its number; and it writes pull_requests with
+-- `on conflict (issue, branch)`, which needs the key (issue, branch). So the block deletes each
+-- row of the new kinds and removes them from outbox_kinds, deletes each unsent notice of the three
+-- kinds and each row whose payload names a repo; drops pull_request_links; keeps, of each issue,
+-- the rows on the branch of a task of its plan at its generation, in the issue's own repository
+-- (on legion/<KEY> where the issue has no plan rows there, as 20261202072700's way back reads it),
+-- and of two rows on one branch the task's own pull request by the plan's rule: an open row before
+-- a merged one, and a merged one before one closed unmerged; then the row on the issue's default
+-- branch where the record holds one; then the lowest number, so the record of INFRA-1276 keeps
+-- #3654 onto main and not the draft #3955 onto legion/INFRA-1276-ci-base, which GitHub changed
+-- later at the same head. It deletes the others, which takes the settled heads of each with them;
+-- keys pull_request_settled_heads by (issue, branch, kind, head) again, filled from pull_requests
+-- by the repository and the number, with the foreign key 20261202072700 wrote; drops
+-- pull_requests_issue and keys pull_requests by (issue, branch) again with 0004's unique
+-- pull_requests_repo_branch, 20261102095707's index of the repository and the number and
+-- 20261029120300's index of the open rows; drops review_decision; and deletes its version row,
+-- which is owed to the roll-forward, so that it runs this file again.
 -- What the way back costs is the row of each linked pull request and of each other pull request on
--- a task's branch, and what each remembered of its settled heads, each review decision, each link
--- and each hold for pull-requests: the earlier release reads none of them, and the roll-forward's
--- daemon reads each linked pull request again from the issue's links.
+-- a task's branch, and what each remembered of its settled heads, each review decision and each
+-- link: the earlier release reads none of them, and the roll-forward's daemon reads each linked
+-- pull request again from the issue's links.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
 -- delete from outbox_kinds where kind in ('pull_request_link_read', 'pull_request_branch_read');
 -- delete from outbox where kind = 'notice' and payload->>'kind' in ('pr-closed-others-open', 'pr-holds-close', 'pr-link-refused');
 -- delete from outbox where kind in ('merge_queue_read', 'merge_queue_removal', 'conflict_confirm', 'merge_forward') and payload ? 'repo';
--- update issues set hold_reason = null where hold_reason = 'pull-requests';
 -- drop table pull_request_links;
 -- delete from pull_requests pr where not exists (select 1 from issues i where i.key = pr.issue
 --   and lower(pr.repo) in (lower(i.repo), lower(i.github_repo))

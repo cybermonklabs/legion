@@ -1,7 +1,5 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
-
 // 20261204221307 pull-requests: dispatch://INFRA-5910 -- the pull requests of an issue are a set,
 // each pull request on the branch of its plan's task, the task's own and each other on that branch,
 // and each pull request the issue links, in any repository (D2), and the state shows each of them.
@@ -31,22 +29,11 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // a key it does not name, and `pullRequest` is all it reads of an issue's pull requests. The band
 // takes no key another band takes.
 //
-// The entry adds a hold as well: an issue whose close waits, from merging, for a pull request of
-// its set, one that is open, whose read is still owed, or whose repository Legion does not serve or
-// cannot read, where no merge is in hand to wait with (record.HoldForPullRequests). Such an issue is
-// held with `holdReason` `pull-requests` and stands in `admission.held` under the word
-// `pull_requests` (record.HeldPullRequests), with no `heldBy`. Each word is a value of an older
-// enumerated field, which this entry adds to answers.go's holdReasons and heldReasons
-// (enumeratedValues), so a value strip holds each back from a caller below it, by the contract it
-// states, else its pod's lowest: such an issue is served held from merging with no reason
-// (withoutUnadmittedHoldReason), as a hold of no reason is served, and its row of
-// `admission.held` as `unclassified` with no `heldBy` (withoutUnadmittedHeldWords), since no word
-// of that reader names it. Both strips follow the declared table, so this entry adds no row of
-// `valueStrips`. `pullRequests.*.state` and `pullRequests.*.mergeState` are enumerated rows of
-// this entry (enumeratedFields), with the words of `pullRequest`'s own two fields
-// (answers.go's pullRequestStateWords and mergeStateWords), each recorded whole at it, since the
-// key arrived with the entry. `packages/contracts/src/legion-api.ts` mirrors `pullRequests`, the
-// reason and the word. No request a plugin sends moves.
+// `pullRequests.*.state` and `pullRequests.*.mergeState` are enumerated rows of this entry
+// (enumeratedFields), with the words of `pullRequest`'s own two fields (answers.go's
+// pullRequestStateWords and mergeStateWords), each recorded whole at it, since the key arrived with
+// the entry. `packages/contracts/src/legion-api.ts` mirrors `pullRequests`. No request a plugin
+// sends moves.
 //
 // The record of the set is migration `20261204192929_pull_requests_by_repository_and_number`,
 // which keys `pull_requests` by repository and number and keeps an issue's links to pull requests
@@ -70,14 +57,6 @@ func init() {
 			// either is served down.
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.state", Values: setPullRequestStates},
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.mergeState", Values: setMergeStates},
-		},
-		enumeratedValues: []enumeratedValues{
-			{answer: AnswerState, keyPath: issueKeyPath + "holdReason", values: []EnumeratedValue{
-				{Value: string(record.HoldForPullRequests), Since: pullRequestsContract},
-			}},
-			{answer: AnswerState, keyPath: "admission.held.*.reason", values: []EnumeratedValue{
-				{Value: string(record.HeldPullRequests), Since: pullRequestsContract},
-			}},
 		},
 	})
 }

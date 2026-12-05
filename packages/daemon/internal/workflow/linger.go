@@ -274,7 +274,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// reads its record again and leaves an ancestor whose close a pull request of its set holds
 	// where it stands (closeMerged).
 	for _, ancestor := range above {
-		if _, err := e.judgeClose(ctx, tx, ancestor.Key, nil, fmt.Sprintf("%s beneath it left the workflow", issue.Key)); err != nil {
+		if _, err := e.judgeClose(ctx, tx, ancestor.Key, fmt.Sprintf("%s beneath it left the workflow", issue.Key)); err != nil {
 			return err
 		}
 	}
@@ -514,79 +514,22 @@ type judgedClose struct {
 }
 
 // judgeClose is the one judge again of the close of the issue keyed key, at each fact that makes
-// what holds that close smaller (dispatch://INFRA-5910 decision 9), why naming the fact for the log
-// and merge the merge it follows, nil for none: the departure of an issue beneath it (leave), the
-// boot's sweep (sweepMerged), the merge of a pull request of its set that is not the issue's own
-// (mergedNotOwn), the merge of a linked pull request that is a task's own outside merging, or that
-// went into another issue's branch (merged), the close with no merge of the last open pull request
-// of its set that held its close (lastClosed, from pullRequestBranchRead), and a change of its
-// links (takeLinks, pullRequestLinkRead, refuseLinkOfAnotherIssue). It reads the issue again, and
-// does nothing where the issue awaits no merge (awaitsMerge). An issue held for its pull requests
-// (record.HoldForPullRequests) is released where no link of its set holds the close any longer
-// (releaseHeldClose). Any other closes its merge in hand (closeAwaitingMerge), which owns every
-// condition of the close (closeMerged).
-func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, key string, merge *record.PullRequest, why string) (judgedClose, error) {
+// what holds that close smaller (dispatch://INFRA-5910 decision 9), why naming the fact for the
+// log: the departure of an issue beneath it (leave), the boot's sweep (sweepMerged), the merge of a
+// pull request of its set that is not the issue's own (mergedNotOwn), the merge of a linked pull
+// request that is a task's own outside merging, or that went into another issue's branch (merged),
+// the close with no merge of the last open pull request of its set that held its close
+// (lastClosed, from pullRequestBranchRead), and a change of its links (takeLinks,
+// pullRequestLinkRead, refuseLinkOfAnotherIssue). It reads the issue again, does nothing where the
+// issue awaits no merge (awaitsMerge), and closes its merge in hand (closeAwaitingMerge), which
+// owns every condition of the close (closeMerged). An issue with no merge in hand stays where it
+// stands, its close waiting for its merge.
+func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, key, why string) (judgedClose, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !awaitsMerge(*issue) {
 		return judgedClose{}, err
 	}
-	if record.HeldFor(*issue, record.HoldForPullRequests) {
-		return e.releaseHeldClose(ctx, tx, *issue, merge, why)
-	}
 	return e.closeAwaitingMerge(ctx, tx, *issue, why)
-}
-
-// releaseHeldClose ends the hold of issue for its pull requests (record.HoldForPullRequests) once
-// no link of its set holds its close any longer (setHolds), and the issue closes. While a link
-// still holds the close, the architect is told of each such link no notice named yet (tellHolds),
-// and the hold stands.
-func (e *Engine) releaseHeldClose(ctx context.Context, tx pgx.Tx, issue record.Issue, merge *record.PullRequest, why string) (judgedClose, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil {
-		return judgedClose{}, err
-	}
-	if len(holds) > 0 {
-		return judgedClose{wait: closeWait{holds: holds}}, e.tellHolds(ctx, tx, issue, holds)
-	}
-	last, err := e.lastMerge(ctx, tx, issue.Key, merge)
-	if err != nil {
-		return judgedClose{}, err
-	}
-	status := PhaseStatus(phase.Done)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
-		return judgedClose{}, err
-	}
-	issue.Status = status
-	if err := e.endTaskWithLeave(ctx, tx, &issue, status); err != nil {
-		return judgedClose{}, err
-	}
-	e.logOnCommit(ctx, "workflow: no pull request of its set holds the close of an issue held for them any longer, and it leaves the workflow",
-		"issue", issue.Key, "tree", issue.Tree, "lastMerge", last, "why", why)
-	return judgedClose{closed: true}, e.leave(ctx, tx, issue, status)
-}
-
-// lastMerge is the last merge of the set of issue's pull requests as the close of an issue with no
-// merge in hand names it (releaseHeldClose, decision 11), as owner/name#number: merge, the merge the
-// judge follows, where one is given; else the merged pull request of the set (pullRequestSet) that
-// GitHub changed last (record.PullRequest.ChangedAfter); "" where none merged.
-func (e *Engine) lastMerge(ctx context.Context, tx pgx.Tx, issue string, merge *record.PullRequest) (string, error) {
-	if merge != nil {
-		return prName(merge.Repo, merge.Number), nil
-	}
-	set, err := e.pullRequestSet(ctx, tx, issue)
-	if err != nil {
-		return "", err
-	}
-	var last *record.PullRequest
-	for at := range set {
-		if pr := &set[at]; pr.State == record.PullRequestMerged && (last == nil || pr.ChangedAfter(last)) {
-			last = pr
-		}
-	}
-	if last == nil {
-		return "", nil
-	}
-	return prName(last.Repo, last.Number), nil
 }
 
 // closeAwaitingMerge closes merged when its own merge was waiting on the issues beneath it or on a
@@ -621,9 +564,8 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 }
 
 // awaitsMerge says whether issue awaits its merge: in merging, or held from merging (a failed
-// merger's claim, an escalation, a stopped task's, the hold the upgrade's data move left an issue
-// that was held in production_check, or the hold of an issue whose close waits for a pull request
-// of its set, record.HoldForPullRequests).
+// merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move left an
+// issue that was held in production_check).
 func awaitsMerge(issue record.Issue) bool {
 	return issue.Phase == phase.Merging || issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == phase.Merging
 }
@@ -694,8 +636,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of
 // its own (handOver). A root that stayed done hands over every member it leaves in the workflow,
 // whatever phase that member stands in. A root that did not stay done hands over only a member
-// standing at phase.Merging or held for its pull requests that is left with a merge the close
-// would end (mergeToLand), and nothing else. It is read
+// standing at phase.Merging that is left with a merge the close would end (mergeToLand), and
+// nothing else. It is read
 // before the close's own writes, because what the close hands over is also what it does not warn
 // about: a decision a person made on one of these members, or on an issue below one, is owed to
 // that member's architect once it is re-admitted, not left behind by this tree
@@ -770,10 +712,10 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			continue
 		}
 		if !done {
-			// The phase gate is this clause's own: a member held from merging for another reason
-			// keeps its merge open in the tree while that merge can land (mergeCanLand), and this
-			// clause does not hand it over.
-			if member.Phase != phase.Merging && !record.HeldFor(member, record.HoldForPullRequests) {
+			// The phase gate is this clause's own: a member held from merging keeps its merge open
+			// in the tree while that merge can land (mergeCanLand), and this clause does not hand it
+			// over.
+			if member.Phase != phase.Merging {
 				continue
 			}
 			toLand, err := e.mergeToLand(ctx, tx, member)
@@ -791,25 +733,22 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 
 // mergeToLand says whether member, which awaits its merge (awaitsMerge), is left with a merge the
 // close of its tree would end: its own pull request is still open, or a link of its set holds its
-// close (setHolds) over a merge in hand or over the hold for its pull requests
-// (record.HoldForPullRequests). The close's hand-over asks it of a member that stands in merging or
-// is held for its pull requests (unfinishedHandOvers' non-done clause), and the end rule of a merge
-// of any member that awaits it (mergeCanLand), a member held from merging for another reason
-// among them.
+// close (setHolds) over a merge in hand. The close's hand-over asks it of a member that stands in
+// merging (unfinishedHandOvers' non-done clause), and the end rule of a merge of any member that
+// awaits it (mergeCanLand), a member held from merging among them.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
 	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
-	if err != nil {
+	if err != nil || pr == nil {
 		return false, err
 	}
-	if pr != nil && pr.State == record.PullRequestOpen {
+	switch pr.State {
+	case record.PullRequestOpen:
 		return true, nil
+	case record.PullRequestMerged:
+		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
+		return len(holds) > 0, err
 	}
-	inHand := pr != nil && pr.State == record.PullRequestMerged
-	if !inHand && !record.HeldFor(member, record.HoldForPullRequests) {
-		return false, nil
-	}
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
-	return len(holds) > 0, err
+	return false, nil
 }
 
 // handOver writes the durable fence before queuing the one Dispatch PATCH that sets the child todo

@@ -1376,9 +1376,8 @@ test("the state golden carries an issue at step and the role of the deployment t
 
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and entry 20261204221307 (pull-requests) added `pull_requests`, an issue
-// whose close waits for a pull request of its set, after `task_stopped`.
+// `design_gate`, and contract 219 added `children_before_retro` and `task_stopped` after
+// `accepted_ancestor`.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
@@ -1393,7 +1392,6 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
-    "pull_requests",
     "at_work",
     "unclassified",
   ]);
@@ -2796,10 +2794,8 @@ const PULL_REQUESTS = [
 
 // Entry 20261204221307 (pull-requests): each issue carries each pull request of its set under
 // `pullRequests`, each the pull request view with its task and whether the issue links it, and
-// `pullRequest` is the newest open one of them; an issue whose close waits for a pull request of
-// its set with no merge in hand is held from merging for `pull-requests`. Both parse, a pull
-// request of the set outside the three words of `state` is refused, and so is a `linked` that is
-// no boolean.
+// `pullRequest` is the newest open one of them. That parses, a pull request of the set outside the
+// three words of `state` is refused, and so is a `linked` that is no boolean.
 test("an issue's pullRequests carry each pull request of its set", () => {
   const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
   const issue = state.issues["LEGION-208"];
@@ -2809,13 +2805,9 @@ test("an issue's pullRequests carry each pull request of its set", () => {
   issue.pullRequests = structuredClone(PULL_REQUESTS);
   issue.pullRequest = structuredClone(PULL_REQUESTS[0]);
   delete (issue.pullRequest as Record<string, unknown>).linked;
-  issue.phase = "held";
-  issue.heldFrom = "merging";
-  issue.holdReason = "pull-requests";
   const parsed = LegionStateResponse.safeParse(state);
   expect(parsed.error?.issues ?? []).toEqual([]);
   expect(parsed.data?.issues["LEGION-208"]?.pullRequests).toEqual(PULL_REQUESTS);
-  expect(parsed.data?.issues["LEGION-208"]?.holdReason).toBe("pull-requests");
 
   for (const wrong of [{ state: "draft" }, { linked: "yes" }, { task: "" }]) {
     issue.pullRequests = [{ ...PULL_REQUESTS[0], ...wrong }];

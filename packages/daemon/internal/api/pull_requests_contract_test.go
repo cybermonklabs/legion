@@ -49,7 +49,7 @@ func (pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 }
 
 // pullRequestsEntry is the number this build gives the contract entry that added each issue's
-// `pullRequests`, the hold reason `pull-requests` and its held word `pull_requests`.
+// `pullRequests`.
 func pullRequestsEntry(t *testing.T) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -132,15 +132,8 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // numbers, each marked linked or not, with no task, since the issue has no plan rows. The record
 // route serves the issue as the state does.
 //
-// LEGION-402 is held from merging for pull-requests, where no merge was in hand to wait with. A
-// caller at the entry reads the reason and the held word `pull_requests`; a caller below it reads
-// the issue held from merging with no reason, as a hold of no reason is served
-// (withoutUnadmittedHoldReason), and the held row as `unclassified`, as every word its reader does
-// not admit is served (withoutUnadmittedHeldWords).
-//
 // The faults it catches are a body below the entry that carries `pullRequests`, which that reader
-// refuses whole, a `pullRequest` that is the issue's merge while a newer one of its set is open, and
-// a hold reason or a held word served to a reader that does not admit it.
+// refuses whole, and a `pullRequest` that is the issue's merge while a newer one of its set is open.
 func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
@@ -150,26 +143,20 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", pullRequestsProject, err)
 	}
-	const open, held = "LEGION-401", "LEGION-402"
-	root := func(key string, at phase.Phase, status, rank string) record.Issue {
-		return record.Issue{Key: key, Tree: key, Project: pullRequestsProject, Title: key, Phase: at, Generation: 1, Status: status,
-			Rank: rank, HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	}
-	heldIssue := root(held, phase.Held, "needs_review", "B")
-	heldIssue.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldForPullRequests}
+	const open = "LEGION-401"
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		for _, issue := range []record.Issue{root(open, phase.Implementing, "in_progress", "A"), heldIssue} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
-				return err
-			}
-			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
-				return err
-			}
-			// The person's approval of each root's spec, so neither root's tree is held by its gate.
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + issue.Key,
-				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
-				return err
-			}
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: open, Tree: open, Project: pullRequestsProject, Title: open, Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		if _, err := records.OpenTreeLifecycle(ctx, tx, token, open, treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
+		// The person's approval of the root's spec, so its tree is not held by its gate.
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: open, Step: record.DesignStepSpec, ArtifactID: "artifact-" + open,
+			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
+			return err
 		}
 		for _, pr := range []record.PullRequest{
 			{Issue: open, Repo: "acme/widgets", Number: 40, Branch: claim.IssueBranch(open), Base: "main", HeadSHA: "4040404040404040404040404040404040404040",
@@ -188,22 +175,16 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool()}).Handler
 	for _, tc := range []struct {
-		name       string
-		contract   int
-		set        []string
-		holdReason string
-		heldWord   record.HeldReason
+		name     string
+		contract int
+		set      []string
 	}{
 		{name: "a caller stating the entry", contract: entry,
-			set:        []string{`acme/gadgets#7 task="" linked=true`, `acme/widgets#40 task="" linked=false`},
-			holdReason: string(record.HoldForPullRequests), heldWord: record.HeldPullRequests},
-		{name: "a caller stating the contract before it", contract: entry - 1, heldWord: record.HeldUnclassified},
+			set: []string{`acme/gadgets#7 task="" linked=true`, `acme/widgets#40 task="" linked=false`}},
+		{name: "a caller stating the contract before it", contract: entry - 1},
 	} {
 		var body struct {
-			Issues    map[string]map[string]json.RawMessage `json:"issues"`
-			Admission struct {
-				Held []api.HeldIssue `json:"held"`
-			} `json:"admission"`
+			Issues map[string]map[string]json.RawMessage `json:"issues"`
 		}
 		if err := json.Unmarshal(stateServedAt(t, handler, "/legion/v1/state", tc.contract), &body); err != nil {
 			t.Fatalf("%s: decode the state: %v", tc.name, err)
@@ -221,27 +202,5 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 			t.Errorf("%s: the record of %s serves the pull request %s and the set %q (key carried %t), want what the state serves, %s and %q",
 				tc.name, open, got.pullRequest, got.set, got.set != nil, want.pullRequest, want.set)
 		}
-
-		stands, from, reason := wordOf(t, body.Issues[held], "phase"), wordOf(t, body.Issues[held], "heldFrom"), wordOf(t, body.Issues[held], "holdReason")
-		if stands != string(phase.Held) || from != string(phase.Merging) || reason != tc.holdReason {
-			t.Errorf("%s: %s is served at %q held from %q for %q, want held from merging for %q", tc.name, held, stands, from, reason, tc.holdReason)
-		}
-		if row, named := heldRow(body.Admission.Held, held); !named || row.Reason != tc.heldWord {
-			t.Errorf("%s: admission.held names %s as %+v, want the word %s", tc.name, held, body.Admission.Held, tc.heldWord)
-		}
 	}
-}
-
-// wordOf is the string issue carries under key, "" where it carries none.
-func wordOf(t *testing.T, issue map[string]json.RawMessage, key string) string {
-	t.Helper()
-	raw, carried := issue[key]
-	if !carried {
-		return ""
-	}
-	var word string
-	if err := json.Unmarshal(raw, &word); err != nil {
-		t.Fatalf("decode %s %s: %v", key, raw, err)
-	}
-	return word
 }

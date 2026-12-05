@@ -131,7 +131,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		name := prName(link.Repo, link.Number)
 		e.logOnCommit(ctx, "workflow: a link of an issue to a pull request moved to another issue", "from", holder.Key, "to", issue.Key, "pullRequest", name)
-		if _, err := e.judgeClose(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
+		if _, err := e.judgeClose(ctx, tx, holder.Key, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
 			return false, err
 		}
 	}
@@ -152,7 +152,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			}
 		}
 	}
-	judged, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
+	judged, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
 	return judged.closed, err
 }
 
@@ -284,7 +284,7 @@ func (e *Engine) refuseLinkAsOf(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, other); err != nil {
 		return err
 	}
-	_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as %s's", prName(link.Repo, link.Number), other))
+	_, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its link of %s is refused as %s's", prName(link.Repo, link.Number), other))
 	return err
 }
 
@@ -397,7 +397,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		if err := e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedFork, fact.HeadRepo); err != nil {
 			return intake.Result{}, err
 		}
-		_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
+		_, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its link of %s is refused as a fork's", name))
 		return intake.Result{}, err
 	}
 	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
@@ -426,11 +426,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	}
 	if recorded != nil {
 		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
-			var merge *record.PullRequest
-			if recorded.State == record.PullRequestMerged {
-				merge = recorded
-			}
-			_, err := e.judgeClose(ctx, tx, issue.Key, merge, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
+			_, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
@@ -456,7 +452,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	if fact.State == record.PullRequestMerged {
 		return e.linkReadOf(ctx, tx, fact, pr)
 	}
-	_, err = e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
+	_, err = e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("its linked %s is read %s", name, pr.State))
 	return intake.Result{}, err
 }
 
@@ -489,13 +485,13 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // architect is told (`pr-merged`). In reviewing, the round is asked again (reaskRound, on s, the
 // scope pr's facts are read on), so the merge ends the review of that pull request alone. The links
 // that hold the issue's close lose one where pr is linked (setHolds), so the close is judged again
-// (judgeClose), with pr the merge it follows. While the issue was in the workflow before that judge,
-// it then opens the production check of pr's merge (openCheck, idempotent through checksMerge):
-// after judgeClose so a close on an earlier task merge does not overwrite pr's check with that
-// earlier merge's check or suspend pr's first look behind beginLinger. openCheck reads the issue as
-// the judge left it, so a judge that closed the issue starts the check's first look at once, and one
-// that left it in the workflow opens the check with no look until its close. A pull request that is
-// neither linked nor on a branch held by the issue is none of its set, and its merge tells nobody.
+// (judgeClose). While the issue was in the workflow before that judge, it then opens the production
+// check of pr's merge (openCheck, idempotent through checksMerge): after judgeClose so a close on
+// an earlier task merge does not overwrite pr's check with that earlier merge's check or suspend
+// pr's first look behind beginLinger. openCheck reads the issue as the judge left it, so a judge
+// that closed the issue starts the check's first look at once, and one that left it in the workflow
+// opens the check with no look until its close. A pull request that is neither linked nor on a
+// branch held by the issue is none of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
@@ -511,7 +507,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}
-	if _, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name)); err != nil {
+	if _, err := e.judgeClose(ctx, tx, issue.Key, fmt.Sprintf("pull request %s merged", name)); err != nil {
 		return err
 	}
 	if !wasInWorkflow {
@@ -638,10 +634,9 @@ func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.
 // one `pr-holds-close` that names each such pull request as owner/name#number, why it holds the
 // close and the way out of the hold (heldLink.why), and marks each link it named told, so no later
 // pass names it again: the close of a merge in hand (closeMerged), at the merge, at a child's
-// leave, at each boot, and the hold of an issue with no merge in hand (holdForPullRequests,
-// releaseHeldClose) all call it while the close waits, and the architect hears each link once. A
-// new generation clears the marks (record.Store.ClearGeneration). Holds whose links were all named
-// tell nothing.
+// leave and at each boot, calls it while the close waits, and the architect hears each link once.
+// A new generation clears the marks (record.Store.ClearGeneration). Holds whose links were all
+// named tell nothing.
 func (e *Engine) tellHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, holds []heldLink) error {
 	var untold []heldLink
 	for _, held := range holds {
