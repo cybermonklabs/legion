@@ -286,9 +286,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
-	// A session reply can hold its attempt and need KEY SHARE on the message through its FK. The
-	// lock's wait lifts only the session's default statement_timeout (store.ExecLockWait).
-	if err := store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
+	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `

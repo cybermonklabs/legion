@@ -6,7 +6,7 @@ paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, pa
 ---
 `cmd/dispatch` reads boot configuration and assembles Dispatch.
 Most of the subsystems it assembles have child notes below.
-The server's wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency.
+`accesslog` imports `internal/contracts` for the header and query parameter it reads a page's build from and the upload and message sources its access line writes, which is the `contracts` edge, and the server's other wire types match the language-neutral contracts by rule, not by a Go source dependency.
 Some packages it composes, for example `dashboard`, `processes`, `roles` and `testlimits`, have no note of their own and stay under the root note `envoy`; `roles` also serves the infra component (`infra/gcp/dispatch_roles.go`).
 
 `DISPATCH_ROLES` accepts a comma-separated list of distinct `api`, `rooms` and `worker` roles; `all` on its own or an empty setting selects all three.

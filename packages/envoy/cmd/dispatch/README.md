@@ -3053,7 +3053,7 @@ Each helper waits so for every caller, a request writer, a background pass and a
 
 - A document's room (`lockDocumentRoom`), a project's documents (`LockProjectArtifacts`), a project's copied asks (`lockProjectCopies`), a document's conditional edit queue (`lockConditionalEditQueue`) and a settlement's take of the document's revision fence row (`lockSettlementFence`), in `docs`.
 
-- A conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms, a person's marks, the row of the message a delivery is accepted on (`lockDeliveredMessage`) and of the parent a reply names a block of (`queueReplyParentMessageLock`), and the Inbox's rows under its own 10 s: the Agent threads' roots (`lockInboxAgentRoots`), the caller's dismissals of them (`lockInboxAgentThreads`) and the caller's threads (`lockInboxThreads`), in `api`.
+- A conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms, a person's marks, the rows of the messages a stop withdraws (`lockWithdrawnMessages`), the row of the message a delivery is accepted on (`lockDeliveredMessage`) and of the parent a reply names a block of (`queueReplyParentMessageLock`), and the Inbox's rows under its own 10 s: the Agent threads' roots (`lockInboxAgentRoots`), the caller's dismissals of them (`lockInboxAgentThreads`) and the caller's threads (`lockInboxThreads`), in `api`.
 
 - A group's name, the Slack channels and an owner's groups, in `access`; a person's machine-login approvals (`store.LockMachineLoginApprovals`) and the per-person session-owner locks of `store.RecordReachedProjects`.
 

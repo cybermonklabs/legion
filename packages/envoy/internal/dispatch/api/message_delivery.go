@@ -312,6 +312,14 @@ func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
 	return store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id)
 }
 
+// lockWithdrawnMessages takes the rows of the messages a stop withdraws, ids, in tx, in id order,
+// a wait that lifts only the session's default statement_timeout (store.ExecLockWait). It is FOR
+// NO KEY UPDATE, as lockDeliveredMessage's lock is, because a session reply can hold its attempt
+// and need KEY SHARE on the message through its FK.
+func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, ids)
+}
+
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under
 // the message's lock, carrying the frame, the listener resolution and the urgency it is sent
 // with. The urgency is the one the attempt's row recorded (message_deliveries.urgency), so every
