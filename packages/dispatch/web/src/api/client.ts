@@ -724,6 +724,19 @@ export function agentMessageRequest(
   );
 }
 
+/** `POST /api/v1/agents/{session_id}/interrupts`: a stop of the named turn (`interruptAgent`). */
+export function interruptRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v1/agents/{session_id}/interrupts",
+    { session_id: sessionID },
+    input
+  );
+}
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
   return writeRequest(
@@ -1839,6 +1852,14 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.send(agentMessageRequest(sessionID, input), bounds);
+  }
+
+  interruptAgent(
+    sessionID: string,
+    input: Body<"/api/v1/agents/{session_id}/interrupts", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.send(interruptRequest(sessionID, input), bounds);
   }
 
   listAgentMessages(sessionID: string) {

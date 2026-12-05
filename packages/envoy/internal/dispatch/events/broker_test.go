@@ -77,6 +77,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "a person's comment", event: model.Event{Type: "comment.created", Actor: person}, quiet: false},
 		{name: "a delivery receipt", event: model.Event{Type: "comment.delivery", Actor: agent}, quiet: true},
 		{name: "a message receipt", event: model.Event{Type: "message.delivery", Actor: person}, quiet: true},
+		{name: "a message withdrawn by a stop", event: model.Event{Type: "message.withdrawn", Actor: person}, quiet: true},
 		{name: "an anchor refresh", event: model.Event{Type: "comment.anchor_refreshed", Actor: person}, quiet: true},
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
@@ -849,5 +850,28 @@ func TestEventIDSequenceCachesOneValue(t *testing.T) {
 	}
 	if cache != 1 {
 		t.Fatalf("events_id_seq caches %d values, want 1", cache)
+	}
+}
+
+func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	event := model.Event{
+		Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageWithdrawnEventPayload{MessageID: "a-message", Attempt: 2,
+			SessionID: "stopped", Target: "session:recipient", TurnID: "turn"},
+	}
+	for _, owner := range []struct {
+		issue *string
+		key   string
+	}{
+		{nil, "agent:recipient"},
+		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
+	} {
+		event.IssueKey = owner.issue
+		key, err := eventOwnerKey(event)
+		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
+			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
 	}
 }

@@ -21,8 +21,9 @@
 //     model or thinking switch: model.IsSessionSwitch), which keeps "no live session <id>", or the
 //     message's project is private, which no session with no record sees and the withheld text
 //     fails, or the server queues nothing for an unknown session. Its receipt names no title, and
-//     nothing accepts it or replies to it. A message to a role whose holder the reader may not learn
-//     of reads as one to a role nobody holds: failed with the listener's words, naming no session.
+//     nothing accepts it, replies to it or withdraws it: no session answers a stop request sent to
+//     an id that does not exist. A message to a role whose holder the reader may not learn of reads
+//     as one to a role nobody holds: failed with the listener's words, naming no session.
 //
 // A pending attempt stays pending, as a missing id's is until its send settles, and an attempt
 // with no state, which a read at a past time leaves out, stays as it is.
@@ -246,7 +247,7 @@ func missingMessageOutcome(target, delivery, state string, fact MessageFacts, qu
 
 // missingMessage is attempt, of a message to target, as it reads where no session the reader may
 // learn of holds target (missingMessageOutcome): naming the session a session route names, and
-// none for a role route, with nothing accepted or replied.
+// none for a role route, with nothing accepted, replied or withdrawn.
 func missingMessage(target string, attempt model.MessageDelivery, fact MessageFacts, queues bool) model.MessageDelivery {
 	if attempt.State == "" {
 		return attempt
@@ -269,6 +270,7 @@ func missingMessage(target string, attempt model.MessageDelivery, fact MessageFa
 	attempt.ReplyID = nil
 	attempt.AcceptedAt = nil
 	attempt.AcceptedAs = nil
+	attempt.WithdrawnAt = nil
 	return attempt
 }
 
@@ -309,9 +311,10 @@ func MaskMessages(hidden map[string]bool, facts map[MessageAttempt]MessageFacts,
 }
 
 // Posted is what one event's payload holds of deliveries: the session a receipt names (a
-// comment.delivery's pin, else the session its target names; a message.delivery's and a
-// message.accepted's session_id), and the mention rows and attempts a comment or a message event
-// carries with its post (model.CommentEventPayload and model.MessageEventPayload embed the post).
+// comment.delivery's pin, else the session its target names; a message.delivery's,
+// message.accepted's and message.withdrawn's session_id), and the mention rows and attempts a
+// comment or a message event carries with its post (model.CommentEventPayload and
+// model.MessageEventPayload embed the post).
 type Posted struct {
 	receiptSession string
 	receipt        bool
@@ -334,7 +337,7 @@ func ReadPosted(eventType string, payload []byte) Posted {
 		if json.Unmarshal(payload, &receipt) == nil {
 			found.receiptSession, found.receipt = mentionSession(receipt.SessionID, receipt.Target)
 		}
-	case eventType == "message.delivery" || eventType == "message.accepted":
+	case eventType == "message.delivery" || eventType == "message.accepted" || eventType == "message.withdrawn":
 		var receipt struct {
 			MessageID string `json:"message_id"`
 			Attempt   int    `json:"attempt"`
@@ -404,15 +407,16 @@ func (found Posted) HiddenAttempts(eventType string, hidden map[string]bool) []M
 
 // MaskPayload is payload, the payload of event eventID of eventType, as a reader that may not learn
 // of the hidden sessions reads it: rewritten where it names a delivery to one, with its other keys
-// as stored so a key a later release adds stays, and drop for a message.accepted of one, since a
-// session id that does not exist accepts nothing. rewritten is false, and the payload nil, where
-// nothing it names is hidden. A rewritten payload is in Canonical form, the order jsonb stores a
-// payload in, so it lists its keys as a stored payload the mask leaves as it is does.
+// as stored so a key a later release adds stays, and drop for a message.accepted or a
+// message.withdrawn of one, since a session id that does not exist accepts nothing and withdraws
+// nothing. rewritten is false, and the payload nil, where nothing it names is hidden. A rewritten
+// payload is in Canonical form, the order jsonb stores a payload in, so it lists its keys as a
+// stored payload the mask leaves as it is does.
 func MaskPayload(
 	eventType string, eventID int64, payload []byte, found Posted, hidden map[string]bool,
 	facts map[MessageAttempt]MessageFacts, queues bool,
 ) (masked json.RawMessage, rewritten, drop bool, err error) {
-	if found.receipt && hidden[found.receiptSession] && eventType == "message.accepted" {
+	if found.receipt && hidden[found.receiptSession] && (eventType == "message.accepted" || eventType == "message.withdrawn") {
 		return nil, false, true, nil
 	}
 	var keys map[string]json.RawMessage
@@ -689,7 +693,8 @@ func sameCommentAttempt(a, b model.CommentDelivery) bool {
 func sameMessageAttempt(a, b model.MessageDelivery) bool {
 	return a.State == b.State && deref(a.Error) == deref(b.Error) && a.SessionID == b.SessionID &&
 		deref(a.EnvelopeID) == deref(b.EnvelopeID) && a.Duplicate == b.Duplicate &&
-		deref(a.ReplyID) == deref(b.ReplyID) && (a.AcceptedAt == nil) == (b.AcceptedAt == nil)
+		deref(a.ReplyID) == deref(b.ReplyID) && (a.AcceptedAt == nil) == (b.AcceptedAt == nil) &&
+		(a.WithdrawnAt == nil) == (b.WithdrawnAt == nil)
 }
 
 // deref is the text value points to, "" for nil.

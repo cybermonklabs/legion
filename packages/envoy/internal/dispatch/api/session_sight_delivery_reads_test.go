@@ -5,16 +5,20 @@ package api
 // the true state.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/keyordertest"
@@ -30,6 +34,24 @@ const hiddenReadsSessions = `[` +
 	`{"session_id":"` + sendsOutside + `","title":"Bob's agent","capabilities":["btw","steer"]},` +
 	`{"session_id":"` + sendsHidden + `","title":"` + hiddenTitle + `","capabilities":["btw"]}]`
 
+// The sessions the stop rows name, each a session uuid, the only id the stop route takes
+// (createAgentInterrupt): stopSeen has acted in rlsOpen and is tied to rlsMember, a person on no
+// private project, so rlsMember and rlsOwner see it and read its conversation
+// (access.SessionContentClause), and a message sent to it alone is theirs to read; stopHidden has
+// acted in rlsHush, so rlsOwner sees it and rlsMember does not; and no store holds stopUnknown.
+const (
+	stopSeen    = "5f0c4e2a-7b1d-4c3e-9a6f-2d8b1e4c7a90"
+	stopHidden  = "a3e1b7c9-2f4d-4e6a-8b0c-1d9e7f5a3b26"
+	stopUnknown = "c7d2e9f1-4a6b-4c8d-9e0f-3b5a7c1d9e42"
+)
+
+// stopSessions is hiddenReadsSessions with stopSeen and stopHidden live and taking btw and steer.
+const stopSessions = `[` +
+	`{"session_id":"` + sendsOutside + `","title":"Bob's agent","capabilities":["btw","steer"]},` +
+	`{"session_id":"` + sendsHidden + `","title":"` + hiddenTitle + `","capabilities":["btw"]},` +
+	`{"session_id":"` + stopSeen + `","title":"The open agent","capabilities":["btw","steer"]},` +
+	`{"session_id":"` + stopHidden + `","title":"The hushed agent","capabilities":["btw","steer"]}]`
+
 // newHiddenReadsWorld is a sends world (newSendsWorld) in which rlsOwner, every row's writer, does
 // not see sendsHidden while rlsHush is private, which the row it serves proves through her agents
 // list.
@@ -40,6 +62,44 @@ func newHiddenReadsWorld(t *testing.T) *sendsWorld {
 		t.Fatalf("rlsOwner's agents list names %s while %s is private: the row proves nothing", sendsHidden, rlsHush)
 	}
 	return w
+}
+
+// newStopWorld is a sends world (newSendsWorldWith) whose server relays each stop request through
+// stream, with stopSeen placed in rlsOpen and tied to rlsMember, and stopHidden placed in rlsHush,
+// which the agents lists of rlsMember and rlsOwner prove.
+func newStopWorld(t *testing.T, stream *agentstream.Memory) *sendsWorld {
+	t.Helper()
+	w := newSendsWorldWith(t, stopSessions, nil, stream)
+	placeSessions(t, w.database, rlsOpen, stopSeen)
+	placeSessions(t, w.database, rlsHush, stopHidden)
+	w.exec(t, `insert into session_owners (session_id, login) values ($1, $2)`, stopSeen, rlsMember)
+	for _, sight := range []struct {
+		login, session string
+		sees           bool
+	}{{rlsMember, stopSeen, true}, {rlsMember, stopHidden, false}, {rlsOwner, stopSeen, true}, {rlsOwner, stopHidden, true}} {
+		if got := w.agentsListed(t, sight.login, sight.session); got != sight.sees {
+			t.Fatalf("%s's agents list names %s %t, want %t: the row proves nothing", sight.login, sight.session, got, sight.sees)
+		}
+	}
+	return w
+}
+
+// stopAnswer is login's stop of session's turn turn on POST <prefix>/agents/{session_id}/interrupts,
+// as its status and its body.
+func (w *sendsWorld) stopAnswer(t *testing.T, login, prefix, session, turn string) string {
+	t.Helper()
+	response := w.as(t, login, http.MethodPost, prefix+"/agents/"+session+"/interrupts", map[string]string{"turn_id": turn})
+	return fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String()))
+}
+
+// answerStopped makes session answer each stop request as a stop of its turn that withdrew ids.
+func answerStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": ids})
+	if err != nil {
+		t.Fatalf("encode the stop answer: %v", err)
+	}
+	stream.SetInterrupt(session, body)
 }
 
 // retitle renames project's issue as rlsOwner (retitleIssue).
@@ -139,12 +199,13 @@ func (w *sendsWorld) messageDeliveriesRead(t *testing.T, login, id string) []mod
 	return decodeBody[messageRead](t, w.asOK(t, login, http.MethodGet, "/api/v1/messages/"+id, nil, http.StatusOK)).Message.Deliveries
 }
 
-// receiptsRead is each payload of a receipt of kind (comment.delivery, message.delivery) that
-// login reads in project's issue's event feed for the post id (its comment_id or message_id).
+// receiptsRead is each payload of a receipt of kind (comment.delivery, message.delivery,
+// message.withdrawn) that login reads in project's issue's event feed for the post id (its
+// comment_id or message_id).
 func (w *sendsWorld) receiptsRead(t *testing.T, login, project, kind, id string) []map[string]any {
 	t.Helper()
 	events := decodeBody[[]model.Event](t, w.asOK(t, login, http.MethodGet, "/api/v1/issues/"+w.issue[project]+"/events", nil, http.StatusOK))
-	key := map[string]string{"comment.delivery": "comment_id", "message.delivery": "message_id"}[kind]
+	key := map[string]string{"comment.delivery": "comment_id", "message.delivery": "message_id", "message.withdrawn": "message_id"}[kind]
 	receipts := []map[string]any{}
 	for _, event := range events {
 		payload, _ := event.Payload.(map[string]any)
@@ -180,9 +241,9 @@ func messageReadShape(attempt model.MessageDelivery, session string) string {
 	if attempt.Error != nil {
 		failure = asIDOf(*attempt.Error, session)
 	}
-	return fmt.Sprintf("delivery=%s state=%s error=%s session=%s envelope=%t duplicate=%t reply=%t accepted=%t",
+	return fmt.Sprintf("delivery=%s state=%s error=%s session=%s envelope=%t duplicate=%t reply=%t accepted=%t withdrawn=%t",
 		attempt.Delivery, attempt.State, failure, asIDOf(attempt.SessionID, session), attempt.EnvelopeID != nil,
-		attempt.Duplicate, attempt.ReplyID != nil, attempt.AcceptedAt != nil || attempt.AcceptedAs != nil)
+		attempt.Duplicate, attempt.ReplyID != nil, attempt.AcceptedAt != nil || attempt.AcceptedAs != nil, attempt.WithdrawnAt != nil)
 }
 
 // messageRetryShape is messageReadShape without the envelope and the duplicate, which the stream
@@ -262,9 +323,13 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // same sight (M9); a mention of a role whose holder the reader does not see reads as a mention of a
 // role nobody holds (M10); the payloads of an edited or a deleted comment, suggestion or message
 // about such a session or such a role list their keys as the same post's about a missing id or a
-// role nobody holds do (M11); and the frame Dispatch sends a mentioned session, or a role's holder,
+// role nobody holds do (M11); the frame Dispatch sends a mentioned session, or a role's holder,
 // carries another session its reader does not see as the same frame about a missing id does, and
-// truly once its reader sees it (M12).
+// truly once its reader sees it (M12). A stop of the session's turn answers as a stop of an id
+// that does not exist, and sends the session no stop request (M13); a stop's withdrawal records the
+// messages its stopper sees, of which he need not be the author, and skips one he does not see as it
+// skips an id no message holds (M14); and a withdrawal the session made reads as none, on its
+// attempt and in the events (M15).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -784,6 +849,122 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			if !pinned(frame.mentions) {
 				t.Errorf("the frame sent to %s, tied to rlsOwner, who sees %s, carries no pin of it: %s", sendsOutside, sendsHidden, frame.mentions)
 			}
+		}
+	})
+	t.Run("M13_a_stop_of_the_session_answers_as_a_stop_of_a_missing_one", func(t *testing.T) {
+		t.Parallel()
+		// stopHidden answers a stop as a live session with nothing to stop does, and nobody listens
+		// for stopUnknown. rlsMember, who does not see stopHidden, stops each on both routes.
+		stream := agentstream.NewMemory()
+		stream.SetInterrupt(stopHidden, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+		w := newStopWorld(t, stream)
+		const turn = "turn-of-the-session"
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			missing := w.stopAnswer(t, rlsMember, prefix, stopUnknown, turn)
+			if !strings.HasPrefix(missing, "409 ") || !strings.Contains(missing, "no session is listening for the stop request") {
+				t.Fatalf("rlsMember's stop of %s on %s answers %s, want 409 naming no session listening: the row proves nothing", stopUnknown, prefix, missing)
+			}
+			sameReads(t, "POST "+prefix+"/agents/{session_id}/interrupts", stopHidden, stopUnknown,
+				[]string{w.stopAnswer(t, rlsMember, prefix, stopHidden, turn)}, []string{missing}, asIDOf)
+		}
+		if sent := stream.Interrupts(stopHidden); len(sent) != 0 {
+			t.Errorf("rlsMember's stops sent %s the stop requests %v, want none: nothing is sent to a session id that does not exist", stopHidden, sent)
+		}
+		// rlsOwner, who sees stopHidden, stops its turn: the session is live, and her stop reaches it.
+		if answer := w.stopAnswer(t, rlsOwner, "/api/v1", stopHidden, turn); !strings.HasPrefix(answer, "200 ") || !slices.Equal(stream.Interrupts(stopHidden), []string{turn}) {
+			t.Fatalf("rlsOwner's stop of %s answers %s and sent it %v, want 200 and one request: the row proves nothing", stopHidden, answer, stream.Interrupts(stopHidden))
+		}
+	})
+	t.Run("M14_a_withdrawal_records_what_its_stopper_sees", func(t *testing.T) {
+		t.Parallel()
+		// rlsMember stops stopSeen's turn, and the session withdraws messages of rlsOwner's, none of
+		// them his: one on rlsOpen's issue and one sent to the session alone, which he sees, and one on
+		// rlsHush's issue, which the session was sent while it saw rlsHush and he does not see.
+		stream := agentstream.NewMemory()
+		w := newStopWorld(t, stream)
+		open := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopSeen)
+		direct := decodeBody[model.Message](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/agents/"+stopSeen+"/messages",
+			map[string]any{"body": "A note for the open agent alone.", "delivery": "btw"}, http.StatusCreated)).ID
+		w.awaitWork(t)
+		hushed := w.storedMessage(t, rlsHush, "session:"+stopSeen, stopSeen, "failed").ID
+		missing := uuid.NewString()
+		for _, read := range []struct {
+			id   string
+			sees bool
+		}{{open, true}, {direct, true}, {hushed, false}} {
+			if code := w.as(t, rlsMember, http.MethodGet, "/api/v1/messages/"+read.id, nil).Code; (code == http.StatusOK) != read.sees {
+				t.Fatalf("rlsMember reads message %s with status %d, want it read %t: the row proves nothing", read.id, code, read.sees)
+			}
+		}
+		const turn = "turn-of-the-open-session"
+		withdraw := func(ids ...string) string {
+			answerStopped(t, stream, stopSeen, ids...)
+			return w.stopAnswer(t, rlsMember, "/api/v1", stopSeen, turn)
+		}
+		// The stop whose session withdraws the hidden message answers as the one whose session
+		// withdraws an id no message holds.
+		sameReads(t, "the stop that withdraws the message", hushed, missing, []string{withdraw(hushed)}, []string{withdraw(missing)}, asIDOf)
+		if got, want := withdraw(open, hushed, direct, missing), fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q,%q]}`, turn, open, direct); got != want {
+			t.Errorf("rlsMember's stop answers\n  %s\nwant the two messages he sees withdrawn\n  %s", got, want)
+		}
+		// The rows as they are stored, read as the owner: a withdrawal on the latest attempt to the
+		// session of each message he sees, and one quiet message.withdrawn of his for each.
+		marked := map[string]bool{}
+		rows, err := w.database.Pool.Query(context.Background(), `
+			select message_id::text, withdrawn_at is not null from message_deliveries
+			where message_id = any($1::uuid[]) and session_id = $2`, []string{open, direct, hushed}, stopSeen)
+		if err != nil {
+			t.Fatalf("read the attempts to %s: %v", stopSeen, err)
+		}
+		for rows.Next() {
+			var id string
+			var withdrawn bool
+			if err := rows.Scan(&id, &withdrawn); err != nil {
+				t.Fatalf("scan an attempt to %s: %v", stopSeen, err)
+			}
+			marked[id] = withdrawn
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the attempts to %s: %v", stopSeen, err)
+		}
+		if want := map[string]bool{open: true, direct: true, hushed: false}; !maps.Equal(marked, want) {
+			t.Errorf("the attempts to %s are stored withdrawn %v, want %v", stopSeen, marked, want)
+		}
+		var recorded []string
+		if err := w.database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg((payload->>'message_id') || ' by ' || (actor->>'id') order by id), '{}')
+			from events where type = 'message.withdrawn'`).Scan(&recorded); err != nil {
+			t.Fatalf("read the message.withdrawn events: %v", err)
+		}
+		if want := []string{open + " by " + rlsMember, direct + " by " + rlsMember}; !slices.Equal(recorded, want) {
+			t.Errorf("the event log holds the withdrawals %v, want %v", recorded, want)
+		}
+	})
+	t.Run("M15_a_withdrawal_by_the_session_reads_as_none", func(t *testing.T) {
+		t.Parallel()
+		// rlsOwner, who sees stopHidden, stops its turn, and it withdraws her message to it on
+		// rlsOpen's issue. rlsMember reads that message and the issue's events as he reads her message
+		// there to stopUnknown, which no stop withdraws.
+		stream := agentstream.NewMemory()
+		w := newStopWorld(t, stream)
+		hidden := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopHidden)
+		missing := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopUnknown)
+		answerStopped(t, stream, stopHidden, hidden)
+		if answer, want := w.stopAnswer(t, rlsOwner, "/api/v1", stopHidden, "turn"), `200 {"turn_id":"turn","outcome":"stopped","withdrawn":["`+hidden+`"]}`; answer != want {
+			t.Fatalf("rlsOwner's stop of %s answers %s, want %s: the row proves nothing", stopHidden, answer, want)
+		}
+		if read := w.messageDeliveriesRead(t, rlsOwner, hidden); len(read) != 1 || read[0].WithdrawnAt == nil {
+			t.Fatalf("rlsOwner reads the attempts %+v of her message to %s, want one withdrawn: the row proves nothing", read, stopHidden)
+		}
+		if receipts := w.receiptsRead(t, rlsOwner, rlsOpen, "message.withdrawn", hidden); len(receipts) != 1 {
+			t.Fatalf("rlsOwner reads %d message.withdrawn of her message to %s, want one: the row proves nothing", len(receipts), stopHidden)
+		}
+		sameReads(t, "the message's deliveries", stopHidden, stopUnknown,
+			w.messageDeliveriesRead(t, rlsMember, hidden), w.messageDeliveriesRead(t, rlsMember, missing), messageReadShape)
+		if hiddenReceipts, missingReceipts := w.receiptsRead(t, rlsMember, rlsOpen, "message.withdrawn", hidden),
+			w.receiptsRead(t, rlsMember, rlsOpen, "message.withdrawn", missing); len(hiddenReceipts) != len(missingReceipts) {
+			t.Errorf("rlsMember reads %d message.withdrawn of the message to %s, %v, and %d of the one to %s, want as many",
+				len(hiddenReceipts), stopHidden, hiddenReceipts, len(missingReceipts), stopUnknown)
 		}
 	})
 }

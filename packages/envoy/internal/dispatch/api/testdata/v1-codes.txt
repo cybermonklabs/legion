@@ -327,6 +327,7 @@ MEMBER_INPUT 400 # #6135, an invalid member email, kind, or body
 MEMBER_OWNS 409 # #6135, making a member limited while they own projects or groups
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
+NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 OWNER_NOT_ALLOWED 400 # #6135, an owner who is not a signed-in full member

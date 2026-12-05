@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,9 +81,12 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	issuer := newServiceTokenIssuer(t)
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
+		agentStream:     stream,
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,

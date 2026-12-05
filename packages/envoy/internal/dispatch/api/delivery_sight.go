@@ -16,11 +16,11 @@ import (
 // session id that does not exist, in the form package deliverymask writes: a mention's or a
 // message's delivery state and error, on the post (deliveries[], and a comment's mentions[]) and in
 // its receipt (comment.delivery, message.delivery), name no title, capability or pin of that
-// session, and its message.accepted is not read. The mask is applied to what a reader is answered
-// and to nothing else: the send, the stored attempt and every reader of it that delivers keep the
-// true state, and so does a reader who sees the session. With no private project and no limited
-// member a viewer sees every session (model.Viewer.SeesEveryProject), and no read here costs a
-// statement.
+// session, and neither its message.accepted nor its message.withdrawn is read, nor the withdrawal
+// on its attempt. The mask is applied to what a reader is answered and to nothing else: the send,
+// the stored attempt and every reader of it that delivers keep the true state, and so does a
+// reader who sees the session. With no private project and no limited member a viewer sees every
+// session (model.Viewer.SeesEveryProject), and no read here costs a statement.
 
 // hiddenDeliverySessions is the set of sessionIDs the request's viewer does not see: those
 // sessionsSeenThrough does not answer, read through q, which sends the viewer. It is nil, and
@@ -154,7 +154,8 @@ func pointersOf[T any](items []T) []*T {
 // maskDeliveryEvents is events as the request's viewer reads them: each receipt of a session the
 // viewer does not see as the receipt of a session id that does not exist
 // (deliverymask.MaskPayload), each mention row and attempt a comment or message event carries of
-// one masked as the post's own read masks it, and no message.accepted of one, in events' own order.
+// one masked as the post's own read masks it, and no message.accepted or message.withdrawn of one,
+// in events' own order.
 // The payload of every comment, suggestion and message event (eventTypeHoldsBody), the only events
 // whose payload names a delivery session (deliverymask.ReadPosted), is answered in jsonb's key
 // order (deliverymask.Canonical), rewritten or not, and whether it names a session or not. A stored

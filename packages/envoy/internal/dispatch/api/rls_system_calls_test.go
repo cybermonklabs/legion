@@ -106,6 +106,11 @@ var apiOwnWork = map[string]apiWorkSite{
 	"search.go server.runHedgedMeaningSearch ForConcurrentRead#2":    {apiViewerRead, "a hedged search's keyword read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
 	"search.go server.runHedgedMeaningSearch go#1":                   {apiViewerRead, "the goroutine of a hedged search's keyword read, on that read's mark over the request's context and its viewer, beside the meaning read; never system work"},
 
+	"agent_interrupts.go server.recordLateAgentStop ForConcurrentWorker#1":          {apiRequestWork, "a late stop answer's withdrawal write, on a hold mark of its own over the copy of the stop request's context (detachedFrom) that the stop's coordinator runs on, so it runs as dispatch_app under the viewer of the person who sent the stop: " + whyRequestCopy},
+	"agent_interrupts.go server.waitForAgentStop go#1":                              {apiRequestWork, "the stop request's transport (AgentStream.Interrupt) on the stop's wait and reply contexts, copies of the request's: it sends on NATS and runs no statement"},
+	"agent_interrupts.go server.waitForAgentStop lifetime#1":                        {apiSystemWork, whyLifetimeEnded},
+	"agent_interrupts.go server.waitForAgentStop lifetime#2":                        {apiSystemWork, "the cancel of a late stop's collection and withdrawal at shutdown (context.AfterFunc): " + whyLifetimeEnded},
+	"agent_interrupts.go server.waitForAgentStop lifetime#3":                        {apiSystemWork, whyLifetimeEnded},
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
 	"broadcasts.go server.deliverBroadcast ForConcurrentRead#1":                     {apiRequestWork, "each delivery worker's mark, over the context the broadcast's send runs on: the request's copy (createBroadcast, replayBroadcast)"},

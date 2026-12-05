@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,6 +96,13 @@ type sendsWorld struct {
 
 func newSendsWorld(t *testing.T, sessions string, system func(*store.Store) *store.Store) *sendsWorld {
 	t.Helper()
+	return newSendsWorldWith(t, sessions, system, nil)
+}
+
+// newSendsWorldWith is newSendsWorld whose server relays the live agent conversation, and a
+// stop request, through stream (rlsServerConfig.agentStream); nil is the deployment with none.
+func newSendsWorldWith(t *testing.T, sessions string, system func(*store.Store) *store.Store, stream agentstream.Source) *sendsWorld {
+	t.Helper()
 	database := storetest.Open(t)
 	seedRLSPeople(t, database)
 	listener := &sendsListener{holders: map[string]string{}}
@@ -122,7 +130,7 @@ func newSendsWorld(t *testing.T, sessions string, system func(*store.Store) *sto
 		return false
 	})
 	listener.broadcastListener = recorded
-	config := rlsServerConfig{envoyURL: server.URL}
+	config := rlsServerConfig{envoyURL: server.URL, agentStream: stream}
 	if system != nil {
 		config.system = system(database)
 	}
