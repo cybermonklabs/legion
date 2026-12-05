@@ -18,7 +18,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
@@ -66,9 +65,11 @@ import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
@@ -595,9 +596,12 @@ function LiveTurnNote({
       ) : (
         <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
       )}
-      <Link className={`${linkText} ${linkHoverText}`} to={`/agents/${sessionId}/live`}>
+      <WorkspaceLink
+        className={`${linkText} ${linkHoverText}`}
+        to={buildAgentLivePath({ left: sessionId, right: null })}
+      >
         Live view
-      </Link>
+      </WorkspaceLink>
     </p>
   );
 }

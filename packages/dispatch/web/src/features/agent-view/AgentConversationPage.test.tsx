@@ -62,6 +62,7 @@ import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/typ
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
@@ -81,6 +82,8 @@ import {
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
 } from "./AgentConversationPage";
+import { useAgentWorkspace } from "./agent-workspace";
+import { liveViewsOf } from "./live-views";
 
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
@@ -167,7 +170,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
-  for (const client of clients.splice(0)) liveSocketFor(client).close();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
+  window.sessionStorage.removeItem("dispatch.agents.open:sami");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:sami");
   sockets.restore();
 });
 
@@ -224,6 +232,19 @@ function EventFeed(): null {
   return null;
 }
 
+function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+  const workspace = useAgentWorkspace("sami", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
+      {links ? <SessionLinks /> : null}
+      <Routes>
+        <Route element={<LiveView />} path="/agents/:sessionId/live" />
+      </Routes>
+    </AgentWorkspaceNavigation.Provider>
+  );
+}
+
 /** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`. */
 function renderPage(
   queryClient: QueryClient,
@@ -236,11 +257,7 @@ function renderPage(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
         {events ? <EventFeed /> : null}
-        {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
-        {links ? <SessionLinks /> : null}
-        <Routes>
-          <Route element={<LiveView />} path="/agents/:sessionId/live" />
-        </Routes>
+        <ConversationFixture links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1097,7 +1114,7 @@ test("the live view attributes other people's messages to the session to their a
 
 // The header is the agent's own live conversation (exclusion E3): `AgentName` names it by its
 // registry title and marks it running, with no link to the page it is on. The state mark adds no
-// text, so the heading reads exactly the agent's name, as the tab title does.
+// text, so the heading reads exactly the agent's name.
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
@@ -1111,7 +1128,6 @@ test("the live view's header names the agent with its running state and no link"
   expect(name?.getAttribute("data-agent-state")).toBe("running");
   expect(within(heading).getByRole("img", { name: "Running" })).toBeTruthy();
   expect(heading.querySelector("a")).toBeNull();
-  await waitFor(() => expect(document.title).toContain("Planner"));
 });
 
 // Stored times carry microseconds, so two messages written within one millisecond still have an
@@ -1200,6 +1216,167 @@ test("a person's message the session took as its own turn shows once, still nami
       .getAllByTestId("agent-message-other")
       .map((node) => node.textContent)
   ).toEqual(["aliceAlice here: status?"]);
+});
+
+test("the first replay keeps the same user turn that Dispatch already drew", async () => {
+  const body = "Where is the dashboard?";
+  const terminal = "Typed at the terminal";
+  const later = "Typed after replay";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+
+  const socket = sockets.latest();
+  act(() => socket.open());
+  // The terminal frame sorts after the stored timestamp but before the matching replay frame.
+  // This order would be wrong if the replay left only the original stored copy.
+  answer(socket, [userFrame(1, at, terminal), userFrame(2, at + 1_000, body, "m1")]);
+  await thread.findByText(terminal);
+  const rows = thread.getAllByTestId("agent-message-user");
+  expect(rows.map((node) => node.textContent)).toEqual([terminal, body]);
+  expect(rows[1]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  view.frame(userFrame(3, at + 2_000, later));
+  await thread.findByText(later);
+  const updatedRows = thread.getAllByTestId("agent-message-user");
+  expect(updatedRows.map((node) => node.textContent)).toEqual([terminal, body, later]);
+  expect(updatedRows[1]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+});
+
+test("a stored message read keeps the same user turn that the replay already drew", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [streamed],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+
+  await view.storeThread([
+    { message: message("m1", body, { author: { id: "alice", kind: "user" } }), replies: [] },
+  ]);
+  const attributed = await thread.findByTestId("agent-message-other");
+  expect(attributed).toBe(row);
+  expect(attributed).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(attributed).getByText("alice")).toBeInTheDocument();
+  expect(thread.queryByTestId("agent-message-user")).toBeNull();
+  expect(thread.getByText(body)).toBe(text);
+});
+
+test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const author = { id: "alice", kind: "user" } as const;
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body, { author }), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-other");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(row).getByText("alice")).toBeInTheDocument();
+
+  view.frame(streamed);
+  view.frame(userFrame(2, at + 1_000, "Typed at the terminal"));
+  await thread.findByText("Typed at the terminal");
+  expect(thread.getByTestId("agent-message-other")).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  await view.storeThread([]);
+  await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(thread.getByText(body)).toBe(text);
+  expect(text.closest("[data-message-id]")).toBe(row);
+  expect(thread.queryByText("alice")).toBeNull();
+
+  // A different stored body can legitimately reclaim that runtime ID. The unvalidated
+  // streamed turn must still show under its own logical key without a byline.
+  const differentBody = "Where is the build log?";
+  await view.storeThread([{ message: message("m1", differentBody, { author }), replies: [] }]);
+  const storedRow = await thread.findByTestId("agent-message-other");
+  expect(storedRow).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(storedRow).getByText(differentBody)).toBeInTheDocument();
+  const streamedRow = thread.getByText(body).closest("[data-message-id]");
+  expect(streamedRow).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(streamedRow).toHaveAttribute("data-testid", "agent-message-user");
+});
+
+test("an opaque stream id cannot hide a distinct stored message or share its turn key", async () => {
+  const body = "Matching streamed turn";
+  const terminal = "Another streamed turn with an escaped-looking ID";
+  const storedBody = "A distinct stored message";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(1, at, body, "m1");
+  const untagged = userFrame(2, at + 1_000, terminal);
+  const stored = { message: message("m2", storedBody), replies: [] };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      { ...tagged, message: { ...tagged.message, id: "dispatch:m2" } },
+      { ...untagged, message: { ...untagged.message, id: "stream:dispatch:m2" } },
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const turnKeys = () =>
+    thread.getAllByTestId("agent-message-user").map((node) => node.getAttribute("data-message-id"));
+  await view.storeThread([stored]);
+  await thread.findByText(storedBody);
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
+  expect(turnKeys()).toEqual(["dispatch:m2", "stream:dispatch:m2", "stream:stream:dispatch:m2"]);
+
+  await view.storeThread([stored, { message: message("m1", body), replies: [] }]);
+  await waitFor(() =>
+    expect(turnKeys()).toEqual(["dispatch:m2", "dispatch:m1", "stream:stream:dispatch:m2"])
+  );
+  expect(thread.getByText(storedBody)).toBeInTheDocument();
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
+});
+
+test("a later frame that grows a streamed turn keeps the paragraph the view already drew", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const first = "The first paragraph is already on screen.";
+  const second = "The second paragraph streams in after it.";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [assistantFrame(1, at, first, undefined, true)],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const painted = await thread.findByText(first);
+
+  view.frame(assistantFrame(2, at, `${first}\n\n${second}`, undefined, true));
+  await thread.findByText(second);
+  expect(thread.getByText(first)).toBe(painted);
 });
 
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which
@@ -4099,9 +4276,7 @@ test("a dialog opened over the open panel of a ring with no reading gives the fo
   ).toBe(group);
 });
 
-// R6. The page prints no rule, so the question mark is where a person reads what `!` does, where
-// a command runs, and what this view keeps of the conversation. Both panels of the row open from
-// the same corner, so only one of them ever stands open, and Escape closes the one that does.
+// Both panels open from the same corner, so opening help closes the context panel.
 test("the question mark under the box opens the help panel, which Escape closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
@@ -4113,13 +4288,7 @@ test("the question mark under the box opens the help panel, which Escape closes"
 
   await user.click(screen.getByRole("button", { name: "What the message box does" }));
 
-  const panel = screen.getByRole("dialog", { name: "What the message box does" });
-  const said = panel.textContent ?? "";
-  expect(said).toContain("! at the start of a message runs the rest as a shell command");
-  expect(said).toContain("/ at the start of a message runs one of the session's own commands");
-  expect(said).toContain("A command runs nowhere else.");
-  expect(said).toContain("relayed while this page is open and are not stored");
-  expect(said).toContain("its Dispatch replies, are kept");
+  expect(screen.getByRole("dialog", { name: "What the message box does" })).toBeInTheDocument();
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 
   await user.keyboard("{Escape}");

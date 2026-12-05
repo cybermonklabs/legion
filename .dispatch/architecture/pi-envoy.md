@@ -10,6 +10,48 @@ The plugin's two serial task queues, each task's deadline and fence, and the reg
 
 `src/dispatch-session.ts` and the extension's listener client present the `credential` that `ActiveDispatchConfig` and `EnabledEnvoySettings` carry (`.dispatch/architecture/envoy-client.md`), traded under the session this process is acting as at that moment, so a pod with no Dispatch bearer gets its token from the secrets broker with nothing else of the session changed.
 
+The relay validates each frame and checks for repeats in receive order.
+For an eligible direct Send or Aside, `acceptUserTurn` records the attempt in the addressed session's transcript before it asks Dispatch to accept it.
+Once Dispatch answers, or if the frame needed no accept, the relay adds it to that relay's ordered host handoff and releases the consumer pump.
+Earlier Open Asks, full-card-body and picture reads do not delay the next accept.
+An accepted turn uses Dispatch's stored body; a human card still waits for its own Open Asks read before it can wake the host.
+Releasing the pump is not settlement: each frame occupies a slot in the consumer's window until its own `done` or `nak`.
+The relay checks that it still owns the frame and that the host still has the recipient open before the first accept POST.
+Closing a relay releases claims for queued handoffs before the new relay can receive their copies.
+An untargeted card already in preparation can still follow a host move.
+If the relay closes or the host leaves before handoff, the relay returns an accepted Send or Aside to the listener.
+Pi posts one first reply as the original session for an accepted plain Send or Aside.
+Pi does not wait for handoff or redelivery to post it. At shutdown, this work shares the existing shutdown deadline.
+If the session resumes, the message returns as a card without another accept.
+If the relay closes before a live BTW starts its side turn, Pi records the event in the original session's private state and posts the moved refusal as that session, without waiting for an earlier card or a full-body read.
+Closing the consumer returns unfinished frames. A returned copy waits for that refusal or retries a failed post, and Pi acknowledges it only after Dispatch confirms the refusal.
+The same event never starts a side turn or becomes a card, even after a resume. A person's Retry has a new event ID. A BTW that first arrives late still shows the inert notice.
+For a supported `!` or `/` command, the relay records a private receipt before it releases the accept queue.
+The pending receipt names the session, message and attempt. It stores Dispatch's confirmed body and mode, and the host time when Dispatch answered.
+Only the addressed session restores the receipt, even if a fork copied its history.
+If the recipient check stops the first accept POST, Pi records only a refusal for a command candidate and replies on redelivery.
+Closing the relay for a pending `!` starts a timer for the remainder of the 60 seconds after Dispatch confirmed it.
+If the command has not returned at the deadline and Pi is still running, Pi replies as the original session that it did not run. The timer holds that session's credential until the reply starts or the command returns.
+A frame that returns before the deadline cancels the timer and waits for any earlier shell without blocking handoff or aging out.
+If that relay also closes before launch, Pi uses the original confirmation time again. Shutdown cancels the timers.
+Before launch, Pi checks that the relay still belongs to the open recipient and that its shell slot is free.
+Pi reads the working directory only after the relay check.
+Closing the relay for a pending `/` posts one moved refusal as the original session, without waiting for the receipt flush, earlier host work, or redelivery.
+If Dispatch confirms the `/` after the relay closes, Pi posts the same refusal as soon as the accept succeeds.
+At shutdown, Pi waits for this reply within the existing deadline for in-flight accepts.
+Pi writes a receipt before launching the shell so that a stop at launch cannot cause a repeat.
+A second receipt records when the shell process starts.
+On redelivery, Pi waits for any live reply for that attempt without blocking later handoffs.
+If the result is unknown, Pi tells the person what the receipt proves and that it did not run the command again.
+Dispatch returns the first stored reply rather than adding another.
+Pi settles the shell frame or returned slash refusal only after Dispatch confirms its reply.
+If a reply fails, Pi returns the frame to the listener so it can try again.
+A shell accept that answers after the host leaves gets a “not run” reply.
+Confirmed commands and commands refused by the recipient check do not return as raw lines. A host without typed input treats `!` as ordinary text.
+Pi records a moved slash refusal or shell expiration in the recipient's private state before posting the reply. A failed post leaves the refusal available for retry, never for execution.
+Once Dispatch confirms, the answered marker there lets a later return settle without posting again. Neither marker contains command text or requires the recipient's transcript to be open.
+Pi also records spent and answered markers there if the recipient's transcript is closed.
+
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
 
 The ask gate's rules (`extensions/askgate/rules.md`) name the citations an ask may rest on, and one of them is a decision Dispatch already holds. That sentence is written as "a decision already recorded" rather than in the words Dispatch's related-item check once printed over an earlier answered ask: the check makes no such claim since dispatch://INFRA-2337, whose own check `k-claim-gone` greps the tree for those words at review time. No check of CI greps for them.
