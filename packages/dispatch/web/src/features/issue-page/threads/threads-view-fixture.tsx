@@ -247,3 +247,35 @@ export function stubWindow(width: number) {
     },
   };
 }
+
+/**
+ * A column `width` px wide that the page leaves Threads, which a case can narrow and widen as a
+ * resize does: the view reads its own box's width (`clientWidth`), which happy-dom lays out as 0,
+ * and reads it again on the window's `resize`. Every other element keeps happy-dom's own width.
+ * The view takes a box it reads as 0 px wide for one laid out nowhere, and draws the split there
+ * while a record is open, so a case that names no column reads the list beside the record.
+ */
+export function stubColumn(width: number) {
+  let current = width;
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  const inherited = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.matches(`section[aria-label="Threads"]`)) return current;
+      return (own ?? inherited)?.get?.call(this) ?? 0;
+    },
+  });
+  return {
+    resize(next: number): void {
+      current = next;
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+    },
+    restore(): void {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  };
+}

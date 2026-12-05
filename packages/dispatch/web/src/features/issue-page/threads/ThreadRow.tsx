@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
+import {
+  pageHairBorder,
+  pageMarkBg,
+  pageRowHoverBg,
+  pageWaitingChip,
+} from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
@@ -53,6 +58,9 @@ function FirstLine({
   );
 }
 
+/** The open record's row's bar at its leading edge, in the link colour (content ROW-13). */
+const CURRENT_BAR = "shadow-[inset_2px_0_0_var(--color-page-question)]";
+
 /**
  * One row of Threads (dispatch://INFRA-5704/spec#b-r-row, R7): one link to its record's address
  * (R12), which draws the six things R7 names and no other mark. What it says comes from the rules
@@ -69,12 +77,16 @@ function FirstLine({
  * targets, the first line, a name, the count - stands inside `data-author-text`.
  */
 export function ThreadRow({
+  current = false,
   href,
   issueKey,
   mark,
   record,
   text,
 }: {
+  /** Whether the row is the record open, or the one last opened (content ROW-13): it is named
+   *  current and drawn as the selected item, on the mark grey with a bar at its leading edge. */
+  readonly current?: boolean;
   /** The record's address, `/issues/<KEY>/threads/<id>`. */
   readonly href: string;
   /** The issue the record is on, which its first line reads a reference by. */
@@ -86,7 +98,11 @@ export function ThreadRow({
   readonly text: RowText;
 }): ReactNode {
   return (
-    <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
+    <li
+      aria-current={current ? "true" : undefined}
+      className={`border-b ${pageHairBorder}${current ? ` ${pageMarkBg} ${CURRENT_BAR}` : ""}`}
+      data-thread-row={record.id}
+    >
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below
           1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link

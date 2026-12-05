@@ -191,7 +191,9 @@ export function issueAddress(
   const documentItem = documentItemOf(addressed, item, version, marked);
   const outlineItem = documentItem === undefined && item !== null && item !== undefined;
   const namesSpecBlock = route.kind === "spec" && named?.kind === "block";
-  const filter = query.get("q") ?? "";
+  // On Threads' list and records `?q=` is Threads' own search (dispatch://INFRA-6935, content
+  // SF-2, `ThreadsRoute`), which narrows Threads' list alone and no node of the outline.
+  const filter = route.kind === "threads" ? "" : (query.get("q") ?? "");
   const target: AddressTarget | undefined =
     documentItem === undefined
       ? outlineItem

@@ -1,6 +1,6 @@
 /**
- * Threads' words (dispatch://INFRA-5704/spec#b-r-words). `page-words-parts.ts` joins them into
- * `page-words.ts`.
+ * Threads' words (dispatch://INFRA-5704/spec#b-r-words, dispatch://INFRA-6935 content U7 and
+ * section 16.2). `page-words-parts.ts` joins them into `page-words.ts`.
  *
  * - `add` holds Threads' new keys for the tables of `page-words.ts`. Key them by the table's
  *   name, and nest them as the table is: `add: { CONTROL_LABELS: { load_older: "Load older" } }`.
@@ -13,36 +13,125 @@
  *   `page-words.ts` or `./page-words-parts` makes an import cycle.
  *
  * Threads draws some words that the page's tables hold already, and reads them there rather than
- * from a second copy here: Reply, Edit, Send and Retry (`CONTROL_LABELS`), and the control under
- * the rows, "Show the next 20" and its "left" (`DASHBOARD_WORDS`). Its name is `PRESET_NAMES`'
- * own, which takes keys only in `page-words.ts`.
+ * from a second copy here: Reply, Edit, Send and Retry (`CONTROL_LABELS`). Its name is
+ * `PRESET_NAMES`' own, which takes keys only in `page-words.ts`. The shared controls of the list's
+ * bar and its `Pager` draw some words of their own, "+1 more" and "Page 2 of 44" among them; the
+ * words they draw in Threads are declared here too (`THREADS_WORDS.pager`), so every word the view
+ * draws is a declared word of the page.
  *
  * Every sentence Threads draws is in a table of `page-words.ts` through `add`: the lines that say
  * a place holds nothing in `EMPTY_STATE_LINES`, and its answers in `ANSWER_LINES`. So
- * `page-words.test.ts` reads each of them by the rule of its table.
+ * `page-words.test.ts` reads each of them by the rule of its table. A sentence with a value of
+ * the reader's inside it is a table of this file's own, its words before and after the value
+ * (`THREADS_ANSWERS`).
  */
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
-/** Threads' own words outside the text of an entry (R2, R7, R10): the choices over the list, the
- *  control under it, the kind of each record, who the Legion daemon is, and New thread's chooser
- *  and box. */
+/** Threads' own words outside the text of an entry (R2, R7, R10; content sections 4 to 7, 13 to
+ *  15): the list's bar and its controls, its pages, the frame round a record, the kind of each
+ *  record, who the Legion daemon is, and New thread's chooser and box. */
 export const THREADS_WORDS = freeze({
-  /** The four choices over the list, drawn in the order Mine, Waiting on me, All and Agents
-   *  (R2). */
+  /** The four choices, the parts of the bar's switch, drawn in the order Waiting on me, Mine, All
+   *  and Agents (content CH-1). */
   choices: {
     agents: "Agents",
     all: "All",
     mine: "Mine",
     waiting: "Waiting on me",
   },
-  /** Under the rows: the control that opens New thread in the main column (R2, R10). */
+  /** Waiting on me's part where the bar has no room for its whole label (content CH-9): it
+   *  draws "Waiting · N". */
+  waiting_short: "Waiting",
+  /** The name of the switch of the four choices (content CH-9). */
+  choice_list: "Thread list",
+  /** The bar's search box, its name and its hint, and on a phone the control that opens it
+   *  (content SF-2, PH-2). */
+  search: "Search threads",
+  /** On a phone, the control after the open search box that empties it and closes it (PH-2). */
+  close_search: "Close search",
+  /** On a phone, the control that opens the panel of the switch, Filter and View (PH-2). */
+  options: "Thread options",
+  /** The description of "Thread options" while fields of Filter narrow the list: "2 active
+   *  filters", as the Inbox's "Inbox options" says it (PH-2). */
+  active_filters: {
+    one: "active filter",
+    many: "active filters",
+  },
+  /** The bar's Filter, and its three fields (content SF-4 to SF-7). */
+  filter: "Filter",
+  fields: {
+    kind: "Kind",
+    state: "State",
+    with: "With",
+  },
+  /** The search box of each field's list (content SF-5). */
+  field_search: {
+    kind: "Search kinds",
+    state: "Search states",
+    with: "Search people and agents",
+  },
+  /** The kinds the Kind field lists, in its order (content SF-5). */
+  kind_filters: {
+    question: "Question",
+    approval: "Approval request",
+    decision: "Decision",
+    comment: "Comment",
+    text: "Comment on text",
+    message: "Message",
+    note: "Note",
+  },
+  /** The states the State field lists, in its order (content SF-6). */
+  state_filters: {
+    open: "Open",
+    answered: "Answered",
+    closed: "Closed without an answer",
+  },
+  /** After the states on State's chip, since a state narrows the asks alone (content SF-6):
+   *  "State: Open, asks only". */
+  asks_only: "asks only",
+  /** The bar's View, its three sections and their choices (content SF-9). */
+  view: "View",
+  sort_by: "Sort by",
+  sorts: {
+    activity: "Last activity",
+    started: "Started",
+  },
+  sort_order: "Sort order",
+  sort_orders: {
+    newest: "Newest first",
+    oldest: "Oldest first",
+  },
+  thread_order: "Thread order",
+  /** The bar's one main action, which opens New thread (content NEW-1, R10). */
   new_thread: "New thread",
-  /** Below 1024 px, above an opened record and above New thread: the control that returns to
-   *  the list (R2). */
+  /** The `Pager`'s count, "Threads 21–40 of 880", and the words it draws itself (content PG-2). */
+  pager: {
+    count: "Threads",
+    of: "of",
+    previous: "‹ Previous",
+    page: "Page",
+    next: "Next ›",
+  },
+  /** The line the rows stand in while their first page reads (content ST-1), and the one the
+   *  record stands in while its thread reads (ST-2). */
+  loading_list: "Loading threads…",
+  loading_record: "Loading the thread…",
+  /** The control a line that a search empties holds, which empties the search (content ST-13),
+   *  and the one a line that the filters empty holds, which takes every filter off (ST-14). */
+  clear_search: "Clear search",
+  clear_filters: "Clear filters",
+  /** The name of the line between the list and the record, which sets the list's width (content
+   *  LS-4). */
+  divider: "Resize the thread list",
+  /** Where Threads shows one column, above an opened record and above New thread: the control that
+   *  returns to the list, and the two that open the record before and after it in the list
+   *  (content PH-4). */
   back_to_list: "Back to the list",
-  /** What the page's list of keys names Escape by while a record is open: with no caret in a
-   *  box it closes the record and returns to the list (R12). */
+  previous_thread: "Previous thread",
+  next_thread: "Next thread",
+  /** What the page's list of keys names Escape by while a record or New thread is open: with no
+   *  caret in a box it closes it and returns to the list (R12). */
   close_record: "Close the thread and return to the list",
   /** The line that names a record's kind on its row (R7): a question, a comment, a comment on
    *  text, and a message. A message whose root targets an agent reads `message_to` and then the
@@ -69,25 +158,46 @@ export const THREADS_WORDS = freeze({
   message_box: "Message",
 } as const);
 
+/** What Threads says in answer to a search of the reader's (content ST-13): "No thread of this
+ *  issue holds" and the words they typed, then the full stop. */
+export const THREADS_ANSWERS = freeze({
+  no_match: {
+    before: "No thread of this issue holds ",
+    after: ".",
+  },
+} as const);
+
 // The lists are typed as the join reads them (`PartWords`): two parts with tables of their own
 // give `WORD_FILES.flatMap` two element types it cannot join, so each holds `unknown`.
 const UNASKED: readonly unknown[] = [THREADS_WORDS];
-const ANSWERS: readonly unknown[] = [];
+const ANSWERS: readonly unknown[] = [THREADS_ANSWERS];
 
 export default {
   add: {
     ANSWER_LINES: {
-      /** A choice's read that failed, beside its Retry (choice 7 of the plan): the comments', the
+      /** A page of the list that failed, beside its Retry (content ST-7): the comments', the
        *  messages' or the questions' page. */
       threads_unreadable: "Could not load the threads.",
+      /** A page of the list that failed while a search narrows it, beside its Retry (ST-15). */
+      threads_search_unreadable: "Could not search the threads.",
+      /** The read of the threads with new replies to the reader (`me/replies`) that failed,
+       *  beside its Retry (ST-7a): Waiting on me's rows and its count, and the marks. */
+      threads_replies_unreadable: "Could not read the threads with new replies to you.",
+      /** The read of the reader's login that failed, beside its Retry (ST-7b): Mine, the marks and
+       *  whose turn an open ask is. */
+      threads_login_unreadable: "Could not read who you are.",
+      /** The reads of the reader's state and the issue's events that failed, beside its Retry
+       *  (ST-7c): the rows stand with no mark. */
+      threads_marks_unreadable: "Could not read which replies are new.",
+      /** One record's read that failed, beside its Retry (ST-10). */
+      threads_record_unreadable: "Could not load the thread.",
       /** A build that answers a thread page with the route's bare list, as one from before the
-       *  pages does while a release rolls out (`threadPageNotOffered`), which is not read
-       *  again. */
+       *  pages does while a release rolls out (`threadPageNotOffered`), beside its Retry (ST-8). */
       threads_older_build:
         "The server that answered cannot list threads yet, because a new release is in progress.",
-      /** What the main column says for `/threads/<id>` whose id names no record of the issue
-       *  (R12). It answers an address the reader followed, as part L's lines for an address the
-       *  outline cannot find do (`ADDRESS_FALLBACK_WORDS`). */
+      /** What the record column says for `/threads/<id>` whose id names no record of the issue
+       *  (R12, ST-9). It answers an address the reader followed, as part L's lines for an address
+       *  the outline cannot find do (`ADDRESS_FALLBACK_WORDS`). */
       threads_not_found: "This issue holds no thread at this address.",
       /** What a box that writes a reply to a message says beside its Retry where its send failed
        *  and Dispatch gave no words of its own, as for a lost connection (R9). */
@@ -102,17 +212,21 @@ export default {
         "This agent advertises no delivery mode, so a message sent to it records a failed attempt.",
     },
     EMPTY_STATE_LINES: {
-      /** All, where the issue holds no thread that All lists (R3). */
+      /** All, where the issue holds no thread that All lists (R3, content ST-3). */
       threads: "This issue has no threads yet.",
-      /** Mine, where no thread of the issue holds a write of the reader's (R4). */
+      /** Mine, where no thread of the issue holds a write of the reader's (R4, ST-4). */
       threads_mine: "No thread of this issue holds anything you wrote.",
       /** Waiting on me, where no thread the reader wrote in holds a write they have not read
-       *  (R6). */
+       *  (R6, ST-4). */
       threads_waiting: "No thread waits on you.",
-      /** Agents, where the issue holds no thread between agents (R5). */
+      /** Agents, where the issue holds no thread between agents (R5, ST-5). */
       threads_agents: "No thread of this issue is between agents alone.",
-      /** From 1024 px up, the main column with no record and no New thread open (R2). */
-      threads_none_open: "Open a thread from the list, or start one with New thread.",
+      /** Any choice whose filters leave no row (content ST-14). */
+      threads_filtered: "No thread matches these filters.",
+      /** A field's list of Filter whose search matches no value (content SF-5 to SF-7). */
+      threads_no_kind: "No kind matches.",
+      threads_no_state: "No state matches.",
+      threads_no_person: "No person or agent matches.",
     },
     FILTER_SIGNAL_WORDS: {
       /** After the number of the rows of Waiting on me, on the Threads control (R1). */

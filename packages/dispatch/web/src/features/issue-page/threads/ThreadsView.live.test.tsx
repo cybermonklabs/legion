@@ -21,13 +21,7 @@ import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  DASHBOARD_WORDS,
-  EMPTY_STATE_LINES,
-  THREADS_WORDS,
-} from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -349,19 +343,22 @@ const markOf = (id: string) =>
   rowOf(id)?.querySelector("[data-thread-mark]")?.textContent ?? undefined;
 const record = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`) ?? undefined;
-const choice = (name: string) => screen.getByRole("button", { name });
-const showNext = () =>
-  screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) });
-/** The number the control under the rows says is left. */
-const left = () => Number(/· (\d+) /.exec(showNext().textContent ?? "")?.[1]);
+/** A part of the switch, named by its word, and Waiting on me by its word and its count. */
+const choice = (name: string) =>
+  screen.getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
+const nextPage = () => screen.getByRole("button", { name: THREADS_WORDS.pager.next });
+const previousPage = () => screen.getByRole("button", { name: THREADS_WORDS.pager.previous });
+/** Every row the choice holds, as the `Pager`'s count line says it: "Threads 1–20 of N". */
+const counted = () =>
+  Number(/ of (\d+)$/.exec(screen.getByText(/^Threads \d+–\d+ of \d+$/).textContent ?? "")?.[1]);
 const foot = () => document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body;
 
-/** Draws All's first 40 rows, its second page shown with the control under the rows, and answers
- *  them. */
+/** Shows All's second page by the `Pager`'s Next (content PG-2, PG-5), and answers its rows. */
 async function pageAll(user: UserEvent): Promise<string[]> {
   await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
-  await user.click(showNext());
-  await waitFor(() => expect(rows().length, "the control drew no next rows").toBe(40));
+  const first = rowIds();
+  await user.click(nextPage());
+  await waitFor(() => expect(rowIds()[0], "the Pager showed no second page").not.toBe(first[0]));
   return rowIds();
 }
 
@@ -408,7 +405,9 @@ beforeAll(async () => {
 });
 
 describe("live updates (R14)", () => {
-  test("the reader's own reply from a record of All's second page moves its row first with no mark, keeps the second page's rows, and is drawn in the open record", async () => {
+  // The page shown stays as it is while a write lands, and the write moves its thread first on
+  // the first page (plan v21's state table, "All on page 2"; content LS-1, PG-5).
+  test("the reader's own reply from a record of All's second page keeps that page as it is, its row in its place with no mark, moves the row first on the first page, and is drawn in the open record", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const own = commentReply(TEXT, READER_ACTOR, OWN_REPLY, "My own reply.");
@@ -426,16 +425,13 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(TEXT.comment.id), "the record is no row of All's second page").toBe(25);
+      expect(paged.indexOf(TEXT.comment.id), "the record is no row of All's second page").toBe(5);
       expect(markOf(TEXT.comment.id), "the record's row draws no mark before the write").toBe("2");
       const opened = await pressRow(user, TEXT.comment.id);
       watch = watchRows();
       await user.click(within(foot()).getByRole("textbox"));
       await user.paste("My own reply.");
       await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.send }));
-      await waitFor(() =>
-        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.comment.id)
-      );
       await waitFor(() => expect(entry(OWN_REPLY), "the open record draws no reply").toBeDefined());
       await waitFor(() =>
         expect(markOf(TEXT.comment.id), "the reader's own write is counted").toBeUndefined()
@@ -443,10 +439,12 @@ describe("live updates (R14)", () => {
       expect(create).toHaveBeenCalledTimes(1);
       expect(record(), "the record was drawn anew").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(TEXT.comment.id));
-      expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
-        new Set(paged)
-      );
+      expect(rowIds(), "the second page moved as the write landed").toEqual(paged);
       expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
+        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.comment.id)
+      );
     } finally {
       watch?.stop();
       create.mockRestore();
@@ -454,7 +452,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("an agent's reply in a thread of All's second page moves its row first with its new mark, and the second page's rows stay drawn", async () => {
+  test("an agent's reply in a thread of All's second page draws its new mark in its place there, the second page stays as it is, and the row stands first on the first page", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
@@ -462,7 +460,7 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(QUIET.comment.id), "the thread is no row of All's second page").toBe(28);
+      expect(paged.indexOf(QUIET.comment.id), "the thread is no row of All's second page").toBe(8);
       expect(markOf(QUIET.comment.id), "the thread's row draws a mark before the write").toBe(
         undefined
       );
@@ -471,22 +469,21 @@ describe("live updates (R14)", () => {
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
+        expect(markOf(QUIET.comment.id), "the row draws no mark of its new write").toBe("1")
+      );
+      expect(rowIds(), "the second page moved as the write landed").toEqual(paged);
+      expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
         expect(rowIds()[0], "the thread of the new reply did not move first").toBe(QUIET.comment.id)
       );
-      await waitFor(() =>
-        expect(markOf(QUIET.comment.id), "the moved row draws no mark of its new write").toBe("1")
-      );
-      expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
-        new Set(paged)
-      );
-      expectEachStayed(watch.seen, paged);
     } finally {
       watch?.stop();
       drawn.done();
     }
   });
 
-  test("a new thread that the reader has not read comes first with its mark, and the last row drawn moves into the number left", async () => {
+  test("a new thread that the reader has not read comes first with its mark, the last row drawn goes on to the next page, and the count holds one more", async () => {
     const drawn = drawAt(threadsAt());
     const root = {
       ...(ASKED?.message as MessageThreadRow["message"]),
@@ -504,7 +501,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       const before = rowIds();
-      const leftBefore = left();
+      const countBefore = counted();
       drawn.server.messages = messagesWith({ last_activity_at: LATER, message: root, replies: [] });
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
@@ -516,7 +513,7 @@ describe("live updates (R14)", () => {
         NEW_THREAD,
         ...before.slice(0, 19),
       ]);
-      expect(left(), "the last row drawn is not in the number left").toBe(leftBefore + 1);
+      expect(counted(), "the count does not hold the new thread").toBe(countBefore + 1);
     } finally {
       drawn.done();
     }
@@ -636,7 +633,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() =>
         expect(main(), "the main column draws no failed read of the lookup").toHaveTextContent(
-          ANSWER_LINES.threads_unreadable
+          ANSWER_LINES.threads_record_unreadable
         )
       );
       expect(messageReads, "the message lookup was not read past its retries").toBe(3);
@@ -645,7 +642,7 @@ describe("live updates (R14)", () => {
       const opened = record();
       watch = new MutationObserver(() => {
         const text = main()?.textContent ?? "";
-        if (record() !== opened || text.includes(ANSWER_LINES.threads_unreadable)) {
+        if (record() !== opened || text.includes(ANSWER_LINES.threads_record_unreadable)) {
           slips.push(text);
         }
       });
@@ -665,7 +662,7 @@ describe("live updates (R14)", () => {
       expect(
         main(),
         "the failed read was drawn while the route it joins was read"
-      ).not.toHaveTextContent(ANSWER_LINES.threads_unreadable);
+      ).not.toHaveTextContent(ANSWER_LINES.threads_record_unreadable);
       await act(async () => joined.resolve());
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
@@ -678,7 +675,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("an agent's reply in the open record is drawn in it, and the record stays open while its row moves first", async () => {
+  test("an agent's reply in the open record is drawn in it, the record stays open, and its row stands first", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const reply = commentReply(FILLER, PLANNER, AGENT_REPLY, "A reply in the open record.");
@@ -686,21 +683,21 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(FILLER.comment.id), "the record is no row of All's second page").toBe(
-        20
-      );
+      expect(paged.indexOf(FILLER.comment.id), "the record is no row of All's second page").toBe(0);
       const opened = await pressRow(user, FILLER.comment.id);
       watch = watchRows();
       drawn.server.comments = commentsWith(FILLER, reply);
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() => expect(entry(AGENT_REPLY), "the record draws no reply").toBeDefined());
-      await waitFor(() =>
-        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.comment.id)
-      );
       expect(record(), "the record was drawn anew").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(FILLER.comment.id));
       expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
+        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.comment.id)
+      );
+      expect(record(), "the record went as the first page was shown").toBe(opened);
     } finally {
       watch?.stop();
       drawn.done();
@@ -809,11 +806,12 @@ describe("live updates (R14)", () => {
       expectEachStayed(watch.seen, paged);
       drawn.server.commentsNext = COMMENTS_NEXT;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull());
+      expect(rowIds(), "the second page moved once the pages were read again").toEqual(paged);
+      await user.click(previousPage());
       await waitFor(() =>
         expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.comment.id)
       );
-      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
-      expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
       watch?.stop();
       drawn.done();

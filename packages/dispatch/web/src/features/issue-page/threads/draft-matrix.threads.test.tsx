@@ -37,7 +37,14 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import commentsInBody from "./fixtures/comments-in.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  KEY,
+  stubColumn,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 const HOST = "Threads record";
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
@@ -176,8 +183,11 @@ for (const box of ["foot", "reply", "edit"] as const) {
   });
 }
 
+// Content LS-4 and section 14: Threads shows one column under a 1,304 px column, the 358 px a
+// 390 px window leaves it, and the record beside the list from it, the 2,088 px of a 2560 px window.
 test(`${HOST} · the window narrows below 1024 px, then widens · typed`, async () => {
   const window = stubWindow(1440);
+  const column = stubColumn(2088);
   answerThreads();
   const user = userEvent.setup();
   const drawn = drawThreads(threadsAt(REMARK_ID));
@@ -185,13 +195,16 @@ test(`${HOST} · the window narrows below 1024 px, then widens · typed`, async 
     await opened(REMARK_ID);
     await write(user, field("foot"));
     window.resize(390);
+    column.resize(358);
     expect(screen.getByRole("button", { name: THREADS_WORDS.back_to_list })).toBeTruthy();
     expect(field("foot").value).toBe(BODY);
-    window.resize(1440);
+    window.resize(2560);
+    column.resize(2088);
     expect(document.querySelector("[data-thread-list]")).not.toBeNull();
     expect(field("foot").value).toBe(BODY);
   } finally {
     drawn.done();
+    column.restore();
     window.restore();
   }
 });
