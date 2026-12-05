@@ -2102,15 +2102,17 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
 ];
 
 /**
- * The one chip a value is held to one line in on purpose, and the only element the rule below
+ * The one chip a value is held to one line in on purpose, and the only place the rule below
  * passes over: an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
  * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
  * which is what a screen reader reads out and what the chip's accessible name carries: an
  * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
  * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
- * INFRA-6757's acceptance). Every other value wraps inside its row.
+ * INFRA-6757's acceptance). Every other value wraps inside its row. The chip cuts the name inside
+ * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
+ * stays whole beside the cut; that run is passed over inside the chip alone.
  */
-const ONE_LINE_BY_ROW_25 = "[data-one-line-name]";
+const ONE_LINE_BY_ROW_25 = "[data-one-line-name], [data-one-line-name] [data-name-cut]";
 
 /**
  * The one value that breaks at its spaces and nowhere else, on purpose: a document's

@@ -2402,10 +2402,13 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard handles line":
       "absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] border-page-hair bg-page-paper right-0 gap-1 text-sm text-page-ink",
     // The asker's name is the link to its live conversation, named by its own words
-    // (`refs/AgentName.tsx`), with no disclosure over it.
+    // (`refs/AgentName.tsx`), with no disclosure over it. The byline holds it to one line, so
+    // the link and its span are a flex run of their own that the name is cut inside
+    // (`refs/SessionName.tsx`'s `data-name-cut`), and the state mark after the name stays whole.
     "AskCard asker":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
-    "AskCard asker's name": "min-w-0 [overflow-wrap:anywhere]",
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline inline-flex min-w-0 max-w-full items-baseline align-bottom",
+    "AskCard asker's name":
+      "min-w-0 [overflow-wrap:anywhere] inline-flex max-w-full items-baseline",
     "AskCard hand-on line":
       "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-ink-secondary",
     // The words of the control that hands the question on, which wrap inside it

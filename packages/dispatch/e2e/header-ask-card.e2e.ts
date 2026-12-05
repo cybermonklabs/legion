@@ -622,13 +622,16 @@ const AUDITED_CONTROLS = [
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
 
-/** Every control the press-square audit reads: those above, and the phone reading view's strip
- *  - Back, the item's steps and More where it draws one. The strip is no part of the height
- *  audit's roots (it is dispatch://INFRA-6781's control bar), but its squares stand over the
- *  card's head below it, so a head control whose square reaches into one of theirs is named as
- *  an overlap here rather than only as a press that lands on the strip (INFRA-6758's
- *  architect's ruling of 2026-12-03). */
-const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS})`;
+/** Every control the press-square audit reads: those above, the phone reading view's strip
+ *  - Back, the item's steps and More where it draws one - and the asker's name in the card's
+ *  byline, the link to its live view that takes a press square of its own under a finger
+ *  (`styles.css`'s `data-byline-name`). The strip is no part of the height audit's roots (it is
+ *  dispatch://INFRA-6781's control bar), but its squares stand over the card's head below it, so
+ *  a head control whose square reaches into one of theirs is named as an overlap here rather
+ *  than only as a press that lands on the strip (INFRA-6758's architect's ruling of 2026-12-03).
+ *  The name is a link and no control of the height audit, which holds a control to the design's
+ *  heights; its square is read here like every other (INFRA-6758's implementer, 2026-12-05). */
+const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS}), [data-byline-name] a.dispatch-inline-link`;
 
 /** The design's one icon size (Part 5, 21.2 rule 3), which a checkbox or a radio is held to. */
 const MARK_SIZE = 16;

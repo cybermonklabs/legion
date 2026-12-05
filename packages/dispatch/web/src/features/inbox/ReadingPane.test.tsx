@@ -845,7 +845,6 @@ test("an approval of two documents answers the ask at the revision shown", async
 });
 
 test("an Inbox approval refreshes the project document list and reference card", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -869,6 +868,14 @@ test("an Inbox approval refreshes the project document list and reference card",
     issue: undefined,
     issue_key: null,
   };
+  // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
+  // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`), as the row
+  // above reads it.
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...ask,
+    answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
+    state: "answered",
+  } as unknown as Ask);
   const projectList = ["project", spec.project, "artifacts"];
   const referenceCard = ["artifact-ref", spec.ref_key];
   const { answered, client, view } = renderPane({
@@ -915,8 +922,10 @@ test("an Inbox approval refreshes the project document list and reference card",
 
 test("a form refusal is shown once when the lead document has an older copy of the request", async () => {
   const words = "Verification is missing a check for the approval rule.";
+  // Dispatch's `SPEC_FORM` body holds the refusal apart from its next step (`refusal`), which the
+  // card shows with a next step of its own (`useAskAnswerForm`'s `answerFailure`).
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
-    new ApiError(409, { code: "SPEC_FORM", error: words })
+    new ApiError(409, { code: "SPEC_FORM", error: words, refusal: words })
   );
   const ask = twoDocumentApproval();
   const { view } = renderPane({
@@ -982,6 +991,12 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
   );
   const ask = twoDocumentApproval();
+  // The card draws its record from the whole ask Dispatch hands back, recorded (`justAnswered`).
+  const recorded = {
+    ...ask,
+    answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
+    state: "answered",
+  } as unknown as Ask;
   const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
@@ -990,7 +1005,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
       approve.click();
       approve.click();
     });
-    await act(async () => answer.resolve({} as Ask));
+    await act(async () => answer.resolve(recorded));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
     // The approval's refresh reads the open document's version again some time after the answer
@@ -1000,7 +1015,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {
     view.unmount();
-    answer.resolve({} as Ask);
+    answer.resolve(recorded);
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
   }

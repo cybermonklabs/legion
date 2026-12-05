@@ -310,7 +310,9 @@ export function AskMoreMenu({
   // Where Copy reference says "Copied" while the menu is shut: `y` copies through the control
   // inside the hidden menu, so its status is drawn here, under "⋯", where the reader sees it and
   // a screen reader hears it. It stands over the card rather than beside the control, so no
-  // control moves for the 1.5 s it shows; with the menu open the status stays in its row.
+  // control moves for the 1.5 s it shows; with the menu open the status stays in its row. The
+  // live region is on the page before a copy, so its words are announced when they come. It is
+  // named as the status of that copy, and not as the copy control, which "Copy reference" names.
   const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   // Inside `NoTooltips` (the new issue page) the control sets no `title`: its `aria-label`
   // names it, and the page says in words what a tooltip would.
@@ -404,6 +406,7 @@ export function AskMoreMenu({
         )}
       </span>
       <span
+        aria-label="Reference copy status"
         className={`pointer-events-none absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
