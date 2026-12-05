@@ -3,6 +3,7 @@
 Part of `skill://legion-architect/references/wake-routing.md`: read it on a `pr-blocked` wake.
 
 A `pr-blocked` notice names `cap`, the rounds counted (`counted`) and the conflict rounds not counted (`conflict_rounds`): judge the cap by `counted`.
+On an issue with plan rows, `task` names the task whose rounds reached the cap, and the counts are that task's.
 With `children`, open Dispatch children hold the implementing round (`awaiting-children` comes too).
 Only requests for changes count: no tester's fail, no move back.
 Read what every counted round found, choose one, act on it, and post the rounds you read and the choice as a `dispatch comment`:

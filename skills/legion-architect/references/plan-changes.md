@@ -24,6 +24,8 @@ Follow them there. This reference does not repeat them.
 - **`task-stopped`:** Legion stopped the task (`task`) and holds the issue from the phase that `phase` names.
   `cause: no_return` is a step that failed where no earlier step of the type implementation can take the work back: `step` names its place in the task, and `role` its role, so read the failed step's report.
   `cause: owner` is another architect of your tree that stopped it with `stop_task`: the notice carries `stoppedBy`, the claim of that architect, and no step failed.
+  `cause: lost_role` is a step whose role the deployment no longer defines: `step` names its place in the task, and `role` that role.
+  Where `waiting` is present, it names the tasks of the plan that need the stopped task and wait for it; each other task goes on.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   Then give a later version that changes the task, or end the work: for a child under your own issue, your own status write in Dispatch, by the rules for ending a child in your role prompt; `dispatch ask` on the root for a root.
   When the stopped task is your own issue's, as a child's architect, send the end of that work to the architect above you with `envoy_publish`: the daemon sets back your status write on your own issue.
@@ -39,8 +41,8 @@ Follow them there. This reference does not repeat them.
   A `todo` on the root leaves it held.
 
 - **`plan-not-taken`:** Legion did not take a plan at the issue's first step, in one of two cases, which `why` names.
-  Each row of `not_taken` names one version that it did not take, once: its `version`, its document's `artifact` and the architect claim that gave it (`given_by`).
-  `runs` names the plan that the first step runs: `owner`, yours, with `runs_version`, `runs_artifact` and `runs_given_by`, or `default`, the project's default steps.
+  Each row of `not_taken` names one version that it did not take, once: its `version`, the `dispatch://` link to its plan (`document`, absent for a version an earlier release stored), its document's `artifact`, the architect claim that gave it last (`given_by`) and each claim that gave it before (`earlier_givers`).
+  `runs` names the plan that the first step runs: `owner`, yours, with `runs_version`, `runs_document`, `runs_artifact`, `runs_given_by` and `runs_earlier_givers`, or `default`, the project's default steps.
   In the first case, `why: earlier_owner`, an earlier owner of the issue gave the plan.
   To run the earlier plan, `stop_task` the task that runs now, then give the earlier plan again with `register_plan` as your own.
   In the second, `why: group`, the issue's group runs the project's default steps: `experiment` and `variant` name that group, and `runs` is `default`.
