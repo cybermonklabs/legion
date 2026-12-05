@@ -34,6 +34,9 @@ const (
 	DispatchRoute          Op = "read_dispatch_route"
 	DispatchChanges        Op = "read_artifact_changes"
 	DispatchReviews        Op = "read_artifact_reviews"
+	DispatchArtifactToken  Op = "read_artifact_token"
+	DispatchUploadOver     Op = "upload_artifact_over"
+	DispatchCloseWait      Op = "publish_close_wait"
 	DispatchClaimHeld      Op = "read_claim_holder"
 	DispatchClaimContended Op = "read_claim_contention"
 )
@@ -62,6 +65,11 @@ const DispatchIssueNotFound = "ISSUE_NOT_FOUND"
 // DispatchArtifactNotFound is the 404 from an artifact handler when the
 // requested artifact does not exist.
 const DispatchArtifactNotFound = "ARTIFACT_NOT_FOUND"
+
+// DispatchPreconditionFailed is the 409 a document write answers when the
+// token it names is not the one that stands (preconditionBody in
+// packages/envoy's Dispatch api). Keep the spelling in sync with it.
+const DispatchPreconditionFailed = "PRECONDITION_FAILED"
 
 // DispatchIssueClaimed and DispatchClaimContendedCode are the two 409s a
 // claim release can retry. The first means the holder still holds the claim.
@@ -275,6 +283,15 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		dispatchOther,
 	}},
 	{DispatchReviews, Architect, []rule[dispatchInput]{dispatchMissingArtifact, dispatchOther}},
+	// Only the slug's own 404 is a document never written; a router 404 is not.
+	{DispatchArtifactToken, Architect, []rule[dispatchInput]{dispatchMissingArtifact, dispatchOther}},
+	// The caller writes again over the token the refusal names.
+	{DispatchUploadOver, Architect, []rule[dispatchInput]{
+		dispatchConflict(CallerFault, DispatchPreconditionFailed, DispatchPreconditionFailed),
+		dispatchUnrecognized,
+	}},
+	// A refused close-wait.md is logged, and the issue's record keeps its wait.
+	{DispatchCloseWait, Log, dispatchWriteRules},
 	{DispatchClaimHeld, Architect, []rule[dispatchInput]{
 		dispatchConflict(Transient, DispatchIssueClaimed, DispatchClaimHeldCode),
 		dispatchUnrecognized,
