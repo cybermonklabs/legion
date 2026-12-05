@@ -195,9 +195,21 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	watchEnded := make(chan *machineCredential, 4)
 	b.testWatchEnded = func(cred *machineCredential) { watchEnded <- cred }
 
+	// The old credential lives 3 h and the newer one a week, so the old one's warning is armed
+	// days before the newer one's and the move that fires it leaves the newer one's armed: the
+	// fake names expiries in whole seconds of the wall clock, so equal lifetimes would arm both
+	// warnings for one moment, and that move would fire the newer credential's own warning too.
+	f.mu.Lock()
+	f.loginLifetime = 3 * time.Hour
+	f.mu.Unlock()
 	old := expiryLogin(t, b)
+	f.mu.Lock()
+	f.loginLifetime = 7 * 24 * time.Hour
+	f.mu.Unlock()
 	fresh := expiryLogin(t, b)
-	timers.fire(t, "the warning of the credential the newer login replaced")
+	if at := timers.fire(t, "the warning of the credential the newer login replaced"); !at.Before(fresh.expiresAt.Add(-time.Hour)) {
+		t.Fatalf("the move to the old credential's warning went to %s, not before the newer credential's own warning at %s", at, fresh.expiresAt.Add(-time.Hour))
+	}
 	// The old credential's watch has said all it will once it ends; another watch may end first.
 	for testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
 	}

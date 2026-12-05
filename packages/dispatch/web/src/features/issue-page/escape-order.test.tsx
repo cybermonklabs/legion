@@ -16,7 +16,7 @@ import {
   DOCUMENT_OPENINGS,
   type OpeningBack,
   type OpeningWay,
-} from "../../../../e2e/document-openings";
+} from "../../__tests__/document-openings";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -750,7 +750,7 @@ async function openFromDetails(user: UserEvent): Promise<void> {
   await screen.findByRole("heading", { name: NOTES.name });
 }
 
-/** How the case takes one of INV-10's ways (`DOCUMENT_OPENINGS` of `e2e/document-openings.ts`):
+/** How the case takes one of INV-10's ways (`DOCUMENT_OPENINGS` of `web/src/__tests__/document-openings.ts`):
  *  the address the page is loaded at, how the reader opens the document there, the address and
  *  the name of what it opens, and the address the way was taken at, where Escape on Documents'
  *  list returns. */

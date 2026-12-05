@@ -13,6 +13,7 @@
  * `e2e/issue-page-n-documents.ts`'s.
  */
 
+import { DOCUMENT_OPENINGS, type OpeningWay } from "../web/src/__tests__/document-openings";
 import type {
   Artifact,
   ArtifactBlock,
@@ -74,7 +75,6 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
-import { DOCUMENT_OPENINGS, type OpeningWay } from "./document-openings";
 import { barAction, selectEditorText } from "./editor";
 import { nextFrames } from "./frames";
 import {
@@ -5050,8 +5050,8 @@ async function seedEveryOpening(): Promise<OpeningsSeed> {
 // after a cold load (2), and the document the link stood in for a comment card's "View original
 // text" (6). A chip's document (14) keeps the control that was on, and Escape returns to the
 // chip's row with the focus on the chip. An opened document's "References" region is no way of
-// the list: its links land on another page (`e2e/document-openings.ts`). At 1440 px on chromium
-// and at 390 px on iphone.
+// the list: its links land on another page (`web/src/__tests__/document-openings.ts`). At 1440 px
+// on chromium and at 390 px on iphone.
 // SLOW(>=2s): thirteen ways at the project's width, each a load of the page or two and up to
 // five Escapes, each waited out for up to 2 s.
 test("every way a document opens but a chip's makes Documents the active control @phone", async ({

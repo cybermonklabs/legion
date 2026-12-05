@@ -28,7 +28,7 @@ import { useDialog } from "../shell/useDialog";
 export const UNSUBSCRIBE_TONES = {
   main: {
     backdrop: backdrop40,
-    cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${textMutedHoverToSecondary}`,
+    cancel: `${secondaryButtonBorder} ${textMutedHoverToSecondary}`,
     card,
     confirm: `${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`,
     message: textPrimaryOnSurface,

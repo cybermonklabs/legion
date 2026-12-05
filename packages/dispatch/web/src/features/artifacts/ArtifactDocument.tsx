@@ -8,7 +8,7 @@ import type { EventFreshness } from "../../hooks/useIsHuman";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import type { EditorHandle } from "../doc/editor";
 import type { Highlight } from "../doc/highlight";
-import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
+import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { useWholeRouteRead } from "../refs/reference-target";
@@ -110,6 +110,7 @@ export function ArtifactDocument({
   onBlockLanded,
   onToolbarChange,
   onVersionChange,
+  requirementCoverage,
   showDiff,
   version,
 }: {
@@ -129,6 +130,9 @@ export function ArtifactDocument({
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
+  /** The live spec's coverage read, for the Spec panel's document alone
+   *  (`ProofDocumentProps.requirementCoverage`). */
+  requirementCoverage?: ProofDocumentProps["requirementCoverage"];
   version: number | undefined;
 }): ReactNode {
   const user = useQuery({ ...whoAmIQuery(), ...freshness });
@@ -215,6 +219,7 @@ export function ArtifactDocument({
         showDiff={showDiff}
         key={artifact.id}
         onVersionChange={onVersionChange}
+        requirementCoverage={requirementCoverage}
         user={user.data}
         version={version}
       />

@@ -1484,7 +1484,8 @@ test("a direct-session reply inherits its thread delivery", async () => {
           delivery: "btw",
           in_reply_to: "message-9",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -2731,7 +2732,8 @@ for (const capabilities of [["aside"], ["aside", "btw"]]) {
         expect(createAgentMessage).toHaveBeenCalledWith(
           "B",
           { body: "Ship it.", delivery: "aside" },
-          keyedAttempt
+          keyedAttempt,
+          undefined
         )
       );
     } finally {
@@ -3132,7 +3134,8 @@ test("the owner's own untouched mention leaves with the channel that seeded it",
       expect(createAgentMessage).toHaveBeenCalledWith(
         "A",
         { body: "hello", delivery: "steer" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -3891,7 +3894,8 @@ test("a send to one session carries a key", async () => {
     expect(createAgentMessage).toHaveBeenCalledWith(
       "A",
       { body: "Status please", delivery: "steer" },
-      expect.objectContaining({ key: expect.stringMatching(SEND_KEY) })
+      expect.objectContaining({ key: expect.stringMatching(SEND_KEY) }),
+      undefined
     );
 
     await waitFor(() => expect(field.value).toBe(""));
