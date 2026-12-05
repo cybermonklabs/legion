@@ -725,6 +725,19 @@ check_of "$doc" "$users" "$work/coherent"
 check "check passes the coherent run's report" "$(is "$code" 0)"
 [ "$code" = 0 ] || head -n 60 <<<"$out" | sed 's/^/    /'
 
+echo "the detail file: report --detail moves the listings out, and check --detail reads both"
+report_of "$work/coherent" "$users" "$work/split.md" --detail "$work/split-detail.txt"
+check "the document names the detail file in place of the binaries' table" \
+  "$(contains "$(cat "$work/split.md")" '^The table "Each binary" is in `split-detail.txt`, beside this document\.$')"
+check "... and holds no listing of each binary" \
+  "$(is "$(grep -c '^### Each binary$' "$work/split.md")" 0)"
+check "the detail file holds that listing" \
+  "$(is "$(grep -c '^### Each binary$' "$work/split-detail.txt")" 1)"
+reader check --doc "$work/split.md" --users "$users" --into "$work/coherent" --repo "$repo" --detail "$work/split-detail.txt"
+check "check --detail passes the split report" "$(is "$code" 0)"
+check_of "$work/split.md" "$users" "$work/coherent"
+fails_naming "check of the document alone names a table it lacks" 'the document has no table "Each binary"'
+
 echo "M5b: check with a user that no artifact ran names it and exits 1"
 cp "$users" "$work/users-plus.txt"
 printf 'packages/daemon/cmd/legion\tboth\n' >>"$work/users-plus.txt"

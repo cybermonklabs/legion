@@ -5,8 +5,8 @@ that document to the run's artifacts.
     database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>]
     database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>]
         [--cut <name> <package> <job> --before <dir> --after <dir>]... [--dispositions <file>]
-        [--carried <file>] > database-cost.md
-    database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>]
+        [--carried <file>] [--detail <file>] > database-cost.md
+    database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
@@ -145,6 +145,12 @@ two of them (the run and its re-run). A side's time is the slower of its runs, f
 binary elapsed in that job and for the job's run time; the four package times are listed, and a
 cut whose after time is not lower is `saves nothing`. --carried takes lines `<cost>\\t<carrier
 pull request>\\t<issue>\\t<state>`.
+
+With --detail, `report` writes the per-binary and per-test listings (each binary, each binary's
+servers, phase 3's tests, and each suite's tests whose spans explain less than half their
+elapsed) to that file, and the document names the file in place of each: a Dispatch document
+holds at most 65,536 markdown elements, which a whole run's listings pass, so the document goes up
+as a Markdown document and the listings as a file beside it. `check --detail` reads the two as one.
 
 `check` builds the document again from --into and exits 1 naming: each package of users.txt
 with no row, or that no job read ran; each figure that differs, and each row of a table the
@@ -1869,12 +1875,25 @@ def short_leg(job: Job) -> str:
     return job.name.split(" / ", 1)[1] if " / " in job.name else job.name
 
 
+def is_detail(title: str) -> bool:
+    """Whether a table is one of the per-binary or per-test listings that `report --detail` writes
+    to the detail file: a Dispatch document holds at most 65,536 markdown elements, and these
+    listings hold most of a run's cells."""
+    return title in DETAIL_TABLES or title.startswith("Tests on ")
+
+
+DETAIL_TABLES = ("Each binary", "Each binary's servers", "Phase 3: the dispatch/store tests that migrated their own database")
+
+
 class Document:
     def __init__(self, model: Model, args: argparse.Namespace):
         self.model, self.args = model, args
         self.run, self.users, self.repo = model.run, model.users, model.repo
         self.tables: list[Table] = []
         self.lines: list[str] = []
+        # With --detail, the detail tables go to detail_lines, and the document names the file.
+        self.detail = getattr(args, "detail", None)
+        self.detail_lines: list[str] = []
 
     def build(self) -> None:
         run = self.run
@@ -1893,6 +1912,10 @@ class Document:
 
     def add(self, table: Table, note: list[str] | None = None) -> None:
         self.tables.append(table)
+        if self.detail and is_detail(table.title):
+            self.detail_lines += table.render() + (note or [])
+            self.lines += [f"The table \"{table.title}\" is in `{Path(self.detail).name}`, beside this document.", ""]
+            return
         self.lines += table.render() + (note or [])
 
     def method(self) -> None:
@@ -2491,6 +2514,9 @@ def report_command(args: argparse.Namespace) -> int:
     document, model = build_document(args)
     if model.run.run_id is not None and str(model.run.run_id) != str(args.run):
         raise Failure(f"--run {args.run} is not the run {args.into} holds ({model.run.run_id})")
+    if args.detail:
+        title = f"# Detail tables of the database cost of run {model.run.run_id}, attempt {model.run.attempt}"
+        Path(args.detail).write_text("\n".join([title, ""] + document.detail_lines).rstrip("\n") + "\n", encoding="utf-8")
     sys.stdout.write(document.text())
     return 0
 
@@ -2526,8 +2552,10 @@ def split_row(line: str) -> list[str]:
 def check_command(args: argparse.Namespace) -> int:
     try:
         text = Path(args.doc).read_text(encoding="utf-8")
+        if args.detail:
+            text += "\n" + Path(args.detail).read_text(encoding="utf-8")
     except OSError as error:
-        raise Failure(f"--doc {args.doc} cannot be read: {error}") from error
+        raise Failure(f"--doc {args.doc} or --detail {args.detail} cannot be read: {error}") from error
     args.cut, args.before, args.after, args.dispositions, args.carried = None, None, None, None, None
     document, model = build_document(args)
     failures = []
@@ -2782,11 +2810,13 @@ def parse(argv: list[str]) -> argparse.Namespace:
     report.add_argument("--after", action="append")
     report.add_argument("--dispositions")
     report.add_argument("--carried")
+    report.add_argument("--detail")
     check = sub.add_parser("check")
     check.add_argument("--doc", required=True)
     check.add_argument("--users", required=True)
     check.add_argument("--into", required=True)
     check.add_argument("--repo", default=".")
+    check.add_argument("--detail")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)
     kept.add_argument("--after", required=True)
