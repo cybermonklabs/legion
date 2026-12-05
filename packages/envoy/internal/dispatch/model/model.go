@@ -1864,6 +1864,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1938,23 +1942,28 @@ type BasisLearnedAt struct {
 // that such a pass stands, and no role "" is ever in Roles.
 //
 // A `before_merge` check compared with heads has subjects, the heads a pass must stand at: each
-// open pull request's head, or where the issue has none, the newest merged one's final head. A
-// pass stands only when one stands at each subject, and Subjects says the state of each. Reason
+// open pull request's head in the check's scope, or if none is open, the final head of the one
+// that merged last. A check that names branches includes only pull requests on those branches.
+// A pass stands only when one stands at each subject, and Subjects says the state of each. Reason
 // is PassStandsReasonPassAndFail where the answer is unknown because a pass and a fail that count
 // at one commit, from any role, make that commit's state unknown (R4), and
 // PassStandsReasonReadFailed where it is unknown because a read Dispatch makes did not answer:
-// the check runs of a check CI proves that has no subject, or the time each merged pull request of
-// an issue with none open merged, so that Dispatch cannot tell which of them is the newest. Read at
-// one commit a reader named (`?at=`), a `before_merge` check has no subjects and answers as a
-// subject at that commit does: PassStandsReasonFail where only a fail stands there,
-// PassStandsReasonNoResult where nothing does and PassStandsReasonPassAndFail where both count
-// there, with Results and Commit as below; a check CI proves is read there only where the named
-// commit is the head of an open or a merged pull request of the issue (ciHeadsOf), in each
-// repository whose pull request it heads: PassStandsReasonReadFailed where any of those reads
-// did not answer, whatever the others read, and otherwise it answers from the read at the first
-// head that commit is. Where the commit heads no pull request (not_derived_at), or the issue holds
-// no open or merged pull request head at all (no_head), Dispatch reads no run there and it
-// answers from the results recorded at that commit alone.
+// the check runs of a check CI proves that has no subject, or the time a pull request in scope
+// merged, so Dispatch cannot tell which merged last. Reason is not_yet_due where the check names
+// no branch and a pull request on a branch another check names is open. A check that names a
+// repository in `ci_repo` is a check of that repository alone: its scope holds only that
+// repository's heads, and it is not yet due only while such a pull request is open there. It is
+// no_pull_request_on_branches where no open or merged pull request matches the check's branches.
+//
+// At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope
+// and whether a part is open. It answers as a subject at that commit does, with Results and
+// Commit as below. Reason is PassStandsReasonFail if only a fail stands,
+// PassStandsReasonNoResult if nothing stands, and PassStandsReasonPassAndFail if both count.
+// Dispatch reads CI at that commit in each repository where it heads an open or merged pull
+// request of the issue. If any of those reads fails, Reason is PassStandsReasonReadFailed.
+// Otherwise the first matching head supplies `ci`, and results at that commit decide the verdict.
+// With no matching head (not_derived_at), or no head to read at all (no_head), Dispatch reads no
+// run at the named commit and answers from the results recorded at that commit alone.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -1967,7 +1976,7 @@ type CheckPassStands struct {
 	Answer   string              `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string            `json:"roles,omitempty"`
 	NoRole   bool                `json:"no_role,omitempty"`
-	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy"`
+	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`
 	Commit   string              `json:"commit,omitempty"`
@@ -2248,32 +2257,56 @@ type CheckResultRetraction struct {
 // references the block's `serves` attribute names, each as the block writes it, in the block's
 // order, and absent on a block that names none.
 type CheckBlock struct {
-	BlockID         string        `json:"block_id"`
-	Ref             string        `json:"ref"`
-	IssueKey        string        `json:"issue_key"`
-	ArtifactID      string        `json:"artifact_id"`
-	Text            string        `json:"text"`
-	TextTree        DisplayTree   `json:"text_tree,omitempty"`
-	When            string        `json:"when"`
-	Surface         string        `json:"surface"`
-	Run             string        `json:"run"`
-	NegativeControl string        `json:"negative_control"`
-	Serves          []string      `json:"serves,omitempty"`
-	CICheck         string        `json:"ci_check,omitempty"`
-	CIRepo          string        `json:"ci_repo,omitempty"`
-	Subject         string        `json:"subject,omitempty" enum:"code,production,graph"`
-	Program         string        `json:"program,omitempty"`
-	CI              *CheckCI      `json:"ci,omitempty"`
-	Version         int           `json:"version"`
-	SHA256          string        `json:"sha256"`
-	Results         []CheckResult `json:"results"`
+	BlockID         string      `json:"block_id"`
+	Ref             string      `json:"ref"`
+	IssueKey        string      `json:"issue_key"`
+	ArtifactID      string      `json:"artifact_id"`
+	Text            string      `json:"text"`
+	TextTree        DisplayTree `json:"text_tree,omitempty"`
+	When            string      `json:"when"`
+	Surface         string      `json:"surface"`
+	Run             string      `json:"run"`
+	NegativeControl string      `json:"negative_control"`
+	Serves          []string    `json:"serves,omitempty"`
+	// Branches lists the block's branch names and <owner>/<repo>:<branch> entries as written.
+	Branches []string      `json:"branches,omitempty"`
+	CICheck  string        `json:"ci_check,omitempty"`
+	CIRepo   string        `json:"ci_repo,omitempty"`
+	Subject  string        `json:"subject,omitempty" enum:"code,production,graph"`
+	Program  string        `json:"program,omitempty"`
+	CI       *CheckCI      `json:"ci,omitempty"`
+	Version  int           `json:"version"`
+	SHA256   string        `json:"sha256"`
+	Results  []CheckResult `json:"results"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
 	// order they are asked about, and ComparedNothing is why there are none where it is empty
 	// (ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed,
-	// ReasonNotMerged).
+	// ReasonNotMerged, ReasonNoPullRequestOnBranches, ReasonNotYetDue).
 	ComparedWith    []CheckBasis    `json:"compared_with"`
-	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged"`
+	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 	PassStands      CheckPassStands `json:"pass_stands"`
+	// BranchScope is filled by docs.CheckBlockOf from Branches for matching pull request heads.
+	BranchScope CheckBranchSet `json:"-"`
+}
+
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
 }
 
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
@@ -2292,14 +2325,17 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
-// commit too, in each repository where it heads an open or a merged pull request of the issue;
-// for a check that carries `ci_repo`, at those heads of the issue's pull requests in that
-// repository alone. A check's own `ci` is the read of the open pull request of the highest number
-// among them, or in a read at a commit the read at the first head that commit is, and the check's
-// pass_stands, not its `ci`, is the verdict there; each subject of the check carries the read at
-// its head.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,

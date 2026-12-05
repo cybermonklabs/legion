@@ -1,0 +1,3 @@
+## Workspace restrictions
+
+Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.

@@ -256,6 +256,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
 		return
 	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
+		return
+	}
 	var unrepresentableAsk *docs.ErrAskBlockUnrepresentable
 	if errors.As(err, &unrepresentableAsk) {
 		writeError(w, r, apicode.AskBlockText, unrepresentableAsk.Error())

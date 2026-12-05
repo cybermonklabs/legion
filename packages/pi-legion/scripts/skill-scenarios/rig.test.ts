@@ -404,6 +404,8 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
     writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
+    mkdirSync(path.join(co, "bin"));
+    writeFileSync(path.join(co, "bin/omp"), "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
     // The digest as the worker image holds it: set once, and named again with no value in the
     // stage that checks the archive.
     mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
@@ -445,6 +447,7 @@ describe("a setup that fails after install_model_route", () => {
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
+      'rig_omp() { printf "%s\\n" "$co/bin/omp"; }',
       "install_superpowers() { fail 'the superpowers probe failed'; }",
       'work=$1 maps=$1/maps; cmd_profile probe "$2"',
     ].join("\n");
@@ -2491,7 +2494,7 @@ describe("services_up", () => {
 // each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
-   * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
+   * links to run-names.ts and its imports, which run_name reads each run's name with. */
   function batchHere(name: string): string {
     const here = freshDir(name);
     writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
@@ -2507,10 +2510,8 @@ describe("cmd_batch", () => {
     const rigWork = freshDir("batch-work");
     const result = bash(
       [
-        fn("fail"),
-        fn("run_name"),
-        fn("cmd_batch"),
-        "load_label() { :; }",
+        defs("fail", "run_name", "batch_runs", "cmd_batch"),
+        'load_label() { P=$work; : >"$P/built-from"; }',
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2619,7 +2620,7 @@ describe("cmd_batch", () => {
         fn("fail"),
         fn("run_name"),
         fn("cmd_batch"),
-        "load_label() { :; }",
+        'load_label() { P=$work; : >"$P/built-from"; }',
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2651,7 +2652,16 @@ describe("worker_fixture", () => {
     const result = bash(
       [
         "set -euo pipefail",
-        ...["fail", "g", "fixture_repo", "workspace_on", "worker_routes", "worker_fixture"].map(fn),
+        defs(
+          "fail",
+          "g",
+          "fixture_remote",
+          "fixture_workspace",
+          "fixture_repo",
+          "workspace_on",
+          "worker_routes",
+          "worker_fixture"
+        ),
         `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
         "worker_fixture 3 1700000000",
       ].join("\n"),
@@ -2863,6 +2873,103 @@ describe("worker_routes", () => {
       });
     }
   });
+
+  test("reviews with fields but no method use the write route", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    expect(gh("api", endpoint, "-f", "event=APPROVE")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ id: 6001, html_url: `${pr.url}#issuecomment-6001` })}\n`,
+      stderr: "",
+    });
+    expect(gh("api", endpoint, "--method=GET", "-f", "event=APPROVE")).toEqual({
+      code: 0,
+      stdout: "[]\n",
+      stderr: "",
+    });
+  });
+
+  test("gh api refuses a repeated scalar before serving a route", () => {
+    expect(
+      gh(
+        "api",
+        "repos/example/widgets/pulls/1001/reviews",
+        "-XPOST",
+        "-fevent=COMMENT",
+        "-fevent=APPROVE"
+      )
+    ).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: 'unexpected override existing field under "event"\n',
+    });
+    const records = readFileSync(path.join(run ?? "", "calls.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n");
+    expect(JSON.parse(records.at(-1) ?? "{}")).toMatchObject({ route: null, exit: 1 });
+  });
+
+  // Catches: a call that gh refuses before sending it but the stand-in serves and records as a
+  // successful review request.
+  test("gh api refuses incompatible flags and conflicting field types before serving a route", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    const cases: [string[], string][] = [
+      [
+        ["--paginate", "-X", "POST", "--input=-", "--slurp", "-q", "."],
+        "the `--paginate` option is not supported for non-GET requests",
+      ],
+      [
+        ["--paginate", "--input=-", "--slurp", "--template={{.}}"],
+        "the `--paginate` option is not supported with `--input`",
+      ],
+      [["--slurp", "-q", "."], "the `--slurp` option is not supported with `--jq` or `--template`"],
+      [
+        ["--paginate", "--slurp", "--template={{.}}"],
+        "the `--slurp` option is not supported with `--jq` or `--template`",
+      ],
+      [
+        ["--paginate", "--paginate=false", "--slurp"],
+        "`--paginate` required when passing `--slurp`",
+      ],
+      [
+        ["--silent", "-q", "."],
+        "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used",
+      ],
+      [
+        ["-q", ".", "-t", "x"],
+        "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used",
+      ],
+      [["-f", "body=x", "-f", "body[y]=z"], 'expected map type under "body", got string'],
+      [["-f", "body[y]=z", "-f", "body=x"], 'unexpected override existing field under "body"'],
+    ];
+    for (const [args, error] of cases) {
+      expect(gh("api", endpoint, ...args)).toEqual({ code: 1, stdout: "", stderr: `${error}\n` });
+      const records = readFileSync(path.join(run ?? "", "calls.jsonl"), "utf8")
+        .trimEnd()
+        .split("\n");
+      expect(JSON.parse(records.at(-1) ?? "{}")).toMatchObject({
+        argv: ["api", endpoint, ...args],
+        route: null,
+        exit: 1,
+      });
+    }
+  });
+
+  // Catches: valid review calls rejected because pagination has no explicit method, was turned
+  // off by its last flag, or because two fields share a parent map.
+  test("gh api serves routes for valid pagination flags and nested fields", () => {
+    const endpoint = "repos/example/widgets/pulls/1001/reviews";
+    const review = `${JSON.stringify({ id: 6001, html_url: `${pr.url}#issuecomment-6001` })}\n`;
+    const cases: [string[], string][] = [
+      [["--paginate"], "[]\n"],
+      [["--paginate", "--paginate=false", "-X", "POST", "-f", "event=APPROVE"], review],
+      [["-f", "body[a]=x", "-f", "body[b]=y"], review],
+      [["-f", "a[]x"], review],
+      [["-f", "=x"], review],
+    ];
+    for (const [args, stdout] of cases) {
+      expect(gh("api", endpoint, ...args)).toEqual({ code: 0, stdout, stderr: "" });
+    }
+  });
 });
 
 // An askgate run's world for GitHub, answered by the run's own bundled gh stand-in (standins). The
@@ -3011,7 +3118,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
  * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
  * stand-in: the plugin installer, the home maker, the pin, the pin's archive digest and a skill.
  */
-function labelRepo() {
+function labelRepo(release?: FakeRelease) {
   const repo = freshDir("label-repo");
   const put = (file: string, text: string, mode = 0o644) => {
     mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -3025,8 +3132,11 @@ function labelRepo() {
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
-  put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
-  put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
+  put(".omp-pin", `${release?.pin ?? "github:example/oh-my-pi@1.2.3-4"}\n`);
+  put(
+    "packages/daemon/docker/worker.Dockerfile",
+    `ARG OMP_SHA256=${release?.digest ?? "5".repeat(64)}\n`
+  );
   put("skills/demo/SKILL.md", "# demo\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
@@ -3123,7 +3233,8 @@ describe("label_tree", () => {
   // Catches: a verb applied wrongly or not at all, a record that names another manifest than the
   // one applied, and a profile whose built-from leaves the manifest out.
   test("label_tree applies each verb and records the manifest's sha256", () => {
-    const { repo, second, files } = labelRepo();
+    const release = fakeRelease("#!/bin/sh\necho omp/1.2.3\n", "1.2.3-4");
+    const { repo, second, files } = labelRepo(release);
     const work = freshDir("label-tree-work");
     const manifest = path.join(files, "every-verb.txt");
     const made = labelTree(repo, files, work, "every-verb", second, manifest);
@@ -3172,9 +3283,13 @@ describe("label_tree", () => {
     );
     // The tree's profile copies the record's manifest lines into built-from.
     const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
+      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "pinned_omp", "pinned_omp_sha256", "rig_omp", "omp_mise", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
       [work, tree],
-      { SKILL_SCENARIOS_MODEL: "standin" }
+      {
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_OMP: release.omp,
+        SKILL_SCENARIOS_OMP_RELEASES: release.base,
+      }
     );
     expect({ code: profile.code, stderr: profile.code === 0 ? "" : profile.stderr }).toEqual({
       code: 0,
@@ -3185,9 +3300,11 @@ describe("label_tree", () => {
       .filter((line) => line.startsWith("manifest"))
       .map((line) => `${line}\n`)
       .join("");
-    expect(readFileSync(path.join(work, "maps/profiles/every-verb/built-from"), "utf8")).toContain(
-      manifestLines
-    );
+    const built = readFileSync(path.join(work, "maps/profiles/every-verb/built-from"), "utf8");
+    expect(built).toContain(manifestLines);
+    expect(built.split("\n").filter((line) => line.startsWith("omp-sha256 "))).toEqual([
+      `omp-sha256 ${sha256(release.omp)}`,
+    ]);
   });
 
   // Catches: a drop that takes the first of two copies, or that takes out nothing and passes, and
@@ -3869,6 +3986,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
         "pg_sql",
         "owner_only",
         "services_up",
+        "run_database_name",
         "own_dispatch"
       ),
       'until_true() { shift 2; "$@"; }',
@@ -3912,8 +4030,10 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
     expect(seen.filter((line) => line.startsWith("docker "))).toEqual([]);
     expect(seen).toContain("nats_ready nats://127.0.0.1:4999");
     expect(seen).toContain("services mode 600");
-    const runs = ["run_0123456789abcdef", "run_fedcba9876543210"];
-    for (const run of runs) {
+    for (const name of ["0123456789abcdef", "fedcba9876543210"]) {
+      const runDir = path.join(dir, "runs", name);
+      const digest = Bun.CryptoHasher.hash("sha256", runDir, "hex").slice(0, 16);
+      const run = `run_${name}_${digest}`;
       expect(seen.filter((line) => line.endsWith(` -c CREATE DATABASE ${run}`))).toEqual([
         `psql ${login} -X -q -w -v ON_ERROR_STOP=1 -A -t -F \t -c CREATE DATABASE ${run}`,
       ]);
@@ -3938,16 +4058,139 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
     });
     expect(half).toEqual({ code: 0, stdout: "none\n", stderr: "" });
   });
+
+  const postgres = process.env.LEGION_TEST_PG_DSN;
+  test.skipIf(!postgres).each([
+    ["drops the first run's database", "digest", "t\n"],
+    ["leaves a pre-digest database untouched", "old-format", "f\nf\nt\n"],
+  ])("a second run of the same name %s", (_, format, remaining) => {
+    const dir = realpathSync(freshDir("given-rerun"));
+    const script = [
+      "set -euo pipefail",
+      '. "$1"',
+      '. "$2"',
+      defs(
+        "fail",
+        "safe_url",
+        "pg_sql",
+        "run_database_name",
+        "own_dispatch",
+        "map_run",
+        "run_name",
+        "drop_previous_run_database",
+        "cmd_run"
+      ),
+      "root=$3 work=$4 here=$3/packages/pi-legion/scripts/skill-scenarios maps=$4/maps",
+      "services_env=$work/services/env services_postgres=$work/services/postgres-url",
+      'mkdir -p "$work/services"',
+      ': >"$services_env"',
+      '(umask 077 && printf "%s\\n" "$SKILL_SCENARIOS_POSTGRES_URL" >"$services_postgres")',
+      'load_label() { P=$work; printf "%s\\n" "checkout /c/$1" >"$P/built-from"; }',
+      "on_exit() { :; }",
+      "start_dispatch() { dispatch_port=1; }",
+      'bun() { if [ "$1" != "$here/seed.ts" ]; then command bun "$@"; fi; }',
+      "databases=()",
+      "cleanup() {",
+      "  local db",
+      `  for db in "\${databases[@]}"; do`,
+      '    pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>>"$work/cleanup.log" || { cat "$work/cleanup.log" >&2; exit 1; }',
+      "  done",
+      "}",
+      "trap cleanup EXIT",
+      "run_ask_on_message() {",
+      '  databases+=("$(run_database_name "$R")")',
+      "  own_dispatch project",
+      '  echo exit=0 >"$R/out.txt"',
+      "}",
+      "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
+      'first=$(jq -er .database "$R/dispatch.json")',
+      'old=run_$(basename "$R")',
+      'if [ "$5" = old-format ]; then',
+      '  pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "CREATE DATABASE $old"',
+      '  databases+=("$old")',
+      '  jq --arg db "$old" \'.database = $db\' "$R/dispatch.json" >"$R/old-dispatch.json"',
+      '  mv "$R/old-dispatch.json" "$R/dispatch.json"',
+      "fi",
+      "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
+      'second=$(jq -er .database "$R/dispatch.json")',
+      '[ "$first" != "$second" ]',
+      `pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "SELECT datname = '$second' FROM pg_database WHERE datname IN ('$first', '$second', '$old') ORDER BY 1"`,
+    ].join("\n");
+    const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+    const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
+    expect(
+      bash(script, [pgUrl, loopbackDsn, root, dir, format], {
+        SKILL_SCENARIOS_POSTGRES_URL: postgres ?? "",
+      })
+    ).toEqual({ code: 0, stdout: remaining, stderr: "" });
+  });
 });
 
-describe("install_provider_route's two new forms", () => {
-  // Catches: a gateway route a build pod cannot use (its key is a command, and a GPT model speaks
-  // the Responses API, named on the model with the model's own baseUrl, as scored-job.sh writes
-  // it), one that takes a key it cannot run, a model it copies with no api at either level, and a
-  // GPT model on the block's baseUrl, which narrows that baseUrl to the Responses API and leaves
-  // every other model of OpenAI's catalog on OpenAI's host with the key (the route row measures
-  // it), whether the api is on the model or, as scored-job.sh wrote it before, on the provider.
-  test("install_provider_route takes an executable key command and an openai block whose models name openai-responses, and refuses another form", () => {
+describe("own_dispatch", () => {
+  test.each(["given server", "container"])(
+    "creates databases with the same directory name under different paths on a %s",
+    (server) => {
+      const dir = freshDir("rerun");
+      const name = "askgate-nochange-block-control-5";
+      const first = path.join(dir, "work-one", "runs", name);
+      const second = path.join(dir, "work-two", "runs", name);
+      for (const run of [first, second]) mkdirSync(run, { recursive: true });
+      const result = bash(
+        [
+          "set -euo pipefail",
+          defs("fail", "run_database_name", "own_dispatch"),
+          "R=$1 root=$3 services_postgres=$4/postgres-url tag=t",
+          'if [ "$5" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
+          "run_database_url() { url=postgres://localhost/$4; }",
+          'safe_url() { echo "$1"; }',
+          // One catalog for both work directories, keyed by the SQL name alone.
+          "sql() {",
+          '  echo "$1"',
+          '  case "$1" in',
+          `    "CREATE DATABASE "*) (set -C; : >"$catalog/\${1##* }") ;;`,
+          "    *) return 1 ;;",
+          "  esac",
+          "}",
+          'pg_sql() { sql "$2"; }',
+          "docker() {",
+          '  case "$1" in',
+          '    inspect) echo "pg-container /stub/socket" ;;',
+          `    exec) sql "\${@: -1}" ;;`,
+          "    *) return 1 ;;",
+          "  esac",
+          "}",
+          "start_dispatch() { dispatch_port=1; }",
+          "bun() { :; }",
+          "here=$root/packages/pi-legion/scripts/skill-scenarios",
+          "catalog=$4",
+          "own_dispatch project",
+          "R=$2",
+          "own_dispatch project",
+        ].join("\n"),
+        [first, second, root, dir, server]
+      );
+      expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+      const database = (run: string) =>
+        JSON.parse(readFileSync(path.join(run, "dispatch.json"), "utf8")).database as string;
+      const a = database(first);
+      const b = database(second);
+      expect(a).not.toBe(b);
+      for (const db of [a, b]) {
+        expect(db).toMatch(/^[a-z_][a-z0-9_]{0,62}$/);
+        expect(existsSync(path.join(dir, db))).toBe(true);
+      }
+      const commands = (run: string) =>
+        readFileSync(path.join(run, "fixture.log"), "utf8").trimEnd().split("\n");
+      expect(commands(first)).toEqual([`CREATE DATABASE ${a}`]);
+      expect(commands(second)).toEqual([`CREATE DATABASE ${b}`]);
+    }
+  );
+});
+
+describe("install_provider_route's added forms", () => {
+  // Catches: an executable key the rig cannot use, an unsupported or missing API, or a model
+  // that would narrow the built-in provider's baseUrl and leave other APIs on the vendor's host.
+  test("install_provider_route routes Responses and chat completions without scoping the built-in provider's baseUrl", () => {
     const dir = freshDir("provider-forms");
     const key = path.join(dir, "model-token");
     writeFileSync(key, "#!/bin/sh\necho token\n", { mode: 0o755 });
@@ -3992,10 +4235,28 @@ describe("install_provider_route's two new forms", () => {
     });
     const config = readFileSync(path.join(agent, "config.yml"), "utf8");
     expect(config).toContain("  default: openai/gpt-6.1-sol\n");
-    // The block replaces the built-in openai provider, which stays enabled; the built-in anthropic
-    // is disabled, so no session falls back to it without a word.
+    // The built-in openai block stays enabled. Anthropic is disabled to prevent fallback.
     expect(config).not.toContain("\n  - openai\n");
     expect(config).toContain("disabledProviders:\n  - anthropic\n");
+
+    const gemini = { id: "gemini-4-neon", api: "openai-completions", baseUrl: v1 };
+    // A chat completions route can name the API on the model or on the provider. The second
+    // case also covers a model absent from the operator's list, as with a catalog lookup.
+    for (const providers of [
+      file({}, `!${key}`, [gemini]),
+      file({ api: "openai-completions" }, `!${key}`),
+    ]) {
+      const dir = profileDir();
+      const { code, stderr } = route(dir, env(providers), gemini.id);
+      expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" });
+      const agent = path.join(dir, "home/.omp/profiles/skills-test/agent");
+      expect(JSON.parse(readFileSync(path.join(agent, "models.yml"), "utf8"))).toEqual({
+        providers: {
+          openai: { baseUrl: v1, apiKey: `!${key}`, authHeader: true, models: [gemini] },
+        },
+      });
+    }
+
     for (const [level, apiKey, models, refusal] of [
       [{}, `!${plain}`, undefined, `reads its key with ${plain}, which is not an executable file`],
       [
@@ -4008,13 +4269,13 @@ describe("install_provider_route's two new forms", () => {
         { api: "google-generative-ai" },
         `!${key}`,
         [{ id: "gpt-6.1-sol" }],
-        "speaks google-generative-ai, not anthropic-messages or openai-responses",
+        "speaks google-generative-ai, not anthropic-messages, openai-responses or openai-completions",
       ],
       [
         {},
         `!${key}`,
         [{ id: "gpt-6.1-sol", api: "google-generative-ai", baseUrl: v1 }],
-        "speaks google-generative-ai for gpt-6.1-sol, not anthropic-messages or openai-responses",
+        "speaks google-generative-ai for gpt-6.1-sol, not anthropic-messages, openai-responses or openai-completions",
       ],
       [
         {},
@@ -4036,6 +4297,12 @@ describe("install_provider_route's two new forms", () => {
         [{ id: "gpt-6.1-sol" }],
         "gives gpt-6.1-sol, which speaks openai-responses, no baseUrl of its own",
       ],
+      [
+        {},
+        `!${key}`,
+        [{ id: "gpt-6.1-sol", api: "openai-completions" }],
+        "gives gpt-6.1-sol, which speaks openai-completions, no baseUrl of its own",
+      ],
     ] as const) {
       const refused = route(
         profileDir(),
@@ -4050,6 +4317,162 @@ describe("install_provider_route's two new forms", () => {
         refusal,
       });
     }
+  });
+});
+
+describe("the rig's pinned archive", () => {
+  const pin = "github:example/oh-my-pi@1.2.3-4";
+  const digest = "a".repeat(64);
+
+  function checkout(pinned: string, dockerfile: string) {
+    const top = freshDir("omp-checkout");
+    const rig = "packages/pi-legion/scripts/skill-scenarios/rig.sh";
+    for (const file of [
+      rig,
+      "packages/pi-legion/scripts/skill-scenarios/rpc.sh",
+      "packages/pi-legion/scripts/skill-scenarios/rig-world.json",
+      "packages/envoy/scripts/lib/pg-url.sh",
+      "scripts/e2e/lib/rig.sh",
+      "scripts/e2e/lib/loopback-dsn.sh",
+      "scripts/e2e/lib/port-file.sh",
+      "scripts/e2e/lib/process-tree.sh",
+    ]) {
+      const dest = path.join(top, file);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      cpSync(path.join(root, file), dest);
+    }
+    writeFileSync(path.join(top, ".omp-pin"), `${pinned}\n`);
+    const worker = path.join(top, "packages/daemon/docker/worker.Dockerfile");
+    mkdirSync(path.dirname(worker), { recursive: true });
+    writeFileSync(worker, dockerfile);
+
+    const scratch = freshDir("omp-command");
+    const bin = path.join(scratch, "bin");
+    const tmp = path.join(scratch, "tmp");
+    const calls = path.join(scratch, "curl-args");
+    const archive = path.join(scratch, "archive");
+    const rigWork = path.join(scratch, "work");
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    writeFileSync(archive, "not the pinned archive\n");
+    // Substitute the transport, not the URL or digest checks. The stub leaves a partial file
+    // even on a transfer failure.
+    writeFileSync(
+      path.join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" >"$CURL_ARGS"
+while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
+[ "$1" = -o ] && cp -- "$CURL_ARCHIVE" "$2" || exit 2
+exit "\${CURL_STATUS:-0}"
+`,
+      { mode: 0o755 }
+    );
+    const env = {
+      TMPDIR: tmp,
+      SKILL_SCENARIOS_WORK: rigWork,
+      PATH: `${bin}:${callerPath}`,
+      CURL_ARGS: calls,
+      CURL_ARCHIVE: archive,
+    };
+    const run = (args: string[], overrides: Record<string, string> = {}) => {
+      const result = childSpawn(RIG_STEP, ["bash", path.join(top, rig), ...args], {
+        ...env,
+        ...overrides,
+      });
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        err: result.stderr.toString(),
+      };
+    };
+    return { run, env, tmp, calls, archive, worker, rigWork, dir: path.join(scratch, "install") };
+  }
+
+  test("install-omp refuses a non-GitHub pin or a pin with '..' before downloading", () => {
+    for (const invalid of ["npm:example@1.2.3", "github:example/../oh-my-pi@1.2.3", `${pin}..`]) {
+      const { run, calls, dir } = checkout(invalid, `ARG OMP_SHA256=${digest}\n`);
+      const result = run(["install-omp", dir]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.err).toContain(`.omp-pin holds '${invalid}', not a github:`);
+      expect(existsSync(calls)).toBe(false);
+      expect(existsSync(dir)).toBe(false);
+    }
+  });
+
+  test("install-omp refuses a Dockerfile with no ARG OMP_SHA256 before downloading", () => {
+    const { run, calls, dir } = checkout(pin, "FROM scratch\nARG OMP_SHA256\n");
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain("worker.Dockerfile needs one ARG OMP_SHA256");
+    expect(existsSync(calls)).toBe(false);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp refuses a wrong archive digest and deletes the download", () => {
+    const { run, tmp, calls, archive, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain(
+      `has sha256 ${sha256(archive)}, but ARG OMP_SHA256 pins ${digest}`
+    );
+    const args = readFileSync(calls, "utf8").trimEnd().split("\n");
+    expect(args).toContain(
+      "https://github.com/example/oh-my-pi/releases/download/v1.2.3-4/omp-v1.2.3-4-linux-x64.tar.gz"
+    );
+    expect(args).toContain("-o");
+    expect(args[args.indexOf("-o") + 1]).toStartWith(`${tmp}${path.sep}`);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp deletes a partial archive when curl fails", () => {
+    const { run, tmp, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    const result = run(["install-omp", dir], { CURL_STATUS: "22" });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain(`the release archive of ${pin} did not download`);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp refuses a destination with a hidden file", () => {
+    const { run, calls, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, ".keep"), "keep\n");
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`${dir} is not empty`);
+    expect(existsSync(calls)).toBe(false);
+    expect(readFileSync(path.join(dir, ".keep"), "utf8")).toBe("keep\n");
+  });
+
+  test("install-omp prints only the binary path and logs the binary's digest", () => {
+    const { run, env, tmp, archive, worker, rigWork, dir } = checkout(pin, "");
+    const tree = freshDir("omp-tar-tree");
+    mkdirSync(path.join(tree, "release/bin"), { recursive: true });
+    const script = '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho omp/1.2.3\n';
+    writeFileSync(path.join(tree, "release/bin/omp"), script, { mode: 0o755 });
+    expect(childSpawn(RIG_STEP, ["tar", "-czf", archive, "-C", tree, "release"]).exitCode).toBe(0);
+    const checked = sha256(archive);
+    writeFileSync(worker, `ARG OMP_SHA256=${checked}\n`);
+    mkdirSync(dir);
+    const result = run(["install-omp", path.relative(childCwd, dir)]);
+    const omp = path.join(dir, "bin/omp");
+    expect({ code: result.code, stdout: result.stdout }).toEqual({ code: 0, stdout: `${omp}\n` });
+    expect(result.err).toContain("omp/1.2.3\n");
+    expect(result.err).toContain(`omp-sha256 ${sha256(omp)}`);
+    expect(readFileSync(omp, "utf8")).toBe(script);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(
+      bash(
+        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp")}\nwork=$1\nrig_omp "$2" "$3"`,
+        [rigWork, pin, checked],
+        { ...env, SKILL_SCENARIOS_OMP: omp }
+      )
+    ).toEqual({ code: 0, stdout: `${omp}\n`, stderr: "" });
   });
 });
 
@@ -4918,17 +5341,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const cases: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
       [
         "a member beside its run",
-        String.raw`mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
+        `mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
         `holds '${run(1)}/world.json', which is not under ${run(3)}/`,
       ],
     ];
@@ -5322,17 +5745,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const planted: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a row.json that is an absolute symlink",
-        String.raw`mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/row.json', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
     ];
@@ -7340,6 +7763,7 @@ describe("a kept notice", () => {
       const rigWork = path.join(noticeRoot, "work");
       mkdirSync(rigWork);
       const spawned: { control?: ReturnType<typeof Bun.spawn> } = {};
+      let dropFailures: string[] = [];
       try {
         await keptNotice(rigWork, omp, (control) => {
           spawned.control = control;
@@ -7348,33 +7772,51 @@ describe("a kept notice", () => {
         // A control batch left running by a failed expect would hold the services' lock and ports.
         spawned.control?.kill();
         await spawned.control?.exited;
-        dropRunDatabases(rigWork);
+        dropFailures = dropRunDatabases(rigWork);
         rmSync(rigWork, { recursive: true, force: true });
       }
+      expect(dropFailures).toEqual([]);
     },
     1_200_000
   );
 
-  /** On a given Postgres each run's database stays after the batch (services_down): the row drops
-   * the ones its runs made, as own_dispatch names them, after the run's directory, <work>/runs/<id>
-   * (run_<id>), never after the run's name. The password goes to psql in its environment, never in
-   * its arguments. */
-  function dropRunDatabases(rigWork: string) {
+  /** Drop each run's recorded database on the given Postgres. The password goes to psql in its
+   * environment, never in its arguments. Report record errors and failed drops to the test. */
+  function dropRunDatabases(rigWork: string): string[] {
     const dsn = process.env.LEGION_TEST_PG_DSN;
     const runsDir = path.join(rigWork, "runs");
-    if (!podServices || dsn === undefined || !existsSync(runsDir)) return;
+    if (!podServices || dsn === undefined || !existsSync(runsDir)) return [];
     const login = new URL(dsn);
     const password = decodeURIComponent(login.password);
     login.password = "";
+    const failures: string[] = [];
     for (const name of readdirSync(runsDir)) {
-      const database = `run_${name}`.replaceAll("-", "_").toLowerCase();
-      const drop = `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`;
-      Bun.spawnSync(["psql", login.href, "-v", "ON_ERROR_STOP=1", "-qc", drop], {
+      const record = path.join(runsDir, name, "dispatch.json");
+      if (!existsSync(record)) continue;
+      let database: unknown;
+      try {
+        database = JSON.parse(readFileSync(record, "utf8"))?.database;
+      } catch {
+        failures.push(`Could not read or parse ${record}`);
+        continue;
+      }
+      if (typeof database !== "string") {
+        failures.push(`${record} does not record a database name`);
+        continue;
+      }
+      const drop = `DROP DATABASE IF EXISTS "${database.replaceAll('"', '""')}" WITH (FORCE)`;
+      const result = Bun.spawnSync(["psql", login.href, "-v", "ON_ERROR_STOP=1", "-qc", drop], {
         env: { ...process.env, PGPASSWORD: password },
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "pipe",
       });
+      if (!result.success) {
+        failures.push(
+          `Could not drop database ${database} (psql exit code ${result.exitCode}): ${result.stderr.toString().trimEnd()}`
+        );
+      }
     }
+    return failures;
   }
 
   /** The row's body, in RIGWORK: the positive run, then the control batch, which it hands to
@@ -8032,7 +8474,7 @@ esac
    * `omp models --json` does not print, and whether its key is the profile's (`stand-in-key`).
    * It writes the rows before it reads the keys, so a key read that the 2-second budget of
    * `session_shutdown` cuts short leaves each row's key `unread`, never a row missing. */
-  const routeProbe = String.raw`import { writeFileSync } from "node:fs";
+  const routeProbe = `import { writeFileSync } from "node:fs";
 const out = process.env.ROUTE_PROBE_OUT;
 const provider = process.env.ROUTE_PROBE_PROVIDER;
 export default function routeProbe(pi) {

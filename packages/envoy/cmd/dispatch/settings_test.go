@@ -2689,21 +2689,21 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a document that puts
 // a decision block, a plan that puts plan_role and a document that puts a check block carrying
-// ci_repo, each of which its manifest stages for the next version, into a document that holds none,
-// unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads
-// but cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting
-// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log.
+// ci_repo, each of which its manifest stages for the next version, into a document that holds
+// none, unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart so
+// that it runs beside the other tests: it reads no process environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
 // manifest stages now that stand in a document by themselves: decision, plan_role and check's
 // ci_repo, since a reading sits in a decision or an ask and shaped is an attribute of an ask. The
-// check keeps the rules of a check CI proves (ci_check set, no run, no when but the default
-// before_merge, and a negative control), so the setting alone decides the answer. It moves to the
-// next staged element at each version that makes one of them creatable. The hook on a made-up
-// element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates
-// plan_task's merges, so each process, with the setting or without it, takes a plan that puts
-// merges into a document that holds none.
+// check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run, no when but
+// the default before_merge, and a negative control), so the setting alone decides the answer. It
+// moves to the next staged element at each version that makes one of them creatable. The hook on a
+// made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
+// creates plan_task's merges and a check's branches, so each process, with the setting or without
+// it, takes a plan that puts merges, and a check that names branches, into a document that holds
+// none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2715,6 +2715,13 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	merges, err := json.Marshal(map[string]string{
 		"name":    "merges.md",
 		"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verification, err := json.Marshal(map[string]string{
+		"name":    "verification.md",
+		"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2749,6 +2756,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
+		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), http.StatusCreated)
 		planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
 		if planned.status != http.StatusCreated {
 			t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)

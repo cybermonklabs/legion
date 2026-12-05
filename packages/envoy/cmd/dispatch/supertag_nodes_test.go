@@ -158,7 +158,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
@@ -210,17 +210,20 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
 	if after := backfilledRows(t, ctx, pool); !slices.Equal(backfilled, after) {
 		t.Errorf("the migrations after %d moved what the backfill wrote\nbefore: %v\nafter:  %v", backfillVersion, backfilled, after)
 	}
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 13. releaseBeforePlanRole is the newest migration of the release before this one, which
-// holds 20261129151022_graph_supertags_decision_reading, the type migration that moved every block
-// type to 12, and meets planRoleTypeMigration as the first of its pending type migrations:
-// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14, runs after it.
+// version 13, the schema version that first reads it. releaseBeforePlanRole is the newest
+// migration of the release before this one, which holds
+// 20261129151022_graph_supertags_decision_reading, the type migration that moved every block type
+// to 12, and meets planRoleTypeMigration as the first of its pending type migrations:
+// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14,
+// 20261201081636_graph_supertags_check_branches, which moves every block type to 15, and
+// 20261201081637_graph_supertags_schema_16, which moves every block type to 16, run after it.
 const (
 	planRoleTypeMigration = 20261201075933
 	releaseBeforePlanRole = 20261130131134
@@ -240,9 +243,12 @@ const (
 // deployment, so the store ends at the file's version whatever the later one moves the types to.
 // The control is a plan_role migration that puts plan_role at version 6 and moves no other block
 // type: run over the store of the release before, it leaves plan_role at 6 and the seven other
-// types at 12, below the file's version, and this test fails while no later type migration moves
-// the types again. 20261201081635_graph_supertags_check_ci_repo is such a later type migration: it
-// writes each block type's whole attributes at version 14, plan_role's among them.
+// types at 12, below the version that adds plan_role. The runner first applies the migrations
+// through planRoleTypeMigration and checks that every block type carries 13, so the control fails
+// there, before a later type migration moves the types again:
+// 20261201081635_graph_supertags_check_ci_repo, 20261201081636_graph_supertags_check_branches and
+// 20261201081637_graph_supertags_schema_16 each write every block type's whole attributes at their
+// version, plan_role's among them.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -263,6 +269,10 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, planRoleTypeMigration); judged != 1 {
 		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want %d alone, the one type migration the release before does not hold", judged, planRoleTypeMigration, over, planRoleTypeMigration)
 	}
+	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
+		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over %s: %v", planRoleTypeMigration, over, err)
 	}
@@ -721,21 +731,21 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 	t.Logf("every type node's %d attribute value(s) are the newest value tuples out of it", compared)
 }
 
-// requireEveryBlockTypeCarriesTheFilesVersion holds each live block type's supertag node to the
-// file's version, the version every type migration moves all the block types to together, as
+// requireEveryBlockTypeCarriesVersion holds each live block type's supertag node to the version
+// it is given, the version every type migration moves all the block types to together, as
 // 20261123080000 and each later one state. The schema the nodes build takes the highest version any
 // of them carries (schemanodes.Read), so a migration that forgot one type, leaving its row and its
 // version tuple both at the version before, leaves the served version right and every other check
 // here true; this check names the type it forgot. A row and its newest value tuple agree already
 // (requireTypeNodeValuesAreTheirTuples), so the row is read. A store with no live block type
 // fails, since then nothing was compared.
-func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
+func requireEveryBlockTypeCarriesVersion(t *testing.T, ctx context.Context, pool *store.Pool, version int) {
 	t.Helper()
 	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
-	want := strconv.Itoa(file.Version)
+	want := strconv.Itoa(version)
 	compared := 0
 	for _, node := range nodes {
 		if blockType, _ := node.Attributes["block_type"].(bool); !blockType || node.State != graphstore.StateLive {
@@ -743,12 +753,12 @@ func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Conte
 		}
 		compared++
 		if got, carried := node.Attributes["version"]; !carried || fmt.Sprint(got) != want {
-			t.Errorf("block type %s carries version %v, and %s declares version %s: a type migration moves every block type's supertag node to the file's version, and writes %s",
-				node.ID, got, blockSchemaFile, want, typeMigrationShape)
+			t.Errorf("block type %s carries version %v, want version %s: a type migration moves every block type's supertag node to the expected version, and writes %s",
+				node.ID, got, want, typeMigrationShape)
 		}
 	}
 	if compared == 0 {
-		t.Fatalf("the store holds no live block type's supertag node, so no version was compared with the file's")
+		t.Fatalf("the store holds no live block type's supertag node, so no version was compared with the expected version")
 	}
 }
 

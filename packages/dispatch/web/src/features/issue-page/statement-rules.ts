@@ -89,14 +89,11 @@ export function coverageStatements(
 }
 
 /**
- * How a check stands where no result of it stands at its basis, in the states
- * `NODE_STATE_WORDS.check` names: `checkStanding`'s answer for such a check, and for a check with
- * no result or no `pass_stands` at all, and read by nothing else, so no place of the page reads
- * a check other than `checkStanding` does. Whether it passed is the server's own answer over
- * every result of the check (`pass_stands`, main's e98fc56ef8): a pass recorded before a later
- * fail still stands, while a retracted pass, a pass recorded against an older wording of the
- * check and a pass at a commit the check no longer compares with stand for nothing. The other
- * states read what no pass standing is:
+ * How a check stands when it is due but has no result that stands at its basis.
+ * Only `checkStanding` reads this fallback. Whether a pass stands is the server's answer
+ * (`pass_stands`): a pass recorded before a later fail still stands, while a retracted pass,
+ * a pass on older wording, and a pass at a commit no longer in scope do not stand.
+ * The fallback states are:
  *
  * - **`no-result`,** no result recorded at all, which the results say by themselves.
  * - **`unreadable`,** a payload carrying no `pass_stands` at all, which is a server that does
@@ -104,6 +101,7 @@ export function coverageStatements(
  *   came from. It is read before everything the answer decides, because without it the page
  *   knows nothing of how the check stands; it is the page's own blindness and no verdict of
  *   the check's.
+ * - **`passed`,** the server says a pass stands, but the read holds no pass at its basis.
  * - **`retracted`,** every result of the check withdrawn (`CheckResultRetracted`, which is on
  *   the result and never on the check): nothing stands for it and nothing stands against it,
  *   so neither "Passed" nor "Failed" is true of it, and the withdrawal is what the reader is
@@ -180,9 +178,15 @@ export interface CheckStanding {
  * something at the basis only where nobody withdrew it and its check's words have not moved since
  * it was recorded.
  *
- * **The latest evidence at the basis decides.** A check with no result reads No result, and one
- * whose payload carries no `pass_stands` reads Could not read, as `checkState` reads them. Else,
- * where a result stands for something at the basis, the newest of them is the check's state: a
+ * - **Not yet due:** A `before_merge` check with no named branch waits while a pull request
+ *   on a branch another check names is open. A check that names a repository in `ci_repo` is a
+ *   check of that repository alone: it waits only while such a pull request is open in that
+ *   repository, and the server compares it only with that repository's heads. No result decides
+ *   its state.
+ *
+ * **For a check that is due, the latest evidence at the basis decides.** A check with no
+ * result reads No result, and one whose payload carries no `pass_stands` reads Could not read.
+ * Otherwise, where a result stands at the basis, the newest of them is the check's state: a
  * fail there is Failed, whatever older pass the server still counts as standing (`pass_stands`
  * says yes for any pass at a basis, later fails or not), and a pass there is Passed. A newer
  * result at another commit, or at one Dispatch could not place, says nothing about the basis,
@@ -194,6 +198,7 @@ export interface CheckStanding {
  * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
+  if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
   const standing = newestFirst(standingResults(check));
   // The newest result that stands for something at the commit the server names for the check:
   // over the check's words now and at its basis (`standingCommit`). A check with no result has
@@ -203,8 +208,6 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
   const state = checkState(check);
-  // No pass is at the basis in the read, so a check the server says passed stands on none of
-  // its results here.
   const stands = state === "passed" ? undefined : standing[0];
   return { state, ...(stands === undefined ? {} : { stands }) };
 }
@@ -264,7 +267,7 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
  * check reads Out of date (`older`), so a pass at its own basis that another check's newer result
  * at another commit left behind leaves its statement Unknown. So does a check the server says
  * passed whose pass the read does not hold, since no result read shows it passed at that commit.
- * Each of the five other states is the check's own, since none of them is Passed or Failed at any
+ * Each other state is the check's own, since none of them is Passed or Failed at any
  * commit.
  *
  * Where no commit is named (`commit` is `undefined`: no result that stands names one), nothing is
@@ -286,7 +289,7 @@ export function stateAtCommit(standing: CheckStanding, commit: string | undefine
  * one reads Failed there, and Unknown otherwise, which is where it carries no check, where a
  * check's result was recorded at another commit than the one the page names, where a check's
  * evidence was recorded against another commit than the one the server names for it, and where a
- * check stands in any of the other five states. Dashboard's Met tile, the Verification view's
+ * check stands in any other state. Dashboard's Met tile, the Verification view's
  * body and `statementStandings`, the Spec view's reading of the same statements, all read it, so
  * one statement reads one state in each.
  */

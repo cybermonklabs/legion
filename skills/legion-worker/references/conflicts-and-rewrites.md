@@ -16,7 +16,7 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
 
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
-   Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
+   Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, with `--negative-control` carrying that pass's `negative_control` from `dispatch results --issue <issue> --json`, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
    The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
 

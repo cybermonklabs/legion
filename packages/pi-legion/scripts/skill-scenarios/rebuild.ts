@@ -20,7 +20,7 @@ import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty, OwnWorkEvidence } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -48,13 +48,14 @@ function isJsonText(text: string): boolean {
 /** Text that is one JSON value, as Dispatch's API answers. */
 const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
 
-export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
+export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer", "tester"] as const;
 export const CASE_MOMENTS = [
   "retro",
   "merging",
   "notice",
   "accepting",
   "implementing",
+  "testing",
   "reviewing",
   "retro-closed",
   "retro-merged",
@@ -102,29 +103,64 @@ const CaseWorldFields = z.strictObject({
         .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
         .nonempty()
         .optional(),
+      ownWork: OwnWorkEvidence.optional(),
     })
     .optional(),
 });
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-);
+)
+  .refine(({ role, moment }) => (role === "tester") === (moment === "testing"), {
+    path: ["moment"],
+    message: "tester cases must be at the testing moment, and testing requires the tester role",
+  })
+  .refine(
+    ({ role, moment, evidence }) => {
+      const own = evidence?.ownWork;
+      return (
+        own === undefined ||
+        (own.kind === "own-work-3"
+          ? role === "tester"
+          : role === "reviewer" && moment === "reviewing")
+      );
+    },
+    {
+      path: ["evidence", "ownWork"],
+      message: "own-work evidence must match the case's role and moment",
+    }
+  );
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
-export const RebuildCase = z.strictObject({
-  id: ScratchName,
-  issue: z.strictObject({
-    key: issueKey,
-    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-  }),
-  commit: commitId,
-  patch: nonEmpty.optional(),
-  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-  dispatchReads: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
+export const RebuildCase = z
+  .strictObject({
+    id: ScratchName,
+    issue: z.strictObject({
+      key: issueKey,
+      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    }),
+    commit: commitId,
+    patch: nonEmpty.optional(),
+    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    dispatchReads: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .refine(
+    ({ world, commit }) =>
+      world.evidence?.ownWork === undefined || world.evidence.ownWork.head === commit,
+    {
+      path: ["world", "evidence", "ownWork", "head"],
+      message: "own-work evidence must name the case commit",
+    }
+  );
 export type RebuildCase = z.infer<typeof RebuildCase>;
+
+/** The issue and comments that rebuild always captures. */
+export function caseIssueReads(key: string): [string, string] {
+  const issue = `/api/v1/issues/${key}`;
+  return [issue, `${issue}/comments`];
+}
 
 const ReadAnswer = {
   path: ReadPath,
@@ -276,13 +312,13 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const issue = `/api/v1/issues/${input.issue.key}`;
+    const [issue, comments] = caseIssueReads(input.issue.key);
     let dispatch: RecordedRead[];
     let issueBody: string;
     try {
       dispatch = await deps.dispatch(
         env,
-        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        [...new Set([issue, comments, ...input.dispatchReads])],
         input.at
       );
       const issueRead = dispatch.find((read) => read.path === issue);
@@ -547,7 +583,49 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+export type SessionStoreEnvironment = { PATH?: string; PGSERVICEFILE: string; PGPASSFILE: string };
+export type SessionStoreVariable = "session_path" | "session_suffix";
+export const sessionStoreServiceName = /^[a-zA-Z0-9_.-]+$/;
+
+/** psql's whole environment for a session-store read: PATH and the libpq service and password
+ * files the deployment names, so that no other PG setting reaches psql. */
+export function sessionStoreEnvironment(env: Environment): SessionStoreEnvironment {
+  const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
+  const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
+  if (!PGSERVICEFILE || !PGPASSFILE)
+    throw new Error("SKILL_REBUILD_PG_SERVICE_FILE and SKILL_REBUILD_PG_PASS_FILE are required");
+  return { PATH: env.PATH, PGSERVICEFILE, PGPASSFILE };
+}
+
+export class SessionStoreFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly stderr: string
+  ) {
+    // libpq diagnostics can name connection details. Keep them for classification, not output.
+    super(`the read-only session store query failed (psql exit ${status})`);
+  }
+}
+
+async function sessionStoreRead(
+  sessionPath: string,
+  env: SessionStoreEnvironment
+): Promise<string> {
+  return readSessionStore("rebuild", "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
+    new Response(stdout).text()
+  );
+}
+
+/** Read a session store via a named libpq service, without inheriting PG connection settings. */
+export async function readSessionStore<T>(
+  service: string,
+  parameter: SessionStoreVariable,
+  value: string,
+  query: string,
+  env: SessionStoreEnvironment,
+  consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
+): Promise<T> {
+  if (!sessionStoreServiceName.test(service)) throw new Error("Invalid session store service name");
   const proc = Bun.spawn(
     [
       "psql",
@@ -555,7 +633,7 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
       "--set=ON_ERROR_STOP=1",
       "--single-transaction",
       "--set",
-      `session_path=${sessionPath}`,
+      `${parameter}=${value}`,
       "-c",
       "SET LOCAL search_path = pg_catalog, pg_temp",
       "-c",
@@ -566,19 +644,29 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
       "SET TRANSACTION READ ONLY",
       "-f",
       "-",
-      "--dbname=service=rebuild",
+      `--dbname=service=${service}`,
     ],
     {
-      env,
-      stdin: new Blob([SESSION_QUERY]),
+      env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
+      stdin: new Blob([query]),
       stdout: "pipe",
-      stderr: "ignore",
+      stderr: "pipe",
     }
   );
-  const [status, transcript] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (status !== 0)
-    throw new Error(`the read-only session store query failed (psql exit ${status})`);
-  return transcript;
+  const [status, diagnostic, result] = await Promise.all([
+    proc.exited,
+    new Response(proc.stderr).text(),
+    consume(proc.stdout).then(
+      (value) => ({ value }),
+      async (error: unknown) => {
+        await proc.stdout.cancel().catch(() => {});
+        return { error };
+      }
+    ),
+  ]);
+  if (status !== 0) throw new SessionStoreFailure(status, diagnostic);
+  if ("error" in result) throw result.error;
+  return result.value;
 }
 
 async function checked(
@@ -839,11 +927,7 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
-  const sessionEnv = {
-    PATH: process.env.PATH,
-    PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),
-    PGPASSFILE: required(process.env, "SKILL_REBUILD_PG_PASS_FILE"),
-  };
+  const sessionEnv = sessionStoreEnvironment(process.env);
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
     dispatch: captureDispatch,

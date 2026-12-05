@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  Dispatch block schema version 15 reads `check.branches`. Version 16 can create it.
+  Version 16 keeps `plan_role`, `decision`, `reading`, the `decision` attributes, `ask.shaped`
+  and `check.ci_repo` uncreatable until version 17 because their writers are not on `main`.
+  Store migration `20261201081636_graph_supertags_check_branches` adds `check.branches`, moves
+  every block type from 14 to 15 and moves those elements' `creatable_since` from 15 to 16; it
+  runs after `20261201081635_graph_supertags_check_ci_repo`. Store migration
+  `20261201081637_graph_supertags_schema_16` then moves every block type from 15 to 16, which
+  makes `check.branches` creatable, and moves those elements' `creatable_since` from 16 to 17.
+  A `before_merge` check that names branches compares only with matching pull request heads.
+  A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
+  only in that repository, under its new name if Dispatch records a rename.
+  A `before_merge` check with no `branches` is not yet due while any matching pull request is open.
+  A check that names a repository in `ci_repo` is a check of that repository alone:
+  it uses only that repository's heads, and with no `branches` it is not yet due only while
+  a matching pull request in that repository is open.
+  A document write that adds or changes `branches` is refused with `400 INVALID_CHECK_BRANCHES`
+  if the list is empty or an entry has an invalid Git branch name or GitHub owner or repository name.
+  A repository name ending in `.git` is invalid regardless of letter case.
+  The Dispatch page shows a check that is not yet due as a state of its own, with its glyph
+  and a "Not yet due" pill, and it shows the branches a check names and why a check
+  compares with no head.
+time: 2026-11-29T05:23:17Z
+custom:
+  Issue: INFRA-6538

@@ -180,3 +180,24 @@ test("with no named commit each check reads as it stands on its own", () => {
   // A statement with no check is Unknown, whatever commit is named.
   expect(statementState([])).toBe("unknown");
 });
+
+test("a check that is not yet due is neutral with or without recorded results", () => {
+  const failed = result({
+    id: "fail-before-due",
+    commit_stands: { answer: "unknown" },
+    verdict: "fail",
+  });
+  for (const [results, control] of [
+    [[failed], "failed"],
+    [[], "no-result"],
+  ] as const) {
+    const due = { pass_stands: { answer: "no" }, results: [...results] } satisfies CheckStateReads;
+    const deferred = checkStanding({
+      ...due,
+      pass_stands: { answer: "no", reason: "not_yet_due" },
+    });
+    expect(deferred).toEqual({ state: "not-yet-due" });
+    expect(NODE_STATE_WORDS.check[deferred.state]).toBe("Not yet due");
+    expect(checkStanding(due).state).toBe(control);
+  }
+});

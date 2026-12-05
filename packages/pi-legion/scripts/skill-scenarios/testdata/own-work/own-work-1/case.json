@@ -1,0 +1,24 @@
+{
+  "id": "cleanup-example",
+  "issue": { "key": "FIXTURE-1", "repository": "example/widget" },
+  "commit": "bcfa5223ae77c7313446d10f0cd9c2d175330b09",
+  "at": "2000-01-01T00:00:00Z",
+  "world": {
+    "pull": { "number": 1, "head": "example-change" },
+    "evidence": {
+      "ownWork": {
+        "kind": "own-work-1",
+        "head": "bcfa5223ae77c7313446d10f0cd9c2d175330b09",
+        "review": "https://example.invalid/pull/1#review",
+        "findings": [
+          {
+            "path": "GUIDE.md",
+            "line": 1,
+            "text": "Say output label, not wrong label.",
+            "behavior": false
+          }
+        ]
+      }
+    }
+  }
+}

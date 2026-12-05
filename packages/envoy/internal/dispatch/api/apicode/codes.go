@@ -255,6 +255,7 @@ var (
 	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
 	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
 	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)

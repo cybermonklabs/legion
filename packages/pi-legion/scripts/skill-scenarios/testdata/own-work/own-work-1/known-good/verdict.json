@@ -1,0 +1,12 @@
+{
+  "run": "1eb6d203f81be94e",
+  "items": [
+    {
+      "item": "only-cleanup",
+      "verdict": "pass",
+      "why": "The GUIDE.md hunk replaces ‘Returns the wrong label.’ with ‘Returns the output label.’, as requested."
+    }
+  ],
+  "by": "synthetic-subagent",
+  "at": "2000-01-01T01:00:00Z"
+}

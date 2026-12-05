@@ -85,6 +85,20 @@ D strict removes `plan.md:77-79` at the pinned #4902 head, so it does not apply 
 version. The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md`
 names what else must change with these lines.
 
+## Controls for rebuilt reviewer and tester cases
+
+Each manifest changes only the prompt text in this table.
+The source text occurs once in the checkout's prompt, as `own-work-controls.test.ts` checks.
+The `own-work-main-reviewer` replacements come from main at `6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1`.
+They restore main's workspace restrictions, remove both exceptions for a reviewer's own commit, and restore main's rules for a prose finding and a change to code or behavior.
+
+| Manifest | Prompt | Text removed or replaced |
+| --- | --- | --- |
+| `own-work-main-reviewer` | `roles/reviewer.md`, `roles/core/reviewer.md`, `go/reviewer.md` | Restores main's cleanup-commit restrictions with five replacements. |
+| `own-work-no-subagent` | `roles/reviewer.md` | Removes the sentence requiring a subagent to review the reviewer's commit. |
+| `own-work-no-tester-pass-rules` | `roles/core/tester.md` | Removes the sentences defining the testing step's checks and disqualifying a pass by a session that implemented the change. |
+| `own-pass-no-pass-rules` | `roles/core/reviewer.md` | Removes the sentences requiring a pass from the testing step or reviewer and disqualifying a pass by a session that implemented the change. |
+
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 
 `base-step3` replaces only step 3 of `skills/legion-controller/references/backlog-stewardship.md` in

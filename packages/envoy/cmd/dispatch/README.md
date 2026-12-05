@@ -2104,15 +2104,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
   Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;
   both are 1 where the manifest names neither.
-  A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
-  A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
+  A new element is readable one release before it is creatable, unless the page admission below gates it:
+  `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
+  A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll;
+  a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 15, so it refuses a write that adds any of those three to a document not already holding that element.
-  It reads the typed block `plan_role` from version 13 and creates it from version 15, so it refuses a write that adds `plan_role` to a document not already holding it.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 15, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15 (The type migrations of the block schema, below).
+  This build serves manifest version 16.
+  It reads `check.branches` from version 15 and creates it from version 16.
+  It reads `check`'s `ci_repo` from version 14 and the `plan_role` block from version 13.
+  It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
+  The elements other than `check.branches` stay staged until version 17.
+  Version 16 refuses a write that adds one of those staged elements to a document that does not already hold it.
+  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the staged elements before it from 14 to 15, version 15 moved each of them and `ci_repo` to 16, and version 16 moved them to 17 (The type migrations of the block schema, below).
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -5121,35 +5126,56 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 ### The type migrations of the block schema
 
 `20261109051232` seeds the types, and each later change to a type is a migration of its own, which the store applies in this order:
-Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declared at the time.
+Migration `20261113230000` is the first type change after `20261109051232` seeded the types:
+it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declared at the time.
 Migration `20261115130000` gives each type and attribute node the element versions of the manifest, `since` and `creatable_since`, which reach a store only as a migration.
 Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declared at the time.
-It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (`boundedWrites`, Pre-deploy census, above): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (`boundedWrites`, Pre-deploy census, above):
+literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
 Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
-It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
+It sorts below `20261125125703_btree_gin` on purpose:
+a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
 Each is read from version 6 and created from version 7.
 It moves every block type to version 6, the version `pmdoc/schema/blocks.json` declared at the time.
 Like `20261123080000`, it uses bounded writes alone.
 Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7 in the same shape.
-It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
+It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already:
+its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
 Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8.
 It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
 Migration `20261129151022` requires `20261129030553` to be applied first.
-It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
-It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
-The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
+It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already:
+its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
+It makes `decision` and `reading` block types and adds the `decision` attributes and `ask.shaped`.
+It makes them readable from version 12 and initially stages creation for 13.
+It marks `ask`'s `invalid` `markdown: false` and sets every block type to version 12.
+The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so `merges` is creatable without changing its node.
 Migration `20261201075933` requires `20261129151022` to be applied first.
-It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute nodes, read from version 13 and created from version 14, and moves every block type from 12 to 13, writing on each type node the attributes `20261129151022` left on it but the version.
-It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
-It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
-`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the census judges it alone among the type migrations numbered through it, and the runner then applies `20261201081635` after it.
+It adds the typed block `plan_role` after `reading`, with its `type` and `model` attribute nodes.
+It sets `since` to 13 and the initial `creatable_since` to 14 on `plan_role`.
+This migration also writes version 13 on the existing block types.
+It sets `creatable_since` to 14 on `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, leaving `since` at 12.
+The `plan_role` migration also requires `20261129073743_pull_request_window_facts` to be applied first.
+Its `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does.
+The release that contains it, `legion-envoy-v35.69.0`, must therefore be applied first.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census with the migrations through `20261129073743` applied first.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` exercises the migration over a backfilled store migrated through `releaseBeforePlanRole` in `supertag_nodes_test.go`, where the census judges it alone among the type migrations numbered through it, and the runner then applies `20261201081635`, `20261201081636` and `20261201081637` after it.
 Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the versions: it moves every block type from 13 to 14, writing on each type node the attributes `20261201075933` left on it but the version.
 It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
 It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
+Migration `20261201081636` runs after `20261201081635`, whether an earlier release applied that one or it is pending beside it.
+It adds `check/branches`, read from version 15 and created from 16.
+It moves all eight block types to version 15 and appends a version-15 tuple to each.
+It moves `creatable_since` to 16 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes, `ask/shaped` and `check/ci_repo`.
+A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
+Migration `20261201081637` runs after `20261201081636`, whether an earlier release applied that one or it is pending beside it.
+It moves all eight block types to version 16 and appends a version-16 tuple to each.
+This makes `check/branches` creatable without changing its node.
+It moves `creatable_since` to 17 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes, `ask/shaped` and `check/ci_repo`, and appends their new value tuples.
 
 ### The view over the store
 
@@ -7304,6 +7330,7 @@ Each item below names a path with its method and identity, then its purpose.
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`, and a spec whose markdown makes more than 65,536 elements (weighed as Element weights below lists) is `413 CAP_EXCEEDED`, naming the line that passes the limit;
   so is one whose markdown as stored (what `.../text` answers) would be longer than 1 MiB or make more than 65,536 elements.
   A spec holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   With `DISPATCH_PARENT_STATUS_RULE` on, a create under a `done` parent is `409 PARENT_STATUS_CONFLICT` `{code, error, issues}`, with `issues` naming the parent (`POST /api/v1/issues/{key}/status-change`, below).
   A create under a parent and a close of that parent at the same moment never both go through: the one that reaches the parent's row second is refused.
   When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
@@ -7815,6 +7842,8 @@ Each item below names a path with its method and identity, then its purpose.
   GET lists the Verification document's `check` blocks in document order as `{issue, verification_artifact_id, checks}`.
   Each check carries its attributes (`when`, `surface`, `run`, `negative_control`, `ci_check`, `ci_repo`, `subject`, `program`).
   `ci_repo`, the repository whose CI runs the check's `ci_check`, is served as written, and left out where the block names none.
+  A check with `branches` lists its entries in that field as written, in the order the block names them.
+  Each entry is a Git branch name or `<owner>/<repo>:<branch>`.
   It also carries the version its words last changed in, their digest, and every recorded result, newest first.
   A check whose block's `serves` attribute names statements carries `serves`, those references each as the block writes it, in the block's order; a check whose block names none carries no `serves`.
 
@@ -7823,13 +7852,17 @@ Each item below names a path with its method and identity, then its purpose.
     Two results recorded in transactions that overlapped can come back in either order.
 
   - `?at=<40-hex commit>` compares every check of the issue with that one commit and nothing else.
-    CI checks still read the heads an unnamed read would select.
-    They also read the named commit, in each repository where it heads an open or a merged pull request of the issue.
+    CI checks read the issue-wide heads: every open head, or if none is open, the final head of the pull request that merged last.
+    They also read the named commit in each repository where it heads an open or merged pull request of the issue.
     A derived result counts at the named commit only where its head matches that commit.
-    A CI check whose named commit heads none of those pull requests reads `not_derived_at`, and Dispatch reads no check run there.
-    A CI check of an issue with no open or merged pull request head at all reads `no_head` instead, and Dispatch reads no check run either.
+    If Dispatch reads other heads but none at the named commit, the CI check reads `not_derived_at`.
+    If Dispatch selects no head at all, the CI check reads `no_head` instead.
+    In either case, Dispatch reads no check run at the named commit.
     A named read has no required heads.
-    A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
+    A `before_merge` check answers as a subject at the named commit would.
+    It needs a standing pass there with no fail there.
+    It answers `no` for `fail` or `no_result`, or `unknown` for `pass_and_fail` or `read_failed`.
+    A named read is a read of that one commit's history: it applies no check's `branches` and no state not yet due, so a role decides from the read with no `?at=`.
 
   Each check carries `compared_with`, every commit and branch its results are compared with in the order they are asked about, `compared_nothing` where it has none, and `pass_stands`.
   Each basis is `{kind, repo?, commit?, branch?, merge_commit?, pull_request?, learned_at?}`.
@@ -7839,11 +7872,20 @@ Each item below names a path with its method and identity, then its purpose.
   A branch's `merge_commit` names the merge a result there must hold.
   Each result carries `commit_stands`, where its own commit stands against those, `check_words_moved`, and `retracted` where a retraction stands against it.
 
-  - A `before_merge` check compares results with every open or merged head attributed or linked to its issue.
+  - A `before_merge` check compares results with open or merged heads attributed or linked to its issue.
+    If the check names `branches`, only heads that match an entry are in scope.
+    A plain branch name matches that branch in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository.
+    When Dispatch records a rename, a qualified entry matches the repository under its current name.
+    Branch names match exactly and repository names ignore case.
+    If none match, the check compares with nothing and `pass_stands` answers `no` for `no_pull_request_on_branches`.
+    A part is a pull request that matches a `branches` entry of any check in the Verification document.
+    A `before_merge` check with no `branches` is not yet due while any part is open; one that carries `ci_repo` is a check of that repository alone, not yet due only while a part of that repository is open (below).
+    It compares with nothing, has no subjects, and `pass_stands` answers `no` for `not_yet_due`, not a failure.
+    Once it is due, a check without `branches` uses all the issue's heads, or that repository's heads alone where it carries `ci_repo`.
     Each result can stand only at a head in its own repository.
-    Required heads are selected globally, not separately for each repository, but for a check CI proves that carries `ci_repo` (below).
-    If any pull request is open, every open head is required.
-    With none open, only the final head of the pull request that merged last is required.
+    Required heads are selected across every repository in scope together, not separately for each repository; a check CI proves that carries `ci_repo` has that repository's pull requests alone in scope (below).
+    If any pull request in scope is open, every open head in scope is required.
+    With none open, only the final head of the pull request in scope that merged last is required.
     Merged heads remain comparison bases while open heads exist, but are not required.
     Merge time and then pull-request number determine the last merge.
     The read fills missing merge times through GitHub once per pull request.
@@ -7888,6 +7930,8 @@ Each item below names a path with its method and identity, then its purpose.
     `repository_unreadable` means the App cannot read the repository, and no branch with usable stored answers is known.
     `read_failed` means a read of Dispatch's own did not answer.
     `not_merged` means an `after_merge` check's issue has no own or linked merge.
+    `no_pull_request_on_branches` means no open or merged pull request matches the check's `branches`.
+    `not_yet_due` means a `before_merge` check with no `branches` is waiting for an open part to merge.
 
   - `commit_stands` is `{answer: "at_basis", basis}` at a compared commit.
     It also answers this on a compared branch that carries the result and whose merge requirement it meets.
@@ -7963,29 +8007,36 @@ Each item below names a path with its method and identity, then its purpose.
     — Dispatch already holds an open or merged pull request whose head is that commit, whatever issue it is attributed to, since its own passes keep reading that row;
     or a read has already been told of a pull request whose head is another commit, which answers about this commit for now and holds the pair off for `delivery.CommitPullSettledFor` (one hour, `delivery.CommitPullReads`), after which it is read through again, since a pull request opened later can have its head at that commit.
 
-  A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
-  No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.
-  With none open, it checks the final head of the last pull request to merge.
-  A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below), and an issue with no open or merged pull request head at all reads `no_head` instead.
-  A merged set without an order reads unknown.
-  The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
-  Of the runs named exactly as `ci_check` says, the one of the highest id decides.
-  An issue holding no such check makes no read of check runs at all.
+  - A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
+    No role records its result (POST below refuses one), and Dispatch stores nothing for it.
+    Without a named commit, Dispatch reads CI at the check's subjects: the open heads in scope, or the final head of the last merge in scope if none are open.
+    On that read, a not-yet-due check reads no CI, derives no result, and has no pull-request line.
+    A named read uses issue-wide heads and adds the named commit wherever it heads an open or merged pull request of the issue.
+    An unmatched commit reads `not_derived_at` (below), and a check with no head to read at all reads `no_head`.
+    A merged set without an order reads unknown.
+    The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
+    Of the runs named exactly as `ci_check` says, the one of the highest id decides.
+    An issue holding no such check makes no read of check runs at all.
 
-  - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
-    Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (`delivery.AttributedHead.NewestMergedInRepo`), and `read_failed` where those merges cannot be ordered.
+  - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `issueCIHeads`, `ciRepoScopeOf`; `api/results_head_bases.go`, `repositoryHeads`).
+    Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (the lowest `delivery.AttributedHead.MergeRank` among them, `newestMergedHead`), and `read_failed` where those merges cannot be ordered.
     Those heads alone are the check's bases and its required heads, and no check run of another repository is read for it.
+    So a part open in another repository does not hold such a check back.
+    Where the check also names `branches`, its entries narrow those heads as above.
     A check that carries no `ci_repo` reads the heads of every repository, as above.
 
   - Such a check carries `ci`, `{run, state, case, detail, line}`.
     With several required heads, the top-level `ci` describes the first selected head, not all head verdicts.
     Each required head keeps its own CI reading among the check's subjects.
-    With `?at=<commit>`, the top-level `ci` is the reading at the first head that commit is, which Dispatch reads where the commit heads an open or a merged pull request of the issue, of the repository the check's `ci_repo` names alone where it names one; where the commit is none of the check's heads, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at and no other: Dispatch reads no check run at that commit, and never answers with another head's run.
-    Where pull requests in several repositories head that commit, Dispatch reads it in each, and the check's `pass_stands`, not its `ci`, is the verdict there: a fail or a failed read in any of them keeps it from `yes`.
+    With `?at=<commit>`, the top-level `ci` describes the first head at that commit, of the repository the check's `ci_repo` names alone where it names one.
+    When pull requests in several repositories head that commit, Dispatch reads it in each repository.
+    The verdict comes from the check's `pass_stands`, not its `ci`: a fail or a failed read in any of those repositories keeps it from `yes`.
     A check that carries `ci_repo` is read at that commit in its own repository alone, so a run of another repository there neither decides it nor keeps it from `yes`.
+    If Dispatch reads other heads but none match, `ci` answers `no_result` for `not_derived_at`, with the named `commit`, no `repo`, and a `detail` that lists the heads read and no other.
+    Dispatch reads no check run at the named commit in that case and never answers with another head's run.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (no open or merged head in scope; where the check carries `ci_repo`, its `repo` names that repository) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
     `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.
@@ -8215,6 +8266,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
@@ -8242,6 +8294,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
@@ -8266,6 +8319,7 @@ Each item below names a path with its method and identity, then its purpose.
   supplied markdown on a closed issue's document is `409 ISSUE_CLOSED`;
   supplied markdown held to a new document's limits - more than 65,536 elements, or stored as markdown longer than 1 MiB or making more than 65,536 elements - is `413 CAP_EXCEEDED`.
   Supplied markdown holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  Supplied markdown holding a check with invalid `branches` is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   The latest saved version rebuilds whatever it weighs, except a document whose tree is more items than ygo decodes in one update (1,048,576), which no document can hold and which is `413 CAP_EXCEEDED` naming the count, from either source.
   A refused or failed rebuild leaves the document unchanged.
   It answers the report, whose `source_version` is the version the rebuilt document holds: its latest saved version, or the version supplied markdown wrote.
@@ -8305,6 +8359,7 @@ Each item below names a path with its method and identity, then its purpose.
   An edit is `400 INVALID_ASK_BLOCK` when an ask it writes or changes breaks its content rule (`paragraph+ bullet_list?`) or holds what settlement cannot read;
   an ask it carries through unchanged is not its to refuse.
   A check block it adds or changes that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  An edit that adds or changes a check's `branches` to an invalid value is `400 INVALID_CHECK_BRANCHES`.
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
@@ -9066,8 +9121,17 @@ Each item below names a status and code, then its meaning.
   Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
   A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-  This build creates no `ci_repo`, which block schema version 15 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+  This build creates no `ci_repo`, which block schema version 17 creates, so it holds the rules of `ci_repo` in a document that already holds one.
   A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
+
+- `400 INVALID_CHECK_BRANCHES`
+
+  A document write adds or changes a check's `branches` attribute and the new list is empty or contains an invalid entry.
+  Separate entries with whitespace.
+  An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
+  The repository name cannot end in `.git`, regardless of letter case.
+  The error names the block and, if present, the invalid name.
+  A markdown round trip with `new_document: true` applies the same rule as a new document upload.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`
 

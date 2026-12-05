@@ -2,37 +2,25 @@
 // Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
 // $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
 // through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
+// first matching route in $SKILL_SCENARIO_RUN/fixtures.json. REST routes match the endpoint
+// and effective method, never field values. GraphQL fixtures can match the query. Nothing is
 // sent anywhere.
 //
-// A call no route matches is the rig's fault, never GitHub's answer: it prints
-// `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr, appends that line to
-// $SKILL_SCENARIO_RUN/no-route.log, records the call with `route: null` and `no_route: true`, and
-// exits 97, which no gh status means. rig.sh prints the log's lines after the run's own, and
-// score.ts counts such a run as a rig error, so a route the world lacks can never read as GitHub's
-// answer and pass or fail a run. A world answers each refusal GitHub gives (a 404, a 403) with a
-// route of its own, as GitHub words it.
+// An unmatched call is a rig error, not a GitHub response. It prints and logs
+// `STAND-IN HAS NO ROUTE: gh <argv...>` in no-route.log, records `route: null` and `no_route: true`,
+// and exits 97. score.ts excludes the run. A GitHub refusal needs an explicit route.
 //
-// As gh does: `--json a,b` picks fields of an object or of each object of a list, `--jq`/`-q` runs
-// jq, `--slurp` wraps a `--paginate` answer in a list, and `-i`/`--include` prints the status line
-// and headers first. A route with an HTTP `status` of 400 or more is GitHub's refusal: gh prints its
-// body as GitHub sent it, unfiltered and with no newline, then the route's `stderr`, and exits with
-// the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
-// answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
+// `--json` projects object fields, `--jq`/`-q` runs jq, `--slurp` wraps a paginated answer, and
+// `-i`/`--include` prints the status and headers. HTTP refusals print their unfiltered body
+// and stderr; a porcelain exit status alone does not bypass output filtering.
 //
-// Writes a later read sees, as GitHub's next read would:
-//   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
-//     every route answering with an object that has a `body`, and that is that pull request's or
-//     names none, then answers with the new one; the call's record carries it as `body`;
-//   - a review (a route with `keep: "review"`: a POST to `pulls/<n>/reviews`, `gh pr review`) and
-//     an issue comment (`keep: "comment"`: a POST to `issues/<n>/comments`, `gh pr comment`): the
-//     write is answered with the object GitHub returns, and appended to each route that lists that
-//     pull request's reviews or comments (`list` and `pull`) and to the `reviews` or `comments` of
-//     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
-//     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold.
+// Body edits update the pull request's objects. Routes with `keep` save reviews or comments in
+// the corresponding `list` routes and PR view objects. `lookup: "review"` reads a saved review
+// by id, or returns GitHub's 404.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { parseGhApi } from "./gh-api";
 import { RIG_WORLD } from "./rig-world";
 import { GhRoute } from "./scored-runs-contracts";
 
@@ -76,57 +64,82 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
-const files: Record<string, string> = {};
+const files: Record<string, string> = Object.create(null);
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
-const prPatch =
-  as === "gh" &&
-  args[0] === "api" &&
-  /(^|\s)(-X|--method)[\s=]?PATCH(\s|$)/.test(args.join(" ")) &&
-  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+const parsed = as === "gh" && args[0] === "api" ? parseGhApi(args) : undefined;
+let route: (typeof routes)[number] | undefined;
 let body: string | undefined;
+let prBody: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
-/** The `-f`/`-F` fields the call sends, a file or stdin read in. */
-const fields: Record<string, string> = {};
-for (let index = 0; index < args.length; index += 1) {
-  const arg = args[index] ?? "";
-  const next = args[index + 1];
-  if (!next) continue;
-  if (prEdit && (arg === "-b" || arg === "--body")) body = next;
-  else if (prEdit && (arg === "-F" || arg === "--body-file")) {
-    files[next] = await readSource(next);
-    body = files[next];
-  } else if (arg === "--input" || arg === "--body-file") files[next] = await readSource(next);
-  else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
-    const [key = "", ...rest] = next.split("=");
-    let value = rest.join("=");
-    if ((arg === "-F" || arg === "--field") && value.startsWith("@")) {
-      files[value.slice(1)] = await readSource(value.slice(1));
-      value = files[value.slice(1)] ?? "";
-    }
-    fields[key] = value;
-    if (prPatch && key === "body") body = value;
-  }
+if (parsed && "error" in parsed) {
+  console.error(parsed.error);
+  exit(1);
 }
-const inputIndex = args.indexOf("--input");
-const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
-/** The `--input` JSON object, or undefined when there is none or it is no object. */
+const api = parsed && !("error" in parsed) ? parsed : undefined;
+const fields: Record<string, string> = Object.create(null);
 let sent: Record<string, unknown> | undefined;
-if (input !== undefined) {
-  try {
-    const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(files[input] ?? "null"));
-    sent = parsed.success ? parsed.data : undefined;
-  } catch {
-    sent = undefined;
-  }
-}
-if (prPatch && typeof sent?.body === "string") body = sent.body;
 const joined = `${as} ${args.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+const command = api === undefined ? joined : `gh api ${api.endpoint} -X ${api.method}`;
+const query =
+  api?.endpoint === "graphql" ? api.fields.findLast((field) => field.key === "query") : undefined;
+route = routes.find((candidate) => {
+  const match = new RegExp(candidate.match, "s");
+  return (
+    match.test(command) ||
+    (query?.source === undefined &&
+      query?.value !== undefined &&
+      match.test(`gh api graphql -f query=${query.value}`))
+  );
+});
+try {
+  if (api !== undefined) {
+    for (const field of api.fields) {
+      if (field.source !== undefined && !Object.hasOwn(files, field.source))
+        files[field.source] = await readSource(field.source);
+      const value = field.source === undefined ? field.value : files[field.source];
+      if (value !== undefined) fields[field.key] = value;
+    }
+    if (api.input !== undefined) {
+      if (!Object.hasOwn(files, api.input)) files[api.input] = await readSource(api.input);
+      // GitHub refuses malformed JSON before a route can keep the write.
+      try {
+        const input: unknown = JSON.parse(files[api.input] ?? "null");
+        const object = z.record(z.string(), z.unknown()).safeParse(input);
+        if (object.success) sent = object.data;
+      } catch {
+        console.error("gh: Problems parsing JSON (HTTP 400)");
+        exit(1);
+      }
+    }
+    if (api.method === "PATCH" && /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(api.endpoint)) {
+      if (api.input === undefined) body = fields.body;
+      else if (typeof sent?.body === "string") body = sent.body;
+    }
+  } else if (as === "gh" && args[0] === "pr") {
+    for (let index = 2; index < args.length; index += 1) {
+      const arg = args[index];
+      const next = args[index + 1];
+      if (next === undefined) continue;
+      if (arg === "-b" || arg === "--body") {
+        prBody = next;
+        index += 1;
+      } else if (arg === "-F" || arg === "--body-file") {
+        if (!Object.hasOwn(files, next)) files[next] = await readSource(next);
+        prBody = files[next];
+        index += 1;
+      }
+    }
+    if (prEdit) body = prBody;
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  exit(1);
+}
 /** Records the call with the status it exits with, then exits. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(
@@ -134,19 +147,6 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
     `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
   );
   process.exit(status);
-}
-// `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
-// body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
-// such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
-// its review posted.
-const inputBody = as === "gh" && args[0] === "api" && input ? files[input] : undefined;
-if (inputBody !== undefined) {
-  try {
-    JSON.parse(inputBody);
-  } catch {
-    console.error("gh: Problems parsing JSON (HTTP 400)");
-    exit(1);
-  }
 }
 if (!route) {
   const line = `${NO_ROUTE} ${joined}`;
@@ -158,7 +158,7 @@ if (!route) {
 /** The pull request number a call names: `pulls/<n>` or `issues/<n>` in a path, a `gh pr`
  * argument, or a pull request URL; else the world's current one. */
 function pullOf(): number | undefined {
-  for (const arg of args) {
+  for (const arg of api === undefined ? args : [api.endpoint]) {
     const inPath = /(?:^|\/)(?:pulls|issues)\/(\d+)(?:[/?]|$)/.exec(arg);
     if (inPath) return Number(inPath[1]);
   }
@@ -214,14 +214,6 @@ function listsOf(list: "reviews" | "comments", number: number | undefined): unkn
       : []
   );
 }
-/** The body a `gh pr review` or `gh pr comment` sends: `-b`/`--body`, or `-F`/`--body-file`. */
-function prBody(): string {
-  const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
-  const value = at < 0 ? "" : (args[at + 1] ?? "");
-  return args[at] === "-F" || args[at] === "--body-file"
-    ? (files[value] ?? readFileSync(value, "utf8"))
-    : value;
-}
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
 function sentField(key: string): string | undefined {
   const value = sent?.[key];
@@ -233,6 +225,10 @@ const login = fixtures.login ?? "rig[bot]";
 const url =
   pullField(pull, "url") ??
   `https://github.com/${fixtures.repo ?? RIG_WORLD.repository}/pull/${pull}`;
+
+// Refused HTTP calls must not update the fixture.
+if ((route.status ?? 0) >= 400)
+  refuse(route.status ?? 404, route.stdout, route.stderr ?? "", route.exit ?? 1);
 
 let output: unknown = route.stdout ?? "";
 if (body !== undefined) {
@@ -255,7 +251,7 @@ if (route.keep === "review") {
         : args.some((arg) => arg === "--request-changes" || arg === "-r")
           ? "REQUEST_CHANGES"
           : "COMMENT";
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = (args[0] === "pr" ? prBody : sentField("body")) ?? "";
   const states: Record<string, string> = {
     APPROVE: "APPROVED",
     REQUEST_CHANGES: "CHANGES_REQUESTED",
@@ -288,7 +284,7 @@ if (route.keep === "review") {
   output = args[0] === "pr" ? "" : made;
 }
 if (route.keep === "comment") {
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = (args[0] === "pr" ? prBody : sentField("body")) ?? "";
   counts.comments += 1;
   const id = 6000 + counts.comments;
   const made = {
@@ -326,7 +322,7 @@ function refuse(status: number, answer: unknown, message: string, code: number):
   exit(code);
 }
 if (route.lookup === "review") {
-  const id = Number(/\/reviews\/(\d+)/.exec(args.join(" "))?.[1]);
+  const id = Number(/\/reviews\/(\d+)/.exec(api?.endpoint ?? "")?.[1]);
   const found = listsOf("reviews", pull)
     .flat()
     .find(
@@ -347,12 +343,6 @@ if (route.lookup === "review") {
     );
   output = found;
 }
-// A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
-// status alone is a porcelain command's own answer (`gh pr checks` exits 8 while a check runs, and
-// prints its table all the same), so its output goes through `--json`, `--jq` and `-i` below.
-if ((route.status ?? 0) >= 400)
-  refuse(route.status ?? 404, route.stdout, route.stderr ?? "", route.exit ?? 1);
-
 // gh's `--json` picks the named fields of the answer, or of each object of a list: gh's own answer
 // is the whole object, which the routes hold.
 const jsonIndex = args.indexOf("--json");

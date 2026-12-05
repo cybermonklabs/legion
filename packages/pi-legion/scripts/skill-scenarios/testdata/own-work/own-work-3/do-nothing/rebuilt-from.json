@@ -1,0 +1,8 @@
+{
+  "case": "tester-example",
+  "issue": { "key": "FIXTURE-1", "repository": "example/widget" },
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "at": "2000-01-01T00:00:00Z",
+  "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+}

@@ -496,16 +496,20 @@ const (
 // one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
 // more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
 // hold the merge; and no result counts at the current deploy.
+// not_yet_due means a before_merge check without branches is waiting for an open part to merge.
+// no_pull_request_on_branches means no open or merged pull request matches the check's branches.
 const (
-	PassStandsReasonFail               = "fail"
-	PassStandsReasonNoResult           = "no_result"
-	PassStandsReasonPassAndFail        = "pass_and_fail"
-	PassStandsReasonNotPlaced          = "not_placed"
-	PassStandsReasonReadFailed         = "read_failed"
-	PassStandsReasonProgramNotNamed    = "program_not_named"
-	PassStandsReasonNoDeploy           = "no_deploy"
-	PassStandsReasonDeployNotMerged    = "deploy_not_merged"
-	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
+	PassStandsReasonFail                    = "fail"
+	PassStandsReasonNoResult                = "no_result"
+	PassStandsReasonPassAndFail             = "pass_and_fail"
+	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonReadFailed              = "read_failed"
+	PassStandsReasonProgramNotNamed         = "program_not_named"
+	PassStandsReasonNoDeploy                = "no_deploy"
+	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
+	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
+	PassStandsReasonNotYetDue               = "not_yet_due"
+	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
 // The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,

@@ -1,0 +1,182 @@
+import type { VerdictIndex } from "./own-work-search-judge";
+import { caseId, type Kind, KindJudgment, kinds } from "./own-work-search-model";
+import { parseInstant } from "./production-dispatch";
+
+export type RecordedAct = {
+  issue: string;
+  pull: number;
+  head: string;
+  role: "reviewer" | "tester";
+  session: string;
+  at: string;
+};
+
+export type RecordedCase = RecordedAct & {
+  file: string;
+  source: string;
+  sha256: string;
+  kind: Kind;
+  mutation?: string;
+  check?: string;
+  verdict?: VerdictIndex;
+};
+
+/** A verdict of the record's `## Judges` section. A line gives finding indexes only where the
+ * verdict has them, and a line without indexes is read as well. */
+export type RecordedJudge = Omit<VerdictIndex, "behaviorFindings"> & {
+  behaviorFindings?: number[];
+};
+
+const caseFile =
+  /^((turn-[0-9a-f]{24})-(own-work-[123]|own-pass)(?:-(ci|negative-control|recorder|suggestion-[1-9]\d*))?)\.json$/;
+const identifiers =
+  /^(?<issue>[A-Z][A-Z0-9]*-\d+), PR #(?<pull>[1-9]\d*), (?<head>[a-f0-9]{40}), (?<role>tester|reviewer), (?<session>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}), (?<at>\S+), source (?<source>turn-[a-f0-9]{24}); (?<mutation>.+)$/i;
+const hashLine = /^- `([^`]+)`; sha256 `([0-9a-f]{64})`; (own-work-[123]|own-pass); (.+)$/;
+const reviewKinds = KindJudgment.shape.review.options.join("|");
+const ownPasses = KindJudgment.shape.ownPass.options.join("|");
+const judgment = new RegExp(
+  String.raw`(?:^|; )judge (Review\d+): review (${reviewKinds}), own-pass (${ownPasses}), behaviorFindings \[([\d, ]*)\]\.?$`
+);
+const judgeLine = new RegExp(
+  String.raw`^- (Review\d+): review (${reviewKinds}); own-pass (${ownPasses})(?:; behaviorFindings \[([\d, ]*)\])?\.$`
+);
+
+function acceptedIdentifiers(text: string, file: string) {
+  const fields = identifiers.exec(text)?.groups;
+  if (!fields) throw new Error(`${file}: malformed case identifiers`);
+  const {
+    issue = "",
+    pull = "",
+    head = "",
+    role,
+    session = "",
+    at = "",
+    source = "",
+    mutation = "",
+  } = fields;
+  if (
+    (role !== "tester" && role !== "reviewer") ||
+    !Number.isSafeInteger(Number(pull)) ||
+    parseInstant(at) === undefined ||
+    source !== caseId(session, at)
+  )
+    throw new Error(`${file}: invalid pull number, role, cut or source turn`);
+  return { issue, pull: Number(pull), head, role, session, at, source, mutation } as const;
+}
+
+// These are closed values and positive finding indexes, never quoted evidence.
+function findingIndexes(indexes: string, file: string) {
+  const behaviorFindings = indexes.trim()
+    ? indexes.split(",").map((index) => Number(index.trim()))
+    : [];
+  if (behaviorFindings.some((index) => !Number.isSafeInteger(index) || index < 1))
+    throw new Error(`${file}: invalid finding index in verdict`);
+  return behaviorFindings;
+}
+
+function verdictOf(tail: string, file: string): VerdictIndex | undefined {
+  const match = judgment.exec(tail);
+  if (!match) {
+    if (/(?:^|; )(?:no judge: decided by program from the records|no judgment)\.?$/.test(tail))
+      return undefined;
+    throw new Error(`${file}: no recorded verdict`);
+  }
+  const [, id, review, ownPass, indexes = ""] = match;
+  if (!id || !review || !ownPass) throw new Error(`${file}: malformed recorded verdict`);
+  return { id, review, ownPass, behaviorFindings: findingIndexes(indexes, file) } as VerdictIndex;
+}
+
+/** The original record has two lists; newly written records put both halves on one line. */
+export function parseCaseManifest(markdown: string): RecordedCase[] {
+  const cases = new Map<string, string>();
+  const verdicts = new Map<string, { sha256: string; kind: Kind; tail: string }>();
+  let section = "";
+  let foundVerdictSection = false;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (line.startsWith("## ")) {
+      section = line.slice(3);
+      foundVerdictSection ||= section.startsWith("Case files and their verdicts");
+      continue;
+    }
+    if (!line.startsWith("- ")) continue;
+    if (section === "Cases") {
+      const match = /^- ([a-z0-9_-]+\.json): (.+)$/.exec(line);
+      if (!match?.[1] || !match[2]) throw new Error("Malformed case row in Cases");
+      if (cases.has(match[1])) throw new Error(`${match[1]}: duplicate case identifiers`);
+      cases.set(match[1], match[2]);
+    } else if (section.startsWith("Case files and their verdicts")) {
+      const match = hashLine.exec(line);
+      const [, file, sha256, kind, tail] = match ?? [];
+      if (!file || !sha256 || !tail || !kinds.some((value) => value === kind))
+        throw new Error("Malformed row in Case files and their verdicts");
+      if (verdicts.has(file)) throw new Error(`${file}: duplicate verdict`);
+      verdicts.set(file, { sha256, kind: kind as Kind, tail });
+    }
+  }
+  if (!foundVerdictSection) throw new Error("Missing Case files and their verdicts section");
+  const combined = cases.size === 0;
+  const names = combined ? verdicts.keys() : cases.keys();
+  const rows: RecordedCase[] = [];
+  for (const file of names) {
+    const row = verdicts.get(file);
+    if (!row) throw new Error(`${file}: no SHA-256 and verdict row`);
+    const { tail, kind, sha256 } = row;
+    const { mutation: description, ...act } = acceptedIdentifiers(cases.get(file) ?? tail, file);
+    const [, , source, idKind, mutation] = caseFile.exec(file) ?? [];
+    const suggestion =
+      mutation?.startsWith("suggestion-") &&
+      idKind !== undefined &&
+      /^own-work-[12]$/.test(idKind) &&
+      /^own-work-[12]$/.test(kind);
+    if (
+      act.source !== source ||
+      (kind !== idKind && !suggestion) ||
+      (kind === "own-work-3") !== (act.role === "tester")
+    )
+      throw new Error(`${file}: case identity disagrees with its row`);
+    const check = /^(?:Check |(?:ci|negative-control|recorder) check )([\w.-]+)\b/.exec(
+      description
+    )?.[1];
+    const verdict = verdictOf(tail, file);
+    rows.push({ ...act, file, sha256, kind, mutation, check, verdict });
+  }
+  if (verdicts.size !== rows.length) throw new Error("A verdict has no identifiers in Cases");
+  return rows;
+}
+
+/** The `## Judges` section: one verdict for each act the search judged or applied a verdict to,
+ * acts that made no case included. A refresh judges none of these acts again. */
+export function parseRecordedJudges(markdown: string): Map<string, RecordedJudge> {
+  const judges = new Map<string, RecordedJudge>();
+  let section = "";
+  for (const line of markdown.split(/\r?\n/)) {
+    if (line.startsWith("## ")) section = line.slice(3);
+    else if (section === "Judges" && line.startsWith("- ")) {
+      const [, id, review, ownPass, indexes] = judgeLine.exec(line) ?? [];
+      if (!id || !review || !ownPass) throw new Error("Malformed row in Judges");
+      if (judges.has(id)) throw new Error(`${id}: duplicate row in Judges`);
+      judges.set(id, {
+        id,
+        review,
+        ownPass,
+        ...(indexes !== undefined && { behaviorFindings: findingIndexes(indexes, id) }),
+      } as RecordedJudge);
+    }
+  }
+  return judges;
+}
+
+export function recordedActKey({ issue, pull, head, role, session, at }: RecordedAct): string {
+  return `${issue}/${pull}/${head}/${role}/${session}/${at}`;
+}
+
+export function groupRecordedCases(cases: readonly RecordedCase[]) {
+  const byAct = new Map<string, RecordedCase[]>();
+  for (const kase of cases) {
+    const key = recordedActKey(kase);
+    const group = byAct.get(key);
+    if (group) group.push(kase);
+    else byAct.set(key, [kase]);
+  }
+  return byAct;
+}

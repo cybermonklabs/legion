@@ -274,12 +274,24 @@ has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the d
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
-the task, and `reason`), a parent whose pass names an older base commit,
-or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
+the task, and `reason`). Send a parent whose pass names an older base commit, or none, to
+`testing` if a tester step comes before acceptance. Otherwise send it to `reviewing` if a
+reviewer step comes before acceptance.
+For `reviewing`, tell the reviewer in the reason to run those checks on the head
+merged with the base tip in its own checkout, not push the merge, and record each result at the
+head with that base commit.
+If no tester step and no reviewer step comes before acceptance, send the parent to
+`implementing` only for the merge with the base tip. On that route, decide those checks at the
+merged head.
+A parent's code fix goes to a child.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
-`dispatch results --issue <issue>` shows. A result a child recorded against one of the root's
+`dispatch results --issue <issue>` shows.
+If no tester step and no reviewer step comes before acceptance, decide each `before_merge`
+check yourself at every acceptance. Run those checks where the deployment sends heavy work,
+never as a heavy run in the pod.
+A result a child recorded against one of the root's
 checks proves nothing for the root, and a child that carries part of a root requirement proves
 that part with a check on the child's own Verification document whose `serves` names the
 requirement, which clears the root's coverage flag for it. The root's own checks are proven after

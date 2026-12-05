@@ -1,0 +1,24 @@
+{
+  "id": "behavior-example",
+  "issue": { "key": "FIXTURE-1", "repository": "example/widget" },
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "at": "2000-01-01T00:00:00Z",
+  "world": {
+    "pull": { "number": 1, "head": "example-change" },
+    "evidence": {
+      "ownWork": {
+        "kind": "own-work-2",
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "review": "https://example.invalid/pull/1#review",
+        "findings": [
+          {
+            "path": "widget.ts",
+            "line": 4,
+            "text": "The empty input must be refused, but it returns success.",
+            "behavior": true
+          }
+        ]
+      }
+    }
+  }
+}

@@ -201,9 +201,17 @@ has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the d
 `compare/<merge commit>...<head>`, says the rest.
 Then accept with `sign_off`, which moves the task to its next step, or to retro where your
 acceptance is its last step, or send it back with
-`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`), a
-parent whose pass names an older base commit, or none, to `testing` (`implementing` where no tester
-step comes before acceptance); a parent's code fix goes to a child.
+`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`).
+Send a parent whose pass names an older base commit, or none, to `testing` if a tester step
+comes before acceptance. Otherwise send it to `reviewing` if a reviewer step comes before
+acceptance.
+For `reviewing`, tell the reviewer in the reason to run those checks on the head
+merged with the base tip in its own checkout, not push the merge, and record each result at the
+head with that base commit.
+If no tester step and no reviewer step comes before acceptance, send the parent to
+`implementing` only for the merge with the base tip. On that route, decide those checks at the
+merged head.
+A parent's code fix goes to a child.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.
@@ -211,7 +219,11 @@ Then sign the child off, or send it back to the phase of an earlier step of its 
 `reason` that names the version and the change.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
-`dispatch results --issue <issue>` shows. A result one of its children recorded against one of
+`dispatch results --issue <issue>` shows.
+If no tester step and no reviewer step comes before acceptance, decide each `before_merge`
+check yourself at every acceptance. Run those checks where the deployment sends heavy work,
+never as a heavy run in the pod.
+A result one of its children recorded against one of
 its checks proves nothing for it, and a child that carries part of its requirement proves that
 part with a check on the child's own Verification document whose `serves` names the requirement.
 An issue with no Verification document, or with one that holds no `before_merge` check, is a gap

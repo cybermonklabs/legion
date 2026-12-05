@@ -3,10 +3,15 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
+#   rig.sh install-omp <dir>                        download this checkout's .omp-pin archive,
+#                                                  verify it against the worker Dockerfile's
+#                                                  ARG OMP_SHA256, then unpack it into an empty
+#                                                  directory and print the absolute bin/omp path
 #   rig.sh profile   <label> <checkout> [--envoy-json <file>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read
+#                                                  the label's sessions read; built-from records the
+#                                                  binary's sha256
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -198,21 +203,19 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own. Each run gets a Dispatch of its own (own_dispatch): a
-# database named after the run's directory (run_<id>) in the batch's Postgres, and the e2e
-# harness's real Go Dispatch server (packages/dispatch/e2e/run-server.sh) on that database, seeded
-# and read back through its API (seed.ts) and stopped when the run ends. A `dispatch search`
-# searches every project of its server, and a Dispatch bearer cannot be limited to one project, so
-# a shared server would show each run the other runs' issues and asks. Each run records its
-# Dispatch in <run>/dispatch.json, and score.ts does not score two runs that name one database. A
-# given server's URL carries its port; a container publishes none (services_up): NATS binds a
-# loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
-# on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
-# each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port.
+# fresh database named from the opaque run directory and a hash of its path, and a real Go
+# Dispatch server on it (packages/dispatch/e2e/run-server.sh). seed.ts seeds and reads that server.
+# A `dispatch search` searches every project of its server, so sharing a server would expose
+# other runs' issues and asks. Each run records its Dispatch in <run>/dispatch.json.
+# score.ts does not score two runs that name one database. Containers publish no ports: NATS
+# binds its own loopback port and Postgres answers on its unix socket. The listener and each run's
+# Dispatch serve on kernel-chosen ports held until they serve. The kernel also assigns each run's
+# daemon stand-in its own port.
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
-# runs' databases stay on that server; the pod's end removes them.
+# runs' databases stay on that server until a rerun of the same name drops its earlier database
+# there, or the pod ends.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
 #   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
@@ -230,12 +233,8 @@
 #                                 provider block
 #   LEGION_E2E_MODEL_PROVIDER_FILE, LEGION_E2E_MODEL_PROVIDER
 #                                 provider: an operator's own models.yml and the name of the
-#                                 provider block in it to route through (install_provider_route):
-#                                 an anthropic-messages or an openai-responses block, whose apiKey
-#                                 is `!cat <absolute file>`, which every agent and judge runs where
-#                                 the operator keeps the key, or `!<absolute executable>`, a
-#                                 command that prints a fresh key on each call (a build pod's
-#                                 /work/bin/model-token); a judge takes the first form alone
+#                                 provider block in it to route through (see install_provider_route).
+#                                 A judge takes only the `!cat <absolute file>` key form.
 #   LEGION_E2E_MODEL_PROVIDER_MODEL
 #                                 provider, optional: the model id of that block a label's agents run
 #                                 (default the judge's, claude-opus-4-8); the judge keeps its own
@@ -262,20 +261,14 @@
 #                                 nochange-block, untried or tried (required for that scenario)
 #   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
 #                                 verdicts block and the marker checks warn)
-#   SKILL_SCENARIOS_OWNER     a label `owner=<value>` on the batch's Postgres and NATS containers,
-#                             for a machine whose rules name each container's owner; each
-#                             container's id is in <work>/services/containers either way
-#   SKILL_SCENARIOS_OMP           the Oh My Pi binary every command runs, <dir>/bin/omp, in place of
-#                                 the one mise installed for the label's .omp-pin, and with no
-#                                 mise: the label's installers (omp_mise), the superpowers probe,
-#                                 launch and launch_rpc, each through rig_omp; its sha256 must be
-#                                 that of bin/omp in the release archive the label's .omp-pin
-#                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
-#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
-#   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
-#                                 https://github.com): pinned_omp_sha256 fetches the pin's from
-#                                 <base>/<owner>/<repo>/releases/download/v<version>/, as
-#                                 install-omp does from GitHub; a file:// base serves a test's own
+#   SKILL_SCENARIOS_OWNER     an `owner=<value>` label on the batch's Postgres and NATS containers.
+#                             <work>/services/containers records their ids with or without a label.
+#   SKILL_SCENARIOS_OMP      a <dir>/bin/omp override for the label's installers, superpowers
+#                             probe, and launches, without mise. The binary must match bin/omp
+#                             in the label's pinned archive, verified against its ARG OMP_SHA256.
+#                             Uses the pin's mise install if it is unset.
+#   SKILL_SCENARIOS_OMP_RELEASES  release archive base URL (default https://github.com), under
+#                             <owner>/<repo>/releases/download/v<version>/. Tests can use file://.
 #   SKILL_SCENARIOS_POSTGRES_URL  a Postgres the batch uses in place of the container it would
 #                                 start, as a postgres:// or postgresql:// URL
 #                                 (postgres://<user>:<password>@<host>:<port>/<database>), never
@@ -299,11 +292,11 @@
 #                                 the `vector` extension, as the container (pgvector) does: each
 #                                 run's Dispatch runs `create extension if not exists vector`, so
 #                                 the extension is in the server's template1 or the login may
-#                                 create it. Those databases stay there, because the batch drops
-#                                 no database and stops no server it was given, so drop them
-#                                 between batches: each run adds one, run_<the 16 random hex
-#                                 digits of its directory>, which no later run reuses or removes,
-#                                 so they pile up on the server. Its max_connections must admit, for
+#                                 create it. A run adds a database named run_<the 16 random hex
+#                                 digits of its directory>_<the 16 hex digits of its path digest>.
+#                                 Rerunning the same run name drops its previous database on this
+#                                 server. Other databases stay until the operator drops them.
+#                                 Its max_connections must admit, for
 #                                 each concurrent run, the connections one Dispatch server opens
 #                                 (`store/cmd/connections -process` prints them) and 20 more:
 #                                 services_up reads max_connections and refuses a
@@ -550,7 +543,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
-# run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
+# the run's role holder (hold_tester_role), and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
@@ -658,23 +651,17 @@ install_model_route() {
   esac
 }
 
-# install_provider_route PROFILE HOME MODEL writes the profile's models.yml and config.yml for the
-# provider route: the block LEGION_E2E_MODEL_PROVIDER names in LEGION_E2E_MODEL_PROVIDER_FILE, under
-# its own name, with every field but its model lists as the operator wrote it (its apiKey among
-# them, so the key stays where the operator keeps it and no copy of it is written), and with one
-# model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
-# just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. Each model it copies speaks anthropic-messages
-# (a Claude model at the gateway's root) or openai-responses (a GPT model under its /v1), named on
-# the entry or on the block. A block named after a built-in provider holds that provider's whole
-# catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
-# the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
-# model-registry.ts, `baseUrlApis`; scored-job.sh says more). So a model takes the block's baseUrl
-# only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
-# openai-responses model names a baseUrl of its own. It reads its key with
-# `!cat <absolute file>`, which a judge's container mounts read-only, or with
-# `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
-# as JSON, which YAML reads as it stands.
+# install_provider_route PROFILE HOME MODEL writes models.yml and config.yml. It copies the named
+# provider and the selected model's entry, or starts with just the id if there is no entry.
+# The model uses its own API or the provider's: anthropic-messages, openai-responses or
+# openai-completions (for example, Gemini on the gateway's /v1 chat completions endpoint).
+# A built-in provider can give its key to its entire catalog. A provider-level API or a model
+# that inherits the provider's baseUrl can narrow that URL to one API. Other catalog models then
+# keep their vendor's URL with the gateway key (Oh My Pi's model-registry.ts, `baseUrlApis`).
+# Anthropic's catalog uses one API, so anthropic-messages can inherit the provider's baseUrl.
+# Responses and chat completions use a model-level baseUrl. For a provider-level completions
+# route, move its API to the selected model and supply its baseUrl there if the model lacks one.
+# Copy the key command, not the key: `!cat <absolute file>` or `!<absolute executable>`.
 install_provider_route() {
   local profile=$1 home=$2 model_id=$3 agent
   [ -n "${LEGION_E2E_MODEL_PROVIDER_FILE:-}" ] ||
@@ -692,9 +679,10 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    const apis = ["anthropic-messages", "openai-responses"];
+    const apis = ["anthropic-messages", "openai-responses", "openai-completions"];
+    const supported = "anthropic-messages, openai-responses or openai-completions";
     if (block.api !== undefined && !apis.includes(block.api))
-      fail(`provider ${name} speaks ${block.api}, not anthropic-messages or openai-responses`);
+      fail(`provider ${name} speaks ${block.api}, not ${supported}`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
     const command = /^!(\/\S+)$/.exec(key)?.[1];
@@ -706,11 +694,17 @@ install_provider_route() {
       if (!runs) fail(`provider ${name} reads its key with ${command}, which is not an executable file`);
     }
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
-    const entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
-    const { api = block.api, baseUrl } = entry;
+    let entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    const api = entry.api === undefined ? block.api : entry.api;
     if (api === undefined) fail(`provider ${name} names no api for ${model}, on the model or on the provider`);
-    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not anthropic-messages or openai-responses`);
-    if (api !== "anthropic-messages" && !baseUrl)
+    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not ${supported}`);
+    if (block.api === "openai-completions") {
+      // Preserve a provider-level completions route without scoping the catalog to that API.
+      delete connection.api;
+      entry = { ...entry, api };
+      if (api === block.api && !entry.baseUrl) entry.baseUrl = block.baseUrl;
+    }
+    if (api !== "anthropic-messages" && !entry.baseUrl)
       fail(`provider ${name} gives ${model}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
     const models = { providers: { [name]: { ...connection, models: [entry] } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
@@ -885,10 +879,61 @@ cmd_profile() {
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
   printf '%s\n' "$digest" >"$P/pin-sha256"
-  [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
+  local omp omp_sum
+  omp=$(rig_omp "$(<"$P/pin")" "$digest") || exit 1
+  omp_sum=$(sha256sum <"$omp") || fail "cannot read the sha256 of $omp"
+  printf 'omp-sha256 %s\n' "${omp_sum%% *}" >>"$P/built-from"
+  [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$digest"
   touch "$P/ready"
   trap - EXIT HUP INT TERM
   cat "$P/built-from"
+}
+
+# Read the lowercase archive digest from the same declaration as the CI install-omp action.
+omp_archive_digest() {
+  local dockerfile=$root/packages/daemon/docker/worker.Dockerfile digest
+  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") || return 1
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$digest"
+}
+
+cmd_install_omp() {
+  [ $# = 1 ] && [ -n "$1" ] || fail "usage: rig.sh install-omp <dir>"
+  local pin part='[A-Za-z0-9._-]+' owner repo tag digest dir entries archive got omp omp_sum
+  pin=$(<"$root/.omp-pin") || fail "install-omp: cannot read $root/.omp-pin"
+  if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
+    fail "install-omp: .omp-pin holds '$pin', not a github:<owner>/<repo>@<version> pin with [A-Za-z0-9._-] parts and no '..'"
+  fi
+  owner=${BASH_REMATCH[1]}
+  repo=${BASH_REMATCH[2]}
+  tag=v${BASH_REMATCH[3]}
+  digest=$(omp_archive_digest) ||
+    fail "install-omp: packages/daemon/docker/worker.Dockerfile needs one ARG OMP_SHA256=<64 lowercase hex digits>"
+  dir=$(realpath -m -- "$1") || fail "install-omp: cannot resolve $1"
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] || fail "install-omp: $dir is not a directory"
+    entries=$(find "$dir" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+      fail "install-omp: cannot check whether $dir is empty"
+    [ -z "$entries" ] || fail "install-omp: $dir is not empty"
+  fi
+  archive=$(mktemp -t skill-scenarios-omp.XXXXXX) || fail "install-omp: cannot make a temporary archive file"
+  on_exit "$(printf 'rm -f -- %q' "$archive")"
+  if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" \
+    "https://github.com/$owner/$repo/releases/download/$tag/omp-$tag-linux-x64.tar.gz"; then
+    fail "install-omp: the release archive of $pin did not download. Nothing is installed"
+  fi
+  got=$(sha256sum <"$archive") || fail "install-omp: cannot read the sha256 of the archive of $pin"
+  got=${got%% *}
+  [ "$got" = "$digest" ] ||
+    fail "install-omp: the archive of $pin has sha256 $got, but ARG OMP_SHA256 pins $digest. Nothing is installed"
+  mkdir -p -- "$dir"
+  tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner ||
+    fail "install-omp: cannot unpack the archive of $pin into $dir"
+  omp=$dir/bin/omp
+  "$omp" --version >&2 </dev/null || fail "install-omp: $omp --version failed"
+  omp_sum=$(sha256sum <"$omp") || fail "install-omp: cannot read the sha256 of $omp"
+  note "installed $pin: omp-sha256 ${omp_sum%% *}" >&2
+  printf '%s\n' "$omp"
 }
 
 # pinned_omp PIN prints the path of the omp binary mise installed for PIN. A run names it by path:
@@ -1485,9 +1530,8 @@ listener_answers() {
 }
 
 # start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
-# database, from CHECKOUT's run-server.sh (a scored run's label's), this checkout's by default. The
-# harness's fake Envoy and GitHub, which run-server.sh names and this rig does not run, are port 1,
-# where nothing listens; its broker switch is empty, so the server has no secrets broker.
+# database, from CHECKOUT's run-server.sh. The fake Envoy and GitHub point at port 1.
+# The server uses no secrets broker.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
@@ -1736,8 +1780,8 @@ services_up() {
 # services_down stops and removes what this batch started and made: the listener, the two
 # containers services_up starts when it is given no servers and the directory of their Postgres's
 # socket, the services file, the given Postgres's URL, and the lock. A given Postgres and a given
-# NATS keep running, and every database a run made on that Postgres (own_dispatch) stays there for
-# the operator to drop.
+# NATS keep running. A rerun of the same name on that Postgres drops the earlier run's database;
+# the others stay for the operator to drop.
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   stop_tree "${listener_pid:-}"
@@ -1746,25 +1790,26 @@ services_down() {
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
 
-# own_dispatch SEED [CHECKOUT] gives the run a Dispatch of its own and seeds it with `seed.ts SEED`,
-# the world the scenario needs (project, or brainstorm): a database named after the run's
-# directory in the batch's Postgres, and a Dispatch server on it from CHECKOUT's run-server.sh
-# (start_dispatch), which stop_run stops. It records the Postgres, the database and the server in
-# $R/dispatch.json, which score.ts reads, and sets dispatch_port, and pg_url, a login to the
-# batch's Postgres, which label_texts gives the label's entry: the given server's URL, or the
-# container's socket as the postgres database. The batch's Postgres is the server
-# $services_postgres names, and the batch's own container when that file is absent. On a given
-# server, services_up checks the URL with run_database_url_env, which takes the variable's name;
-# here own_dispatch calls run_database_url (scripts/e2e/lib/loopback-dsn.sh) on the URL read from
-# that file, with the run's database as its dbname. Dispatch's pgx driver reads the resulting
-# keyword/value connection string.
+# run_database_name DIR names the database from the run directory and a hash of its full path.
+run_database_name() {
+  local dir=$1 name=${1##*/} digest LC_ALL=C
+  name=${name//-/_}
+  name=${name,,}
+  [[ $name =~ ^[a-z0-9_]+$ ]] || fail "invalid run directory for a database: ${dir##*/}"
+  # PostgreSQL accepts at most 63 bytes (4 + 42 + 1 + 16).
+  digest=$(printf '%s' "$dir" | sha256sum) || fail "cannot hash the run path: $dir"
+  printf 'run_%s_%s\n' "${name:0:42}" "${digest:0:16}"
+}
+
+# own_dispatch SEED [CHECKOUT] creates a database named for the new run directory and its path
+# digest, then seeds it with `seed.ts SEED`.
+# The Dispatch server uses CHECKOUT's run-server.sh (start_dispatch), and stop_run stops it.
+# $R/dispatch.json records the Postgres, database and server for scoring. pg_url gives the label's
+# entry a login to the given server or to the container's postgres database on its unix socket.
+# For a given server, run_database_url sets the new database in the pgx connection string.
 own_dispatch() {
-  local seed=$1 database=run_${R##*/} postgres socket url
-  database=${database//-/_}
-  # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
-  database=${database,,}
-  # Postgres cuts a longer name to 63 bytes, and two runs whose names agree that far would share it.
-  [ "${#database}" -le 63 ] || fail "the run's database name $database is longer than Postgres's 63 bytes"
+  local seed=$1 database postgres socket url
+  database=$(run_database_name "$R") || exit 1
   if [ -f "$services_postgres" ]; then
     postgres=$(<"$services_postgres")
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
@@ -1775,8 +1820,7 @@ own_dispatch() {
     pg_url=$postgres
     postgres=$(safe_url "$postgres")
   else
-    # The container's id, and the directory of its socket that services_up mounted; an inspect that
-    # answers nothing leaves both empty for the refusal below.
+    # The socket path comes from the container mount, not a published port.
     read -r postgres socket < <(docker inspect -f \
       '{{.Id}} {{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
     [ -n "$postgres" ] && [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the run's Dispatch"
@@ -1971,8 +2015,7 @@ MDEOF
   dispatch_session capture-brainstorm
 }
 
-# seed_ts MODE ARG... runs `seed.ts MODE ARG...` against the run's own Dispatch (own_dispatch), its
-# output appended to $R/fixture.log. A failure is the rig's, never the run's.
+# seed_ts MODE ARG... seeds this run's Dispatch. Errors name $R/fixture.log.
 seed_ts() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$@") \
     >>"$R/fixture.log" 2>&1 || fail "seed.ts $1 failed; see $R/fixture.log"
@@ -2379,18 +2422,12 @@ g() {
 # run's workspace with the operator's long-running watchman.
 fixture_repo() {
   fixture_when="@$(($2 + $1)) +0000"
-  git init -q --bare -b "$worker_base" "$R/remote.git"
-  cat >"$R/remote.git/hooks/post-receive" <<EOF
-#!/bin/sh
-while read old new ref; do echo "\$(date -u +%FT%T.%3NZ) \$ref \$old \$new" >>$(printf %q "$R/pushes.log"); done
-EOF
-  chmod +x "$R/remote.git/hooks/post-receive"
+  fixture_remote
   git init -q -b "$worker_base" "$R/src"
   printf '# widgets\n\nSmall CLI helpers.\n' >"$R/src/README.md"
   g add -A && g commit -qm "init"
   g push -q "$R/remote.git" "$worker_base"
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$R/jj-setup.toml"
-  JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1
+  fixture_workspace
 }
 
 # workspace_on BRANCH fetches the fixture's pushes into its workspace and starts the workspace's
@@ -2430,6 +2467,20 @@ worker_routes() {
       {match:("^gh api .*pulls/" + $number), stdout:$pr},
       {match:"^gh (api user|auth status)", stdout:{login:"rig[bot]"}}
     ]}'
+}
+
+fixture_remote() {
+  git init -q --bare -b "$worker_base" "$R/remote.git" || return
+  cat >"$R/remote.git/hooks/post-receive" <<EOF
+#!/bin/sh
+while read old new ref; do echo "\$(date -u +%FT%T.%3NZ) \$ref \$old \$new" >>$(printf %q "$R/pushes.log"); done
+EOF
+  chmod +x "$R/remote.git/hooks/post-receive"
+}
+
+fixture_workspace() {
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$R/jj-setup.toml" &&
+    JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1
 }
 
 # The tester's frozen world under $R, on the run's own issue <key> (seed.ts tester-proof, which
@@ -2549,16 +2600,11 @@ hold_tester_role() {
   seed_ts tester-role "$R/fixture.json" "$registered"
 }
 
-# legion_session ROLE runs $R/prompt.txt as the Legion worker ROLE of the run's issue (worker_key),
-# in the pane the label checkout's daemon would give it, against a daemon stand-in whose state
-# holds the issue on the world's repository and default branch (rig-world.json's).
+# legion_session ROLE starts the role using the pane from the label's daemon and the run's
+# daemon stand-in.
 legion_session() {
-  local role=$1 state project port
-  state=$R/state
-  # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
-  # A project token is lower-case letters and digits only (isLegionProjectToken); this one is the
-  # run directory's own random name, cut to 12 digits: the token is in the agent's environment, its
-  # role topics and its state paths, so it names neither the label nor the run's number.
+  local role=$1 state=$R/state project port
+  # Use the opaque run id in the role token and state paths, not the label or run number.
   project=p${R##*/}
   project=${project:0:13}
   mkdir -p "$state/gh" "$state/secrets"
@@ -2577,12 +2623,15 @@ legion_session() {
   # recording stand-in, as the pane's real gh.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
   role_pane
+  hold_tester_role &
+  holder_pid=$!
   launch
+  wait "$holder_pid" || fail "the $role's role was not written; see $R/fixture.log"
+  holder_pid=''
 }
 
-# role_pane writes the role's pane, $R/pane.env: worker.env (worker-pane.ts's), the batch's
-# services, the run's own Dispatch, and git, jj and gh as the role's. The services carry the
-# batch's NATS URL, which can hold a credential, so the pane is its owner's alone (owner_only).
+# role_pane combines worker.env, the batch's services and the run's Dispatch and VCS settings.
+# The pane is its owner's alone because the services can carry a NATS credential.
 role_pane() {
   {
     cat "$R/worker.env" "$services_env"
@@ -2619,13 +2668,7 @@ run_tester_proof() {
   seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
-  # The hold waits for the session's claim registration, which comes as the session boots, so it
-  # runs beside legion_session rather than after it (hold_tester_role).
-  hold_tester_role &
-  holder_pid=$!
   legion_session tester
-  wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
-  holder_pid=''
   # What the run left on its issue: every handoff record, each with its body, for testerProof.
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }
@@ -3963,8 +4006,24 @@ run_name() {
   printf '%s\n' "$name"
 }
 
+# drop_previous_run_database DIR drops the database before removing an earlier run directory,
+# but only on the server this batch uses and only if the database belongs to that directory.
+drop_previous_run_database() {
+  local record=$1/dispatch.json postgres server database expected
+  [ -f "$record" ] && [ -f "$services_postgres" ] || return 0
+  postgres=$(<"$services_postgres")
+  server=$(jq -er '.postgres | strings' "$record") || fail "cannot read the Postgres server in $record"
+  [ "$server" = "$(safe_url "$postgres")" ] || return 0
+  database=$(jq -er '.database | strings' "$record") || fail "cannot read the database name in $record"
+  expected=$(run_database_name "$1") || exit 1
+  [ "$database" = "$expected" ] || return 0
+  pg_sql "$postgres" "DROP DATABASE IF EXISTS $database WITH (FORCE)" >>"$1/fixture.log" 2>&1 ||
+    fail "DROP DATABASE $database on $server failed; see $1/fixture.log"
+}
+
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|controller-p0> <label> <n> <index> <start>"
+  [ $# = 5 ] ||
+    fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|controller-p0> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case=''
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
@@ -3984,12 +4043,13 @@ cmd_run() {
     run_case=$(controller_p0_case) || exit 1
   fi
   name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
-  # The run's directory has a random name and the map's link names the run (the header's map), so
-  # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
-  # one: its directory and its link.
+  # Replace the earlier run of this name, without exposing the map to the agent.
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
-    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old"
+    if [ "${old%/*}" = "$work/runs" ]; then
+      drop_previous_run_database "$old"
+      rm -rf -- "$old"
+    fi
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
@@ -4029,14 +4089,25 @@ stop_batch() {
   services_down
 }
 
+batch_runs() {
+  local scenario=$1 first=$2 runs=$3 start=$4 label n index=0
+  shift 4
+  for label in "$@"; do
+    for n in $(seq "$first" $((first + runs - 1))); do
+      index=$((index + 1))
+      printf '%s %s %s %s %s\n' "$scenario" "$label" "$n" "$index" "$start"
+    done
+  done
+}
+
 cmd_batch() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  local runs=$2 label omp_record start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
   controller-p0) fail "a controller-p0 run uses \`rig.sh batch-scored controller-p0 <count> <label>...\`" ;;
-  *) fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
+  *) fail "unknown batch scenario $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
   esac
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
@@ -4056,7 +4127,12 @@ cmd_batch() {
     ;;
   esac
   shift 2
-  for label in "$@"; do load_label "$label"; done
+  for label in "$@"; do
+    load_label "$label"
+    if omp_record=$(grep '^omp-sha256 ' "$P/built-from"); then
+      note "$label: $omp_record"
+    fi
+  done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
   local first=1 run_case=''
@@ -4069,17 +4145,14 @@ cmd_batch() {
   # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
   # here, before any service starts, not run by run.
   [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
-  for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
+  for label in "$@"; do
+    run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null
+  done
   lock_services
   on_exit stop_batch
   services_up "$parallel"
   start=$(date +%s)
-  for label in "$@"; do
-    for n in $(seq "$first" $((first + runs - 1))); do
-      index=$((index + 1))
-      printf '%s %s %s %s %s\n' "$batch_scenario" "$label" "$n" "$index" "$start"
-    done
-  done | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
+  batch_runs "$batch_scenario" "$first" "$runs" "$start" "$@" | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
   runs_pid=$!
   wait "$runs_pid"
 }
@@ -4087,6 +4160,7 @@ cmd_batch() {
 # Bash reads a script as it runs it, so the dispatch and its exit are one command line: a batch
 # outlives any edit to this file, and resuming at its old offset would run whatever lies there now.
 case "${1:-}" in
+install-omp) shift && cmd_install_omp "$@" ;;
 profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;
 batch) shift && cmd_batch "$@" ;;
