@@ -465,11 +465,13 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// microVMStage is one stage's run: its test binary, its plan, and the cover of the layout it built.
+// microVMStage is one stage's run: its test binary, its plan, the cover of the layout it built, and
+// the role-init every generation of the stage runs (RoleInitConfig.launch).
 type microVMStage struct {
-	t     *testing.T
-	plan  microVMPlan
-	cover RoleCover
+	t      *testing.T
+	plan   microVMPlan
+	cover  RoleCover
+	launch roleInitLauncher
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
@@ -479,8 +481,7 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
-	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
+	s := &microVMStage{t: t, plan: plan, launch: roleInitHelperLaunch(t, stageSelf), cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
 		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"),
 	}}
@@ -560,7 +561,7 @@ func (s *microVMStage) start(role string, generation uint64, agent microVMAgentP
 		return nil, err
 	}
 	return s.startShim(role, generation, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-		[]string{microVMAgentEnv + "=" + string(body)})
+		reentryEnv(nil, microVMAgentEnv+"="+string(body)))
 }
 
 // finishGeneration takes raw, the status role-init reported once its status pipe ended, waits for
