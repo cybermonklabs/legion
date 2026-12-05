@@ -193,16 +193,17 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 }
 
 // The one task of a plan, and a task that needs none, may open its pull request against the
-// branch of another issue, as a stacked change does today: neither has a need's branch or a join
-// branch for its base, so its implementer's completion reads no base (departure 2 of the plan of
-// INFRA-4113). The one task a of a plan of one, with its open pull request on legion/LEGION-214
-// against legion/LEGION-300, completes as on main, a completion of task a; task b of a plan of
-// several, which needs nothing, with its open pull request on legion/LEGION-215.b against
+// branch of another issue, as a stacked change does: neither has a need's branch or a join branch
+// for its base, so its implementer's completion reads no base (departure 2 of the plan of
+// dispatch://INFRA-4113). The one task a of a plan of one, with its open pull request on
+// legion/LEGION-214 against legion/LEGION-300, completes, a completion of task a; task b of a plan
+// of several, which needs nothing, with its open pull request on legion/LEGION-215.b against
 // legion/LEGION-300, completes too, a completion of task b.
 //
-// The fault it catches is the refusal of line B's 5cfe3463843 for every plan with rows (its control:
-// the position's base read for every task, `if base != issue.DefaultBranch {` made `if true {`,
-// under which the one task of a plan is refused, its base being the default branch).
+// The fault it catches is a task that needs none held to the default branch as its base, so its
+// stacked pull request is refused HANDOFF_PULL_REQUEST_BASE (its control: the position's base read
+// for every task, `if base != issue.DefaultBranch {` made `if true {`, under which the one task of
+// a plan is refused, its base being the default branch).
 func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
 	t.Parallel()
 	t.Run("the one task of a plan", func(t *testing.T) {

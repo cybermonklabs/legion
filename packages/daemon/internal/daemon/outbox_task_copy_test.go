@@ -246,7 +246,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 // of another issue (legion-2080, legion-2080.b), nothing that is no task's working copy
 // (legion-208.join, legion-208.lock), not the aside of the issue's own (legion-208.removing, which
 // the issue's own removal clears), and no file or link that bears a task's name (legion-208.e,
-// legion-208.f). An issue with no working copy of a task removes its own alone, as before.
+// legion-208.f). An issue with no working copy of a task removes its own alone.
 //
 // The fault it catches is the working copy of each task of an issue left on the host for ever once
 // the issue's tree closes (its control: removeWorkspace without the task copies, which removes

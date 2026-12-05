@@ -109,7 +109,7 @@ func (rig *taskBranchRig) merge(t *testing.T, number int) {
 }
 
 // queuedPayloadsOf is the payload of each row of kind the outbox holds, in the order they were queued,
-// decoded as into says.
+// each decoded as a T.
 func queuedPayloadsOf[T any](t *testing.T, rig *taskBranchRig, kind record.OutboxKind) []T {
 	t.Helper()
 	rows, err := rig.pool.Query(context.Background(), `select payload from outbox where kind = $1 order by id`, string(kind))

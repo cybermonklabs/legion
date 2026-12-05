@@ -37,17 +37,18 @@ const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesc
 // plain SQL: join_attempt is unknown before the migration, which is what shows the fixture is the
 // old shape. No release before this one waited for a join, so each task the migration finds,
 // running, held and stopped alike, keeps where it stands and reads no attempt and no unmerged join.
-// A task as the release before writes it (its record's PutPlan, which names neither column) is
-// still written after the migration, and reads the same. The store takes the wait for a join with
-// its moment, and refuses it with none and a wait of no kind. The way back the migration's header
-// gives, run after task a's step waited for its join, attempt 2, with a task_branch row that
-// carries the attempt and a task-join-failed notice beside a notice of another kind, takes the
-// attempt off the row and deletes the notice of that kind alone, ends the wait for the join and
-// leaves the wait for an agent, drops the two columns and deletes the version row, which leaves each
-// task where it stood and takes the word `join` off the check again, so the roll forward adds the
-// columns again with no join waited for. The way back runs again with no error, as each project's
-// session of a rollback runs it: with step_wait gone, as the way back of 20261204000200 leaves the
-// table, and with plan_tasks gone, which the way back of 20261117034837 drops.
+// A task as the release before 20261204000200_step_wait writes it (releaseBeforesTask), whose
+// PutPlan names neither column, is still written after the migration, and reads the same. The
+// store takes the wait for a join with its moment, and refuses it with none and a wait of no kind.
+// The way back the migration's header gives, run after task a's step waited for its join, attempt
+// 2, with a task_branch row that carries the attempt and a task-join-failed notice beside a notice
+// of another kind, takes the attempt off the row and deletes the notice of that kind alone, ends
+// the wait for the join and leaves the wait for an agent, drops the two columns and deletes the
+// version row, which leaves each task where it stood and takes the word `join` off the check
+// again, so the roll forward adds the columns again with no join waited for. The way back runs
+// again with no error, as each project's session of a rollback runs it: with step_wait gone, as
+// the way back of 20261204000200 leaves the table, and with plan_tasks gone, which the way back of
+// 20261117034837 drops.
 //
 // The fault it catches is a way back that keeps its version row, which leaves the roll forward
 // nothing to add the columns with (its control: the way back without the delete of the version row,
@@ -90,7 +91,7 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
 	if err := exec(releaseBeforesTask, "d"); err != nil {
-		t.Fatalf("the release before's write of task d after the migration = %v, want it written: a database the two releases share takes the write of either", err)
+		t.Fatalf("the write of task d of the release before 20261204000200 after the migration = %v, want it written: a database an earlier release shares takes its write", err)
 	}
 	noJoin := []string{"a attempt 0, unmerged false", "b attempt 0, unmerged false", "c attempt 0, unmerged false", "d attempt 0, unmerged false"}
 	if got := rowsAsText(t, st, joinWaitJoins); !slices.Equal(got, noJoin) {
@@ -143,7 +144,7 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 		t.Fatalf("the wait for a join after the way back = %v, want the check plan_tasks_step_wait_check to refuse it, as the release before holds it", err)
 	}
 	if err := exec(releaseBeforesTask, "e"); err != nil {
-		t.Fatalf("the release before's write of task e after the way back = %v, want it written", err)
+		t.Fatalf("the write of task e of the release before 20261204000200 after the way back = %v, want it written", err)
 	}
 	standsAfter := slices.Concat(
 		[]string{"a running at step 2, pass 3, waits for ''", "b held at step 1, pass 3, waits for 'agent'"}, standsBefore[2:],

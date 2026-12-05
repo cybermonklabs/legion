@@ -559,10 +559,11 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // and runs at step 1 with every count 0 (a new task, so no pass is raised and no pair or round is
 // counted), the hold is cleared, the planner's start the issue still owed gives way to the
 // implementer's, and the implementer is started at a raised entry and told which version started
-// it. A version that keeps default and adds a is a plan of two tasks, which the route refuses
-// (api's TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The
-// twin: an issue that started its work before Legion took plans, which stands in planning with no
-// plan rows, takes no plan, and stays where it stands.
+// it. A version that keeps default and adds a, where neither needs the other, has two tasks that no
+// task needs, which the route refuses (plan.Supported, api's
+// TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The twin: an
+// issue that started its work before Legion took plans, which stands in planning with no plan rows,
+// takes no plan, and stays where it stands.
 func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the stopped task default is replaced by a, which starts at its first step", func(t *testing.T) {

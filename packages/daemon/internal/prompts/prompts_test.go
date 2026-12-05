@@ -280,7 +280,8 @@ var (
 //
 // The fault it catches is an owner shown no form of `needs`, so it writes one task for each issue,
 // or a form Legion refuses, such as a reference into another document or a key this release does
-// not take (its control: the prompt of the base, which shows no block with `needs`).
+// not take (its control: go/architect-common.md without its block `:::plan_task{#b needs=…}`,
+// under which neither composition shows a block with `needs`).
 func TestTheOwnersPromptGivesTheFormOfNeeds(t *testing.T) {
 	composer, err := New(t.TempDir())
 	if err != nil {

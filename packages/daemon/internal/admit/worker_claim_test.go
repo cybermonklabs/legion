@@ -422,8 +422,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 
 // putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
 // its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as plan rows
-// (register_plan refuses a plan of several tasks in this release). It answers the two agents'
-// claim tokens.
+// written through the store. It answers the two agents' claim tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	implA, implB := keyedToken(t, key, "impl-a"), keyedToken(t, key, "impl-b")

@@ -452,7 +452,7 @@ func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record
 	return stored
 }
 
-// exampleTextPlan is the plan of the spec's example as the store holds it (wordsPlan): a and b need
+// exampleTextPlan is a plan of five tasks as the store holds it (wordsPlan): a and b need
 // nothing and run `implementer reviewer`, c needs b, d needs a and c, c and d run `implementer:cd
 // reviewer:r`, and e, which needs d, runs `tester` alone, so e is the one task no task needs, the
 // task that merges (record.StoredPlan.MergingTask).
@@ -488,7 +488,7 @@ func startedFrom(lines string) (tasks []string, joined bool) {
 }
 
 // The agent of the first step of a task that needs other tasks is told which tasks those are and
-// that its task starts from their work, which is done. Of the spec's example (exampleTextPlan),
+// that its task starts from their work, which is done. Of the plan of exampleTextPlan,
 // d's first step names a and c, in the order d's block names them, and the joined work of the two;
 // e's and c's first steps each name their one need, and that task's work alone. The sentence
 // stands right after the task's steps. d's second step names no task, nor does the first step of a
@@ -530,8 +530,8 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	}
 }
 
-// Only the task that merges is told that Legion's retro and merge follow its steps. Of the spec's
-// example (exampleTextPlan), e, the one task no task needs, is told them at its step, at its retro
+// Only the task that merges is told that Legion's retro and merge follow its steps. Of the plan of
+// exampleTextPlan, e, the one task no task needs, is told them at its step, at its retro
 // and at its merge; each other task is done when its last step passes, and its steps line ends with
 // that step, at each of its steps. The one task of a plan of one merges, and is told them as before.
 //

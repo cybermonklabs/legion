@@ -50,8 +50,8 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 // step_stop is queued (a step that waited was never delivered, so there is no process of it to
 // stop), and m's step goes on, since k still does it. The end of d's join, which arrives after the
 // stop, starts nothing, and so does the end of a join of a task a later version replaced. A later
-// version that changes y and d starts each again at its first step, and each waits for its join
-// again.
+// version that changes y and d starts each again at its first step, where each waits for its join,
+// since each starts on a branch of its own: d again, and y, whose step waited for agent k.
 //
 // The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
 // (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a

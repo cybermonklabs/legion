@@ -116,7 +116,7 @@ func lacksWords(t *testing.T, who, text string, words ...string) {
 // The fault it catches is a conflict the agent of the first step is not told, or told to repair on
 // the task's branch where the task has a join branch, so its pull request shows its needs' work as
 // its own (its control: the join branch left out of the repair sentence, so the repair is on the
-// branch of the task, as before d87d43d15ff, which d's and f's assertions of the join branch fail).
+// branch of the task, which d's and f's assertions of the join branch fail).
 func TestTheFirstStepOfATaskWhoseJoinConflictedIsToldToRepairIt(t *testing.T) {
 	t.Parallel()
 	stored := textPlan(
