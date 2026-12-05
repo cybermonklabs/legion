@@ -65,13 +65,14 @@
 # psql session of its own every 5 s (a session reads the statistics once and keeps that snapshot),
 # read the same for EXCERPT_WRITES_SETTLE_SECONDS (default 30): the boot passes and the writes'
 # own background work have settled, and a backend's pending counts have reached the shared
-# statistics, which an idle backend sends within 10 s. Each wait has a bound, and a wait that passes
-# it fails the run:
+# statistics, which an idle backend sends within 10 s. Each wait has a bound in seconds of wall
+# time, read from bash's SECONDS, and a wait that passes it fails the run:
 #   EXCERPT_WRITES_START_BOUND   seconds for a server's /healthz (default 1800; the head migrates)
 #   EXCERPT_WRITES_MARK_BOUND    seconds for the head's marking line (default 3600)
 #   EXCERPT_WRITES_SETTLE_BOUND  seconds for the counters to hold still (default 3600)
 # and a server that has not exited 300 s after its SIGTERM fails the run; a server the exit trap
-# stops is given the same bound and then killed.
+# stops is given the same bound and then killed. A failed run prints the last 80 lines of the log
+# of the server it started last, since the scratch disk that holds the logs goes with the Job.
 #
 # For each version the script reads, before the write, the xmin of each of the document's mention
 # rows and the three counters; writes it with the document's current token as its precondition;
@@ -181,6 +182,10 @@ cleanup() {
   if ((status == 0)); then
     printf 'excerpt-writes: every step ran\n'
   else
+    if [[ -n "$server_log" && -f "$server_log" ]]; then
+      printf 'excerpt-writes: the last 80 lines of %s\n' "$server_log" >&2
+      tail -n 80 "$server_log" >&2
+    fi
     printf 'excerpt-writes: failed (status %s) at: %s; %s holds the logs\n' "$status" "$current_step" "$scratch" >&2
   fi
   exit "$status"
@@ -204,14 +209,13 @@ refs_counters() {
 }
 
 # settle waits until refs' counters read the same for settle_seconds, read every poll_seconds,
-# and fails once settle_bound passes.
+# and fails once settle_bound seconds of wall time have passed.
 settle() {
-  local what=$1 last current held=0 waited=0
+  local what=$1 last current held=0 deadline=$((SECONDS + settle_bound))
   last="$(refs_counters)"
   while ((held < settle_seconds)); do
-    ((waited < settle_bound)) || fail "refs' counters did not hold still for ${settle_seconds} s within ${settle_bound} s ($what)"
+    ((SECONDS < deadline)) || fail "refs' counters did not hold still for ${settle_seconds} s within ${settle_bound} s ($what)"
     sleep "$poll_seconds"
-    waited=$((waited + poll_seconds))
     current="$(refs_counters)"
     if [[ "$current" == "$last" ]]; then
       held=$((held + poll_seconds))
@@ -315,7 +319,7 @@ tail -n 25 "$scratch/seed.log"
 # those (--pass), so nothing of the Job's environment reaches it and no setting is on a command
 # line.
 start_server() {
-  local side=$1 binary="$scratch/bin/$1/envoy-dispatch" port='' held=0 waited=0
+  local side=$1 binary="$scratch/bin/$1/envoy-dispatch" port='' held=0 started deadline report
   server_side=$side
   server_log="$scratch/server-$side.log"
   mkdir -p "$scratch/home-$side" "$scratch/tmp-$side"
@@ -354,11 +358,21 @@ start_server() {
   esac
   [[ "$port" =~ ^[0-9]+$ ]] || fail "the $side server's port file holds '$port'"
   url="http://127.0.0.1:$port"
+  # Each attempt can take its whole --max-time against a held socket the boot has not begun to
+  # accept on, so the bound is read from SECONDS, not counted in attempts. Once a minute the wait
+  # prints the newest line of the server's log, so the Job's own log shows where a long boot is.
+  started=$SECONDS
+  deadline=$((started + start_bound))
+  report=$((started + 60))
   until curl -fsS --max-time 2 "$url/healthz" >/dev/null 2>&1; do
     kill -0 "$server_pid" 2>/dev/null || fail "the $side server exited; $server_log holds its log"
-    ((waited < start_bound)) || fail "the $side server did not answer /healthz within $start_bound s"
+    ((SECONDS < deadline)) || fail "the $side server did not answer /healthz within $start_bound s"
+    if ((SECONDS >= report)); then
+      printf 'excerpt-writes: %s s without /healthz from the %s server; its newest log line: %s\n' \
+        "$((SECONDS - started))" "$side" "$(tail -n 1 "$server_log" | cut -c1-300)"
+      report=$((SECONDS + 60))
+    fi
     sleep 1
-    waited=$((waited + 1))
   done
   printf 'excerpt-writes: the %s server serves %s (pid %s, log %s)\n' "$side" "$url" "$server_pid" "$server_log"
 }
@@ -528,12 +542,11 @@ plans before
 step "start the head server, which migrates the database"
 start_server head
 step "wait for the head server's first marking of stale excerpts"
-waited=0
+deadline=$((SECONDS + mark_bound))
 until marking="$(grep -m 1 -E 'dispatch: (marked stale reference excerpts owed|checked stale reference excerpts)' "$server_log")"; do
   kill -0 "$server_pid" 2>/dev/null || fail "the head server exited; $server_log holds its log"
-  ((waited < mark_bound)) || fail "the head server's log carried no marking line within $mark_bound s"
+  ((SECONDS < deadline)) || fail "the head server's log carried no marking line within $mark_bound s"
   sleep "$poll_seconds"
-  waited=$((waited + poll_seconds))
 done
 printf 'excerpt-writes: the head server marked: %s\n' "$marking"
 settle "after the head server's boot"
