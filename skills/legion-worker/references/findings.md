@@ -11,8 +11,8 @@ Take the first step that fits:
 
 1. **Fix it yourself.**
    A defect that stops your work, and a defect with a clear fix, are your tree's to fix, in any repository your credentials reach, in a separate pull request of your tree, from the default branch.
-   A fix in another repository can be a second pull request of the same issue: open it there from a branch of that repository, never from a fork, and link it on the issue by its URL (`dispatch issue-update --issue <KEY> --external-link <url>`).
-   The work of an issue ends when no pull request of the issue is open, so that pull request holds the issue's close while it is open.
+   Your issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, opened from a branch of that repository, never from a fork, and linked on your issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
+   Your issue's work ends when none of its pull requests is open.
    The implementer makes the fix, and a tester or a reviewer sends it to the implementer with its evidence (a tester with its red test, the reviewer in its review).
    Say so in the PR body.
    A phase worker whose issue cannot carry the fix sends it to the architect that owns its issue with `envoy_publish`;

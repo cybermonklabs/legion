@@ -2,7 +2,7 @@
 
 Read this when you need to know where an issue stands in admission, what an `admission.held` word means, or which trees are live, and before you move an issue to `todo`.
 An issue's `phase` alone does not say it: read its key against the `admission` lists and the root its `tree` names.
-The `read_state` summary prints each `admission.<list>` as its `<list>` line (`active`, `waiting`, `blocked`, `trees`), and each entry of `admission.held` as a `held` line.
+The `read_state` summary prints `admission.active`, `admission.waiting`, `admission.blocked` and `admission.trees` as its `active`, `waiting`, `blocked` and `trees` lines, and each entry of `admission.held` as a `held` line.
 The rules behind them: [Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label).
 
 ## The lists
@@ -51,6 +51,7 @@ Holding no slot is no fault by itself.
 
 Every issue the record holds in the workflow that is in neither `admission.active` nor `admission.waiting`, with one word for why nothing of it runs and `heldBy`, the issues that hold it.
 The `tick` wake carries it as `held`, and a held issue's record (`read_state` with `issue`) gives its word's sentence in `why`.
+Each waits for what ends it, in the table's last column.
 Name them in the day's report and take nothing for them.
 
 | Word | Meaning | What ends it |
