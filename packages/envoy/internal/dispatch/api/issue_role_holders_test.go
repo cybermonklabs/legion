@@ -261,8 +261,8 @@ func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 // Two roles outside Legion's six whose byte order and a libc collation's order disagree (a libc
 // collation ignores the - in design-review, so it sorts designer first, while by bytes design-review
 // sorts first) read back in one order, so a republication of the unchanged set appends no
-// issue.role_holders_changed. Both the stored set and the previous set the change check compares are
-// read in byte order.
+// issue.role_holders_changed. The previous set the change check compares is read in byte order
+// (collate "C"), and the stored set this write computes is sorted in Go to that same order.
 func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

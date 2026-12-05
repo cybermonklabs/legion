@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"token that proves the session of the issue's project's daemon and holds no legion-status. While the "+
 			"project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a "+
 			"credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, "+
-			"after the 400 refusals below. The fold the route writes marks the issue's project, and from then on a "+
+			"after the 400 refusals below. Every write the route takes marks the issue's project, an empty set included, and from then on a "+
 			"write of the spec or the Verification document of an issue of the project that Legion runs needs a "+
 			"person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). The "+
 			"body is the issue's whole set by session and replaces the stored set under the issue's owner lock, so a "+
@@ -46,8 +46,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"project a write has marked, whose fold already records what this write's credential would record and "+
 			"matches the fold of that set, "+
 			"answers that set and writes nothing. A body without holders, a session that is not a session id or is "+
-			"over %d bytes, a session or a claim named twice, a claim that is not of the issue and an empty "+
-			"session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
+			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
+			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHolderSessionSet,
