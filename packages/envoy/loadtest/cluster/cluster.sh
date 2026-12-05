@@ -649,7 +649,9 @@ valid() {
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
-    project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
+    # The text of dispatchwire.ProjectKeyPattern, which a shell cannot import; cluster.test.sh's
+    # units part holds it to the project_key column of dispatchwire/testdata/cases/keys.json.
+    project) re='^[A-Z][A-Z0-9]{1,9}$' ;;
     gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
     *) die "valid: no kind $1" ;;
   esac
