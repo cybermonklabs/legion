@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { agentMessageRequest, apiErrorMessage } from "../../api/client";
+import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
@@ -276,7 +276,16 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, replays, responding, status } = useAgentStream(sessionId);
+  const { conversation, hasReplayOrCommands, replays, responding, status } =
+    useAgentStream(sessionId);
+  const { turn } = conversation;
+  let stopUnavailable: string | undefined;
+  if (status === "live") {
+    stopUnavailable =
+      turn === undefined && hasReplayOrCommands
+        ? "This session does not report its turns, so Dispatch cannot stop it."
+        : turn?.reason;
+  }
   // What the registry's last list says of the session, read from the kept rows: it holds the
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
@@ -375,17 +384,98 @@ export function AgentConversationPage({
     target: ({ session }) => `session:${session}`,
     request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
+  // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
+  // press or its outcome. An undefined result is still pending; null means no session answer.
+  const [stopPress, setStopPress] = useState<{
+    turnId: string;
+    ended: boolean;
+    result?: string | null;
+  } | null>(null);
+  if (
+    stopPress !== null &&
+    !stopPress.ended &&
+    stopPress.result == null &&
+    turn !== undefined &&
+    turn.turnId !== stopPress.turnId
+  ) {
+    setStopPress({ ...stopPress, ended: true });
+  }
+  const stopOutcome =
+    stopPress?.result === null
+      ? stopPress.ended
+        ? "The turn has ended."
+        : "The session did not answer. The turn may still stop."
+      : stopPress?.result;
+  const stopping = useRef(false);
+  const stopWrite = useKeyedWrite({
+    inline: true,
+    label: () => "Stop turn",
+    request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
+    target: () => `stop:${sessionId}`,
+  });
+  const onStop = async (turnId: string) => {
+    if (stopping.current) return;
+    stopping.current = true;
+    setStopPress({ ended: false, turnId });
+    let result: string | null;
+    try {
+      const answer = await stopWrite.mutateAsync(turnId);
+      switch (answer?.outcome) {
+        case "stopped":
+          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          result = "The turn stopped.";
+          break;
+        case "nothing_to_stop":
+          result = "There was nothing to stop.";
+          break;
+        case "cannot_stop":
+          result = answer.reason ?? "This session could not stop the turn.";
+          break;
+        default:
+          result = "Dispatch could not confirm whether the turn stopped.";
+      }
+    } catch (error) {
+      result =
+        error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
+          ? null
+          : apiErrorMessage(error, "Could not stop the turn.");
+    } finally {
+      stopping.current = false;
+    }
+    setStopPress((press) => (press === null ? null : { ...press, result }));
+  };
   // Each message is a write of its own in the app's write store, held for its session rather than
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
+  const sendingAgain = useMemo(() => {
+    const turns = new Set<string>();
+    for (const { mutationKey, status } of sends.pending) {
+      const [scope, , action, turn] = mutationKey;
+      if (
+        scope === "agent-live" &&
+        action === "send-again" &&
+        turn !== undefined &&
+        status !== "refused"
+      ) {
+        turns.add(turn);
+      }
+    }
+    return turns;
+  }, [sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
-  const onSend = useCallback(
-    (body: string) => sends.send(["agent-live", sessionId], body, mode),
-    [mode, sends, sessionId]
-  );
+  const onSend = (body: string, again?: string) => {
+    setStopPress((press) => (press?.result === undefined ? press : null));
+    if (again === undefined) {
+      sends.send(["agent-live", sessionId], body, mode);
+    } else {
+      sends.send(["agent-live", sessionId, "send-again", again], body, mode, {
+        singleFlight: true,
+      });
+    }
+  };
   // The switch's status follows the whole keyed write, from the press until Dispatch answers,
   // however many attempts that takes.
   const onPick = useCallback(
@@ -533,9 +623,21 @@ export function AgentConversationPage({
           }
           replayCount={replays}
           resetKey={sessionId}
+          sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          stored={stored.data ?? []}
+          stop={{
+            control:
+              status === "live" && turn?.running === true && turn.stoppable
+                ? {
+                    busy: stopPress !== null && stopPress.result === undefined,
+                    press: () => void onStop(turn.turnId),
+                  }
+                : undefined,
+            outcome: stopOutcome,
+            unavailable: stopUnavailable,
+          }}
+          stored={stored.data}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

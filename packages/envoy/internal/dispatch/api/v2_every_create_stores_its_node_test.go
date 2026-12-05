@@ -161,6 +161,8 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/projects":                             {postCall: postCalls["POST /api/v1/projects"]},
 	"POST /api/v2/projects/{key}/evals":                 {postCall: postCalls["POST /api/v1/projects/{key}/evals"]},
 	"POST /api/v2/projects/{key}/evals/{slug}/readings": {postCall: postCalls["POST /api/v1/projects/{key}/evals/{slug}/readings"]},
+	// Stop can mark existing delivery attempts, but does not create a project-owned object.
+	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
 	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
 	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
 	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
