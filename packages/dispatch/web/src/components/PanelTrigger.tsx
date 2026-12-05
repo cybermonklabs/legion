@@ -59,8 +59,9 @@ export interface PanelTriggerProps {
    *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
    *  focus starts where the page starts (the Board). Read as the panel opens. */
   readonly focusOnOpen?: boolean;
-  /** The words the trigger shows on hover, as its `title`, where its label names it: unlike
-   *  `title`, they name neither the trigger nor its panel. */
+  /** The words the trigger shows on hover, as its `title`, where it draws its label, which names
+   *  it: unlike `title`, they name neither the trigger nor its panel. A trigger drawn as its glyph
+   *  alone (`appearance`'s `look.icon`) shows its name on hover instead. */
   readonly hint?: string;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
@@ -229,7 +230,7 @@ export function PanelTrigger({
         }
         ref={trigger}
         role={role}
-        title={tooltip ?? title ?? hint ?? name}
+        title={tooltip ?? title ?? (glyph === undefined ? hint : undefined) ?? name}
         type="button"
       >
         {face}
