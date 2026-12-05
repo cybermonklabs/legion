@@ -86,10 +86,11 @@ func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
 
 // newCIRepositoryRigOf is a ciRepositoryRig whose c1 names ciRepo in ci_repo, and names none where
 // ciRepo is "" (ciEachHeadVerification). A document naming one is written under the next
-// release's manifest, the first that creates ci_repo (useTheNextReleasesManifest), and this
-// build's manifest is put back before anything reads it, so each read is this build's own. The
-// manifest is the package's, so a test that names a repository is serial. The App reads
-// Acme/Widgets as well as acme/widgets and acme/infra, for the test of a row stored with capitals.
+// release's manifest, which creates ci_repo as this build's does (useTheNextReleasesManifest), and
+// this build's manifest is put back before anything reads it, so the write holds the next build
+// too and each read is this build's own. The manifest is the package's, so a test that names a
+// repository is serial. The App reads Acme/Widgets as well as acme/widgets and acme/infra, for the
+// test of a row stored with capitals.
 func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
