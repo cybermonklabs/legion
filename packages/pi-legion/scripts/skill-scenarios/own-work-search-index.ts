@@ -19,6 +19,8 @@ export const verificationTextPath = (issue: string) =>
   `/api/v1/issues/${issue}/artifacts/verification-md/text`;
 export const handoffListPath = (issue: string) => `/api/v1/issues/${issue}/handoffs`;
 export const handoffPath = (id: string) => `/api/v1/handoffs/${id}`;
+/** A branch's name as a path of GitHub's REST routes. */
+export const branchPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 
 /** The pending loads of the newest `limit` keys: a key's callers share one load. */
 function keyed<K, V>(limit = 24) {
@@ -88,11 +90,28 @@ export type PullDetails = Pull & {
   base: Pull["base"] & { repo?: PullRepo | null };
 };
 export type GitHubAnswer<T> = { value: T } | { failure: { status: number; stderr: string } };
-type TimedAnswer<T> = GitHubAnswer<T> & { at: string };
 type GitHubReads = (
   key: string,
-  load: () => Promise<TimedAnswer<unknown>>
-) => Promise<TimedAnswer<unknown>>;
+  load: () => Promise<GitHubAnswer<unknown>>
+) => Promise<GitHubAnswer<unknown>>;
+/** A rule of the rulesets that apply to a branch, as GitHub answers `rules/branches/<branch>`, with
+ * whatever other fields GitHub gives it. */
+export type Rule = { type: string; parameters?: unknown } & Record<string, unknown>;
+/** GitHub's answer for a branch: its tip and its protection, as far as a case reads them, among
+ * whatever other fields GitHub gives it. */
+export type Protection = {
+  commit?: unknown;
+  protection?: { required_status_checks?: { checks?: unknown } };
+} & Record<string, unknown>;
+/** A base branch's policy as one read of it gave it, at `at`: GitHub's answers, or its refusals, to
+ * the branch's rulesets (`rules/branches/<base>`, every page) and to the branch
+ * (`branches/<base>`). The branch answer's commit, the branch's tip at the time of the read, holds
+ * its sha alone: each case serves the branch's tip at its cut in its place. */
+export type BasePolicy = {
+  at: string;
+  rules: GitHubAnswer<Rule[]>;
+  branch: GitHubAnswer<Protection>;
+};
 /** An item of GitHub's commit list: the `commit` object a branch answer holds. */
 export type BranchCommit = { sha: string } & Record<string, unknown>;
 /** A change to a branch in GitHub's repository activity, with the commit it left the branch at. */
@@ -104,6 +123,14 @@ export type CheckBlock = {
   attributes?: { name: string; value: string; kind: string }[];
 };
 
+/** The branch answer with its commit, the branch's tip at the time of the read, cut to its sha. */
+function tipSha(branch: GitHubAnswer<Protection>): GitHubAnswer<Protection> {
+  if (!("value" in branch)) return branch;
+  const { commit } = branch.value;
+  if (typeof commit !== "object" || commit === null || !("sha" in commit)) return branch;
+  return { value: { ...branch.value, commit: { sha: commit.sha } } };
+}
+
 export class SearchIndex {
   private readonly pulls = new Map<number, Pull>();
   private readonly openNumbers = new Set<number>();
@@ -111,8 +138,20 @@ export class SearchIndex {
   private oldest = Infinity;
   private exhausted = false;
   private sessionRead: Promise<void> = Promise.resolve();
+  /** Each base branch's policy, by branch: the record's entries this run was given, then the run's
+   * one read of each other branch. */
+  private readonly policies: Map<string, Promise<BasePolicy>>;
 
-  constructor(readonly sources: Sources) {}
+  /** `recordedPolicies` is the record's `## Base policy` section, whose answers the run serves for
+   * each branch it holds. */
+  constructor(
+    readonly sources: Sources,
+    readonly recordedPolicies: ReadonlyMap<string, BasePolicy> = new Map()
+  ) {
+    this.policies = new Map(
+      [...recordedPolicies].map(([base, policy]) => [base, Promise.resolve(policy)])
+    );
+  }
 
   private indexPull({ number, html_url, updated_at, created_at, head, base }: Pull) {
     if (!this.pulls.has(number))
@@ -196,72 +235,90 @@ export class SearchIndex {
   };
   readonly verificationBlocks = memo((route: string) => this.sources.dispatch<CheckBlock[]>(route));
 
-  private readonly policyReads: GitHubReads = keyed<string, TimedAnswer<unknown>>();
-  private readonly headReads: GitHubReads = keyed<string, TimedAnswer<unknown>>();
+  private readonly headReads: GitHubReads = keyed<string, GitHubAnswer<unknown>>();
   // A diff or patch can be large; keep one batch's worth of both.
-  private readonly mediaReads: GitHubReads = keyed<string, TimedAnswer<unknown>>(8);
+  private readonly mediaReads: GitHubReads = keyed<string, GitHubAnswer<unknown>>(8);
 
-  /** GitHub's answer to `read` with the time of the read, read once for each key of `reads`; the
-   * key names the route and the wire shape. GitHub's refusal (HTTP 403, 404, 406, 409 or 422) is
-   * an answer, which the case replays, and so is a media read's server error or reset stream. */
-  private timed<T>(
+  /** GitHub's answer to `read`. GitHub's refusal (HTTP 403, 404, 406, 409 or 422) is an answer,
+   * which the case replays, and so is a media read's server error or reset stream. */
+  private async answer<T>(read: () => Promise<T>, media = false): Promise<GitHubAnswer<T>> {
+    try {
+      return { value: await read() };
+    } catch (error) {
+      // githubRead has already used its retries. A missing compare representation
+      // is a replayable refusal, not a reason to lose the rest of the search.
+      if (media && error instanceof ReadFailure) {
+        const { stderr } = error;
+        const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(stderr)?.[1];
+        if (httpStatus?.startsWith("5") || githubStreamReset.test(stderr))
+          return { failure: { status: httpStatus ? Number(httpStatus) : 502, stderr } };
+      }
+      const status =
+        error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
+      if (!status) throw error;
+      return { failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
+    }
+  }
+
+  /** GitHub's answer to `read`, read once for each key of `reads`; the key names the route and the
+   * wire shape. */
+  private once<T>(
     reads: GitHubReads,
     key: string,
     read: () => Promise<T>,
     media = false
-  ): Promise<TimedAnswer<T>> {
-    const answer = reads(key, async () => {
-      const at = new Date().toISOString();
-      try {
-        return { at, value: await read() };
-      } catch (error) {
-        // githubRead has already used its retries. A missing compare representation
-        // is a replayable refusal, not a reason to lose the rest of the search.
-        if (media && error instanceof ReadFailure) {
-          const { stderr } = error;
-          const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(stderr)?.[1];
-          if (httpStatus?.startsWith("5") || githubStreamReset.test(stderr))
-            return { at, failure: { status: httpStatus ? Number(httpStatus) : 502, stderr } };
-        }
-        const status =
-          error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
-        if (!status) throw error;
-        return { at, failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
-      }
-    });
+  ): Promise<GitHubAnswer<T>> {
     // One key is one read, so its answer has that read's type.
-    return answer as Promise<TimedAnswer<T>>;
+    return reads(key, () => this.answer(read, media)) as Promise<GitHubAnswer<T>>;
   }
 
-  /** One JSON answer, among the policy reads. */
-  githubObject<T>(route: string) {
-    return this.timed(this.policyReads, `object\0${route}\0`, () => this.sources.gh<T>(route));
+  /** The base branch's policy: the record's entry where the run was given one, else the run's one
+   * read of the branch's rulesets (every page) and of the branch, made together from the time the
+   * policy holds as `at`, and kept for the rest of the run, so that every case of the branch
+   * serves that read. */
+  basePolicy(base: string): Promise<BasePolicy> {
+    const kept = this.policies.get(base);
+    if (kept) return kept;
+    const route = branchPath(base);
+    const at = new Date().toISOString();
+    const read = Promise.all([
+      this.answer(async () =>
+        (
+          await this.sources.githubObjectPages<Rule[]>(`rules/branches/${route}?per_page=100`)
+        ).flat()
+      ),
+      this.answer(() => this.sources.gh<Protection>(`branches/${route}`)),
+    ]).then(([rules, branch]) => ({ at, rules, branch: tipSha(branch) }));
+    this.policies.set(base, read);
+    return read;
   }
 
-  /** The items of every page in one list, among the policy reads. */
-  githubItems<T>(route: string) {
-    return this.timed(this.policyReads, `flattened\0${route}\0`, async () =>
-      (await this.sources.githubObjectPages<T[]>(route)).flat()
+  /** Every base branch's policy the run holds, by branch: the record's entries it was given and
+   * each branch it read. A read that failed is left out. */
+  async basePolicies(): Promise<Map<string, BasePolicy>> {
+    const held = await Promise.allSettled(
+      [...this.policies].map(async ([base, policy]) => [base, await policy] as const)
     );
+    return new Map(held.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
   }
 
   /** Every page as GitHub answers it, among the reads at a head. */
   githubObjectPages<T>(route: string) {
-    return this.timed(this.headReads, `pages\0${route}\0`, () =>
+    return this.once(this.headReads, `pages\0${route}\0`, () =>
       this.sources.githubObjectPages<T>(route)
     );
   }
 
   /** The items of every page in one list, from the run's read cache, among the reads at a head. */
   githubPages<T>(route: string) {
-    return this.timed(this.headReads, `cached-pages\0${route}\0`, () =>
+    return this.once(this.headReads, `cached-pages\0${route}\0`, () =>
       this.sources.githubPages<T>(route)
     );
   }
 
   /** The text of one media type of the route. */
   githubMedia(route: string, accept: string) {
-    return this.timed(
+    return this.once(
       this.mediaReads,
       `text\0${route}\0${accept}`,
       () => this.sources.githubRead(route, { headers: [`Accept: ${accept}`] }),

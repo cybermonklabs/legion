@@ -1,5 +1,7 @@
+import { z } from "zod";
+import type { BasePolicy } from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
-import { caseId, type Kind, KindJudgment, kinds } from "./own-work-search-model";
+import { caseId, type Kind, KindJudgment, kinds, repository } from "./own-work-search-model";
 import { parseInstant } from "./production-dispatch";
 
 export type RecordedAct = {
@@ -45,6 +47,21 @@ const judgeLine = new RegExp(
   String.raw`^- (Review\d+): review (${reviewKinds}); own-pass (${ownPasses})(?:; behaviorFindings \[([\d, ]*)\])?\.$`
 );
 const leftLine = /^- (Review\d+): (.+)\.$/;
+// GitHub's refusal, which a case replays as it does an answer.
+const refusal = z.strictObject({
+  failure: z.strictObject({ status: z.number().int(), stderr: z.string() }),
+});
+/** A `## Base policy` row: one base branch's policy as compact JSON, as `SearchRecord` writes it. */
+const basePolicyRow = z.strictObject({
+  repository: z.literal(repository),
+  base: z.string().min(1),
+  at: z.string().refine((at) => parseInstant(at) !== undefined),
+  rules: z.union([
+    z.strictObject({ value: z.array(z.looseObject({ type: z.string() })) }),
+    refusal,
+  ]),
+  branch: z.union([z.strictObject({ value: z.looseObject({}) }), refusal]),
+});
 
 function acceptedIdentifiers(text: string, file: string) {
   const fields = identifiers.exec(text)?.groups;
@@ -217,6 +234,29 @@ export function parseLeftRecord(markdown: string): Map<string, string> {
     left.set(id, reason);
   }
   return left;
+}
+
+/** The `## Base policy` section, by base branch: each branch's policy as one read gave it at search
+ * time, with the time of that read. Each answer is the row's own JSON, not a copy, so its keys keep
+ * their order and a case serves it byte for byte. Undefined where the record has no such section,
+ * as records before it have none. */
+export function parseBasePolicies(markdown: string): Map<string, BasePolicy> | undefined {
+  if (!markdown.split(/\r?\n/).includes("## Base policy")) return undefined;
+  const policies = new Map<string, BasePolicy>();
+  for (const line of sectionRows(markdown, "Base policy")) {
+    let row: unknown;
+    try {
+      row = JSON.parse(line.slice(2));
+    } catch {
+      throw new Error("Malformed row in Base policy");
+    }
+    if (!basePolicyRow.safeParse(row).success) throw new Error("Malformed row in Base policy");
+    // The row passed the schema above, whose types this one narrows.
+    const { base, at, rules, branch } = row as { base: string } & BasePolicy;
+    if (policies.has(base)) throw new Error(`${base}: duplicate row in Base policy`);
+    policies.set(base, { at, rules, branch });
+  }
+  return policies;
 }
 
 export function recordedActKey({ issue, pull, head, role, session, at }: RecordedAct): string {

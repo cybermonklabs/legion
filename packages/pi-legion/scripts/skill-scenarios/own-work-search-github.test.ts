@@ -328,7 +328,6 @@ async function replayCompareRefusals() {
     });
     const index = new SearchIndex(sources);
     await expect(index.githubMedia(range, patch)).resolves.toEqual({
-      at: expect.any(String),
       failure: { status: 504, stderr: timeout },
     });
     const replay = new Replay(index, () => {});

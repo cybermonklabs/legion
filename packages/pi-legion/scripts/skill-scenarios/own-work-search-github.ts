@@ -1,4 +1,11 @@
-import type { GitHubAnswer, PullDetails, SearchIndex } from "./own-work-search-index";
+import {
+  branchPath,
+  type GitHubAnswer,
+  type Protection,
+  type PullDetails,
+  type Rule,
+  type SearchIndex,
+} from "./own-work-search-index";
 import { type GitHubCheckRun, repository } from "./own-work-search-model";
 import {
   githubApiRequest,
@@ -11,8 +18,6 @@ import {
 } from "./own-work-search-sources";
 
 type Route = PullSnapshot["routes"][number];
-type Rule = { type: string; parameters?: unknown };
-type Protection = { protection?: { required_status_checks?: { checks?: unknown } } };
 type Status = { context: string; state: string; created_at: string; target_url?: string };
 /** A repository as a check run's pull request names it. */
 type RunRepo = { id: number; name: string; url: string };
@@ -55,7 +60,6 @@ const prefix = `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|${escapeMatch(reposito
 export const restRead = (route: string) => `${prefix}${route}(?:\\?[^ ]*)? -X (?:GET|HEAD)$`;
 export const restWrite = (route: string, method: string) =>
   `${prefix}${route}(?:\\?[^ ]*)? -X ${method}$`;
-const branchPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 
 function route<T>(match: string, answer: GitHubAnswer<T>): Route {
   return "value" in answer ? { match, stdout: answer.value } : { match, ...answer.failure };
@@ -259,14 +263,19 @@ function requiredNames(rules: GitHubAnswer<Rule[]>, branch: GitHubAnswer<Protect
   return names;
 }
 
-/** The base branch's answer as at the cut. GitHub serves the branch with its tip at the time of
- * the read, so the commit that was its tip at the cut takes that tip's place; the other fields
- * are the policy read at search time. Undefined where the branch had no tip at the cut. */
-async function branchAtCut(index: SearchIndex, base: string, at: string) {
-  const live = await index.githubObject<Protection>(`branches/${branchPath(base)}`);
-  if (!("value" in live)) return live;
+/** The base branch's answer as at the cut: `branch`, its policy's answer, with the commit that was
+ * the branch's tip at the cut in its commit's place; the other fields are the policy read at search
+ * time. GitHub's refusal where it refused the branch; undefined where the branch had no tip at the
+ * cut. */
+async function branchAtCut(
+  index: SearchIndex,
+  base: string,
+  at: string,
+  branch: GitHubAnswer<Protection>
+) {
+  if (!("value" in branch)) return branch;
   const commit = await index.baseAt(`${base}\0${at}`);
-  return commit && { ...live, value: { ...live.value, commit } };
+  return commit && { value: { ...branch.value, commit } };
 }
 
 // The fields of a GitHub App that its owner can change at any time; GitHub answers them as they
@@ -395,7 +404,10 @@ function pullsAtCut(
 }
 
 /** Build the GitHub fixture from the turn or immutable commit IDs, never from the current PR head.
- * Undefined where the base branch's commit at the cut cannot be read. */
+ * The base branch's rules and protection are those a read in the turn gave, else the base's policy
+ * as the run holds it (`SearchIndex.basePolicy`), which is taken even where the turn read both, so
+ * that the record holds the policy of every case's base. Undefined where the base branch's commit
+ * at the cut cannot be read. */
 export async function githubReads(
   index: SearchIndex,
   { pull, head, baseCommit, turn }: { pull: Pull; head: string; baseCommit: string; turn: Turn },
@@ -410,10 +422,12 @@ export async function githubReads(
   const cut = Date.parse(turn.at);
   const recorded = recordedPolicy(turn, base, pull.number);
   const compare = `compare/${baseCommit}...${head}`;
-  const [rules, protection, checkRuns, commitStatuses, pullDiff, details, events] =
+  const basePolicy = index.basePolicy(base);
+  const [held, protection, checkRuns, commitStatuses, pullDiff, details, events] =
     await Promise.all([
-      recorded.rules ?? index.githubItems<Rule>(`rules/branches/${encodedBase}?per_page=100`),
-      recorded.protection ?? branchAtCut(index, base, turn.at),
+      basePolicy,
+      recorded.protection ??
+        basePolicy.then(({ branch }) => branchAtCut(index, base, turn.at, branch)),
       checkRunsAtCut(index, head, turn.at),
       index.githubPages<Status>(`commits/${head}/statuses?per_page=100`),
       index
@@ -431,6 +445,7 @@ export async function githubReads(
       index.issueEvents(pull.number),
     ]);
   if (!protection) return undefined;
+  const rules = recorded.rules ?? held.rules;
   const pulls = pullsAtCut(details, events, { pull, baseCommit, cut });
   const runs =
     "value" in checkRuns ? checkRuns.value.map((run) => ({ ...run, pull_requests: pulls })) : [];
@@ -527,8 +542,8 @@ export async function githubReads(
       })),
     ],
     policy: {
-      rules: policyRead(rules, recorded.rules),
-      protection: policyRead(protection, recorded.protection),
+      rules: policyRead(held, recorded.rules),
+      protection: policyRead(held, recorded.protection),
     },
   };
 }

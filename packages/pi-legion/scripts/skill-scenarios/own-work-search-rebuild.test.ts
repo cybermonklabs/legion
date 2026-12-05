@@ -13,9 +13,11 @@ import {
   FixtureSources,
   fixtureCapture,
   head,
+  later,
 } from "./own-work-search-fixtures";
 import { Judge, JudgeFailure } from "./own-work-search-judge";
 import {
+  parseBasePolicies,
   parseCaseManifest,
   parseLeftRecord,
   parseRecordedJudges,
@@ -28,9 +30,11 @@ import { caseId, type Kind, repository } from "./own-work-search-model";
 import {
   type HashCheck,
   pickRecorderVariants,
+  readBasePolicies,
   rebuildFromRecord,
   type VariantLine,
 } from "./own-work-search-rebuild";
+import { basePolicySection, withBasePolicy } from "./own-work-search-record";
 import { DispatchRefusal, scanForCredentials } from "./rebuild";
 
 const date = "2026-01-02";
@@ -85,6 +89,13 @@ function listedVerdict(row: RecordedCase | undefined) {
   return row.verdict;
 }
 
+/** The record's `## Base policy` section, which every record the search writes holds. */
+function policiesOf(text: string) {
+  const policies = parseBasePolicies(text);
+  if (!policies) throw new Error("Expected a Base policy section");
+  return policies;
+}
+
 async function initialRecord(dir: string, fixtures: Example[], ownPass?: "no" | "unknown") {
   const calls: string[] = [];
   await search(dir, date, {
@@ -94,7 +105,8 @@ async function initialRecord(dir: string, fixtures: Example[], ownPass?: "no" | 
     judge: fixtureJudge(dir, 1, calls, ownPass),
   });
   expect(calls.sort()).toEqual(fixtures.map(({ issue }) => issue).sort());
-  const rows = parseCaseManifest(await readFile(path.join(dir, "record.md"), "utf8"));
+  const text = await readFile(path.join(dir, "record.md"), "utf8");
+  const rows = parseCaseManifest(text);
   await expectCaseHashes(
     dir,
     rows,
@@ -104,15 +116,15 @@ async function initialRecord(dir: string, fixtures: Example[], ownPass?: "no" | 
       return expected;
     })
   );
-  return rows;
+  return { rows, policies: policiesOf(text) };
 }
 
-test("strict rebuild uses the original case and verdict lists and releases only matching hashes", async () => {
+test("strict rebuild uses the original case and verdict lists, serves the record's base policy and releases only matching hashes", async () => {
   const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
   try {
     const fixtures = [example(12), example(13), example(14)];
-    const rows = await initialRecord(input, fixtures);
+    const { rows, policies } = await initialRecord(input, fixtures);
     expect(rows).toHaveLength(3);
     const originalIdentifiers = rows.map(
       ({ file, issue, pull, head, role, session, at, source }) =>
@@ -141,6 +153,7 @@ test("strict rebuild uses the original case and verdict lists and releases only 
     ]);
     const { results } = await rebuildFromRecord(output, sources, legacy, {
       capture: fixtureCapture(),
+      policies,
     });
     expect(results.map(({ rebuiltSha256 }) => rebuiltSha256)).toEqual(rebuiltHashes);
     expect(
@@ -170,9 +183,12 @@ test("strict rebuild uses the original case and verdict lists and releases only 
       expect(
         githubCalls.filter((args) => args.at(-1) === `repos/${repository}/pulls/${pull}`)
       ).toHaveLength(1);
+    // The base branch's policy is the record's: the rebuild reads none.
+    for (const route of ["rules/branches/main?per_page=100", "branches/main"])
+      expect(
+        githubCalls.filter((args) => args.at(-1) === `repos/${repository}/${route}`)
+      ).toHaveLength(0);
     for (const route of [
-      "rules/branches/main?per_page=100",
-      "branches/main",
       `activity?ref=${encodeURIComponent("refs/heads/main")}&per_page=100`,
       `commits/${base}`,
       `commits/${head}/check-runs?filter=all&per_page=100`,
@@ -205,7 +221,7 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
   const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
   try {
-    const previous = await initialRecord(input, [example(12), example(14)]);
+    const { rows: previous, policies } = await initialRecord(input, [example(12), example(14)]);
     const calls: string[] = [];
     const sources = new FixtureSources(output, [
       example(12, "Synthetic new case format"),
@@ -213,6 +229,7 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
     ]);
     await search(output, date, {
       previous,
+      policies,
       sources,
       capture: fixtureCapture(),
       judge: fixtureJudge(output, 2, calls),
@@ -247,13 +264,14 @@ test.each(["no", "unknown"] as const)(
     const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
     const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
     try {
-      const previous = await initialRecord(input, [example(12)], ownPass);
+      const { rows: previous, policies } = await initialRecord(input, [example(12)], ownPass);
       const sources = new FixtureSources(output, [
         example(12, "Synthetic pull request body", true),
       ]);
       const calls: string[] = [];
       await search(output, date, {
         previous,
+        policies,
         sources,
         capture: fixtureCapture(),
         judge: fixtureJudge(output, 1, calls),
@@ -296,6 +314,7 @@ test("refresh neither judges nor makes a case of an act that left the record, no
       capture: fixtureCapture(),
       judges: parseRecordedJudges(text),
       left,
+      policies: policiesOf(text),
       sources: new FixtureSources(output, [example(12), example(13)]),
       judge: fixtureJudge(output, 2, calls),
     });
@@ -325,12 +344,13 @@ test("refresh applies a verdict that only the Judges section holds, and judges n
   const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
   try {
-    const previous = await initialRecord(input, [example(12)]);
+    const { rows: previous, policies } = await initialRecord(input, [example(12)]);
     // A line without finding indexes.
     const listed: RecordedJudge = { id: "Review13", review: "cleanup", ownPass: "no" };
     const calls: string[] = [];
     await search(output, date, {
       previous,
+      policies,
       capture: fixtureCapture(),
       judges: new Map([[listed.id, listed]]),
       sources: new FixtureSources(output, [example(12), example(13)]),
@@ -605,6 +625,7 @@ test("refresh rescans a refused row, carries its refusal and restores it when th
       previous: i === 0 ? [] : parseCaseManifest(previousText),
       refused: i === 0 ? [] : parseRefusedCases(previousText),
       judges: i === 0 ? new Map() : parseRecordedJudges(previousText),
+      policies: i === 0 ? undefined : policiesOf(previousText),
       sources: new FixtureSources(output, [example(12)]),
       judge: fixtureJudge(output, 1, calls),
       capture: fixtureCapture(async () => {
@@ -633,11 +654,12 @@ test.each([1, 2, 7])(
   "scanner exit %s stops a refresh, even while rebuilding a listed row",
   async (exit) => {
     const input = fresh();
-    const previous = await initialRecord(input, [example(12)]);
+    const { rows: previous, policies } = await initialRecord(input, [example(12)]);
     const output = fresh();
     const gitleaks = await scannerScript(output, exit);
     const failure = await search(output, date, {
       previous,
+      policies,
       sources: new FixtureSources(output, [example(12)]),
       judge: fixtureJudge(output, 1, []),
       capture: fixtureCapture((file) => scanForCredentials(file, gitleaks)),
@@ -658,7 +680,7 @@ test.each(["dispatch-refused", "dispatch-unavailable", "transcript-unavailable"]
   "refresh records %s per case and continues without counting an unscanned case",
   async (failure) => {
     const input = fresh();
-    const previous = await initialRecord(input, [example(12), example(13)]);
+    const { rows: previous, policies } = await initialRecord(input, [example(12), example(13)]);
     const output = fresh();
     let scans = 0;
     const capture = fixtureCapture(async () => {
@@ -684,6 +706,7 @@ test.each(["dispatch-refused", "dispatch-unavailable", "transcript-unavailable"]
     }
     await search(output, date, {
       previous,
+      policies,
       capture,
       sources: new FixtureSources(output, [example(12), example(13)]),
       judge: fixtureJudge(output, 1, []),
@@ -728,7 +751,8 @@ test("refresh fills a short kind in record row order, tries the next near miss a
     sources: new FixtureSources(input, fixtures),
     judge: fixtureJudge(input, 1, []),
   });
-  const previous = parseCaseManifest(await readFile(path.join(input, "record.md"), "utf8"));
+  const inputText = await readFile(path.join(input, "record.md"), "utf8");
+  const previous = parseCaseManifest(inputText);
   const output = fresh();
   const scans: number[] = [];
   const calls: string[] = [];
@@ -739,6 +763,7 @@ test("refresh fills a short kind in record row order, tries the next near miss a
   await search(output, date, {
     previous,
     left: new Map([["Review23", "its judge input differs"]]),
+    policies: policiesOf(inputText),
     sources,
     judge: fixtureJudge(output, 1, calls),
     capture: fixtureCapture(async (file) => {
@@ -766,10 +791,15 @@ test("refresh fills a short kind in record row order, tries the next near miss a
 
 test("refresh rebuilds and keeps a listed recorder variant instead of replacing its source", async () => {
   const input = fresh();
-  const seed = await initialRecord(input, [example(12), example(13), example(14)]);
+  const { rows: seed, policies } = await initialRecord(input, [
+    example(12),
+    example(13),
+    example(14),
+  ]);
   const first = fresh();
   await search(first, date, {
     previous: seed,
+    policies,
     capture: fixtureCapture(),
     sources: new NearMissSources(first, [example(12), example(13), example(14, undefined, true)]),
     judge: fixtureJudge(first, 1, []),
@@ -783,6 +813,7 @@ test("refresh rebuilds and keeps a listed recorder variant instead of replacing 
   await search(output, date, {
     previous,
     judges: parseRecordedJudges(firstText),
+    policies: policiesOf(firstText),
     sources: new NearMissSources(
       output,
       [12, 13, 14].map((n) => example(n, undefined, true))
@@ -822,11 +853,12 @@ function refusing(refuse: (bundle: { id: string; issue: { key: string } }) => bo
 
 test("refresh takes no near miss from an act the record does not list", async () => {
   const input = fresh();
-  const previous = await initialRecord(input, [example(12)]);
+  const { rows: previous, policies } = await initialRecord(input, [example(12)]);
   const output = fresh();
   const calls: string[] = [];
   await search(output, date, {
     previous,
+    policies,
     capture: fixtureCapture(),
     sources: new NearMissSources(
       output,
@@ -875,7 +907,7 @@ test("a record rebuild scans each matching case and each refused row, keeps only
     output,
     new FixtureSources(output, fixtures),
     rows,
-    { capture, refused, left: parseLeftRecord(text) }
+    { capture, policies: policiesOf(text), refused, left: parseLeftRecord(text) }
   );
   const report = await jsonl<HashCheck>(path.join(output, "rebuild-check.jsonl"));
   expect(report).toEqual(results);
@@ -913,7 +945,7 @@ test("a record rebuild scans each matching case and each refused row, keeps only
 
 test.each([1, 2])("scanner exit %s stops a record rebuild, with no case kept", async (exit) => {
   const input = fresh();
-  const previous = await initialRecord(input, [example(12)]);
+  const { rows: previous, policies } = await initialRecord(input, [example(12)]);
   const output = fresh();
   const gitleaks = await scannerScript(output, exit);
   const failure = await rebuildFromRecord(
@@ -922,6 +954,7 @@ test.each([1, 2])("scanner exit %s stops a record rebuild, with no case kept", a
     previous,
     {
       capture: fixtureCapture((file) => scanForCredentials(file, gitleaks)),
+      policies,
     }
   ).catch((error: unknown) => error);
   expect(failure).toEqual(new Error("gitleaks could not scan the rebuilt case"));
@@ -962,6 +995,7 @@ test("a record rebuild writes each listed near miss's recorder variant to varian
         capture: refusing(
           (bundle) => bundle.id.endsWith("-recorder") && bundle.issue.key === "DEMO-14"
         ),
+        policies: policiesOf(text),
         left: new Map([["Review13", "its judge input differs"]]),
       }
     );
@@ -1015,7 +1049,7 @@ test("a record rebuild writes each listed near miss's recorder variant to varian
     output,
     new NearMissSources(output, fixtures),
     chunk,
-    { capture: fixtureCapture() }
+    { capture: fixtureCapture(), policies: policiesOf(withVariant) }
   );
   expect(results.map(({ file, status }) => [file, status])).toEqual([
     [chunk[0]?.file, "match"],
@@ -1079,4 +1113,217 @@ test("the picker fills each kind to ten from clean variants in record row order,
   // With act 8 running too, own-pass needs one.
   const allRun = checks.map((check) => ({ ...check, status: "match" as const, run: true }));
   expect(pickRecorderVariants(rows, allRun, variants)).toEqual(["row of 2"]);
+});
+
+/** Sources whose base branch's rulesets hold a merge queue that groups pull requests by
+ * `grouping`. With `refusePolicy`, each read of a base branch's policy fails, as a rebuild makes
+ * none; `policyReads` lists each such read asked for. */
+class MergeQueueSources extends FixtureSources {
+  grouping = "ALLGREEN";
+  refusePolicy = false;
+  readonly policyReads: string[] = [];
+
+  override async command(argv: string[]) {
+    const route = argv.at(-1)?.replace(`repos/${repository}/`, "") ?? "";
+    if (argv[0] !== "gh" || !/^(?:rules\/)?branches\//.test(route)) return super.command(argv);
+    this.policyReads.push(route);
+    if (this.refusePolicy) throw new Error(`A read of the base branch's policy: ${route}`);
+    if (!route.startsWith("rules/")) return super.command(argv);
+    const parameters = { grouping_strategy: this.grouping, merge_method: "SQUASH" };
+    return JSON.stringify([[{ type: "merge_queue", parameters }]]);
+  }
+}
+
+/** A search of `fixtures` whose base branch's merge queue groups by `grouping`: its directory,
+ * the sources it read through and its record's text. */
+async function mergeQueueRecord(fixtures: Example[], grouping: string) {
+  const dir = fresh();
+  const sources = new MergeQueueSources(dir, fixtures);
+  sources.grouping = grouping;
+  await search(dir, date, {
+    previous: [],
+    capture: fixtureCapture(),
+    sources,
+    judge: fixtureJudge(dir, 1, []),
+  });
+  return { dir, sources, text: await readFile(path.join(dir, "record.md"), "utf8") };
+}
+
+test("a record rebuild serves each base branch's policy from the record and reads none, so a ruleset changed since leaves each case's bytes and sha256 as recorded", async () => {
+  const fixtures = [example(12), example(13)];
+  const recorded = await mergeQueueRecord(fixtures, "ALLGREEN");
+  // The search read the base branch's policy once, and both acts' cases serve that read.
+  expect(recorded.sources.policyReads.toSorted()).toEqual([
+    "branches/main",
+    "rules/branches/main?per_page=100",
+  ]);
+  const rows = parseCaseManifest(recorded.text);
+  const policies = policiesOf(recorded.text);
+  expect(rows.map(({ pull }) => pull)).toEqual([12, 13]);
+  expect([...policies.keys()]).toEqual(["main"]);
+  expect(policies.get("main")?.rules).toMatchObject({
+    value: [{ type: "merge_queue", parameters: { grouping_strategy: "ALLGREEN" } }],
+  });
+  // GitHub's merge queue groups by HEADGREEN since: a search now gives other bytes.
+  const changed = parseCaseManifest((await mergeQueueRecord(fixtures, "HEADGREEN")).text);
+  expect(changed).toHaveLength(2);
+  expect(changed.filter(({ sha256 }) => rows.some((row) => row.sha256 === sha256))).toEqual([]);
+  // The rebuild, where any read of a base branch's policy fails.
+  const output = fresh();
+  const sources = new MergeQueueSources(output, fixtures);
+  sources.grouping = "HEADGREEN";
+  sources.refusePolicy = true;
+  const { results } = await rebuildFromRecord(output, sources, rows, {
+    capture: fixtureCapture(),
+    policies,
+  });
+  expect(results.map(({ file, status, rebuiltSha256 }) => [file, status, rebuiltSha256])).toEqual(
+    rows.map(({ file, sha256 }) => [file, "match", sha256])
+  );
+  for (const { file } of rows)
+    expect(await readFile(path.join(output, "cases", file), "utf8")).toBe(
+      await readFile(path.join(recorded.dir, "cases", file), "utf8")
+    );
+  expect(sources.policyReads).toEqual([]);
+});
+
+test("a refresh serves each base branch's policy from the record and reads none, and its next record holds the section as read", async () => {
+  const fixtures = [example(12), example(13)];
+  const recorded = await mergeQueueRecord(fixtures, "ALLGREEN");
+  const rows = parseCaseManifest(recorded.text);
+  const policies = policiesOf(recorded.text);
+  const output = fresh();
+  const sources = new MergeQueueSources(output, fixtures);
+  sources.grouping = "HEADGREEN";
+  sources.refusePolicy = true;
+  const calls: string[] = [];
+  await search(output, date, {
+    previous: rows,
+    judges: parseRecordedJudges(recorded.text),
+    policies,
+    capture: fixtureCapture(),
+    sources,
+    judge: fixtureJudge(output, 1, calls),
+  });
+  expect(calls).toEqual([]);
+  const text = await readFile(path.join(output, "record.md"), "utf8");
+  await expectCaseHashes(
+    output,
+    parseCaseManifest(text),
+    rows.map(({ sha256 }) => sha256)
+  );
+  expect(text).toContain(`${basePolicySection(policies).join("\n")}\n`);
+  expect(sources.policyReads).toEqual([]);
+});
+
+test("a record rebuild and a refresh name a listed case whose base branch the record holds no policy of, rebuild it in neither and read no policy", async () => {
+  const { rows, policies } = await initialRecord(fresh(), [example(12)]);
+  const main = policies.get("main");
+  if (!main) throw new Error("Expected the policy of main");
+  // The record holds the policy of another base branch alone.
+  const elsewhere = new Map([["release", main]]);
+  const reason = "the record holds no policy of its base branch `main`";
+  const output = fresh();
+  const sources = new MergeQueueSources(output, [example(12)]);
+  sources.refusePolicy = true;
+  const { results } = await rebuildFromRecord(output, sources, rows, {
+    capture: fixtureCapture(),
+    policies: elsewhere,
+  });
+  expect(results).toEqual([
+    {
+      file: rows[0]?.file,
+      recordedSha256: rows[0]?.sha256,
+      status: "unavailable",
+      reason,
+      run: false,
+    },
+  ]);
+  expect(await jsonl<HashCheck>(path.join(output, "rebuild-check.jsonl"))).toEqual(results);
+  expect(await readdir(path.join(output, "cases"))).toEqual([]);
+  expect(await readdir(path.join(output, "not-to-run"))).toEqual([]);
+  expect(sources.policyReads).toEqual([]);
+  const next = fresh();
+  const refreshed = new MergeQueueSources(next, [example(12)]);
+  refreshed.refusePolicy = true;
+  await search(next, date, {
+    previous: rows,
+    policies: elsewhere,
+    capture: fixtureCapture(),
+    sources: refreshed,
+    judge: fixtureJudge(next, 1, []),
+  });
+  const text = await readFile(path.join(next, "record.md"), "utf8");
+  expect(parseCaseManifest(text)).toEqual([]);
+  expect(await readdir(path.join(next, "cases"))).toEqual([]);
+  expect(text).toContain(`\n- \`${rows[0]?.file}\`: not to run; ${reason}.\n`);
+  expect(policiesOf(text)).toEqual(elsewhere);
+  expect(refreshed.policyReads).toEqual([]);
+});
+
+test("a record without a Base policy section gets one from one read of each base branch its rows' pull requests had at their cuts, where a search writes it, and then rebuilds to its hashes", async () => {
+  const fixtures = [example(12), example(13)];
+  const input = fresh();
+  const { rows } = await initialRecord(input, fixtures);
+  const text = await readFile(path.join(input, "record.md"), "utf8");
+  // The record as written before the section was.
+  const without = text.replace(/\n## Base policy\n[\s\S]*?\n(?=\n## )/, "");
+  expect(parseBasePolicies(without)).toBeUndefined();
+  const sources = new FixtureSources(fresh(), fixtures);
+  const { policies, unknown } = await readBasePolicies(sources, rows);
+  expect(unknown).toEqual([]);
+  expect([...policies.keys()]).toEqual(["main"]);
+  for (const route of ["rules/branches/main?per_page=100", "branches/main"])
+    expect(
+      sources.commands.filter((args) => args.at(-1) === `repos/${repository}/${route}`)
+    ).toHaveLength(1);
+  // The answers the search read, read again at another time, in the place the search wrote them.
+  const added = withBasePolicy(without, policies);
+  const [read, searched] = [policies, policiesOf(text)].map((held) => held.get("main")?.at);
+  expect(added.replace(`"at":"${read}"`, `"at":"${searched}"`)).toBe(text);
+  expect(() => withBasePolicy(added, policies)).toThrow(
+    "The record has a Base policy section already"
+  );
+  const output = fresh();
+  const rebuilt = new MergeQueueSources(output, fixtures);
+  rebuilt.refusePolicy = true;
+  const { results } = await rebuildFromRecord(output, rebuilt, parseCaseManifest(added), {
+    capture: fixtureCapture(),
+    policies: policiesOf(added),
+  });
+  expect(results.map(({ status, rebuiltSha256 }) => [status, rebuiltSha256])).toEqual(
+    rows.map(({ sha256 }) => ["match", sha256])
+  );
+  expect(rebuilt.policyReads).toEqual([]);
+});
+
+test("the base branch a record's row needs is the one its pull request changed from after the cut, and a row whose change names none is named", async () => {
+  const fixtures = [example(12), example(13), example(14)];
+  const { rows } = await initialRecord(fresh(), fixtures);
+  // After the cuts, pull request 13's base changed from release, and 14's changed with no base
+  // named that it changed from.
+  class Retargeted extends FixtureSources {
+    override async command(argv: string[]) {
+      switch (argv.at(-1)?.replace(`repos/${repository}/`, "")) {
+        case "issues/13/events?per_page=100":
+          return JSON.stringify([
+            [{ event: "base_ref_changed", created_at: later, from: "release" }],
+          ]);
+        case "issues/14/events?per_page=100":
+          return JSON.stringify([[{ event: "base_ref_changed", created_at: later }]]);
+        case "branches/release":
+          return JSON.stringify({ name: "release", commit: this.baseTip, protected: true });
+        default:
+          return super.command(argv);
+      }
+    }
+  }
+  const sources = new Retargeted(fresh(), fixtures);
+  const { policies, unknown } = await readBasePolicies(sources, rows);
+  expect([...policies.keys()].sort()).toEqual(["main", "release"]);
+  // The branch answer keeps only the sha of the branch's tip at the read.
+  expect(policies.get("release")?.branch).toEqual({
+    value: { name: "release", commit: { sha: sources.baseTip.sha }, protected: true },
+  });
+  expect(unknown).toEqual(rows.filter(({ pull }) => pull === 14).map(({ file }) => file));
 });

@@ -152,7 +152,9 @@ If GitHub still returns a server error or resets the diff or patch read after re
 Where the diff read fails, `gh pr diff --name-only` is answered with the same failure, since gh lists the files of the diff it reads.
 A pull request whose diff GitHub refuses (over 300 files or 20,000 lines) is answered with gh's refusal for `gh pr diff`, `--patch` and `--name-only`, and its patch is not read.
 Base rules and protection come from the recorded turn when available.
-Otherwise the search reads current policy and marks it as such in `case-facts.jsonl` and the record counts.
+Otherwise a case serves its base branch's policy as the search read it, and `case-facts.jsonl` and the record counts mark it as such.
+The search reads each base branch's policy once, when a case of that base first needs it: the branch's rulesets (`rules/branches/<base>`, every page) and the branch (`branches/<base>`).
+Every case of that base serves that read; the search reads it even where the turn read both, so that the record holds the policy of every case's base.
 The base branch's answer read that way keeps its policy fields, but its `commit` is the branch's tip at the cut, not the tip at the time of the read.
 That tip is the commit that the branch's newest change by the cut left it at, from GitHub's repository activity of the branch (`activity?ref=refs/heads/<base>`, every page).
 The branch's commit list up to the cut does not give it: after a later merge into the branch, that list can hold a commit dated before the cut that was not on the branch then.
@@ -192,9 +194,13 @@ The section also lists a case whose stage Dispatch capture refuses it, with that
 A failed capture or transcript read leaves the case under `## Listed cases not rebuilt`, not counted or runnable.
 The cases of one act, scanned one after another, share one Dispatch capture and one transcript read; a failed read is read again for the next case, and gitleaks scans each case.
 A gitleaks exit other than 0 or 3 stops the run; gitleaks's stdout, stderr and matched text are never recorded.
-`record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
+`record.md` gives dates, counts and case identifiers, SHA-256 hashes, verdict indexes and the policy of each base branch without quoting evidence.
 Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.
 Each line reads `- Review<id>: review <kind>; own-pass <yes|no|unknown>.`, with `; behaviorFindings [<indexes>]` before the full stop where the verdict has finding indexes.
+Its `## Base policy` section, after `## Judges`, holds each base branch's policy as the search read it, at search time and not at the cut: one row per repository and base branch, `- ` and compact JSON.
+A row names `repository`, `base` and `at`, the time of the read, and holds `rules` and `branch`, each GitHub's answer (`{"value": …}`) or its refusal (`{"failure": {"status": …, "stderr": …}}`).
+The branch answer's `commit` holds only the sha of the branch's tip at the read, since each case serves the branch's tip at its cut there.
+The record's parser reads each answer back byte for byte, so a case rebuilt from it serves the same bytes.
 Its `## Left the record` section, after `## Judges`, names each act that left the record with its cases, one line per review: `- Review<id>: <reason>.`
 A record that lists a review there and also on a case row or in `## Judges` is refused, with the review named.
 The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
@@ -210,6 +216,9 @@ bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/r
 ```
 
 The command reads the case identifiers and verdicts, then compares each rebuilt file's SHA-256 with the recorded hash.
+It serves each base branch's policy from the record's `## Base policy` section and reads no policy from GitHub, so a later change of the repository's rulesets or branch protection leaves a rebuilt case's bytes unchanged.
+A row whose act's base branch at its cut the section does not hold is not rebuilt: its `rebuild-check.jsonl` line is `unavailable`, with a `reason` that names the branch.
+The command refuses a record that has no `## Base policy` section.
 It scans each case whose hash matches, and each row of `## Refused by the credential scan`, through the stage's bundle and credential scan, with the settings the search needs.
 Run only the files in `cases/`: `rebuild-check.jsonl` gives each row's status.
 `match` is a matching hash with a clean scan, and `clean` a refused row whose scan now passes, kept with its rebuilt hash.
@@ -217,6 +226,19 @@ Run only the files in `cases/`: `rebuild-check.jsonl` gives each row's status.
 `unavailable` is a case that could not be rebuilt, or whose capture or transcript read failed.
 Files with a different hash go in `not-to-run/`, unscanned.
 A gitleaks exit other than 0 or 3 stops the run.
+
+A record written before the `## Base policy` section existed gets one from `--add-base-policy`, with the settings above:
+
+```sh
+out=$(mktemp -d "$TMPDIR/own-work-search.XXXXXX")
+bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/record.md --add-base-policy
+```
+
+It reads, once each, the base branches that the pull requests of the record's case rows and refused rows had at their cuts, and writes `$out/record.md`: the given record with a `## Base policy` section after `## Judges` that holds each read and its time.
+A row's base at its cut is its pull request's base now, unless the base changed after the cut, where the change in the pull request's issue events names the base it changed from.
+It reads no transcript, and names in `unknownBase` each row whose change names no base: a rebuild rebuilds that row only where its turn names a base the section holds.
+It refuses a record that has the section already.
+Rebuild or refresh `$out/record.md` after that.
 
 A record file given here may hold only some rows of a record, in whole source turns, so that a long record is rebuilt in chunks.
 So this command chooses no variant.
@@ -236,6 +258,9 @@ A `## Judges` line without finding indexes is read as well.
 The next record keeps the `## Left the record` section as it read it.
 A refresh also rebuilds and scans each row of `## Refused by the credential scan`.
 A refused row stays there if refused again, or returns to the case list if its scan passes.
+A refresh serves each base branch that the previous record's `## Base policy` section holds from that section, and reads none of them.
+It rebuilds no listed case whose base the section does not hold, and lists that case under `## Listed cases not rebuilt` with the reason.
+For a new act whose base the section does not hold, it reads that base once; the next record's section holds the previous section's rows and each base read.
 After rebuilding the listed rows, a refresh adds `recorder` variants for each kind whose real and listed rebuilt cases total fewer than ten.
 It takes near misses only among the acts the record lists, by the search's rule: an act with no `own-work-3` or `own-pass` evidence whose single independent recorder can be changed to an implementer.
 Sources follow the record's row order, with at most one variant per source turn; an act in `## Left the record` is never a source.

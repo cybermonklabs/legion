@@ -1,6 +1,6 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { SearchIndex } from "./own-work-search-index";
+import { type BasePolicy, SearchIndex } from "./own-work-search-index";
 import { applyVerdict, type VerdictIndex } from "./own-work-search-judge";
 import {
   groupRecordedCases,
@@ -19,7 +19,7 @@ import {
   SearchRecord,
   scanStagedCase,
 } from "./own-work-search-record";
-import { type Candidate, caseFor, type Note, Replay } from "./own-work-search-replay";
+import { baseRefAtCut, type Candidate, caseFor, type Note, Replay } from "./own-work-search-replay";
 import type { Sources } from "./own-work-search-sources";
 import {
   nearMissRecorder,
@@ -94,19 +94,31 @@ export async function buildRecordedCase(
 /** Rebuild one act's listed cases, in the record's order, each with the recorded judge's indexes,
  * and give each case built to `write`. `find` gives the act's candidate, which is returned. None
  * where the act is not found or its reads fail, which is noted as `recorded-read`; a row whose
- * case fails to build is noted as `recorded-case`. Write and scanner failures stop the caller. */
+ * case fails to build is noted as `recorded-case`. Where the record's `## Base policy` section
+ * (the index's `recordedPolicies`) holds no policy of the act's base branch at its cut, none of
+ * its rows is rebuilt and no policy is read: `unrebuilt` names each with that reason, noted as
+ * `base-policy`. Write and scanner failures stop the caller. */
 export async function rebuildListed<T extends RecordedRow>(
   index: SearchIndex,
   replay: Replay,
   rows: readonly T[],
   find: () => Promise<Candidate | undefined>,
   note: Note,
-  write: (row: T, build: RecordedBuild) => Promise<void> | void
+  write: (row: T, build: RecordedBuild) => Promise<void> | void,
+  unrebuilt: (row: T, reason: string) => void
 ): Promise<Candidate | undefined> {
   let candidate: Candidate | undefined;
   try {
     candidate = await find();
-    if (!candidate || !(await replay.reconstruct(candidate.facts))) return undefined;
+    if (!candidate) return undefined;
+    const base = candidate.facts.pull.base.ref;
+    if (!index.recordedPolicies.has(base)) {
+      const reason = `the record holds no policy of its base branch \`${base}\``;
+      note("base-policy", `${rows[0]?.file}: ${reason}.`);
+      for (const row of rows) unrebuilt(row, reason);
+      return undefined;
+    }
+    if (!(await replay.reconstruct(candidate.facts))) return undefined;
   } catch (error) {
     note("recorded-read", `${rows[0]?.file}: ${String(error)}`);
     return undefined;
@@ -157,6 +169,7 @@ async function rebuildGroup(
   const first = group[0];
   if (!first) return { built: [] };
   const kases = new Map<ChunkRow, Case>();
+  const reasons = new Map<ChunkRow, string>();
   const candidate = await rebuildListed(
     index,
     replay,
@@ -165,6 +178,9 @@ async function rebuildGroup(
     note,
     (row, { kase }) => {
       kases.set(row, kase);
+    },
+    (row, reason) => {
+      reasons.set(row, reason);
     }
   );
   let variant: RecordedBuild | undefined;
@@ -175,12 +191,16 @@ async function rebuildGroup(
       note("recorded-case", `${first.file}: recorder variant: ${String(error)}`);
     }
   }
-  return { built: group.map((row) => ({ row, kase: kases.get(row) })), variant };
+  return {
+    built: group.map((row) => ({ row, kase: kases.get(row), reason: reasons.get(row) })),
+    variant,
+  };
 }
 
 /** One line of `rebuild-check.jsonl`. A case row runs where its rebuilt hash matches the record's
  * and the stage's scan passes; a row of `## Refused by the credential scan` has no hash to match,
- * and runs again (`clean`) where the scan now passes. */
+ * and runs again (`clean`) where the scan now passes. An `unavailable` row whose act's base branch
+ * the record holds no policy of names that in its `reason`. */
 export type HashCheck = {
   file: string;
   recordedSha256?: string;
@@ -206,25 +226,28 @@ export type VariantLine = {
 type RecordRebuildOptions = {
   /** The stage's capture and credential scan, as the search uses them. */
   capture: CaseScanDependencies;
+  /** The record's `## Base policy` section, whose answers the rebuild serves: it reads no policy. */
+  policies: ReadonlyMap<string, BasePolicy>;
   /** The record's `## Refused by the credential scan` rows. */
   refused?: readonly RefusedCase[];
   /** The record's `## Left the record` section. */
   left?: ReadonlyMap<string, string>;
 };
 
-/** Rebuild every named case at its exact cut, and scan each case that matches its hash, and each
- * refused row, as the stage would. Only clean cases go in the runnable directory; a refused case
- * is not kept. A record file may hold some of a record's rows, in whole source turns: it chooses
- * no variant, but writes the `recorder` variant of each listed near miss to `variants.jsonl`, at
- * most one per source turn. A scanner that cannot scan stops the run. */
+/** Rebuild every named case at its exact cut, serving each base branch's policy from the record,
+ * and scan each case that matches its hash, and each refused row, as the stage would. Only clean
+ * cases go in the runnable directory; a refused case is not kept. A row whose base the record holds
+ * no policy of is not rebuilt. A record file may hold some of a record's rows, in whole source
+ * turns: it chooses no variant, but writes the `recorder` variant of each listed near miss to
+ * `variants.jsonl`, at most one per source turn. A scanner that cannot scan stops the run. */
 export async function rebuildFromRecord(
   dir: string,
   sources: Sources,
   cases: readonly RecordedCase[],
-  { capture, refused = [], left = new Map() }: RecordRebuildOptions
+  { capture, policies, refused = [], left = new Map() }: RecordRebuildOptions
 ) {
   const record = new SearchRecord(dir, left, capture);
-  const index = new SearchIndex(sources);
+  const index = new SearchIndex(sources, policies);
   const replay = new Replay(index, record.note);
   const report = path.join(dir, "rebuild-check.jsonl");
   const variantReport = path.join(dir, "variants.jsonl");
@@ -249,12 +272,13 @@ export async function rebuildFromRecord(
     );
     // Read a bounded batch concurrently; preserve manifest group order on disk.
     for (const { built, variant } of batch) {
-      for (const { row, kase } of built) {
+      for (const { row, kase, reason } of built) {
         const recordedSha256 = "sha256" in row ? row.sha256 : undefined;
         let result: HashCheck = {
           file: row.file,
           recordedSha256,
           status: "unavailable",
+          ...(reason && { reason }),
           run: false,
         };
         if (kase) {
@@ -305,6 +329,24 @@ export async function rebuildFromRecord(
     }
   }
   return { results, variants };
+}
+
+/** The `## Base policy` section that a record without one needs: one read of each base branch that
+ * the pull requests of `rows` had at their cuts, with the time of the read. A row's base at its cut
+ * is its pull request's base now, unless the base changed after the cut, where the change names
+ * the base it changed from (`baseRefAtCut`, reading no transcript). `unknown` names each row whose
+ * base at its cut neither gives: a rebuild of the record rebuilds it only where its turn names a
+ * base that the section holds. */
+export async function readBasePolicies(sources: Sources, rows: readonly RecordedRow[]) {
+  const index = new SearchIndex(sources);
+  const unknown: string[] = [];
+  for (const row of rows) {
+    const [pull, events] = await Promise.all([index.pull(row.pull), index.issueEvents(row.pull)]);
+    const base = baseRefAtCut(pull, events, Date.parse(row.at));
+    if (base === undefined) unknown.push(row.file);
+    else await index.basePolicy(base);
+  }
+  return { policies: await index.basePolicies(), unknown };
 }
 
 /** The record rows of the `recorder` variants each kind needs to reach ten cases, from every

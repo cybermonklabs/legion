@@ -102,7 +102,7 @@ it.each(["reviewer", "tester"] as const)(
     const first = misses[0];
     if (!first) throw new Error("Expected a near miss");
     await synthesizeRecorderVariants(record, [first, first, ...misses.slice(1)]);
-    await record.finish(at);
+    await record.finish(at, new Map());
     const text = await readFile(path.join(dir, "record.md"), "utf8");
     const kind = role === "tester" ? "own-work-3" : "own-pass";
     expect(scans).toBe(11);
@@ -146,7 +146,7 @@ it("counts listed rebuilt cases toward ten before choosing another recorder sour
   }
   await synthesizeRecorderVariants(record, [{ candidate: nearMiss("reviewer", 200) }]);
   expect(scans).toBe(10);
-  await record.finish(at);
+  await record.finish(at, new Map());
   const text = await readFile(path.join(dir, "record.md"), "utf8");
   expect(parseCaseManifest(text)).toHaveLength(10);
   expect(text).toContain("own-pass: 9 real, 1 rebuilt, 0 refused;");

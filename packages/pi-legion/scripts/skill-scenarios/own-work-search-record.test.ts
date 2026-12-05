@@ -9,16 +9,23 @@ import { keepingLastReads } from "./own-work-search";
 import {
   approved,
   at,
+  base,
   exampleCandidate,
   findingText,
   fixtureCapture,
   head,
+  later,
   review,
 } from "./own-work-search-fixtures";
+import type { BasePolicy } from "./own-work-search-index";
 import { applyJudgment, applyVerdict, type VerdictIndex } from "./own-work-search-judge";
-import { parseCaseManifest, parseRefusedCases } from "./own-work-search-manifest";
-import { kinds } from "./own-work-search-model";
-import { SearchRecord } from "./own-work-search-record";
+import {
+  parseBasePolicies,
+  parseCaseManifest,
+  parseRefusedCases,
+} from "./own-work-search-manifest";
+import { kinds, repository } from "./own-work-search-model";
+import { basePolicySection, SearchRecord } from "./own-work-search-record";
 import { caseFor } from "./own-work-search-replay";
 import { type CaseScanDependencies, rebuild, scanForCredentials } from "./rebuild";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
@@ -42,7 +49,7 @@ it("records only the identifiers, hash and verdict indexes needed to reproduce a
     const evidence = candidate.evidence[0];
     if (!index || !evidence) throw new Error("No verdict or evidence");
     await record.save(candidate, evidence, index);
-    await record.finish(at);
+    await record.finish(at, new Map());
     const saved = record.cases[0];
     if (!saved) throw new Error("Case not saved");
     const report = await readFile(path.join(dir, "record.md"), "utf8");
@@ -148,7 +155,7 @@ it.each([...kinds])(
         text: "Changed the recorder only.",
       })
     ).toBe(false);
-    await record.finish(at);
+    await record.finish(at, new Map());
     const text = await readFile(path.join(dir, "record.md"), "utf8");
     expect(parseCaseManifest(text)).toEqual([]);
     expect(
@@ -173,6 +180,80 @@ it.each([...kinds])(
     for (const file of scanned) expect(await Bun.file(file).exists()).toBe(false);
   }
 );
+
+it("writes each base branch's policy, a refusal included, after the Judges section, as rows its parser reads back byte for byte", async () => {
+  const dir = fresh();
+  const record = new SearchRecord(dir, new Map(), fixtureCapture());
+  await record.start("2026-01-02", at, 1, "openai/example");
+  // Answers as a read gives them, with keys out of name order and a rule's `type` not first.
+  const policies = new Map<string, BasePolicy>([
+    [
+      "main",
+      {
+        at,
+        rules: {
+          value: [
+            {
+              ruleset_id: 7,
+              type: "merge_queue",
+              parameters: { merge_method: "SQUASH", grouping_strategy: "ALLGREEN" },
+            },
+            {
+              type: "required_status_checks",
+              parameters: { required_status_checks: [{ context: "unit" }] },
+            },
+          ],
+        },
+        branch: {
+          value: {
+            name: "main",
+            commit: { sha: base },
+            protected: true,
+            protection: { required_status_checks: { checks: [{ context: "unit" }] } },
+          },
+        },
+      },
+    ],
+    [
+      "legion/DEMO-1",
+      {
+        at: later,
+        rules: { value: [] },
+        branch: { failure: { status: 404, stderr: "gh: HTTP 404\n" } },
+      },
+    ],
+  ]);
+  await record.finish(at, policies);
+  const text = await readFile(path.join(dir, "record.md"), "utf8");
+  const read = parseBasePolicies(text);
+  expect(read).toEqual(policies);
+  for (const [name, policy] of policies)
+    expect(JSON.stringify(read?.get(name))).toBe(JSON.stringify(policy));
+  expect(text).toContain(`${basePolicySection(read ?? new Map()).join("\n")}\n`);
+  expect(text).toContain("as one read gave it at search time, not at the cut");
+  // One row per repository and base branch, in the order of their names.
+  const rows = text
+    .split("\n")
+    .filter((line) => line.startsWith(`- {"repository":"${repository}"`));
+  expect(rows.map((row) => JSON.parse(row.slice(2)).base)).toEqual(["legion/DEMO-1", "main"]);
+  expect(text.indexOf("\n## Base policy\n")).toBeGreaterThan(text.indexOf("\n## Judges\n"));
+  expect(parseBasePolicies("## Judges\n")).toBeUndefined();
+  expect(parseBasePolicies("## Base policy\n")).toEqual(new Map());
+  const main = rows[1] ?? "";
+  for (const malformed of [
+    "- not JSON",
+    main.replace(`"repository":"${repository}"`, '"repository":"example/other"'),
+    main.replace(`"at":"${at}"`, '"at":"the time of the read"'),
+    main.replace('"rules":{"value":[', '"rules":{"value":[{"name":"no type"},'),
+    main.replace('"branch":{"value":', '"branch":{"failure":'),
+  ])
+    expect(() => parseBasePolicies(`## Base policy\n\n${malformed}\n`)).toThrow(
+      "Malformed row in Base policy"
+    );
+  expect(() => parseBasePolicies(`## Base policy\n\n${main}\n${main}\n`)).toThrow(
+    "main: duplicate row in Base policy"
+  );
+});
 
 /** The fixture's stage capture as the search keeps it (`keepingLastReads`), with each Dispatch
  * capture, transcript read and scan it asks counted in `reads`; where `fail` holds, the first
@@ -247,7 +328,7 @@ it("reads a failed Dispatch capture or transcript again for the act's next case"
   // Both reads are kept for the act's next case, which is scanned again.
   expect(await save("own-work-2", recorder)).toBe(true);
   expect(reads).toEqual({ dispatch: 2, transcript: 2, scan: 2 });
-  expect(record.notRebuilt).toHaveLength(2);
+  expect(record.notRebuilt.size).toBe(2);
   expect(record.cases).toHaveLength(2);
 });
 
@@ -326,7 +407,7 @@ async function stageAndRecord(capture: CaseScanDependencies) {
   await record.start("2026-01-02", at, 1, "openai/example");
   const verdict = { id: "Review31", review: "behavior", ownPass: "unknown" } as const;
   const saved = await record.save(candidate, evidence, { ...verdict, behaviorFindings: [1] });
-  await record.finish(at);
+  await record.finish(at, new Map());
   return {
     kase,
     error,

@@ -260,6 +260,26 @@ async function reviewAsSubmitted(index: SearchIndex, number: number, row: Review
   return held;
 }
 
+/** The pull request's base branch at the cut: its base now, unless its base changed after the cut
+ * (GitHub reports a change in the issue events, not in the REST timeline), where the first such
+ * change names the base it changed from, or else `recorded`, the base a read in the turn gave.
+ * Undefined where neither names it. */
+export function baseRefAtCut(
+  pull: Pull,
+  events: readonly Timeline[],
+  cut: number,
+  recorded?: unknown
+): string | undefined {
+  const later = events.find(
+    (event) =>
+      (event.event === "base_ref_changed" || event.event === "automatic_base_change_succeeded") &&
+      !!event.created_at &&
+      Date.parse(event.created_at) > cut
+  );
+  if (!later) return pull.base.ref;
+  return later.from ?? (typeof recorded === "string" ? recorded : undefined);
+}
+
 export class Replay {
   private readonly attempted = new Set<string>();
 
@@ -310,16 +330,12 @@ export class Replay {
       note("head-at-cut", `${issue} #${pull.number} ${turn.at}: no evidenced head at the turn.`);
       return undefined;
     }
-    const changes = (await issueEvents(pull.number)).filter(
-      (event) =>
-        (event.event === "base_ref_changed" || event.event === "automatic_base_change_succeeded") &&
-        event.created_at
+    const base = baseRefAtCut(
+      pull,
+      await issueEvents(pull.number),
+      cut,
+      recorded?.view.baseRefName
     );
-    const later = changes.find((event) => Date.parse(event.created_at ?? "") > cut);
-    const recordedBase = recorded?.view.baseRefName;
-    const base = !later
-      ? pull.base.ref
-      : (later.from ?? (typeof recordedBase === "string" ? recordedBase : undefined));
     if (!base) {
       note(
         "base-ref-at-cut",

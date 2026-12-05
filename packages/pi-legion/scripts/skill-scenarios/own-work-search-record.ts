@@ -3,8 +3,13 @@ import { appendFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PolicyReads } from "./own-work-search-github";
+import type { BasePolicy } from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
-import type { RecordedCase, RecordedJudge } from "./own-work-search-manifest";
+import {
+  parseBasePolicies,
+  type RecordedCase,
+  type RecordedJudge,
+} from "./own-work-search-manifest";
 import {
   type Case,
   type Check,
@@ -161,13 +166,45 @@ function judgeRecordLine({ id, review, ownPass, behaviorFindings }: RecordedJudg
   return `- ${id}: review ${review}; own-pass ${ownPass}${indexes}.`;
 }
 
+/** The record's `## Base policy` section: each base branch's policy, one compact JSON row per
+ * repository and branch in the order of their names, which `parseBasePolicies` reads back. */
+export function basePolicySection(policies: ReadonlyMap<string, BasePolicy>) {
+  return [
+    "\n## Base policy\n",
+    "Each base branch's policy as one read gave it at search time, not at the cut: one row per repository and base branch, with the time of the read (`at`) and GitHub's answers, or its refusals, to the branch's rulesets (`rules/branches/<base>`, every page) and to the branch (`branches/<base>`). " +
+      "The branch answer's commit holds only the sha of the branch's tip at the read: each case serves the branch's tip at its cut in its place. " +
+      "Each case of a base serves these answers, except for a policy read its own turn made. " +
+      "A rebuild and a refresh serve them and read no policy of a base this section holds; neither rebuilds a listed case whose base it does not hold, and a refresh reads such a base once, for new acts alone.\n",
+    ...[...policies]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(
+        ([base, { at, rules, branch }]) =>
+          `- ${JSON.stringify({ repository, base, at, rules, branch })}`
+      ),
+  ];
+}
+
+/** `record` with a `## Base policy` section of `policies` after its `## Judges` section, where a
+ * search writes it. A record that has the section already, or has no `## Judges` section, is
+ * refused. */
+export function withBasePolicy(record: string, policies: ReadonlyMap<string, BasePolicy>) {
+  if (parseBasePolicies(record) !== undefined)
+    throw new Error("The record has a Base policy section already");
+  const judges = record.indexOf("\n## Judges\n");
+  if (judges < 0) throw new Error("The record has no Judges section");
+  const next = record.indexOf("\n## ", judges + 1);
+  const at = next < 0 ? record.length : next;
+  return `${record.slice(0, at)}${basePolicySection(policies).join("\n")}\n${record.slice(at)}`;
+}
+
 export class SearchRecord {
   private readonly record: string;
   private readonly problems = new Set<string>();
   readonly drops: Record<string, number> = {};
   readonly cases: SavedCase[] = [];
   readonly refused: SavedRefusal[] = [];
-  readonly notRebuilt: string[] = [];
+  /** Each listed case not rebuilt, with the reason where one is known. */
+  readonly notRebuilt = new Map<string, string | undefined>();
   /** Every verdict the search applied or made, by review: each act that is a case, and each that
    * is none. */
   readonly judges = new Map<string, RecordedJudge>();
@@ -300,7 +337,7 @@ export class SearchRecord {
     const scan = await scanStagedCase(kase, this.dir, this.capture);
     if (scan === "unavailable") {
       // A failed read is not a scan answer: the case is named, not counted.
-      this.notRebuilt.push(`${kase.id}.json`);
+      this.notRebuilt.set(`${kase.id}.json`, undefined);
       this.note("recorded-read", `${kase.id}.json: stage bundle unavailable.`);
       return false;
     }
@@ -358,7 +395,8 @@ export class SearchRecord {
     );
   }
 
-  async finish(finished: string) {
+  /** `policies` is each base branch's policy the run served, for the `## Base policy` section. */
+  async finish(finished: string, policies: ReadonlyMap<string, BasePolicy>) {
     const lines = ["\n## Counts\n"];
     for (const kind of kinds) {
       const members = this.cases.filter((item) => item.kind === kind);
@@ -385,7 +423,8 @@ export class SearchRecord {
     lines.push(
       "\n## Judges\n",
       "Every verdict this search applied or made, one line per review. A refresh applies each one and judges none of these acts again.\n",
-      ...[...this.judges.values()].map(judgeRecordLine)
+      ...[...this.judges.values()].map(judgeRecordLine),
+      ...basePolicySection(policies)
     );
     if (this.left.size) {
       lines.push(
@@ -401,9 +440,10 @@ export class SearchRecord {
         ...this.refused.map(caseRecordLine)
       );
     }
-    if (this.notRebuilt.length) {
+    if (this.notRebuilt.size) {
       lines.push("\n## Listed cases not rebuilt\n");
-      for (const file of this.notRebuilt) lines.push(`- \`${file}\`: not to run.`);
+      for (const [file, reason] of this.notRebuilt)
+        lines.push(`- \`${file}\`: not to run${reason ? `; ${reason}` : ""}.`);
     }
     lines.push(
       "\n## Unresolved records\n",

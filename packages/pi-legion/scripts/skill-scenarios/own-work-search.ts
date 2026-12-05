@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { SearchIndex } from "./own-work-search-index";
+import { type BasePolicy, SearchIndex } from "./own-work-search-index";
 import {
   applyJudgment,
   applyVerdict,
@@ -13,6 +13,7 @@ import {
 } from "./own-work-search-judge";
 import {
   groupRecordedCases,
+  parseBasePolicies,
   parseCaseManifest,
   parseLeftRecord,
   parseRecordedJudges,
@@ -24,8 +25,13 @@ import {
   recordedActKey,
 } from "./own-work-search-manifest";
 import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
-import { rebuildFromRecord, rebuildListed, recordedVerdict } from "./own-work-search-rebuild";
-import { minimum, SearchRecord } from "./own-work-search-record";
+import {
+  readBasePolicies,
+  rebuildFromRecord,
+  rebuildListed,
+  recordedVerdict,
+} from "./own-work-search-rebuild";
+import { minimum, SearchRecord, withBasePolicy } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
 import {
@@ -71,6 +77,9 @@ type SearchOptions = {
   judges?: ReadonlyMap<string, RecordedJudge>;
   /** The previous record's `## Left the record` section: each reason, by review. */
   left?: ReadonlyMap<string, string>;
+  /** The previous record's `## Base policy` section, whose answers the refresh serves for each
+   * base branch it holds; a listed case of a base it does not hold is not rebuilt. */
+  policies?: ReadonlyMap<string, BasePolicy>;
 };
 
 export async function search(dir: string, date: string, options: SearchOptions) {
@@ -80,6 +89,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
     capture,
     judges = new Map(),
     left = new Map(),
+    policies,
     sources,
     judge = new Judge(dir),
   } = options;
@@ -89,7 +99,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   const listed = groupRecordedCases(previousRows);
   const listedFiles = new Set(previousRows.map(({ file }) => file));
   const found = new Set<string>();
-  const index = new SearchIndex(sources);
+  const index = new SearchIndex(sources, policies);
   const record = new SearchRecord(dir, left, capture);
   const replay = new Replay(index, record.note);
   const actKey = ({ facts, role }: Candidate) =>
@@ -174,6 +184,9 @@ export async function search(dir: string, date: string, options: SearchOptions) 
                     matchedKinds.add(kindKey);
                     writtenKinds.add(kindKey);
                   }
+                },
+                (row, reason) => {
+                  record.notRebuilt.set(row.file, reason);
                 }
               );
               if (!read) continue;
@@ -250,9 +263,9 @@ export async function search(dir: string, date: string, options: SearchOptions) 
     throw error;
   } finally {
     for (const row of previousRows)
-      if (!found.has(row.file) && !record.notRebuilt.includes(row.file))
-        record.notRebuilt.push(row.file);
-    await record.finish((await sources.command(["date", "-u"])).trim());
+      if (!found.has(row.file) && !record.notRebuilt.has(row.file))
+        record.notRebuilt.set(row.file, undefined);
+    await record.finish((await sources.command(["date", "-u"])).trim(), await index.basePolicies());
   }
 }
 
@@ -317,43 +330,76 @@ if (import.meta.main) {
   const { positionals, values } = parseArgs({
     args: Bun.argv.slice(2),
     allowPositionals: true,
-    options: { date: { type: "string" }, record: { type: "string" } },
+    options: {
+      date: { type: "string" },
+      record: { type: "string" },
+      "add-base-policy": { type: "boolean" },
+    },
   });
   const [dir] = positionals;
-  if (!dir || positionals.length !== 1 || values.date === "" || values.record === "") {
+  const addBasePolicy = values["add-base-policy"] === true;
+  if (
+    !dir ||
+    positionals.length !== 1 ||
+    values.date === "" ||
+    values.record === "" ||
+    (addBasePolicy && (values.record === undefined || values.date !== undefined))
+  ) {
     throw new Error(
-      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--record record.md] [--date YYYY-MM-DD]; OWN_WORK_SESSION_STORES is required"
+      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--record record.md] [--date YYYY-MM-DD], or <out dir> --record record.md --add-base-policy; OWN_WORK_SESSION_STORES is required"
     );
   }
   const output = await privateOutput(dir);
-  const text = values.record === undefined ? undefined : await readFile(values.record, "utf8");
-  const previous = text === undefined ? undefined : parseCaseManifest(text);
   const stores = sessionStores(process.env);
   const sources = new Sources(output, stores);
-  const capture = stageCapture(stores.services, stores.env);
-  const refused = text === undefined ? undefined : parseRefusedCases(text);
-  const left = text === undefined ? undefined : parseLeftRecord(text);
-  if (previous !== undefined && values.date === undefined) {
-    const { results, variants } = await rebuildFromRecord(output, sources, previous, {
-      capture,
-      refused,
-      left,
-    });
-    console.log(
-      JSON.stringify({
-        matched: results.filter(({ run }) => run).length,
-        notToRun: results.filter(({ run }) => !run).length,
-        variants: variants.filter(({ scan }) => scan === "clean").length,
-      })
-    );
-  } else {
+  if (values.record === undefined) {
     await search(output, values.date ?? new Date().toISOString().slice(0, 10), {
-      capture,
+      capture: stageCapture(stores.services, stores.env),
       sources,
-      previous,
-      refused,
-      judges: text === undefined ? undefined : parseRecordedJudges(text),
-      left,
     });
+  } else {
+    const text = await readFile(values.record, "utf8");
+    const previous = parseCaseManifest(text);
+    const refused = parseRefusedCases(text);
+    if (addBasePolicy) {
+      // The record as given, with one read of each base branch its rows name at their cuts.
+      const { policies, unknown } = await readBasePolicies(sources, [...previous, ...refused]);
+      const record = path.join(output, "record.md");
+      await writeFile(record, withBasePolicy(text, policies), { mode: 0o600, flag: "wx" });
+      console.log(JSON.stringify({ record, bases: [...policies.keys()], unknownBase: unknown }));
+    } else {
+      const policies = parseBasePolicies(text);
+      if (policies === undefined)
+        throw new Error(
+          "The record has no Base policy section: add one with --add-base-policy, and give this command the record that writes"
+        );
+      const capture = stageCapture(stores.services, stores.env);
+      const left = parseLeftRecord(text);
+      if (values.date === undefined) {
+        const { results, variants } = await rebuildFromRecord(output, sources, previous, {
+          capture,
+          policies,
+          refused,
+          left,
+        });
+        console.log(
+          JSON.stringify({
+            matched: results.filter(({ run }) => run).length,
+            notToRun: results.filter(({ run }) => !run).length,
+            variants: variants.filter(({ scan }) => scan === "clean").length,
+          })
+        );
+      } else {
+        await search(output, values.date, {
+          capture,
+          sources,
+          previous,
+          refused,
+          judges: parseRecordedJudges(text),
+          left,
+          policies,
+        });
+      }
+    }
   }
 }
