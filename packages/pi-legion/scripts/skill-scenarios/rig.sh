@@ -40,12 +40,12 @@
 #                                                  pod of the Job stored (RT_STORE): the pack its
 #                                                  row names, checked and unpacked into
 #                                                  <work>/runs (cmd_restore_stored)
-#   rig.sh check-stored <dir> <job log>...        a download of a Job's store, checked against
-#                                                  the sha256 its logs and its rows name: each run
-#                                                  unpacked into <dir>/checked, or a rig error row
-#                                                  naming each fault; each entry no run's object
-#                                                  named; then the cells, each case at the count
-#                                                  the Job's own logs name for it
+#   rig.sh check-stored <dir> <job log>...        checks a Job's stored owner-walk and forward runs
+#                                                  against the sha256 in its logs and rows. Each
+#                                                  run is unpacked into <dir>/checked, or gets a
+#                                                  rig error row. Reports entries that belong to
+#                                                  no run, then checks owner-walk cells at their
+#                                                  logged counts.
 #   rig.sh rows      [<scenario>]                  each scored run's row.json, then each entry of
 #                                                  its reach, without scoring it again
 #   rig.sh cell      <scenario> <label> <case> <count>
@@ -3297,6 +3297,28 @@ run_case_label() {
   printf '%s %s %s\n' "$kind-$form-$family" "$label" "$form"
 }
 
+# forward_store_case_label RUN SCENARIO PACK ROW prints the world and label in
+# <scenario>-<world>-<label>-<n>. Either the pack's world or a verified row's label can
+# tell where to split a name with hyphens. Read only world.json, without unpacking the pack.
+forward_store_case_label() {
+  local rest=${1#"$2-"} world label
+  rest=${rest%-*}
+  if [ -f "$3" ] && [ ! -L "$3" ] &&
+    world=$(tar -xOzf "$3" -- "$1/world.json" 2>/dev/null | jq -er '.world | strings' 2>/dev/null) &&
+    [[ $world =~ ^[a-z0-9][a-z0-9-]*$ && $rest == "$world-"?* ]]; then
+    printf '%s %s\n' "$world" "${rest#"$world-"}"
+  elif [ -n "$4" ] &&
+    label=$(jq -er --arg run "$1" --arg scenario "$2" \
+      'select(.run == $run and .scenario == $scenario) | .label | strings' "$4" 2>/dev/null) &&
+    [[ $label =~ ^[A-Za-z0-9_-]+$ && $rest == ?*"-$label" ]]; then
+    printf '%s %s\n' "${rest%"-$label"}" "$label"
+  elif [[ $rest =~ ^([a-z0-9]+)-([A-Za-z0-9_]+)$ ]]; then
+    printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf 'unknown unknown\n'
+  fi
+}
+
 # cmd_check_stored DIR LOG... (the header). DIR is a download of a Job's store,
 # DIR/runs/<run>.tar.gz and DIR/runs/<run>.row.json; the LOGs are every log of the Job, in the
 # order its pods ran
@@ -3316,23 +3338,19 @@ run_case_label() {
 # puts, and the later pod ran and stored the run again.
 #
 # Every entry of DIR/runs is read, a dotfile and a directory too. A regular file named
-# <run>.tar.gz or <run>.row.json, for an owner-walk run's name, belongs to that run; any other
-# entry is left out, printed as UNKNOWN by its name. Each owner-walk run that a file of the download
+# <run>.tar.gz or <run>.row.json for owner-walk, forward-only or forward-owner belongs to that
+# run; any other entry is left out and printed as UNKNOWN. Each run that a file of the download
 # or an object of a LOG names is checked: its row must be in the download, stored by a LOG, and of
 # that sha256; its pack must be in the download, of the sha256 its row names (the row, checked
 # against the LOGs, vouches for it), pass pack_problem, and hold the row's own row.json. A run that
 # passes is unpacked into DIR/checked, through a fresh directory. One that fails gets a rig error
-# row there, naming each fault, and its pack is not unpacked; with no world.json, it is in no cell.
-# Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
-# own count). Each case's count comes from the Job's own cell line for that case, never from the
-# caller: a Job runs each case to its form's runs unless it is told one count. It exits 0 only when
-# every run is as stored, no entry was left out, every case the names hold has one count in the
-# logs that no scored run of it goes beyond, every case a cell line names has a run,
-# no cell is UNKNOWN, that is, short of the runs its count needs, and the cells cover every case it
-# checked hold: a run whose directory holds no world.json is in no cell, so a Job none of whose
-# runs reached a cell prints no cell line, which counting UNKNOWN cells alone would read as clean.
-# Any fault, any entry left out, any of its own UNKNOWN lines, any UNKNOWN cell, any case with no
-# cell and any case whose count no log names exit 1.
+# row there, naming each fault, and its pack is not unpacked.
+# Then owner-walk cells are checked at their logged counts (score.ts cells; a control form's cell
+# keeps its own count). Every owner-walk case must have a covering cell and one logged count, no
+# case may have more scored runs than its count, and every logged case must have a run. A rig error
+# with no world.json is in no cell. Forward cell decisions come from scored-job.sh's forward-cell
+# output, not this command. A store fault, an entry left out, or an UNKNOWN owner-walk case or cell
+# makes the command exit 1.
 #
 # What it cannot see: an object an agent in the same pod changed before the rig stored it; and a
 # `stored` line written outside the rig's own put. A run that only a LOG not given names, and whose
@@ -3340,10 +3358,11 @@ run_case_label() {
 # reads UNKNOWN. Give it every attempt's log.
 cmd_check_stored() {
   [ $# -ge 2 ] || fail "usage: rig.sh check-stored <dir> <job log>..."
-  local dir=$1 log line file name run object hex faults joined kase label form want problem fresh
-  local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
+  local dir=$1 log line file name run object hex faults joined kase label form want problem fresh scenario verified_row
+  local left=0 faulted=0 listed=0 unknown=0 uncovered=0 cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
+  local -a owner_runs=()
   local key outcome
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
   # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
@@ -3351,13 +3370,14 @@ cmd_check_stored() {
   # and C once: one number for the whole Job reads an honest Job as broken at 3 and a short one as
   # clean at 1. The counts come from here, one a case, and the caller gives none.
   local cell_count_re='^scored-job owner-walk [a-z-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]'
+  local run_object_re='((owner-walk|forward-only|forward-owner)-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)'
   shift
   faults=()
   for log in "$@"; do
     [ -f "$log" ] || fail "the Job's log $log is not a file"
     while IFS= read -r line; do
-      [[ $line =~ ^(stored|got)\ (runs/(owner-walk-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json))\ sha256\ ([0-9a-f]{64})$ ]] || continue
-      object=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]} hex=${BASH_REMATCH[5]}
+      [[ $line =~ ^(stored|got)\ (runs/$run_object_re)\ sha256\ ([0-9a-f]{64})$ ]] || continue
+      object=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]} hex=${BASH_REMATCH[6]}
       named[$run]=1
       if [ "${BASH_REMATCH[1]}" = stored ]; then
         if [ -n "${rowstored[$run]:-}" ] && [ "$hex" != "${logged[$object]:-}" ]; then
@@ -3365,7 +3385,7 @@ cmd_check_stored() {
           continue
         fi
         logged[$object]=$hex
-        [ "${BASH_REMATCH[4]}" != row.json ] || rowstored[$run]=1
+        [ "${BASH_REMATCH[5]}" != row.json ] || rowstored[$run]=1
       elif [ -z "${logged[$object]:-}" ]; then
         conflict[$object]="$object was got with sha256 $hex, and no log given stores it: give every pod's log"
       elif [ "$hex" != "${logged[$object]}" ]; then
@@ -3393,7 +3413,7 @@ cmd_check_stored() {
   while IFS= read -r -d '' file; do
     listed=$((listed + 1))
     name=${file##*/}
-    if [ -f "$file" ] && [ ! -L "$file" ] && [[ $name =~ ^(owner-walk-[A-Za-z0-9_-]+)\.(row\.json|tar\.gz)$ ]]; then
+    if [ -f "$file" ] && [ ! -L "$file" ] && [[ $name =~ ^$run_object_re$ ]]; then
       named[${BASH_REMATCH[1]}]=1
     else
       printf 'UNKNOWN: %q in %s/runs is no run'"'"'s object: it is left out\n' "$name" "$dir"
@@ -3414,7 +3434,8 @@ cmd_check_stored() {
   mkdir -p "$dir/checked"
   while IFS= read -r run; do
     faults=()
-    object=runs/$run.row.json file=$dir/$object want=''
+    [[ $run != owner-walk-* ]] || owner_runs+=("$run")
+    object=runs/$run.row.json file=$dir/$object want='' verified_row=''
     if [ ! -f "$file" ]; then
       faults+=("$object is not in the download")
     elif [ -n "${conflict[$object]:-}" ]; then
@@ -3427,6 +3448,7 @@ cmd_check_stored() {
       if [ "$hex" != "${logged[$object]}" ]; then
         faults+=("$object differs from the Job's log: logged ${logged[$object]}, downloaded $hex")
       else
+        verified_row=$file
         want=$(jq -r '.pack // empty' "$file" 2>/dev/null)
         [[ $want =~ ^[0-9a-f]{64}$ ]] || {
           faults+=("$object names no pack sha256")
@@ -3459,13 +3481,19 @@ cmd_check_stored() {
       rm -rf -- "$fresh"
       faults+=("$object's row.json is not the row stored beside it")
     fi
-    # The run's name gives its case and label: owner-walk-<kind>-<form>-<family>-<label>-<n>.
-    read -r kase label form < <(run_case_label "$run")
+    if [[ $run == owner-walk-* ]]; then
+      scenario=owner-walk
+      read -r kase label form < <(run_case_label "$run")
+    else
+      [[ $run == forward-only-* ]] && scenario=forward-only || scenario=forward-owner
+      read -r kase label < <(forward_store_case_label "$run" "$scenario" "$file" "$verified_row")
+    fi
     printf -v joined '%s; ' "${faults[@]}"
     joined=${joined%; }
     mkdir -p "$dir/checked/$run"
-    jq -cn --arg run "$run" --arg label "$label" --arg case "$kase" --arg error "the store's objects of the run are at fault: $joined" \
-      '{outcome: "rig-error", run: $run, scenario: "owner-walk", label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
+    jq -cn --arg run "$run" --arg scenario "$scenario" --arg label "$label" --arg case "$kase" \
+      --arg error "the store's objects of the run are at fault: $joined" \
+      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done < <(printf '%s\n' "${!named[@]}" | LC_ALL=C sort)
@@ -3492,8 +3520,10 @@ cmd_check_stored() {
     done |
       jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {label: .[0], case: .[1]})'
   )
-  cells=$(bun "$here/score.ts" cells "$dir/checked" owner-walk "$counts")
-  status=$?
+  cells=''
+  if [ ${#owner_runs[@]} != 0 ]; then
+    cells=$(bun "$here/score.ts" cells "$dir/checked" owner-walk "$counts") || return
+  fi
   # The cover check below reads every cell cells() made; the reading prints, and counts as
   # UNKNOWN, only the cells of cases that have one count.
   shown=$(
@@ -3506,7 +3536,6 @@ cmd_check_stored() {
     done
   )
   [ -z "$shown" ] || printf '%s\n' "$shown"
-  [ "$status" = 0 ] || return "$status"
   while IFS= read -r cell; do
     [ -n "$cell" ] || continue
     [ "$(jq -r .verdict <<<"$cell")" != UNKNOWN ] || unknown=$((unknown + 1))
@@ -3516,7 +3545,7 @@ cmd_check_stored() {
   # Job none of whose runs reached a cell prints no cell line at all, and counting UNKNOWN cells
   # would read that as clean. A case is this check's own reading of the run names it checked, so a
   # Job whose runs all failed, and one where some runs reach a cell and others do not, each say so.
-  while IFS= read -r run; do
+  for run in "${owner_runs[@]}"; do
     read -r kase label form < <(run_case_label "$run")
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
@@ -3530,7 +3559,7 @@ cmd_check_stored() {
       '[$cell[] | select(.label == $label and ((.cell | endswith("/" + $case)) or (.cell | endswith("/" + $form))))] | length > 0' >/dev/null && continue
     echo "UNKNOWN: no cell covers $label $kase: its runs are in none, so nothing was measured of it"
     uncovered=$((uncovered + 1))
-  done < <(printf '%s\n' "${!named[@]}" | LC_ALL=C sort)
+  done
   # Every fault of a count is a fault of its CASE, so each is read once for the case and counted
   # once, never once for each run of it. The keys are sorted, since the order an associative
   # array hands them back is its own and the reading must not depend on it.

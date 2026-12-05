@@ -4412,6 +4412,55 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       `checked ${name}: rig error: runs/${name}.row.json differs from the Job's log`
     );
   });
+
+  test("rig.sh check-stored keeps a hyphenated forward label in the rig error row", () => {
+    const store = plantStore();
+    const pod = freshDir("check-forward-owner");
+    const scenario = "forward-owner";
+    const world = "retro-merged";
+    const label = "ctl-main-texts";
+    const name = `${scenario}-${world}-${label}-1`;
+    const dir = path.join(pod, "runs", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "world.json"), JSON.stringify({ scenario, world }));
+    writeFileSync(
+      path.join(dir, "row.json"),
+      JSON.stringify({ outcome: "rig-error", run: name, scenario, label, case: world, error: "planted" })
+    );
+    const stored = bash(
+      `${defs("note", "fail", "store_scored_run")}\nwork=$1\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect(stored.code).toBe(0);
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, stored.stdout);
+    const download = freshDir("check-forward-owner-download");
+    cpSync(store.bucket, download, { recursive: true });
+    const command = ["bash", path.join(scenarios, "rig.sh"), "check-stored", download, log];
+    const intact = childSpawn(command);
+    expect(intact.exitCode).toBe(0);
+    expect(intact.stdout.toString()).toBe(`checked ${name}: as stored\n`);
+
+    for (const extension of ["row.json", "tar.gz"]) {
+      const object = `runs/${name}.${extension}`;
+      const file = path.join(download, object);
+      rmSync(file);
+      const result = childSpawn(command);
+      expect(result.exitCode).toBe(1);
+      const lines = result.stdout.toString().trim().split("\n");
+      expect(lines[0]).toBe(`checked ${name}: rig error: ${object} is not in the download`);
+      expect(lines.filter((line) => line.startsWith("UNKNOWN:"))).toEqual([]);
+      expect(JSON.parse(readFileSync(path.join(download, "checked", name, "row.json"), "utf8"))).toMatchObject({
+        outcome: "rig-error",
+        run: name,
+        scenario,
+        label,
+        case: world,
+      });
+      cpSync(path.join(store.bucket, object), file);
+    }
+  });
 });
 
 describe("score.ts cells", () => {
