@@ -5791,8 +5791,7 @@ async function holdTypeface(page: Page): Promise<() => number> {
  *  the navigation's start, as the page's own resource timing records it; null where none had. */
 function lastAnswerBefore(page: Page, time: number): Promise<number | null> {
   return page.evaluate((before) => {
-    const ends = performance
-      .getEntriesByType("resource")
+    const ends = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
       .filter(
         (entry) =>
           new URL(entry.name).pathname.startsWith("/api/v1/") && entry.responseEnd <= before
