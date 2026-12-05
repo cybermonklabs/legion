@@ -196,7 +196,8 @@ export class ReadCut implements AsOfRead {
 
   /** The cut's instant in epoch milliseconds, read from the cut an answer named in
    *  `Dispatch-As-Of` and never from `asOf`: that header names the cut Dispatch read at, in one
-   *  form (UTC with six fractional digits), and `asOf` is the caller's own spelling of it. */
+   *  form (UTC with six fractional digits), and `asOf` is the call's own spelling of it
+   *  (`--as-of`) or the token's cut as `whoami` named it. */
   instant(): number {
     const answered = this.#answeredAt;
     if (answered === undefined) {

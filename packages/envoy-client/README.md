@@ -2094,9 +2094,10 @@ driver that trades for the copy.
 With both set, the command's one Dispatch credential presents `Authorization: DPoP <token>` and a
 proof signed with the key, naming the request's method, a URL without its query, and the token
 (`ath`). It sends them to `DISPATCH_URL` alone, and refuses a request to any other origin, that of
-`DISPATCH_PUBLIC_URL` included. Dispatch checks each proof's URL against its public origin. When
-`DISPATCH_PUBLIC_URL` is unset, the proof names the request's own URL. When it is set, the command
-takes its origin for that public origin, and three cases hold, decided before any request:
+`DISPATCH_PUBLIC_URL` included where the two differ. Dispatch checks each proof's URL against its
+public origin. When `DISPATCH_PUBLIC_URL` is unset, the proof names the request's own URL. When it
+is set, the command takes its origin for that public origin, and three cases hold, decided before
+any request:
 
 - A `DISPATCH_URL` on the origin of `DISPATCH_PUBLIC_URL` is used as it is, and the proof names the
   request's own URL.

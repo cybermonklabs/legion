@@ -22,8 +22,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import * as path from "node:path";
 import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins";
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
+import { callOf, type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
@@ -432,13 +433,6 @@ const PUBLIC_ORIGIN = "https://dispatch.example.org";
 /** A DISPATCH_URL whose host is a Kubernetes Service name, as a pod reaches Dispatch. */
 const SERVICE_URL = "http://dispatch.dispatch.svc.cluster.local:8766";
 
-/** One request the command asked its fetch for: the URL it named and the proof it carried. */
-interface Asked {
-  readonly method: string;
-  readonly url: URL;
-  readonly dpop: string | null;
-}
-
 /**
  * A fetch for the command that records what it asked for, then forwards each request to the
  * stand-in at `standIn` as a proxy serving Dispatch at `dispatchUrl` would: the path below
@@ -448,16 +442,13 @@ interface Asked {
 function forwardingFetch(
   dispatchUrl: string,
   standIn: string
-): { readonly fetchImpl: typeof fetch; readonly asked: Asked[]; readonly mount: string } {
-  const asked: Asked[] = [];
-  const mount = new URL(dispatchUrl).pathname.replace(/\/+$/, "");
+): { readonly fetchImpl: typeof fetch; readonly asked: Presented[]; readonly mount: string } {
+  const asked: Presented[] = [];
+  const mount = withoutTrailingSlashes(new URL(dispatchUrl).pathname);
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    asked.push({
-      method: init?.method ?? "GET",
-      url,
-      dpop: new Headers(init?.headers).get("DPoP"),
-    });
+    const call = callOf(input, init);
+    asked.push(presentedOf(call));
+    const { url } = call;
     const forwarded = new URL(standIn);
     forwarded.pathname = url.pathname.startsWith(mount)
       ? url.pathname.slice(mount.length)
@@ -469,7 +460,7 @@ function forwardingFetch(
 }
 
 /** `asked` as a row names it: its method, path and query. */
-function shownOf({ method, url }: Asked): string {
+function shownOf({ method, url }: Presented): string {
   return `${method} ${url.pathname}${url.search}`;
 }
 
@@ -1063,10 +1054,6 @@ describe("the dispatch command's token files", () => {
     );
   });
 
-  // The 30 s limit is a hang guard, not a budget: the test runs 20 commands in this process, a read
-  // for every row but T1 and P3's write, and bun's unwritten 5,000 ms per-test default is a limit
-  // on that work rather than on a hang. It took 0.25 s with this file alone, and 4.71 s with a
-  // biome check running beside it in a pod six agents share.
   test("beside DISPATCH_PUBLIC_URL the token files take its origin or a Service name's, whose proofs name the public origin, and refuse any other DISPATCH_URL", async () => {
     // One line for each fact a row found, beside the line it must find. Every line names its row,
     // so a failure names every row that fails rather than the first.
@@ -1138,7 +1125,7 @@ describe("the dispatch command's token files", () => {
       // names the row's proof origin followed by the request's own path, never its query.
       const origin = new URL(dispatchUrl).origin;
       const proofOrigin = fill(holds.proofOrigin);
-      const noteRequests = (as: string, sent: readonly Asked[]): void => {
+      const noteRequests = (as: string, sent: readonly Presented[]): void => {
         for (const one of sent) {
           const htu = one.dpop === null ? "no proof" : proofOf(one.dpop).claims.htu;
           seen.push(`${as} ${shownOf(one)} goes to ${one.url.origin}, its proof naming ${htu}`);
@@ -1189,5 +1176,5 @@ describe("the dispatch command's token files", () => {
       }
     }
     expect(seen).toEqual(wanted);
-  }, 30_000);
+  });
 });
