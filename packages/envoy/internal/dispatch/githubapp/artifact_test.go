@@ -170,8 +170,17 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	redirecting, _ := tokenlessStorage(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/elsewhere?"+artifactSignature, http.StatusFound)
 	})
-	gone := githubtest.Serve(t, githubtest.Spec{Handle: func(http.ResponseWriter, *http.Request) {}})
-	gone.Close()
+	// silent closes each connection before it answers. It listens until the test ends: a server
+	// closed here would free its port for the GitHub stand-ins below to take, and a read of storage
+	// would then reach one of them.
+	silent := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("storage that answers nothing could not take its connection: %v", err)
+			return
+		}
+		conn.Close()
+	}})
 	for _, row := range []struct {
 		name   string
 		github http.HandlerFunc
@@ -179,7 +188,7 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	}{
 		{"storage refuses the read", redirectTo(t, refusing), "storage answered status 403"},
 		{"storage redirects again", redirectTo(t, redirecting), "storage answered status 302"},
-		{"storage answers nothing", redirectTo(t, gone.URL+"/blobs/7?"+artifactSignature), "ask storage for artifact 7 of acme/web"},
+		{"storage answers nothing", redirectTo(t, silent+"/blobs/7?"+artifactSignature), "ask storage for artifact 7 of acme/web"},
 		{"GitHub answers 200", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("PK")) }, "not a redirect"},
 		{"GitHub names no location", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusFound) }, "naming no location"},
 	} {

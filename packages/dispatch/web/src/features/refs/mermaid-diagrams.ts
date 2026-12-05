@@ -52,19 +52,16 @@
  * editor block that asked for it was edited or removed) is dropped and never sent; if the worker
  * is drawing it, the worker is terminated the same way, nothing is cached for it (a reader who
  * comes back asks again), and a fresh one takes the sources still waiting, so a reader who leaves
- * a page of slow diagrams does not wait for them on the next. That check runs on a microtask after
- * the cancel: React runs a layout effect's cleanup and the next run of it in one commit, so a body
- * re-painted with the same block (the live view, every frame while text after a finished diagram
- * streams) asks again first, and its source keeps its place and the draw in flight. A worker that
- * fails to start or load leaves every block as code (each waiting draw and each later request
- * gets `unavailable`), logs once, and none is started again until the window's next `online`
- * event.
+ * a page of slow diagrams does not wait for them on the next. The check runs in a microtask so
+ * a repaint that still needs an in-flight drawing can request it again in the same task.
+ * A figure already drawn and retained by the reconciler is not requested again.
+ * A worker that fails to start or load leaves every block as code (each waiting draw and each
+ * later request gets `unavailable`), logs once, and none is started again until the window's
+ * next `online` event.
  *
  * Drawn results are cached by source (the sanitized SVG, cloned per use, or the refusal), the
- * newest 32. A cached source draws in the layout effect that painted its body, so a body re-painted
- * while text after a finished diagram streams draws it again at once; an uncached one shows as
- * code and is replaced when the worker answers, unless the body re-painted or unmounted first, so
- * a diagram's first draw moves the content below it once.
+ * newest 32. A newly painted block whose source is cached draws at once. An uncached block
+ * shows as code until the worker answers, unless the paint is replaced or unmounted first.
  */
 import {
   type MermaidDrawing,
@@ -106,9 +103,8 @@ const PREVIEW_STYLE = "svg{max-width:100%;height:auto;display:block}";
 type CachedDrawing = Exclude<MermaidDrawing, { unavailable: true }>;
 
 const drawings = new Map<string, CachedDrawing>();
-/** The sources whose `Mermaid source` disclosure a reader opened. A body is painted whole, so
- *  every paint builds the disclosure anew (`useRenderedMarkdown`) and reads this to draw it open
- *  again. Bounded by `CACHE_LIMIT`, the drawings' limit: the oldest opening goes first. */
+/** Remember an opened disclosure by source so it draws open again on a later replacement.
+ *  Bounded by `CACHE_LIMIT`, the drawings' limit: the oldest opening goes first. */
 const opened = new Map<string, true>();
 /** Resolves each pending `mermaidDrawsSettled` promise; run once nothing waits for the worker. */
 const settledWaiters: (() => void)[] = [];
@@ -255,6 +251,14 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
   },
 });
 
+const drawnSources = new WeakMap<Node, HTMLPreElement>();
+const drawnBlocks = new WeakSet<HTMLPreElement>();
+
+/** A drawn figure stands for the source block it replaced. */
+export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
+  return drawnSources.get(node);
+}
+
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
  *  opened disclosure is remembered and read back on a later paint of the same source. */
@@ -281,15 +285,8 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
       if (!open) opened.delete(key);
       else if (!opened.has(key)) rememberUpTo(opened, CACHE_LIMIT, key, true);
     };
-    // The reader's click is recorded too, with the state the summary's activation is about to
-    // produce, because the HTML specification queues `toggle` as a task: a repaint that lands
-    // between the click and that task - the live view painting a streaming turn anew, a decision
-    // card arriving - reads the memory before the listener wrote it and draws the disclosure
-    // closed. Measured, not feared: the label row of `e2e/mermaid.e2e.ts` failed that way once
-    // in 100 repeats on Firefox at the head that recorded from `toggle` alone, the source hidden
-    // for the whole 15 s expect timeout after the reader clicked `Mermaid source`. `toggle`
-    // stays beside it for the keyboard and for an opening the code makes, which no click
-    // reports.
+    // Record a reader's click before the browser queues `toggle`, in case the body goes away
+    // and draws elsewhere before that task runs. `toggle` also covers programmatic changes.
     summary.addEventListener("click", () => remember(!details.open));
     details.addEventListener("toggle", () => remember(details.open));
   } else {
@@ -300,6 +297,8 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     figure.append(status);
     details.open = true;
   }
+  drawnSources.set(figure, pre);
+  drawnBlocks.add(pre);
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
@@ -336,15 +335,25 @@ export function requestMermaidDrawing(source: string, draw: LateDraw): () => voi
   );
 }
 
+function mermaidCodeBlocks(element: HTMLElement): HTMLPreElement[] {
+  return Array.from(element.querySelectorAll<HTMLPreElement>("pre[data-language]")).filter((pre) =>
+    isMermaidLanguage(pre.getAttribute("data-language"))
+  );
+}
+
+export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | undefined {
+  return mermaidCodeBlocks(element).at(-1);
+}
+
 /**
- * Draws every mermaid code block `element` holds (painted from `parsed`, the parse of
- * `markdown`) but one whose fence is still open, each through `requestMermaidDrawing`. `openFence`
- * is that check's answer where the parse worker already made it with the parse
- * (`markdown-parse.worker.ts`); where it is `undefined` the check runs here, with `reparse`, which
- * parses with the engine and soft-break policy that produced `parsed`, and only when the body ends
- * in a mermaid block. A block whose source is cached draws now; every other one when the worker
- * answers, in the order the bodies were painted. Returns the cancel for those late draws, which
- * runs each block's own cancel.
+ * Draws each mermaid code block `element` holds (painted from `parsed`, the parse of `markdown`)
+ * except blocks whose figure already exists or whose fence is still open, through
+ * `requestMermaidDrawing`. `openFence` is the fence check's answer where the parse worker
+ * already made it with the parse (`markdown-parse.worker.ts`). Otherwise the check runs here
+ * only when the body ends in a mermaid block. It uses `reparse` with the same engine and
+ * soft-break policy that produced `parsed`. A block whose source is cached draws now; every
+ * other one draws when the worker answers, in the order the bodies were painted. Returns the
+ * cancel for those late draws, which runs each block's own cancel.
  */
 export function drawMermaidDiagrams(
   element: HTMLElement,
@@ -353,15 +362,17 @@ export function drawMermaidDiagrams(
   reparse: Reparse,
   openFence?: boolean
 ): () => void {
-  const blocks = Array.from(element.querySelectorAll<HTMLPreElement>("pre[data-language]")).filter(
-    (pre) => isMermaidLanguage(pre.getAttribute("data-language"))
-  );
+  const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
     blocks.pop();
   }
-  const cancels = blocks.map((pre) =>
-    requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
-  );
+  const cancels: (() => void)[] = [];
+  for (const pre of blocks) {
+    if (drawnBlocks.has(pre)) continue;
+    cancels.push(
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
+    );
+  }
   return () => {
     for (const cancel of cancels) cancel();
   };

@@ -91,7 +91,7 @@ func (m *Machine) recordTurnOutcome(o TurnOutcome) bool {
 // counted there. It is what the daemon answers each report with (claim.TurnOutcomeResponse's
 // RefusedRun, api's turnOutcome), which the producer logs, and the retry that leaves a session
 // behind logs it too (retry); it decides nothing. The run carries across generations, as a resumed
-// session's turns follow the ones before them, and a new session starts a fresh run (freshRun).
+// session's turns follow the ones before them, and a new session starts a fresh run (forgetStored).
 func (c Claim) RefusedRun() int {
 	run := 0
 	for i := len(c.TurnOutcomes) - 1; i >= 0 && c.TurnOutcomes[i].Refused; i-- {
@@ -115,12 +115,6 @@ func (c Claim) LastRefusal() string {
 	return ""
 }
 
-// freshRun drops every turn the claim has reports for, so its refused run starts again. The run
-// belongs to the session whose turns were refused, and a claim leaves a session only by forgetting
-// it (forgetSession): every relaunch resumes the session the claim recorded, and a registration
-// naming another is refused, so the forgetting is the one moment a fresh run begins.
-func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
-
 // turnOutcome records the turn its producer reported and derives the claim's trailing run of
 // refused turns from the window that leaves. The run fails no claim, however long
 // (dispatch://INFRA-4508), and decides nothing: it is what the daemon answers the report with
@@ -140,11 +134,11 @@ func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
 // A turn that ran no prompt of the daemon's — a phase reminder the plugin sent (pi.sendMessage),
 // an Envoy message, a background job's result — is held to dispatch://INFRA-4508's R1 as a
 // prompt's turn is. A refusal whose status cannot clear (classifyProviderError) fails the claim at
-// once with CauseProviderError, and one the producer classed as OpenAI's cyber-policy refusal
-// (RequestTurnOutcome.Code) with CauseCyberPolicy whatever its status, so the workflow holds the
-// issue for its architect, and the plugin's reminders end: the daemon answers their owed check
-// that a failed claim owes nothing (api's claimOwed), which drops every reminder. A refusal that
-// can clear, or whose report carries no status, fails nothing, and the reminders keep their pace;
+// once with CauseProviderError, so the workflow holds the issue for its architect, and the
+// plugin's reminders end: the daemon answers their owed check that a failed claim owes nothing
+// (api's claimOwed), which drops every reminder. A refusal that can clear, one the producer
+// classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
+// them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
 // prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
 // providerErrorRunTold.
@@ -214,7 +208,7 @@ func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 // RetryHeld refuses the rest), and none of them decided to send that content again, so each
 // leaves the session behind: the claim's failure sentence is the reason the abandoned session is
 // recorded under (retry), and the run of provider-error turns starts over with it
-// (Machine.forgetSession).
+// (forgetStored).
 //
 // The two cases at the end are the project controller's, and each is decided in the launch, not
 // here: whatever this answers, the launch after the session's second end in a row since a
