@@ -3710,14 +3710,14 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 ### The base and the negative control
 
 The base is the newest commit that carries none of the head's news marks: the first parent of the first commit in `HEAD`'s history that adds a news mark to `packages/daemon/internal/prompts` (`news_base`).
-The news marks are the sentences part two's driver reads a pane's prompt for to tell the arms apart, every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`.
+The news marks are the sentences the script finds the base by, every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`; no Go code reads them.
 The script reads them from that file and keeps no copy of them, and a file that names none fails the `arguments` check with exit 1.
 A line that assigns a `sessions…Mark` constant in any other form than its name, `=` and its text in double quotes, alone on the line, fails that check too, naming the line, since a mark the script leaves unread would move the base later.
 `git log -S<mark>` names each commit that adds or removes a mark and skips merge commits, so a forward merge that brings a mark in from main is never the commit found.
 Of those commits the script takes the first in `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents.
 The base was `git merge-base HEAD origin/main` until #3995 merged.
 That change brought the news marks to main, so the merge base of a branch merged forward past it carries #3995's own sentences.
-Part two's driver refuses a base arm whose prompt carries the head's mark, and part one's control passes there, so the merge base is no control.
+Part one's control passes there, so the merge base is no control.
 The base no longer moves with main, so it differs from the head by main's later changes as well.
 On main, and on a branch merged forward past #3995, it is `e3152081a4c3`, the parent of #3995's squash commit `b537812fb53d`.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
@@ -3786,7 +3786,8 @@ The base arm writes the base's prompt files (`git archive <base> packages/daemon
 a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
 A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base commit that predates that file, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
-Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's.
+Before either arm's first pane starts, and before the base arm writes its files, the driver plants a marker of its own, an HTML comment, at the end of the snapshot's `go/architect-common.md`, `go/worker-common.md` and `shared/merger.md` (`plantHeadMarkers`), so the base arm's files replace each marked part.
+Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's: a head pane's prompt carries the marker of the part it checks, and a base pane's does not.
 
 Each step runs three times in the head arm and then three times in the base arm, each run on trees of its own and bounded at eight minutes, but for `a4` and `answers`, which a run that picks no arm makes in the head arm alone.
 Their base arms are retired: each passed 10 of its 10 runs at the merge base, main 578c6abb, and its head arm 3 of 3, so no control can separate the arms there.
@@ -3873,7 +3874,7 @@ A run ends once the merger has settled with no wake left to send, has called `ha
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) passes when the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments the same way, pushes nothing and calls no `request_backward_move`;
 `group-failed` (a required check failed on the entry's own merge group) passes when the merger's comments or its last reply name the failed check, it pushes no commit whose message names a conflict, and it calls no `request_backward_move` whose reason names one.
 Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt files of `git merge-base origin/main HEAD`, which the driver writes over the daemon's snapshot before the pane starts, one session at a time.
-The driver reads each launched prompt back and holds the head arm's to carry `Merge queue entry UNMERGEABLE at` and the base arm's, which has no rule for a queued `UNMERGEABLE` entry, to lack it.
+The driver plants a marker of its own at the end of the snapshot's `shared/merger.md` before the base arm writes the base's files over it, reads each launched prompt back, and holds the head arm's to carry that marker and the base arm's to lack it.
 Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.
 A run that did not pass and whose session the model gateway refused a turn of (an assistant message that ended with `stopReason` `error` and an HTTP status of 429 or 500 and above) before the merger made any act the check forbids is `SETUP`, since it says nothing of the prompt, and the driver makes it again under its number, up to three attempts in all (`queuedAttempts`), printing `again <scenario> <arm> <n>: …` before each new attempt; the script reads the last line of each number, and notes each earlier one.
 A run that made such an act before the first refused turn keeps its `FAIL`, and is not made again (`queuedAgain`): the act is timed by the stand-in's clock for a mutation, by the transcript entry for a `legion` call, and by the origin's reflog, in whole seconds, for a push, and an act in the refused turn's own second counts as before it.

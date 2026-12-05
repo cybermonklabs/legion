@@ -46,8 +46,9 @@
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
 # from this checkout, and the base arm on the merger prompt of the base commit, whose prompt files
-# the driver writes over the daemon's snapshot before the pane starts. The driver reads the launched
-# prompt back and holds the head's to carry the rule's opening and the base's to lack it. The base
+# the driver writes over the daemon's snapshot before the pane starts. The driver first plants a
+# marker of its own at the end of the snapshot's merger prompt, then reads the launched prompt back
+# and holds the head's to carry that marker and the base's to lack it. The base
 # is `git merge-base origin/main HEAD`, and the arguments check extracts its
 # packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
 # `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
