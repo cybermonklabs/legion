@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,39 +55,72 @@ func TestA429IsTriedAgainAfterTheTimeItNames(t *testing.T) {
 // time the call had, which the pacer refused before it was sent, drew no answer, as a call the
 // model service refused with a 429 did (TestA429IsTriedAgainAfterTheTimeItNames): it spends none
 // of the model calls the run's level allows, and its step is made again after the run loop's own
-// wait. The refusal is read from the error the pacer refused the call with
-// (going.ErrQuotaPastDeadline), not from the words of the call's fault. An hour of debt passes the
-// fast level's working time, which bounds the call's, so the pacer refuses the call and the model
-// service never takes it.
+// wait. An hour of debt passes the fast level's working time, which bounds the call's, so the
+// pacer refuses the call and the model service never takes it. The refusal is read from the error
+// the pacer refused the call with (going.ErrQuotaPastDeadline), not from the words of the call's
+// fault: a call the model service refused with a 400 whose error carries those words, with no
+// pacer, fails its step and spends a call of the level, as any other failed call does.
 func TestAQuotaRefusalSpendsNoneOfTheLevelsCalls(t *testing.T) {
 	t.Parallel()
-	requireNoCallSpent(t, spentPacer(time.Hour), 0, 0)
+	t.Run("a call the pacer refused spends none of the level's calls", func(t *testing.T) {
+		t.Parallel()
+		requireNoCallSpent(t, spentPacer(time.Hour), 0, 0)
+	})
+	t.Run("a call whose fault carries the refusal's words is a failed call of the level", func(t *testing.T) {
+		t.Parallel()
+		words := going.ErrQuotaPastDeadline.Error()
+		fake := agenttest.New(t, func(*agenttest.Request) agenttest.Reply {
+			return agenttest.Reply{Status: http.StatusBadRequest, Error: `{"error":{"message":"` + words + `"}}`}
+		})
+		w, outcome := fastStep(t, fake, nil)
+		// agentloop's transport makes no 400 again, so the service took the one call.
+		if took := fake.Count(); took != 1 {
+			t.Fatalf("the model service took %d model calls, want 1", took)
+		}
+		// The words reached the fault, so a step that read them would have held the call back.
+		if outcome.retry || outcome.state != agentwire.StateFailed || !strings.HasPrefix(outcome.reason, codeModelFailed+":") || !strings.Contains(outcome.reason, words) {
+			t.Errorf("the step ended %q with %q, made again %t after %v; want it failed with %s naming the service's words %q", outcome.state, outcome.reason, outcome.retry, outcome.wait, codeModelFailed, words)
+		}
+		if w.used.Calls != spentCalls+1 || w.turn.Calls != 1 {
+			t.Errorf("the failed call did not spend a call of the level: the run's calls went from %d to %d and the turn's from 0 to %d, want %d and 1",
+				spentCalls, w.used.Calls, w.turn.Calls, spentCalls+1)
+		}
+	})
 }
 
-// requireNoCallSpent makes one step of a fast run of shedWords that spent 2 model calls before it,
-// on a model service that answers each call with shedReply, with the agent's model calls paced by
-// pacer, nil for none. It requires that the service took sent model calls, that the step's call
-// spent none of the level's calls, of the run's or of its turn's, and that the step is made again
-// after wait.
-func requireNoCallSpent(t *testing.T, pacer *going.Pacer, sent int, wait time.Duration) {
+// spentCalls is how many model calls the run of fastStep spent before its step.
+const spentCalls = 2
+
+// fastStep makes one step of a fast run of shedWords that spent spentCalls model calls before it,
+// on fake, with the agent's model calls paced by pacer, nil for none, and answers the run's worker
+// and how the step ended.
+func fastStep(t *testing.T, fake *agenttest.Model, pacer *going.Pacer) (*worker, stepOutcome) {
 	t.Helper()
-	const spent = 2
-	fake := agenttest.New(t, func(*agenttest.Request) agenttest.Reply { return shedReply })
 	_, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
 	a := &agent{client: client, config: Config{Model: fake.Model()}, pacer: pacer, held: map[string]*worker{}, claimed: make(chan struct{}, 1), exit: make(chan struct{})}
 	run := &agentwire.ClaimedRun{ID: "run-1", Words: shedWords, Level: "fast", Mode: "ask", LeaseToken: "lease-1",
-		BudgetUsed: agentwire.Budget{Calls: spent}}
+		BudgetUsed: agentwire.Budget{Calls: spentCalls}}
 	w := newWorker(t.Context(), a, run, func() {})
-	defer w.cancel()
+	t.Cleanup(w.cancel)
 	// work sets the run's level before its first step.
 	w.level = Levels["fast"]
-	outcome := w.step()
+	return w, w.step()
+}
+
+// requireNoCallSpent makes one step of fastStep on a model service that answers each call with
+// shedReply, with the agent's model calls paced by pacer, nil for none. It requires that the
+// service took sent model calls, that the step's call spent none of the level's calls, of the
+// run's or of its turn's, and that the step is made again after wait.
+func requireNoCallSpent(t *testing.T, pacer *going.Pacer, sent int, wait time.Duration) {
+	t.Helper()
+	fake := agenttest.New(t, func(*agenttest.Request) agenttest.Reply { return shedReply })
+	w, outcome := fastStep(t, fake, pacer)
 	if took := fake.Count(); took != sent {
 		t.Fatalf("the model service took %d model calls, want %d", took, sent)
 	}
-	if w.used.Calls != spent || w.turn.Calls != 0 {
+	if w.used.Calls != spentCalls || w.turn.Calls != 0 {
 		t.Errorf("the held-back call spent a call of the level: the run's calls went from %d to %d and the turn's from 0 to %d, want neither count to move, since the call drew no answer",
-			spent, w.used.Calls, w.turn.Calls)
+			spentCalls, w.used.Calls, w.turn.Calls)
 	}
 	if !outcome.retry || outcome.wait != wait || outcome.state != "" {
 		t.Errorf("the step ended %q with %q, made again %t after %v; want it made again after %v", outcome.state, outcome.reason, outcome.retry, outcome.wait, wait)
