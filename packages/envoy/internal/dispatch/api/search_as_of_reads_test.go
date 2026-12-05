@@ -111,7 +111,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, cutReadsCounts.scaled(1))
 	corpus.copyEvents(t, database)
-	if !deriveAsOfCorpus(t, database) {
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
@@ -238,7 +238,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, cutReadsSharedIssuesCounts.scaled(1))
 	corpus.copyEvents(t, database)
-	if !deriveAsOfCorpus(t, database) {
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
