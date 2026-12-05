@@ -109,7 +109,7 @@ export function declineRefusal(error: Error): string {
 }
 
 /**
- * What **Decline to answer** opens: the person's optional note, keyboard help, Cancel and Decline.
+ * What **Decline to answer** opens: the person's optional note, Cancel, keyboard help and Decline.
  * It follows the document's **Request changes** dialog (`doc/ApprovalChip.tsx`) - the shared
  * field and the picker in it, so a note names a party as every other box does - and adds the
  * count of what they may still write, in the UTF-16 units the server counts
@@ -228,8 +228,6 @@ function DeclineDialog({
             </p>
           )}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {/* Before Cancel so Decline still wraps to the note, with help inside the cycle. */}
-            <ListTabHelp />
             <button
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${tones.cancel}`}
               {...heldPress(saving, close)}
@@ -238,6 +236,7 @@ function DeclineDialog({
             >
               {ASK_DECLINE_WORDS.cancel}
             </button>
+            <ListTabHelp />
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
               {...heldPress(saving, () => onSubmit(note.trim()))}

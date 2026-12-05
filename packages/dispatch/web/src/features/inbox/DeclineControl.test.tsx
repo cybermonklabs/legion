@@ -453,9 +453,9 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     await user.tab({ shift: true });
     expect(where()).toBe("Decline to answer");
     await user.tab({ shift: true });
-    expect(where()).toBe("Cancel");
-    await user.tab({ shift: true });
     expect(help).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(where()).toBe("Cancel");
     await user.tab({ shift: true });
     expect(where()).toBe("the note");
     expect(card.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
