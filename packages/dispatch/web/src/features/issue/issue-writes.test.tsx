@@ -18,7 +18,7 @@ import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
-import type { BoardChange } from "../project/board-model";
+import type { MovePlan } from "../project/board-model";
 import { useBoardMoves } from "../project/board-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -2173,7 +2173,7 @@ test("a board move then a header status change land in press order after an outa
   const { artifacts: _artifacts, children: _children, open_asks: _asks, ...fields } = issue;
   const summary: IssueSummary = { ...fields, open_asks: 0 };
   queryClient.setQueryData(projectIssuesQueryKey("CORE"), [summary]);
-  let move: ((key: string, change: BoardChange) => Promise<void>) | undefined;
+  let move: ((key: string, plan: () => MovePlan) => Promise<void>) | undefined;
   function Board(): null {
     move = useBoardMoves("CORE").move;
     return null;
@@ -2187,7 +2187,11 @@ test("a board move then a header status change land in press order after an outa
     const status = await screen.findByRole("button", { name: pickNamed("Status") });
     let moved: Promise<void> | undefined;
     act(() => {
-      moved = move?.("CORE-1", { input: { status: "in_progress", rank: {} } });
+      moved = move?.("CORE-1", () => ({
+        kind: "move",
+        key: "CORE-1",
+        change: { input: { status: "in_progress", rank: {} } },
+      }));
     });
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     await pickIn(user, () => status, "Backlog");

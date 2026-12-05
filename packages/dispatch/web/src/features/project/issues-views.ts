@@ -1,4 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
+import { whoAmIQuery } from "../../api/queries";
 import { readStore, writeStore } from "../../components/table-storage";
 import {
   commaListParam,
@@ -10,7 +12,7 @@ import {
   useAddressFields,
   useAddressParam,
 } from "../../lib/page-address";
-import { useStoredUserPreference, useUserPreference } from "../shell/userPreference";
+import { userPreferenceStorageKey, useUserPreference } from "../shell/userPreference";
 import { type IssueStatus, openIssueStatuses } from "./board-model";
 import { sameSet } from "./issues-filter-picks";
 import { type ColumnId, isBoardFedColumn } from "./issues-table-model";
@@ -550,9 +552,10 @@ export function matchSavedView(
 }
 
 /** One project's saved views, kept with the signed-in login in this browser, with their name
- *  check, the save and the delete. Every caller reads what is stored now, in this tab and in
- *  every other tab of the browser (`useStoredUserPreference`), and a save or a delete changes the
- *  stored list at the moment it writes, by its own name alone: a view saved in another tab stays. */
+ *  check, the save and the delete. Every caller in this tab reads one value
+ *  (`useUserPreference`), and another tab's write reaches it through the window's `storage`
+ *  event. A save or a delete changes the list as it is stored at the moment it writes, by its own
+ *  name alone: a view saved in another tab stays, also where its `storage` event has not come. */
 export interface SavedViews {
   readonly views: readonly SavedView[];
   readonly check: (name: string) => ViewNameCheck;
@@ -563,10 +566,27 @@ export interface SavedViews {
 }
 
 export function useSavedViews(project: string): SavedViews {
-  const [stored, change] = useStoredUserPreference<StoredViews>(
+  const login = useQuery(whoAmIQuery()).data?.login;
+  const [stored, set] = useUserPreference<StoredViews>(
     "project.saved-views",
     readSavedViews,
     writeSavedViews
+  );
+  // `edit` of the list as it is stored now, not of the copy this tab drew last, which lacks a
+  // view another tab saved meanwhile. With no signed-in login nothing is stored, and nothing
+  // changes.
+  const change = useCallback(
+    (edit: (now: StoredViews) => StoredViews) => {
+      if (login === undefined) return;
+      const key = userPreferenceStorageKey(login, "project.saved-views");
+      try {
+        set(edit(readSavedViews(window.localStorage.getItem(key))));
+      } catch {
+        // The browser kept nothing (private mode, a full quota), so every reader keeps the views
+        // it has.
+      }
+    },
+    [login, set]
   );
   const views = savedViewsOf(stored, project);
   const check = useCallback((name: string) => checkViewName(name, views), [views]);

@@ -35,6 +35,9 @@ interface TabReads {
   readonly active: ActiveView;
   /** Every row the page holds, with its facts. */
   readonly items: readonly Item[];
+  /** The clock the open view's Closed window was read against (`useTabReads`'s `closedAt`),
+   *  which a view's Closed filter is counted against too. */
+  readonly closedAt: number;
   /** The open listing has answered, on a view that reads it. */
   readonly openIn: boolean;
   /** Open's count by the `total` of `open=true&limit=1`, on a view that reads no open row. */
@@ -71,7 +74,7 @@ function openListingCount(query: URLSearchParams, reads: TabReads): number | und
   const narrowings: Narrowings = { ...own, userState: reads.userState };
   return reads.items.filter(
     (item) =>
-      matchesFilters(item, own.filters) &&
+      matchesFilters(item, own.filters, reads.closedAt) &&
       matchesSearch(item, own.search) &&
       passesNarrowings(item, narrowings)
   ).length;
@@ -135,6 +138,7 @@ export function useHeldDone(): readonly [HeldDoneRead | undefined, (read: HeldDo
 export function useTabCounts({
   active,
   boardIn,
+  closedAt,
   done,
   heldDone,
   holdDone,
@@ -148,6 +152,8 @@ export function useTabCounts({
 }: {
   active: ActiveView;
   boardIn: boolean;
+  /** The clock the open view's Closed window was read against (`useTabReads`'s `closedAt`). */
+  closedAt: number;
   /** The done issues the open view reads. */
   done: DoneRead | undefined;
   heldDone: HeldDoneRead | undefined;
@@ -194,8 +200,19 @@ export function useTabCounts({
   // Every tab's count but the open one's, worked out again only when what they count from
   // changes: not at each change of the rows the table lists, which the open tab alone counts.
   const otherCounts = useMemo(
-    () => tabCounts({ active, items, openIn, openTotal, doneKept, boardIn, userState, saved }),
-    [active, items, boardIn, doneKept, openIn, openTotal, saved, userState]
+    () =>
+      tabCounts({
+        active,
+        items,
+        closedAt,
+        openIn,
+        openTotal,
+        doneKept,
+        boardIn,
+        userState,
+        saved,
+      }),
+    [active, items, closedAt, boardIn, doneKept, openIn, openTotal, saved, userState]
   );
   // The open tab counts the rows the table lists now, the reader's own changes included.
   return useMemo<TabCounts>(

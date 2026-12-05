@@ -719,3 +719,41 @@ test("saved views are kept per project for the signed-in login, saved, replaced 
     storage.restore();
   }
 });
+
+// Views that two tabs of one browser each save: another tab's save reaches this tab through the
+// window's `storage` event, which the test sends as the browser would, and a save here is made to
+// the list as it is stored at the moment it writes, not to the copy this tab drew last.
+test("saved views draw another tab's save, and a save keeps what is stored now", async () => {
+  const key = userPreferenceStorageKey("alice", "project.saved-views");
+  const listed = (views: readonly SavedView[]) =>
+    JSON.stringify({ version: 1, projects: { CORE: views } });
+  const triage = { name: "Triage", query: "status=triage" };
+  const theirs = { name: "Theirs", query: "q=theirs" };
+  const later = { name: "Later", query: "q=later" };
+  const storage = installCountingStorage({ [key]: listed([triage]) });
+  const page = renderSignedIn(() => useSavedViews("CORE"), "/projects/CORE/issues");
+  try {
+    await waitFor(() => expect(page.result.current.value.views).toEqual([triage]));
+    // Another tab saves: the storage holds its list at once, and its event follows.
+    window.localStorage.setItem(key, listed([triage, theirs]));
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: listed([triage, theirs]) })
+      );
+    });
+    expect(page.result.current.value.views).toEqual([triage, theirs]);
+    // A save of another tab whose event has not come yet stays under a save made here.
+    window.localStorage.setItem(key, listed([triage, theirs, later]));
+    act(() => {
+      page.result.current.value.save("Mine", "f.author=%40me");
+    });
+    const mine = { name: "Mine", query: "f.author=%40me" };
+    expect(JSON.parse(window.localStorage.getItem(key) ?? "null")).toEqual(
+      JSON.parse(listed([triage, theirs, later, mine]))
+    );
+    expect(page.result.current.value.views).toEqual([triage, theirs, later, mine]);
+  } finally {
+    page.done();
+    storage.restore();
+  }
+});

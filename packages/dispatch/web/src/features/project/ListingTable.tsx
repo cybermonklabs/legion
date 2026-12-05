@@ -135,7 +135,8 @@ export function ListingTable({
     actions,
     address,
     allItems: rows.allItems,
-    closedAt: undefined,
+    // A listing's read holds no clock, so its Closed filter reads the moment of the draw.
+    closedAt: Date.now(),
     columnsLayout,
     counted: loaded && listingError === undefined && closedIn,
     excluded: NO_TREES,

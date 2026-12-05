@@ -320,7 +320,7 @@ export const waitingReasonWords = wordsOf({
 });
 
 /** A Legion role as the Workers column names it: `implementer` is Implementer. */
-export const workerName = (role: string): string =>
+const workerName = (role: string): string =>
   role === NONE_PICK ? NONE_WORD : `${role.slice(0, 1).toUpperCase()}${role.slice(1)}`;
 
 /** The roles at work on a card, in `ROLE_PICKS`' order, each named as the Workers column names
@@ -1110,13 +1110,13 @@ export function facets(item: Item, id: string): readonly string[] {
   const filter = columnFilterSpec(id);
   return filter?.kind === "picks" ? filter.values(item) : [];
 }
-/** Whether `item` passes every filter but `except`'s, a window counted to `nowMs` and a length
- *  of time to the row's clock (`Item.at`). */
+/** Whether `item` passes every filter but `except`'s, a window counted to `nowMs`, the clock the
+ *  caller reads its Closed window against, and a length of time to the row's clock (`Item.at`). */
 export function matchesFilters(
   item: Item,
   filters: ColumnFiltersState,
-  except?: string,
-  nowMs = Date.now()
+  nowMs: number,
+  except?: string
 ): boolean {
   return filters.every(({ id, value }) => {
     if (id === except) return true;
@@ -1163,17 +1163,18 @@ export function groupValue(id: string, item: Item): string {
   return filter?.kind === "picks" && filter.group !== undefined ? filter.group(item) : "";
 }
 /** How many of `items` each value of column `id` would list, under the search and every other
- *  filter, a window counted to `nowMs` and a length of time to each row's clock (`Item.at`). */
+ *  filter, a window counted to `nowMs`, the clock the caller reads its Closed window against, and
+ *  a length of time to each row's clock (`Item.at`). */
 export function facetCounts(
   items: readonly Item[],
   id: string,
   filters: ColumnFiltersState,
   search: string,
-  nowMs = Date.now()
+  nowMs: number
 ): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items)
-    if (matchesFilters(item, filters, id, nowMs) && matchesSearch(item, search)) {
+    if (matchesFilters(item, filters, nowMs, id) && matchesSearch(item, search)) {
       for (const value of new Set(facets(item, id)))
         counts.set(value, (counts.get(value) ?? 0) + 1);
     }

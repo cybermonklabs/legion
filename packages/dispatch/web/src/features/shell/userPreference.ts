@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 
@@ -162,7 +162,9 @@ interface Held<T> {
  * several stored values into one never writes a value over itself. With no signed-in login a
  * write stores nothing and reaches the readers of this tab alone. A write the browser refuses
  * throws from `setItem` and changes nothing. A value that two tabs of the browser each change a
- * part of is `useStoredUserPreference`'s instead.
+ * part of is read as stored at the moment of the write, and handed whole to the setter, as
+ * `useSavedViews` (`features/project/issues-views.ts`) does: a value made from the copy a reader
+ * holds would drop what another tab wrote meanwhile.
  */
 export function useUserPreference<T>(
   preference: UserPreference,
@@ -220,68 +222,4 @@ export function useUserPreference<T>(
     [key, login, stored, write]
   );
   return [value, setAndPersist];
-}
-
-/** Every caller of `useStoredUserPreference` mounted now, each told when what is stored may have
- *  changed. */
-const storeListeners = new Set<() => void>();
-
-function notifyStore(): void {
-  for (const listener of storeListeners) listener();
-}
-
-/** Adds a caller. While any caller is mounted the window's `storage` event tells them all, which
- *  is how a write in another tab of this browser reaches this one: the browser tells every tab
- *  but the one that wrote. */
-function subscribeStore(listener: () => void): () => void {
-  if (storeListeners.size === 0) window.addEventListener("storage", notifyStore);
-  storeListeners.add(listener);
-  return () => {
-    storeListeners.delete(listener);
-    if (storeListeners.size === 0) window.removeEventListener("storage", notifyStore);
-  };
-}
-
-/**
- * A browser preference for the signed-in login that every caller reads as it is stored now: a
- * value that two tabs of the browser each change a part of, such as `project.saved-views`, which
- * holds the views the reader saves in whichever tab they are on. `useUserPreference` writes
- * whole the value its caller made from the copy it holds, so a write made from a copy taken
- * before another tab's write puts that copy back and drops what the other tab wrote. Here every
- * caller reads the store on each render, a write tells every caller in this tab at once, and the
- * window's `storage` event brings another tab's write. A change is handed the value as it is
- * stored at the moment it writes, so it changes only its own part. A write whose value is the one
- * already stored is not made, and a write the browser refuses (private mode, a full quota)
- * changes nothing, as `recordRecent` in `features/search/recents.ts` does. With no signed-in
- * login the value is `read(null)` and a change writes nothing. Pass a module-level `read`: the
- * value is read again each time `read` is a new function.
- */
-export function useStoredUserPreference<T>(
-  preference: UserPreference,
-  read: (stored: string | null) => T,
-  write: (value: T) => string
-): [T, (change: (stored: T) => T) => void] {
-  const login = useQuery(whoAmIQuery()).data?.login;
-  const key = login === undefined ? undefined : userPreferenceStorageKey(login, preference);
-  const stored = useSyncExternalStore(subscribeStore, () =>
-    key === undefined ? null : window.localStorage.getItem(key)
-  );
-  const value = useMemo(() => read(stored), [read, stored]);
-  const change = useCallback(
-    (next: (stored: T) => T) => {
-      if (key === undefined) return;
-      const now = window.localStorage.getItem(key);
-      const written = write(next(read(now)));
-      if (written === now) return;
-      try {
-        window.localStorage.setItem(key, written);
-      } catch {
-        // The browser kept nothing, so every caller keeps the value it has.
-        return;
-      }
-      notifyStore();
-    },
-    [key, read, write]
-  );
-  return [value, change];
 }

@@ -65,13 +65,13 @@ export interface BoardMoveVariables {
  *  its cell (`position`). */
 type TakenMove = Extract<MovePlan, { kind: "move" }>;
 
-/** A move as the Board plans it: its change, or a function that plans it once a confirmed status
- *  change is known (`null` while none is). A move of a card whose status change moves other issues
- *  with it - a parent and its open children - is planned again with those issues in their new
- *  cells, so the card's rank names the neighbours Dispatch now holds. A function answers the
- *  Board's plan (`MovePlan`) - the move, or the refusal with the text that says why where the
- *  Board's rules refuse it - and undefined where the card would not move. */
-type BoardMovePlan = BoardChange | ((answer: StatusChangeAnswer | null) => MovePlan | undefined);
+/** A move as the Board plans it, once a confirmed status change is known (`null` while none is).
+ *  A move of a card whose status change moves other issues with it - a parent and its open
+ *  children - is planned again with those issues in their new cells, so the card's rank names the
+ *  neighbours Dispatch now holds. It answers the Board's plan (`MovePlan`) - the move, or the
+ *  refusal with the text that says why where the Board's rules refuse it - and undefined where
+ *  the card would not move. */
+type BoardMovePlan = (answer: StatusChangeAnswer | null) => MovePlan | undefined;
 
 /** One PATCH of a move, made by a keyed write of the Board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
@@ -103,16 +103,6 @@ function moveFailure(cause: unknown, key: string): string {
     });
   }
   return cause instanceof ApiError ? cause.message : "Could not move the card.";
-}
-
-/** The move `plan` makes of the card `key`, once `answer` is known: a change alone is a move whose
- *  place no plan says. */
-function planned(
-  plan: BoardMovePlan,
-  answer: StatusChangeAnswer | null,
-  key: string
-): MovePlan | undefined {
-  return typeof plan === "function" ? plan(answer) : { kind: "move", key, change: plan };
 }
 
 /** A listing query under the project's issues that holds one of the issues a move touches: its
@@ -273,7 +263,7 @@ export function useBoardMoves(project: string): {
       answer: StatusChangeAnswer | null,
       onPlaced?: OnPlaced
     ) => {
-      const taken = planned(plan, answer, key);
+      const taken = plan(answer);
       if (taken === undefined || taken.kind === "refused") return;
       const { status: _status, ...rest } = taken.change.input;
       const body = Object.keys(rest).length === 0 ? undefined : rest;
@@ -312,7 +302,7 @@ export function useBoardMoves(project: string): {
           // Planned again: the Board may have changed while the dry run was out. A move that is
           // none now places nothing and tells no one, and one the Board's rules refuse now says
           // why.
-          const taken = planned(plan, null, key);
+          const taken = plan(null);
           if (taken === undefined) return;
           if (taken.kind === "refused") {
             onRefused?.(taken.text);
@@ -331,7 +321,7 @@ export function useBoardMoves(project: string): {
   );
   const move = useCallback(
     async (key: string, plan: BoardMovePlan, onPlaced?: OnPlaced, onRefused?: OnRefused) => {
-      const taken = planned(plan, null, key);
+      const taken = plan(null);
       if (taken === undefined) {
         onPlaced?.(undefined);
         return;

@@ -113,8 +113,12 @@ declare module "@tanstack/react-table" {
     value?: [TData, TValue];
   }
 }
-const inPicks: FilterFn<Item> = (row, id, value: string[] | string) =>
-  matchesFilters(row.original, [{ id, value }]);
+/** A picks column's filter: each row tested against the values picked, with the clock of the
+ *  table's Closed window (`now()`) that `matchesFilters` takes. */
+function inPicks(now: () => number): FilterFn<Item> {
+  return (row, id, value: string[] | string) =>
+    matchesFilters(row.original, [{ id, value }], now());
+}
 
 /** A window column's filter (Closed): the window its value names, read once for each pass of the
  *  filter against `now()` (`resolveFilterValue`), and each row's moment tested against it. The
@@ -1018,8 +1022,8 @@ export type IssueTableMode =
  * says which table they are drawn for. Time per phase's mode is the reader's
  * (`usePhaseHoursMode`), and a switch of it draws the columns anew, as a change of the board's
  * phases does. A column whose cells can be empty reads the direction it is sorted in from
- * `sorting` (`emptyLast`), and the Closed filter reads the clock its read held (`closedAt`),
- * each through a ref set at each draw, so neither a change of sort nor a reset of the clock draws
+ * `sorting` (`emptyLast`), and the filters read the clock of the Closed window (`closedAt`),
+ * each through a ref set at each draw, so neither a change of sort nor a move of the clock draws
  * any column anew.
  */
 export function useIssueTableColumns(
@@ -1032,10 +1036,11 @@ export function useIssueTableColumns(
   /** The sorting state the table is given, which the table sorts its rows by. */
   sorting: SortingState,
   mode: IssueTableMode,
-  /** The clock a rolling Closed window was read against (`useTabReads`'s `closedAt`), which the
-   *  Closed filter resolves its window against too so a read and the table's filter share one
-   *  clock. Unset where no read holds a clock (`ListingTable`), so the filter reads `Date.now()`. */
-  closedAt?: number
+  /** The clock the Closed filter resolves its window against: on the Issues tab, the clock its
+   *  rolling Closed window was read against (`useTabReads`'s `closedAt`), so a read and the
+   *  table's filter share one clock; on a table whose read holds none (`ListingTable`), the
+   *  moment of the draw. */
+  closedAt: number
 ): ColumnDef<Item>[] {
   const [phaseMode, setPhaseMode] = usePhaseHoursMode();
   const sorted = useRef(sorting);
@@ -1053,8 +1058,8 @@ export function useIssueTableColumns(
     const descending = (id: string) => sorted.current.find((sort) => sort.id === id)?.desc === true;
     const filterFns: Record<ColumnFilterSpec["kind"], FilterFnOption<Item>> = {
       text: "includesString",
-      picks: inPicks,
-      range: rangeFilter(() => closedClock.current ?? Date.now()),
+      picks: inPicks(() => closedClock.current),
+      range: rangeFilter(() => closedClock.current),
     };
     const phaseFilter = legionPhaseFilter(phases);
     const rendering = renderings({

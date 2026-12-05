@@ -6,7 +6,12 @@ import { settle } from "../../__tests__/fake-clock";
 import { readLayout, readStore } from "../../components/table-storage";
 import { readTableAction, type TableAction, tableStorageKey } from "./issues-table-action-storage";
 import { ISSUE_TABLE_COLUMNS } from "./issues-table-model";
-import { type Begun, useTableRecovery } from "./issues-table-recovery";
+import {
+  type Begun,
+  MOVE_STOPPED,
+  type MoveOutcome,
+  useTableRecovery,
+} from "./issues-table-recovery";
 
 const LAYOUT = { sizing: { title: 360 }, order: ["status", "key"], visibility: { labels: false } };
 
@@ -130,8 +135,8 @@ test("a second tab's bulk action is refused while the first tab's record is live
   undraws.push(() => client.clear());
   const first = tableIn("tab-one", client);
   const second = tableIn("tab-two", client);
-  const { promise: moving, resolve: stop } = Promise.withResolvers<void>();
-  undraws.push(stop);
+  const { promise: moving, resolve: stop } = Promise.withResolvers<MoveOutcome<never>>();
+  undraws.push(() => stop(MOVE_STOPPED));
 
   act(() => {
     void first.current.begin({ kind: "startNext", keys: ["CORE-1", "CORE-2"] }, () => moving);
@@ -141,7 +146,10 @@ test("a second tab's bulk action is refused while the first tab's record is live
 
   let begun: Begun<void> | undefined;
   await act(async () => {
-    begun = await second.current.begin({ kind: "startNext", keys: ["CORE-3"] }, async () => {});
+    begun = await second.current.begin(
+      { kind: "startNext", keys: ["CORE-3"] },
+      async () => MOVE_STOPPED
+    );
   });
   expect(readTableAction("CORE")).toEqual(record);
   expect(begun).toEqual({ kind: "refused", text: OTHER_TAB_ACTION });
@@ -162,8 +170,8 @@ test("of two tabs that begin at once on one listing, the second is refused and t
   const locks = browserLocks();
   const first = tableIn("tab-one", client, locks);
   const second = tableIn("tab-two", client, locks);
-  const { promise: moving, resolve: stop } = Promise.withResolvers<void>();
-  undraws.push(stop);
+  const { promise: moving, resolve: stop } = Promise.withResolvers<MoveOutcome<never>>();
+  undraws.push(() => stop(MOVE_STOPPED));
   const deliver = holdWrites();
   const moved: (string | undefined)[] = [];
   let refused: Promise<Begun<void>> | undefined;
@@ -174,6 +182,7 @@ test("of two tabs that begin at once on one listing, the second is refused and t
     });
     refused = second.current.begin({ kind: "startNext", keys: ["CORE-3"] }, async (record) => {
       moved.push(record.tab);
+      return MOVE_STOPPED;
     });
   });
   let answer: Begun<void> | undefined;
@@ -190,8 +199,8 @@ test("of two tabs that begin at once on one listing, the second is refused and t
   expect(record?.keys).toEqual(["CORE-1", "CORE-2"]);
 });
 
-// R14: a tab's end takes out the record of its own move and no other. A move that answers what
-// it moved has ended, and `begin` ends its record. In a browser with no lock manager another tab
+// R14: a tab's end takes out the record of its own move and no other. A move whose outcome is
+// `done` has ended, and `begin` ends its record. In a browser with no lock manager another tab
 // can dismiss a move that still runs (`isLeftBehind`) and begin its own. Its record is in the
 // store before the `storage` event that tells this tab of it, so this tab's move can end in
 // between. That record stays, and this tab takes it in.
@@ -203,10 +212,13 @@ test("a tab's end leaves the record another tab kept in place of its own", async
   undraws.push(moved);
   let begun: Promise<Begun<readonly string[]>> | undefined;
   act(() => {
-    begun = table.current.begin({ kind: "startNext", keys: ["CORE-1"] }, async (record) => {
-      await moving;
-      return record.keys;
-    });
+    begun = table.current.begin(
+      { kind: "startNext", keys: ["CORE-1"] },
+      async (record): Promise<MoveOutcome<readonly string[]>> => {
+        await moving;
+        return { kind: "done", moved: record.keys };
+      }
+    );
   });
   expect(readTableAction("CORE")?.tab).toBe("tab-one");
   const other: TableAction = {
@@ -236,8 +248,8 @@ test("a second tab offers no Finish or Dismiss while the first tab's move holds 
   undraws.push(() => client.clear());
   const locks = browserLocks();
   const first = tableIn("tab-one", client, locks);
-  const { promise: moving, resolve: stop } = Promise.withResolvers<void>();
-  undraws.push(stop);
+  const { promise: moving, resolve: stop } = Promise.withResolvers<MoveOutcome<never>>();
+  undraws.push(() => stop(MOVE_STOPPED));
   let begun: Promise<Begun<void>> | undefined;
   act(() => {
     begun = first.current.begin({ kind: "startNext", keys: ["CORE-1", "CORE-2"] }, () => moving);
@@ -254,6 +266,7 @@ test("a second tab offers no Finish or Dismiss while the first tab's move holds 
   await act(async () => {
     await second.current.resume(record.id, async () => {
       resumed = true;
+      return MOVE_STOPPED;
     });
   });
   act(() => second.current.dismiss());
@@ -268,7 +281,7 @@ test("a second tab offers no Finish or Dismiss while the first tab's move holds 
   // The move stops with its record kept, and the browser lets the lock go: the record is left
   // behind, and every tab offers to Finish or Dismiss it.
   await act(async () => {
-    stop();
+    stop(MOVE_STOPPED);
     await begun;
   });
   await waitFor(() => expect(second.current.leftBehind).toEqual(record));
@@ -302,8 +315,8 @@ test("a tab that finishes a record left behind holds its lock, and the other tab
   await waitFor(() => expect(first.current.leftBehind).toEqual(left));
   await waitFor(() => expect(second.current.leftBehind).toEqual(left));
 
-  const { promise: finishing, resolve: finished } = Promise.withResolvers<void>();
-  undraws.push(finished);
+  const { promise: finishing, resolve: finished } = Promise.withResolvers<MoveOutcome<never>>();
+  undraws.push(() => finished(MOVE_STOPPED));
   let resumed: Promise<unknown> | undefined;
   act(() => {
     resumed = first.current.resume(left.id, () => finishing);
@@ -320,7 +333,7 @@ test("a tab that finishes a record left behind holds its lock, and the other tab
 
   // That Finish stops with the record still kept: the record is left behind again.
   await act(async () => {
-    finished();
+    finished(MOVE_STOPPED);
     await resumed;
   });
   await waitFor(() => expect(second.current.leftBehind?.id).toBe(left.id));
@@ -355,7 +368,10 @@ test("a begin refused for a record another tab left behind keeps offering to Fin
 
   let begun: Begun<void> | undefined;
   await act(async () => {
-    begun = await table.current.begin({ kind: "startNext", keys: ["CORE-2"] }, async () => {});
+    begun = await table.current.begin(
+      { kind: "startNext", keys: ["CORE-2"] },
+      async () => MOVE_STOPPED
+    );
   });
   // Every lock request and query the browser answers is answered and drawn before the reading.
   await act(settle);
@@ -403,6 +419,7 @@ test.each(["resume", "dismiss"] as const)(
       if (end === "resume")
         await table.current.resume(left.id, async () => {
           resumed = true;
+          return MOVE_STOPPED;
         });
       else table.current.dismiss();
     });
@@ -416,7 +433,7 @@ test.each(["resume", "dismiss"] as const)(
 );
 
 // The same rule holds for the end of this tab's own move, which runs under the listing's lock: a
-// move that answers what it moved has ended. Another tab's record, left behind, reached this
+// move whose outcome is `done` has ended. Another tab's record, left behind, reached this
 // tab's store while that move ran, in place of the move's own record. The move's end leaves that
 // record in the store, and takes it in, and looks at its lock, only once the lock goes, so it
 // offers to Finish or Dismiss it. The browser here answers no wait for the lock, so an offer this
@@ -430,10 +447,13 @@ test("an end that finds another tab's record left behind in place of its own off
   undraws.push(moved);
   let begun: Promise<Begun<readonly string[]>> | undefined;
   act(() => {
-    begun = table.current.begin({ kind: "startNext", keys: ["CORE-1"] }, async (record) => {
-      await moving;
-      return record.keys;
-    });
+    begun = table.current.begin(
+      { kind: "startNext", keys: ["CORE-1"] },
+      async (record): Promise<MoveOutcome<readonly string[]>> => {
+        await moving;
+        return { kind: "done", moved: record.keys };
+      }
+    );
   });
   await waitFor(() => expect(readTableAction("CORE")?.tab).toBe("tab-one"));
   const other: TableAction = {
@@ -459,7 +479,7 @@ test("an end that finds another tab's record left behind in place of its own off
 });
 
 // The same rule holds for the end of a Finish, which runs under the listing's lock too: a Finish
-// that answers what it moved has ended. Another tab's record, left behind, reached this tab's
+// whose outcome is `done` has ended. Another tab's record, left behind, reached this tab's
 // store while the Finish ran, in place of the record it took up. The Finish's end leaves that
 // record in the store, and takes it in, and looks at its lock, only once the lock goes, so it
 // offers to Finish or Dismiss it. The browser here answers no wait for the lock, so an offer this
@@ -483,11 +503,11 @@ test("a Finish's end that finds another tab's record left behind in place of the
   await waitFor(() => expect(table.current.leftBehind).toEqual(left));
   const { promise: finishing, resolve: finished } = Promise.withResolvers<void>();
   undraws.push(finished);
-  let resumed: Promise<readonly string[] | undefined> | undefined;
+  let resumed: Promise<MoveOutcome<readonly string[]>> | undefined;
   act(() => {
-    resumed = table.current.resume(left.id, async () => {
+    resumed = table.current.resume(left.id, async (): Promise<MoveOutcome<readonly string[]>> => {
       await finishing;
-      return left.keys;
+      return { kind: "done", moved: left.keys };
     });
   });
   await waitFor(() =>

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { UnsortedPageError } from "../../api/queries";
-import { readWindow } from "../../lib/closed-window";
+import { HOUR_MS, readWindow } from "../../lib/closed-window";
 import type { TableAddress } from "../../lib/page-address";
 import type { AgentRegistry } from "../refs/agent-registry";
 import type { IssueFiltersState } from "./issue-filters";
@@ -8,6 +8,9 @@ import { narrowsByBoard } from "./issues-tab-counts";
 import { type DoneRead, listingsOf, useProjectTableItems } from "./issues-table-data";
 import { ALL_ROWS, FACTS_COLUMNS, isBoardFedColumn, type View } from "./issues-table-model";
 import { picksOf } from "./issues-table-state";
+
+/** The hour `ms` falls in, counted from the epoch: a rolling window's read holds for one. */
+const hourOf = (ms: number) => Math.floor(ms / HOUR_MS);
 
 /**
  * What a view of the Issues tab of `project` reads, and how far each read is (the spec's Loading
@@ -51,14 +54,27 @@ export function useTabReads({
   const closedValue = filters.find((filter) => filter.id === "closed")?.value;
   const closed = typeof closedValue === "string" ? closedValue : undefined;
   // The clock a window is read against, held while the Closed filter stays, so a rolling
-  // window's read and the table's Closed filter share one clock until the reader changes the
-  // window.
+  // window's read, the table's Closed filter, its facet counts and the tab counts share one clock
+  // until the reader changes the window. A rolling window's clock moves to now at each hour
+  // boundary the page's clock crosses, the moment its read's first hour (`hourStart`) moves on:
+  // at a timer set for the boundary, and at the first draw after it, since a background tab's
+  // timers are held back. So the read and the rows it lists move together, once an hour.
   const [clock, setClock] = useState(() => ({ closed, now: Date.now() }));
+  const drawnAt = Date.now();
+  const rolling = readWindow(closed, drawnAt)?.rolling === true;
   let closedAt = clock.now;
-  if (clock.closed !== closed) {
-    closedAt = Date.now();
+  if (clock.closed !== closed || (rolling && hourOf(drawnAt) !== hourOf(clock.now))) {
+    closedAt = drawnAt;
     setClock({ closed, now: closedAt });
   }
+  useEffect(() => {
+    if (!rolling) return;
+    const boundary = setTimeout(
+      () => setClock({ closed, now: Date.now() }),
+      (hourOf(closedAt) + 1) * HOUR_MS - Date.now()
+    );
+    return () => clearTimeout(boundary);
+  }, [rolling, closed, closedAt]);
   const closedWindow = readWindow(closed, closedAt);
   const firstSort = sorting[0];
   const pageRead =
@@ -124,8 +140,9 @@ export function useTabReads({
   const loaded = !loading && !failed && !legionFailed;
   return {
     ...rows,
-    /** The clock the Closed window was read against, held while the Closed filter stays so the
-     *  table's Closed filter resolves a rolling window against the same moment. */
+    /** The clock the Closed window was read against, held while the Closed filter stays, and
+     *  moved on at each hour for a rolling window, so the table's Closed filter, its facet counts
+     *  and the tab counts resolve the window against the same moment as its read. */
     closedAt,
     statusPicks,
     readsOpen,

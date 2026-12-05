@@ -256,7 +256,8 @@ function Columns({
     sorting,
     tab === null
       ? { kind: "embedded" }
-      : { kind: "tab", hasLegion: tab.hasLegion, phases: LEGION_PHASES }
+      : { kind: "tab", hasLegion: tab.hasLegion, phases: LEGION_PHASES },
+    Date.now()
   );
   const [openFilter, setOpenFilter] = useState<string>();
   const model = useDataTable<Item>({

@@ -377,6 +377,7 @@ function IssuesTabView({
   const counts = useTabCounts({
     active: tab.active,
     boardIn: !hasLegion || board.data !== undefined,
+    closedAt: reads.closedAt,
     done,
     heldDone: tab.heldDone,
     holdDone: tab.holdDone,

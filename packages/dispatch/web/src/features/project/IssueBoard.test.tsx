@@ -63,7 +63,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { DAEMON_SETS_PHASE, type MovePlan } from "./board-model";
+import { type BoardChange, DAEMON_SETS_PHASE, type MovePlan } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { IssuesTable } from "./IssuesTable";
 import { LEGION_PHASES, type LegionPhase } from "./issues-legion";
@@ -1214,10 +1214,16 @@ function renderMoves(open: IssueSummary[]) {
   return { client, hook, key };
 }
 
-const move = (input: UpdateIssueInput, rank?: string) => ({
+const move = (input: UpdateIssueInput, rank?: string): BoardChange => ({
   input,
   ...(rank === undefined ? {} : { rank }),
 });
+
+/** The Board's plan of the move of `key` that makes `change`, whatever a status change
+ *  answered. */
+const planOf =
+  (key: string, change: BoardChange): (() => MovePlan) =>
+  () => ({ kind: "move", key, change });
 
 test("a refused move puts the listing back, reads it again and shows the server's message", async () => {
   const open = keyboardIssues();
@@ -1229,7 +1235,7 @@ test("a refused move puts the listing back, reads it again and shows the server'
   await act(() =>
     hook.result.current.move(
       "CORE-1",
-      move({ status: "in_progress", rank: { before: "CORE-4" } }, "")
+      planOf("CORE-1", move({ status: "in_progress", rank: { before: "CORE-4" } }, ""))
     )
   );
   expect(patch).toHaveBeenCalledWith(
@@ -1248,7 +1254,9 @@ test("any other failed move shows the server's message and reads the listing aga
     new ApiError(403, { code: "FORBIDDEN", error: "not your project" })
   );
   restores.push(() => patch.mockRestore());
-  await act(() => hook.result.current.move("CORE-1", move({ status: "backlog" })));
+  await act(() =>
+    hook.result.current.move("CORE-1", planOf("CORE-1", move({ status: "backlog" })))
+  );
   expect(hook.result.current.error).toBe("not your project");
   expect(client.getQueryState(key)?.isInvalidated).toBe(true);
 });
@@ -1273,9 +1281,9 @@ test("a move writes every listing that holds the card at once, and two moves go 
   act(() => {
     first = hook.result.current.move(
       "CORE-1",
-      move({ status: "in_progress", rank: { before: "CORE-4" } }, "")
+      planOf("CORE-1", move({ status: "in_progress", rank: { before: "CORE-4" } }, ""))
     );
-    second = hook.result.current.move("CORE-7", move({ status: "todo" }));
+    second = hook.result.current.move("CORE-7", planOf("CORE-7", move({ status: "todo" })));
   });
   const after = client.getQueryData<IssueSummary[]>(key) ?? [];
   expect(after.find((row) => row.key === "CORE-1")).toMatchObject({
@@ -1754,7 +1762,10 @@ test("a move the reader stopped says it may have been made, not that it failed",
   try {
     let moved: Promise<void> | undefined;
     act(() => {
-      moved = hook.result.current.move("CORE-1", move({ rank: { after: "CORE-2" } }, "b\u0000"));
+      moved = hook.result.current.move(
+        "CORE-1",
+        planOf("CORE-1", move({ rank: { after: "CORE-2" } }, "b\u0000"))
+      );
     });
     await stopTheLateWrite(queryClient);
     await act(async () => moved);
@@ -1824,8 +1835,8 @@ test("board: checking - a second drop while the first is checking waits behind i
     let second: Promise<void> = Promise.resolve();
     await act(async () => {
       const toInProgress = move({ rank: { before: "CORE-3" }, status: "in_progress" }, "");
-      first = hook.result.current.move("CORE-1", toInProgress);
-      second = hook.result.current.move("CORE-2", toInProgress);
+      first = hook.result.current.move("CORE-1", planOf("CORE-1", toInProgress));
+      second = hook.result.current.move("CORE-2", planOf("CORE-2", toInProgress));
       await settle();
     });
     expect(statusChanges).toHaveBeenCalledTimes(1);
@@ -2246,7 +2257,7 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
     await act(() =>
       hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       )
     );
     expect(statusChanges).toHaveBeenCalledWith(
@@ -2320,7 +2331,7 @@ test("board: writing - a choice that lands sends the status change, then the car
     await act(async () => {
       moved = hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       );
       await settle();
     });
@@ -2374,7 +2385,7 @@ test("board: writing - the rank PATCH refused leaves the status standing, says t
     await act(async () => {
       moved = hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       );
       await settle();
     });
@@ -2405,7 +2416,7 @@ test("board: a PATCH of a card with no parent and no open child, refused by the 
   const hook = moveHook(queryClient);
   try {
     await act(async () => {
-      void hook.result.current.move("CORE-2", move({ status: "done" }));
+      void hook.result.current.move("CORE-2", planOf("CORE-2", move({ status: "done" })));
       await settle();
     });
     await waitFor(() => expect(hook.result.current.question).toBeDefined());
@@ -2447,7 +2458,7 @@ test("board: asking - the board going away ends the move, leaves no board move p
     await act(async () => {
       moved = hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       );
       await settle();
     });
@@ -2528,7 +2539,7 @@ test("board: checking - a dry run answered 200 once the board has gone still sen
     await act(async () => {
       moved = hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       );
       await settle();
     });
@@ -2567,7 +2578,7 @@ test("board: checking - a dry run answered 409 once the board has gone ends the 
     await act(async () => {
       moved = hook.result.current.move(
         "CORE-1",
-        move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000")
+        planOf("CORE-1", move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"))
       );
       await settle();
     });

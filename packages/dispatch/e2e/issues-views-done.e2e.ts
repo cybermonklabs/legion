@@ -63,6 +63,7 @@ import { asUser } from "./users";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 const LOS_ANGELES = { timezoneId: "America/Los_Angeles" };
 
 /** The first moment of the UTC day `ms` falls in. */
@@ -1309,39 +1310,44 @@ test("a Closed window the list route would refuse draws no failed read: To befor
   }
 });
 
-// R5, the Design's Loading and its date range filter, found by INFRA-3221's tester: Done holds the
-// clock a rolling window is read against while the Closed filter stays, so its page read keeps
-// its key (`issues-tab-reads.ts`), but the table filters each page it is given again against the
-// clock of that moment (`inRange` in `issues-table-columns.tsx`). So once the clock has moved on,
-// the next page Done reads, which the live socket brings when another reader closes an issue,
-// draws fewer rows than the page and its count hold. On a project of its own, Done with the last
-// 7 days lists an issue closed 7 days less 2 hours ago and one closed an hour ago; the page's
-// clock moves on 3 hours; another reader closes a third issue. Done then lists all three, and
-// its tab counts the rows it lists.
-// SLOW(>=2s): a project and three done issues written, and Done read twice.
-test("a rolling Closed window lists every row its page read holds after the clock moves on and a live write reads the page again", async ({
+// R5, the Design's Loading and its date range filter, found by INFRA-3221's tester, and the
+// architect's ruling on the rolling window's clock: Done holds the clock a rolling window is read
+// against while the Closed filter stays, and moves it to now at each hour boundary the page's
+// clock crosses (`issues-tab-reads.ts`). Its page read and the table's filter (`inRange` in
+// `issues-table-columns.tsx`) read that one clock, so they move together, once an hour. On a
+// project of its own, with the page's clock 5 minutes into an hour, Done with the last 7 days
+// lists an issue closed 7 days less 15 minutes before that moment and one closed an hour before
+// it. 30 minutes on, within the hour, another reader closes a third issue: the next page Done
+// reads, which the live socket brings, holds all three, the first past the edge a moving clock
+// would have, and Done lists all three and its tab counts them. 3 hours on, past an hour
+// boundary, the read and the filter move on together: the first issue leaves the table and the
+// tab's count.
+// SLOW(>=2s): a project and three done issues written, and Done read three times.
+test("a rolling Closed window keeps its page read and its filter on one clock: held within the hour, both moved on past an hour boundary", async ({
   browser,
 }) => {
   const project = "ROLL";
   await createProject({ key: project, name: "Rolling window" });
-  const edge = await createIssue({ project, title: "Closed seven days less two hours ago" });
+  const start = Math.floor(Date.now() / HOUR) * HOUR + 5 * MINUTE;
+  const edge = await createIssue({ project, title: "Closed seven days less fifteen minutes ago" });
   const recent = await createIssue({ project, title: "Closed an hour ago" });
   for (const key of [edge.key, recent.key]) await patchIssue(key, { status: "done" });
   await sql(
-    `UPDATE issues SET closed_at = now() - interval '7 days' + interval '2 hours' WHERE key = '${edge.key}'`
+    `UPDATE issues SET closed_at = '${iso(start - 7 * DAY + 15 * MINUTE)}' WHERE key = '${edge.key}'`
   );
-  await sql(`UPDATE issues SET closed_at = now() - interval '1 hour' WHERE key = '${recent.key}'`);
+  await sql(`UPDATE issues SET closed_at = '${iso(start - HOUR)}' WHERE key = '${recent.key}'`);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.clock.install();
+    await page.clock.install({ time: start });
     await page.goto(`/projects/${project}/issues?view=done&f.closed=7d`);
     const table = issuesTable(page);
     await expect
       .poll(async () => (await rowKeys(table)).sort(), { message: "Done lists both closes" })
       .toEqual([edge.key, recent.key].sort());
+    await expect.poll(() => tabCount(page, "Done"), { message: "Done counts both" }).toBe(2);
 
-    await page.clock.fastForward("03:00:00");
+    await page.clock.fastForward("30:00");
     const late = await createIssue({ project, title: "Closed after the clock moved on" });
     await patchIssue(late.key, { status: "done" });
     await expect
@@ -1349,9 +1355,19 @@ test("a rolling Closed window lists every row its page read holds after the cloc
       .toContain(late.key);
     expect(
       (await rowKeys(table)).sort(),
-      "Done lists every row of the page its held window reads"
+      "Done lists every row of the page its held clock reads"
     ).toEqual([edge.key, late.key, recent.key].sort());
     expect(await tabCount(page, "Done"), "Done's tab counts the rows it lists").toBe(3);
+
+    await page.clock.fastForward("03:00:00");
+    await expect
+      .poll(async () => (await rowKeys(table)).sort(), {
+        message: "past an hour boundary, the read and the filter leave the first close out",
+      })
+      .toEqual([late.key, recent.key].sort());
+    await expect
+      .poll(() => tabCount(page, "Done"), { message: "Done's tab counts the rows it lists" })
+      .toBe(2);
   } finally {
     await context.close();
   }

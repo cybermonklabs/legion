@@ -55,11 +55,18 @@ function actionLockName(project: string): string {
   return `dispatch-table-action:${tableStorageKey(project)}`;
 }
 
-/** A bulk action begun, with what its move answered - what it moved, or `undefined` where it
- *  stopped before its end - or refused, with the text that says why. */
-export type Begun<T> =
-  | { readonly kind: "begun"; readonly moved: T }
-  | { readonly kind: "refused"; readonly text: string };
+/** What a bulk action's move answers: `done`, with what it moved, where it ran to its end, so its
+ *  record ends, or `stopped` where it stopped before its end, so its record stays for a Finish. */
+export type MoveOutcome<T> =
+  | { readonly kind: "done"; readonly moved: T }
+  | { readonly kind: "stopped" };
+
+/** The outcome of a move that stopped before its end, or of a Finish that did not run. */
+export const MOVE_STOPPED: MoveOutcome<never> = { kind: "stopped" };
+
+/** A bulk action begun, with what its move answered (`MoveOutcome`), or refused, with the text
+ *  that says why. */
+export type Begun<T> = MoveOutcome<T> | { readonly kind: "refused"; readonly text: string };
 
 /** What a holder of the listing's lock answers (`withListingLock`): its `result`, and `takeIn`
  *  where it read in the store a record this table must take in, with `stored`, the record the
@@ -343,14 +350,14 @@ export function useTableRecovery(
      *  runs `move` on it while the lock is held. So of two tabs that begin at once, the second
      *  finds the lock held and is refused, also where the first's record has not reached its
      *  store. A tab that reads the record finds its lock held from the start, so no tab offers to
-     *  end the move while it runs. A `move` that answers what it moved is done, and its record
-     *  ends while the lock is still held (`end`); one that answers `undefined` stopped before its
-     *  end, and its record stays for a Finish. Another tab's record found in the store is taken
-     *  into this table once the lock goes (`withListingLock`). A browser with no lock manager
-     *  reads the store alone, so there two tabs that begin at once can both begin. */
+     *  end the move while it runs. A `move` whose outcome is `done` ran to its end, and its record
+     *  ends while the lock is still held (`end`); one that `stopped` before its end leaves its
+     *  record for a Finish. Another tab's record found in the store is taken into this table once
+     *  the lock goes (`withListingLock`). A browser with no lock manager reads the store alone, so
+     *  there two tabs that begin at once can both begin. */
     begin: async <T>(
       record: Omit<TableAction, "id" | "project" | "tab" | "writes" | "startedAt">,
-      move: (record: TableAction) => Promise<T>
+      move: (record: TableAction) => Promise<MoveOutcome<T>>
     ): Promise<Begun<T>> => {
       /** Keeps the new record and runs `move` on it, or answers the text that refuses it, with
        *  another tab's record, which the store held when this tab read it under the lock. */
@@ -371,9 +378,8 @@ export function useTableRecovery(
           writes: {},
         };
         remember(next);
-        const moved = await move(next);
-        const result: Begun<T> = { kind: "begun", moved };
-        return moved === undefined ? { result } : end(next.id, result);
+        const outcome = await move(next);
+        return outcome.kind === "done" ? end(next.id, outcome) : { result: outcome };
       };
       return withListingLock<Begun<T>>((free) =>
         free ? keepAndMove() : { result: { kind: "refused", text: MOVING_ACTION } }
@@ -381,23 +387,23 @@ export function useTableRecovery(
     },
     /** Runs `move`, a Finish of the record `id` left behind, while this tab holds the listing's
      *  lock. The record is stamped as taken up now, so every other tab hears of it (`storage`)
-     *  and offers it no more. A `move` that answers what it moved is done, and the record ends
-     *  while the lock is still held (`end`); one that answers `undefined` stopped before its end,
-     *  and the record stays. While another tab holds the lock, or where the record is no longer
-     *  in the store, it is not this tab's to finish: `move` does not run, the answer is
-     *  `undefined`, and once the lock request settles this tab takes in the record the store
-     *  holds and looks at the lock again. */
-    resume: async <T>(id: string, move: () => Promise<T>): Promise<T | undefined> => {
-      const run = async (free: boolean): Promise<UnderLock<T | undefined>> => {
+     *  and offers it no more. A `move` whose outcome is `done` ran to its end, and the record
+     *  ends while the lock is still held (`end`); one that `stopped` before its end leaves the
+     *  record. While another tab holds the lock, or where the record is no longer in the store,
+     *  it is not this tab's to finish: `move` does not run, the outcome is `stopped`, and once
+     *  the lock request settles this tab takes in the record the store holds and looks at the
+     *  lock again. */
+    resume: async <T>(id: string, move: () => Promise<MoveOutcome<T>>): Promise<MoveOutcome<T>> => {
+      const run = async (free: boolean): Promise<UnderLock<MoveOutcome<T>>> => {
         const stored = readTableAction(project);
         if (!free || stored?.id !== id) {
           setUnheld(undefined);
-          return { result: undefined, takeIn: { stored } };
+          return { result: MOVE_STOPPED, takeIn: { stored } };
         }
         remember({ ...stored, startedAt: Date.now() });
         look(stored);
-        const moved = await move();
-        return moved === undefined ? { result: moved } : end(id, moved);
+        const outcome = await move();
+        return outcome.kind === "done" ? end(id, outcome) : { result: outcome };
       };
       return withListingLock(run);
     },

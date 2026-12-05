@@ -188,9 +188,10 @@ export function useIssueTable({
   actions: IssueTableActions;
   address: TableAddress<View>;
   allItems: readonly Item[];
-  /** The clock a rolling Closed window was read against (`useTabReads`'s `closedAt`), or
-   *  undefined where no read holds one. */
-  closedAt: number | undefined;
+  /** The clock the table's Closed filter and its facet counts read the Closed window against:
+   *  the clock its read held (`useTabReads`'s `closedAt`), or the moment of the draw where no
+   *  read holds one (`ListingTable`). */
+  closedAt: number;
   /** The columns the table has, their widths and their minimums. */
   columnsLayout: LayoutColumns;
   counted: boolean;

@@ -17,7 +17,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
@@ -4838,24 +4838,26 @@ test("Done asks for no window the list route refuses: to before from lists no ro
   );
 });
 
-// R5: Done's non-paged rolling Closed read (here with a search) and the table's Closed filter
-// share the one held clock (`useTabReads`'s `closedAt`), so once the clock moves on past a row's
-// edge and a live write reads the listing again, that row stays listed and counted until the
-// reader changes the Closed filter.
-test("a non-paged rolling Closed window keeps rows of its held clock after the clock moves on, and resets when the window changes", async () => {
+// R5: Done's non-paged rolling Closed read (here with a search), the table's Closed filter, its
+// facet counts and Done's tab count share the one held clock (`useTabReads`'s `closedAt`). Within
+// the hour the clock holds, so a live write that reads the listing again lists and counts every
+// row of the held window, one a clock read at that write would leave out among them. The first
+// draw after an hour boundary, as in a background tab whose timer was held back, moves the clock
+// to now: the read and the filter move together, and a row past the window's edge leaves the
+// table and the counts. Changing the Closed filter resets the clock to now within the hour too.
+test("a non-paged rolling Closed window holds its clock within the hour, moves its read and its filter together at the first draw past an hour boundary, and resets when the window changes", async () => {
   const user = userEvent.setup();
-  const start = new Date("2026-11-17T12:30:00Z");
-  setSystemTime(start);
+  setSystemTime(new Date("2026-11-17T12:30:00Z"));
   restores.push(() => setSystemTime());
   const rows = [
-    // Closed 7 days less 2 hours before start: inside 7d at start, outside 7d three hours later.
+    // Closed 7 days less 2 hours before 12:30: inside 7d until 14:30.
     issue("CORE-1", {
       title: "Needle edge",
       status: "done",
       priority: 1,
       closed_at: "2026-11-10T14:30:00Z",
     }),
-    // Closed 7 days plus 15 minutes before start (inside the hour `hourStart` reads, outside 7d).
+    // Closed 7 days plus 15 minutes before 12:30 (inside the hour `hourStart` reads, outside 7d).
     issue("CORE-2", {
       title: "Needle too old",
       status: "done",
@@ -4868,39 +4870,122 @@ test("a non-paged rolling Closed window keeps rows of its held clock after the c
       priority: 2,
       closed_at: "2026-11-17T11:30:00Z",
     }),
+    // Closed 7 days less 10 minutes before 12:30: inside 7d until 12:40.
+    issue("CORE-5", {
+      title: "Needle minutes",
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-10T12:40:00Z",
+    }),
+    // Inside 7d until 15:40.
+    issue("CORE-6", {
+      title: "Needle reset",
+      status: "done",
+      priority: 2,
+      closed_at: "2026-11-10T15:40:00Z",
+    }),
   ];
   const { client, listing, page } = table(rows, "?view=done&f.closed=7d&q=Needle");
+  /** Where the latest read of the done issues starts. */
+  const readSince = () => listing.mock.calls.at(-1)?.[0]?.closed_since;
   await screen.findByRole("row", { name: "CORE-1 Needle edge" });
-  expect(listedKeys()).toEqual(["CORE-3", "CORE-1"]);
-  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
-  // Non-paged read: Done asked `listIssues`, not `listIssuePage` with `sort=-closed_at`.
-  expect(listing).toHaveBeenCalled();
+  expect(listedKeys()).toEqual(["CORE-3", "CORE-6", "CORE-1", "CORE-5"]);
+  expect(screen.getByRole("tab", { name: "Done, 4 issues, changed" })).toBeDefined();
+  // Non-paged read: Done asked `listIssues`, not `listIssuePage` with `sort=-closed_at`, from the
+  // start of the hour of the window's first moment.
   expect(page.mock.calls.filter(([options]) => options.sort === "-closed_at")).toHaveLength(0);
+  expect(readSince()).toBe("2026-11-10T12:00:00.000Z");
 
-  // Move the clock 3 hours on (past CORE-1's 7-day edge) and land a live close.
-  setSystemTime(new Date("2026-11-17T15:30:00Z"));
+  // 20 minutes on, within the hour, a live close reads the listing again. The held clock keeps
+  // CORE-5 in the table, in Done's count and in the Priority filter's counts.
+  setSystemTime(new Date("2026-11-17T12:50:00Z"));
   rows.push(
     issue("CORE-4", {
       title: "Needle late",
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-17T12:45:00Z",
+    })
+  );
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
+  await screen.findByRole("row", { name: "CORE-4 Needle late" });
+  expect(listedKeys()).toEqual(["CORE-4", "CORE-3", "CORE-6", "CORE-1", "CORE-5"]);
+  expect(screen.getByRole("tab", { name: "Done, 5 issues, changed" })).toBeDefined();
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 3 issues", "P2, 2 issues"]);
+  expect(readSince()).toBe("2026-11-10T12:00:00.000Z");
+
+  // 3 hours on, past three hour boundaries and CORE-1's edge, with no timer of the page's fired:
+  // the draw the next live close brings moves the clock to 15:30. The read starts at 15:00 seven
+  // days back and the filter at 15:30, so CORE-1 and CORE-5 leave the table and every count.
+  setSystemTime(new Date("2026-11-17T15:30:00Z"));
+  rows.push(
+    issue("CORE-7", {
+      title: "Needle later",
       status: "done",
       priority: 1,
       closed_at: "2026-11-17T15:25:00Z",
     })
   );
   await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
-  await screen.findByRole("row", { name: "CORE-4 Needle late" });
+  await screen.findByRole("row", { name: "CORE-7 Needle later" });
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-7", "CORE-4", "CORE-3", "CORE-6"]));
+  expect(screen.getByRole("tab", { name: "Done, 4 issues, changed" })).toBeDefined();
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 2 issues", "P2, 2 issues"]);
+  expect(readSince()).toBe("2026-11-10T15:00:00.000Z");
 
-  expect(listedKeys()).toEqual(["CORE-4", "CORE-3", "CORE-1"]);
-  expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
-  // Header filter counts read the same held clock, so P1 counts both CORE-4 and CORE-1.
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 2 issues", "P2, 1 issue"]);
-
-  // Changing the Closed filter resets the held clock to now: re-picking 7d drops CORE-1.
+  // Changing the Closed filter resets the held clock to now, within the hour too: re-picking 7d
+  // at 15:50 drops CORE-6.
+  setSystemTime(new Date("2026-11-17T15:50:00Z"));
   act(() => go("?view=done&f.closed=all&q=Needle"));
   await screen.findByRole("row", { name: "CORE-2 Needle too old" });
   act(() => go("?view=done&f.closed=7d&q=Needle"));
-  await waitFor(() => expect(listedKeys()).toEqual(["CORE-4", "CORE-3"]));
-  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-7", "CORE-4", "CORE-3"]));
+  expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
+});
+
+// R5: on a page that draws nothing else, the timer `useTabReads` sets for the next hour boundary
+// moves a rolling window's held clock there, so the read and the table's filter move on together
+// and a row past the window's edge leaves the table and Done's count.
+test("a rolling Closed window's held clock moves at the next hour boundary with no other draw, and its read and its filter move with it", async () => {
+  jest.useFakeTimers();
+  try {
+    setSystemTime(new Date("2026-11-17T12:30:00Z"));
+    restores.push(() => setSystemTime());
+    const rows = [
+      issue("CORE-3", {
+        title: "Needle recent",
+        status: "done",
+        priority: 2,
+        closed_at: "2026-11-17T11:30:00Z",
+      }),
+      // Inside 7d until 12:40.
+      issue("CORE-5", {
+        title: "Needle minutes",
+        status: "done",
+        priority: 1,
+        closed_at: "2026-11-10T12:40:00Z",
+      }),
+    ];
+    const { listing } = table(rows, "?view=done&f.closed=7d&q=Needle");
+    await screen.findByRole("row", { name: "CORE-5 Needle minutes" });
+    expect(listedKeys()).toEqual(["CORE-3", "CORE-5"]);
+    expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+    const reads = listing.mock.calls.length;
+
+    // Short of 13:00 the clock holds.
+    await jump(25 * 60_000);
+    expect(listedKeys()).toEqual(["CORE-3", "CORE-5"]);
+    expect(listing).toHaveBeenCalledTimes(reads);
+
+    // Past it, the timer moves the clock: the read starts at 13:00 seven days back, and CORE-5
+    // leaves.
+    await jump(10 * 60_000);
+    await waitFor(() => expect(listedKeys()).toEqual(["CORE-3"]));
+    expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
+    expect(listing.mock.calls.at(-1)?.[0]?.closed_since).toBe("2026-11-10T13:00:00.000Z");
+  } finally {
+    realClock();
+  }
 });
 
 /** The saved views alice keeps for CORE: Open narrowed to Todo, Done, and every status. */

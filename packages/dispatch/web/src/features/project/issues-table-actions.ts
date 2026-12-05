@@ -19,7 +19,12 @@ import { plainWrite, useWrites } from "../writes/write-store";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { buildItems, type Item, queuedInOrder, startNextWrites } from "./issues-table-model";
-import { stepsByWriteKey, useTableRecovery } from "./issues-table-recovery";
+import {
+  MOVE_STOPPED,
+  type MoveOutcome,
+  stepsByWriteKey,
+  useTableRecovery,
+} from "./issues-table-recovery";
 
 /** One step of an action: the issue it writes, its change, and the write key it was given. */
 interface Patch {
@@ -321,22 +326,25 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
       queued,
       async () => {
         // Refused here too: another tab can begin a move while the confirm is open. A move that
-        // ran to its end answers what it moved, so its record ends while this tab still holds the
-        // listing's lock (`recovery.begin`), and no tab finds it left behind.
-        const begun = await recovery.begin({ kind: "startNext", keys: queued }, async (record) => {
-          const ran = await runStartNext(record, items, (remaining, error) => {
-            // One step goes at a time, so the first of `remaining` is the one `apply` wrote. One
-            // the reader stopped may have moved up, which `apply`'s own words say, so it is not
-            // listed as one that did not.
-            const stopped = error instanceof Error && error.cause instanceof SendStoppedError;
-            const unmoved = stopped ? remaining.slice(1) : remaining;
-            const why = error instanceof Error ? error.message : String(error);
-            return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
-          });
-          return ran ? queued : undefined;
-        });
+        // ran to its end is `done`, so its record ends while this tab still holds the listing's
+        // lock (`recovery.begin`), and no tab finds it left behind.
+        const begun = await recovery.begin(
+          { kind: "startNext", keys: queued },
+          async (record): Promise<MoveOutcome<readonly string[]>> => {
+            const ran = await runStartNext(record, items, (remaining, error) => {
+              // One step goes at a time, so the first of `remaining` is the one `apply` wrote.
+              // One the reader stopped may have moved up, which `apply`'s own words say, so it
+              // is not listed as one that did not.
+              const stopped = error instanceof Error && error.cause instanceof SendStoppedError;
+              const unmoved = stopped ? remaining.slice(1) : remaining;
+              const why = error instanceof Error ? error.message : String(error);
+              return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
+            });
+            return ran ? { kind: "done", moved: queued } : MOVE_STOPPED;
+          }
+        );
         if (begun.kind === "refused") throw new Error(begun.text);
-        return begun.moved;
+        return begun.kind === "done" ? begun.moved : undefined;
       },
       clearSelection
     );
@@ -410,25 +418,30 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
     void perform(
       "Finished the interrupted action.",
       interrupted.keys,
-      () =>
-        recovery.resume(interrupted.id, async () => {
-          // The refused writes go again from Pending changes, writes of this action's all the
-          // same, each counting the bound of the press the action began under as it is sent
-          // (`settle`).
-          await recovery.settle(interrupted, actionPress.current);
-          if (!recovery.active(interrupted.id)) return undefined;
-          const record = recovery.current.current;
-          if (!record) return undefined;
-          const current = await listOpen();
-          if (!recovery.active(record.id)) return undefined;
-          await runStartNext(
-            record,
-            buildItems(current, () => "")
-          );
-          // Ran to its end while the record is still the one in hand: what it moved, so the
-          // record ends while this tab still holds the listing's lock (`recovery.resume`).
-          return recovery.active(record.id) ? record.keys : undefined;
-        }),
+      async () => {
+        const outcome = await recovery.resume(
+          interrupted.id,
+          async (): Promise<MoveOutcome<readonly string[]>> => {
+            // The refused writes go again from Pending changes, writes of this action's all the
+            // same, each counting the bound of the press the action began under as it is sent
+            // (`settle`).
+            await recovery.settle(interrupted, actionPress.current);
+            if (!recovery.active(interrupted.id)) return MOVE_STOPPED;
+            const record = recovery.current.current;
+            if (!record) return MOVE_STOPPED;
+            const current = await listOpen();
+            if (!recovery.active(record.id)) return MOVE_STOPPED;
+            await runStartNext(
+              record,
+              buildItems(current, () => "")
+            );
+            // Ran to its end while the record is still the one in hand: `done`, so the record
+            // ends while this tab still holds the listing's lock (`recovery.resume`).
+            return recovery.active(record.id) ? { kind: "done", moved: record.keys } : MOVE_STOPPED;
+          }
+        );
+        return outcome.kind === "done" ? outcome.moved : undefined;
+      },
       clearSelection
     ).finally(unwatch);
   };

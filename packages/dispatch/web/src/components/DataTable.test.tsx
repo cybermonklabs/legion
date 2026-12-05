@@ -640,6 +640,41 @@ test.each([
   expect(toggle).toHaveAccessibleName(heading);
 });
 
+// A heading line that leaves the table under the reader's own press: the heading of a group whose
+// rows began on the page before, repeated at page 2's top, is the one its toggle takes away. Its
+// press folds that group, whose rows leave page 2, and its heading with them, which the page
+// before keeps. The focus the press left on that toggle goes to the toggle of the heading line now
+// at its place, page 2's first, rather than to the table's own stop. Page 1: the eu heading and 9
+// of eu's 12 rows; page 2: eu continued, 3 eu rows, the us heading and 6 of its 20 rows. With eu
+// folded, page 2 holds us rows 9 to 18 under the us heading, continued.
+test("folding the continued heading at a page's top hands the focus to the heading line now at its place", async () => {
+  const user = userEvent.setup();
+  const deploys = (region: string, count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${region}${index + 1}`,
+      minutes: index,
+      region,
+      service: `service ${index + 1}`,
+      state: "live",
+    }));
+  draw(
+    <Deploys
+      groupOrder={(_column, a, b) => a.localeCompare(b)}
+      grouping={["region"]}
+      pageSize={10}
+      rows={[...deploys("eu", 12), ...deploys("us", 20)]}
+    />
+  );
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  await user.click(screen.getByRole("button", { name: "Next ›" }));
+  const continued = within(table).getByRole("button", { name: "Collapse eu, continued" });
+  act(() => continued.focus());
+  await user.keyboard("{Enter}");
+  expect(continued.isConnected).toBe(false);
+  expect(listed(table)).toEqual(Array.from({ length: 10 }, (_, index) => `us${index + 9}`));
+  expect(within(table).getByRole("button", { name: "Collapse us, continued" })).toHaveFocus();
+});
+
 test("says the caller's own words when no row is listed", async () => {
   draw(<Deploys rows={[]} />);
 

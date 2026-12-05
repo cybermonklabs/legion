@@ -97,7 +97,7 @@ test("the List's P0 filter keeps an inherited P0 alongside its own P0s", () => {
   );
   const p0 = [{ id: "priority", value: ["0"] }];
   expect(
-    rows.filter((row) => matchesFilters(row, p0)).map(({ issue }) => issue.key),
+    rows.filter((row) => matchesFilters(row, p0, Date.now())).map(({ issue }) => issue.key),
     "List issues kept by the P0 filter"
   ).toEqual(["ACME-1", "ACME-2"]);
 });
@@ -108,7 +108,7 @@ test("labels require every picked value case-insensitively, alongside a Title fi
     { id: "title", value: "SEARCH" },
   ];
   expect(
-    items.filter((item) => matchesFilters(item, filters)).map((item) => item.issue.key)
+    items.filter((item) => matchesFilters(item, filters, Date.now())).map((item) => item.issue.key)
   ).toEqual(["CORE-1"]);
 });
 
@@ -129,12 +129,12 @@ test("facet counts apply search and every other filter, not their own", () => {
     { id: "labels", value: ["backend"] },
   ];
   // The project's own spelling of a label is the facet, in the table as on the Board.
-  expect([...facetCounts(items, "labels", filters, "search")]).toEqual([
+  expect([...facetCounts(items, "labels", filters, "search", Date.now())]).toEqual([
     ["FrontEnd", 1],
     ["backend", 1],
     ["legion", 1],
   ]);
-  expect([...facetCounts(items, "status", filters, "search")]).toEqual([
+  expect([...facetCounts(items, "status", filters, "search", Date.now())]).toEqual([
     ["todo", 1],
     ["testing", 1],
   ]);
@@ -282,10 +282,10 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
     (row) => row.key === "B"
   );
   const picked = [{ id: "claim", value: [UNCLAIMED_FACET] }];
-  expect(rows.filter((row) => matchesFilters(row, picked)).map((row) => row.issue.key)).toEqual([
-    "B",
-  ]);
-  expect([...facetCounts(rows, "claim", [], "")]).toEqual([
+  expect(
+    rows.filter((row) => matchesFilters(row, picked, Date.now())).map((row) => row.issue.key)
+  ).toEqual(["B"]);
+  expect([...facetCounts(rows, "claim", [], "", Date.now())]).toEqual([
     ["one", 1],
     ["Nobody", 1],
     [UNCLAIMED_FACET, 1],
@@ -349,8 +349,8 @@ test("the Key column filters by typed text", () => {
   expect(key?.kind).toBe("text");
   const item = buildItems([issue("CORE-12")], () => "")[0];
   if (item === undefined) throw new Error("no item");
-  expect(matchesFilters(item, [{ id: "key", value: "re-1" }])).toBe(true);
-  expect(matchesFilters(item, [{ id: "key", value: "CORE-9" }])).toBe(false);
+  expect(matchesFilters(item, [{ id: "key", value: "re-1" }], Date.now())).toBe(true);
+  expect(matchesFilters(item, [{ id: "key", value: "CORE-9" }], Date.now())).toBe(false);
 });
 
 // I3: a number inside a name reads as a number, and the empty group reads last.
@@ -651,7 +651,7 @@ const showOf = (id: string) => {
 };
 const keysWhere = (filters: { id: string; value: unknown }[], context?: ItemContext) =>
   legionRows(context)
-    .filter((item) => matchesFilters(item, filters, undefined, NOW))
+    .filter((item) => matchesFilters(item, filters, NOW))
     .map((item) => item.issue.key);
 
 test("each card column picks what the rows' cards hold, in the board's words and order", () => {

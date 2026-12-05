@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, mock, spyOn } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,7 +26,8 @@ import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { descriptionsDrawn, recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { rowsWithEnds } from "../../__tests__/row-ends";
 import {
   answerPriorityPatches,
   namesStored,
@@ -142,6 +143,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
+/** Each row, and each row's own `test.each` row, ends inside its own body with the end its page
+ *  leaves for it (`page`, `rowsWithEnds`). */
+const { end: endRow, test } = rowsWithEnds();
+
 /** The listing route as the server answers it: `advances` keeps the issues advancing any of the
  *  ids it names, `none` those advancing none and `any` those advancing one; `status` keeps the
  *  issues standing in one of its statuses; `open` leaves the closed out; and the move into
@@ -239,10 +244,10 @@ function page(
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
   // The row builds it after the row is drawn, and a build that ends after a test row's last wait
-  // sets the page's state outside act, which fails that test row: so a test whose page draws a
-  // description, a row drawn again included, waits for that editor to hold its text
-  // (`editors.named`) before it ends.
+  // sets the page's state outside act, which fails that test row: so every test row ends, inside
+  // its own body, once each description the page draws holds its editor (`descriptionsDrawn`).
   const editors = recordedEditors();
+  endRow(descriptionsDrawn);
   // What runs in the commit the next read the page takes draws, before the page's effects: after
   // the page's render of it, before the page's effects take it in (`beforeEffects`).
   const { beforeEffects, step } = stepBeforeEffects();
@@ -1874,7 +1879,7 @@ function keepRefused(key: string, attribute: "description" | "title", text: stri
 // priority's own page takes it.
 test("a refused description of a row the table does not draw stays on the shell's line, the row drawn again takes it, and a refused title stays there", async () => {
   const user = userEvent.setup();
-  const { client, editors } = page(FIFTEEN);
+  const { client } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
@@ -1900,7 +1905,6 @@ test("a refused description of a row the table does not draw stays on the shell'
   expect(within(kept).getByText("Mine.")).toBeDefined();
   expect(row("resumed-rename")).toMatchObject({ claimed: false, status: "refused" });
   expect(screen.queryByRole("alert", { name: /^Title of/ })).toBeNull();
-  await editors.named("Description of #2");
 });
 
 test("a description is written on the open row: the empty editor under the prompt that says none is", async () => {
