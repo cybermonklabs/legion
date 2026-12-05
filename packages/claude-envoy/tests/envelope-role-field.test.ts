@@ -15,6 +15,7 @@ import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   FakeNotifier,
+  openDelivery,
   sessionOptions,
   useScratchState,
   waitFor,
@@ -57,7 +58,9 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    expect(await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) })).toBe(true)
+    expect(
+      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+    ).toBe(true)
     return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutRole)

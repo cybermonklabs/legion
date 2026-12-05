@@ -437,8 +437,7 @@ export function shellCommandMessage(report: string): string {
 }
 
 /** The answer a `!` nothing ran for: the person's line as they sent it, the separator, and the
- *  one sentence saying why nothing ran. The three refusals below are this text and a reason, so
- *  the shape a refusal has is written here alone. */
+ *  one sentence saying why nothing ran. */
 function shellCommandRefusal(line: string, why: string): string {
   return `${line}${SHELL_COMMAND_REPORT_SEPARATOR}The command was not run: ${why}`;
 }
@@ -463,3 +462,6 @@ export function shellCommandShutdownReport(line: string): string {
 export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
+
+export const SHELL_COMMAND_LATE_REPLY =
+  "The command was not run: it did not return to this session before the 60-second deadline.";
