@@ -1,5 +1,5 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { DispatchQueryClient } from "../../api/query-client";
@@ -18,9 +18,14 @@ function TestHarness(): ReactNode {
   );
 }
 
+/** What a render hands a case: the render's own result, and the query client its ui is under.
+ *  Written out, since the type a spread of the result infers names `pretty-format`, which this
+ *  package does not depend on, so the declarations could not be written (TS2742). */
+type Rendered = RenderResult & { queryClient: QueryClient };
+
 /** `ui` under a query client of its own, which the cases that stop a late write reach through
  *  the returned `queryClient` as the shell's indicator does. */
-export function renderWith(ui: ReactNode) {
+export function renderWith(ui: ReactNode): Rendered {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -31,7 +36,7 @@ export function renderWith(ui: ReactNode) {
   };
 }
 
-export function renderHarness() {
+export function renderHarness(): Rendered {
   return renderWith(<TestHarness />);
 }
 

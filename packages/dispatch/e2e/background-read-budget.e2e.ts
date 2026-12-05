@@ -1,6 +1,8 @@
 /** The built page's background budget, measured from the real Dispatch server's request lines.
  *  Real writes arrive over /ws/live, real reference queries wait for the browser's IndexedDB
- *  bucket, and PostgreSQL answers every read. A recording cannot measure these starts or debt. */
+ *  bucket, and PostgreSQL answers every read. A recording cannot measure these starts or debt.
+ *  @stack real the Dispatch server's request lines time each background start, /ws/live delivers
+ *  real writes and PostgreSQL answers every read */
 import { setTimeout as delay } from "node:timers/promises";
 
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";

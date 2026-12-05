@@ -1,3 +1,5 @@
+/** @stack real types into the live document over the plain-HTTP origin, and its two tabs share
+ *  one background budget while the server delivers real corrections over /ws/live */
 import { createComment, createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import {
   bob,
