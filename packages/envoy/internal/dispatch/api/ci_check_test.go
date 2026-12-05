@@ -405,7 +405,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 			expectRefusal(t, "a retype setting its attributes", applyOp(t, handler, id, map[string]any{
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
-			broken.failNextLoad(id)
+			broken.failNextLoad(t, id)
 			expectRefusal(t, "a rebuild from markdown", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := documentMarkdown(t, handler, id); after != before {
@@ -522,7 +522,7 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 	}
 
 	restore := useTheNextReleasesManifest(t)
-	writeBrowserDocument(t, documents, id, strings.Join([]string{
+	writeBrowserDocument(t, handler, documents, id, strings.Join([]string{
 		ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
 		ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
 		ciCheckBlock("c3", ciCheckBreaks[0].markdown+" "+ciRepoWidgets),
@@ -532,7 +532,7 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 	restore()
 	assertSettled("the browser's write settled")
 
-	writeBrowserDocument(t, documents, id, documentMarkdown(t, handler, id)+"\nLater.\n")
+	writeBrowserDocument(t, handler, documents, id, documentMarkdown(t, handler, id)+"\nLater.\n")
 	settle("an edit elsewhere")
 	assertSettled("an edit elsewhere settled")
 }
