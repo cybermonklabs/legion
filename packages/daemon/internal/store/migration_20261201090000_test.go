@@ -263,7 +263,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // the close. LEGION-218's retro was stopped by the merger's return while the issue is back in
 // implementing and keeps its retro's start like any other ended retro in the workflow. LEGION-219
 // is done with its retro stopped by the merger's return and keeps its row as it is, proving the
-// check stays open to 'return'. What this release queued for the in-workflow retros goes:
+// check stays open to 'return'. LEGION-220 stands in the second run a next change started, and its
+// first run's retro beside the merge, stopped by that next change, keeps its row as it is, an
+// earlier run's, proving the check stays open to 'next_change'. What this release queued for the
+// in-workflow retros goes:
 // LEGION-214's retro_bound row and its claim's serving retro, LEGION-215's supervise start and its
 // released claim's pending delivery. LEGION-214's retro step row stays open, as the release before
 // leaves a run open beside another. LEGION-216's retro after its close, open, with its queued rows
@@ -301,6 +304,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		{issue("LEGION-217", 2, phase.Implementing, nil, "in_progress"), record.RetroEndTodo},
 		{issue("LEGION-218", 1, phase.Implementing, nil, "in_progress"), record.RetroEndReturn},
 		{issue("LEGION-219", 1, phase.Done, nil, "done"), record.RetroEndReturn},
+		{issue("LEGION-220", 2, phase.Implementing, nil, "in_progress"), record.RetroEndNextChange},
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		enqueue := func(key string, payload record.OutboxPayload) error {
@@ -407,7 +411,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		steps = `select issue || ' ' || kind || ' ' || run from step_starts order by issue, kind`
 	)
 	before := rowsByFirstWord(t, store, runs)
-	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1"} {
+	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1", "LEGION-220/1"} {
 		if strings.HasPrefix(before[run], "null|") || strings.HasSuffix(before[run], "|"+unopened) {
 			t.Fatalf("%s before the way back = %q, want its retro started and its retro of no phase opened", run, before[run])
 		}
@@ -438,6 +442,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		{"LEGION-217/2", before["LEGION-217/2"], "the run the todo started, whose retro the release before has not opened"},
 		{"LEGION-218/1", returnStart + "|" + unopened, "its retro beside the merge ended by the merger's return while back in implementing, so it is cleared like any ended retro in the workflow and keeps retro_started_at"},
 		{"LEGION-219/1", before["LEGION-219/1"], "a done issue whose retro ended by the merger's return keeps its row and cause, and the check stays open to 'return'"},
+		{"LEGION-220/1", before["LEGION-220/1"], "an earlier run's retro beside the merge that a next change ended keeps its row and cause, and the check stays open to 'next_change'"},
 	} {
 		if after[want.run] != want.row {
 			t.Errorf("%s after the way back = %q, want %q: %s", want.run, after[want.run], want.row, want.reading)
@@ -458,11 +463,15 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		t.Errorf("the retro step rows after the way back = %v, want %v: the release before holds several runs of an issue open at once and ends LEGION-214's retro at its next settle of the issue", got, want)
 	}
 	wayBackDroppedTheMark(t, store)
-	// Roll-forward re-applies 20261201090000 cleanly over the kept 'return' row (LEGION-219).
+	// Roll-forward re-applies 20261201090000 cleanly over the kept 'return' and 'next_change' rows
+	// (LEGION-219, LEGION-220).
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if afterForward := rowsByFirstWord(t, store, runs)["LEGION-219/1"]; afterForward != before["LEGION-219/1"] {
-		t.Errorf("LEGION-219/1 after roll-forward = %q, want %q", afterForward, before["LEGION-219/1"])
+	forward := rowsByFirstWord(t, store, runs)
+	for _, run := range []string{"LEGION-219/1", "LEGION-220/1"} {
+		if forward[run] != before[run] {
+			t.Errorf("%s after roll-forward = %q, want %q", run, forward[run], before[run])
+		}
 	}
 }

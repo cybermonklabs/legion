@@ -26,9 +26,10 @@ const (
 )
 
 // RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
-// (RetroEndBound), the issue's return to `todo` (RetroEndTodo), or the merger's return of the
-// issue out of merging (RetroEndReturn). It is "" exactly where the outcome is, while the retro is
-// open.
+// (RetroEndBound), the issue's return to `todo` (RetroEndTodo), the merger's return of the issue
+// out of merging (RetroEndReturn), or the start of a next change of the issue, which takes it into
+// a new generation while an earlier run's retro beside the merge is open (RetroEndNextChange). It
+// is "" exactly where the outcome is, while the retro is open.
 type RetroEndCause string
 
 const (
@@ -36,6 +37,11 @@ const (
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
 	RetroEndReturn RetroEndCause = "return"
+	// RetroEndNextChange is the end of a run's open retro beside the merge at the start of the
+	// issue's next change (workflow's StartNextChange), which leaves verifying for a new generation
+	// whose issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of one
+	// at the merger's return out of merging.
+	RetroEndNextChange RetroEndCause = "next_change"
 )
 
 // RunRetro is the one row of table run_retros for an issue and a run (its generation): when the
@@ -93,7 +99,8 @@ func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
 // EndedHow is how the retro of no phase of an ended row ended, as a refusal of a report that came
 // after its end names it: by its report, at its bound (that moment, in UTC) with no report, when
-// the issue was set back to todo, or when the merger sent the work back.
+// the issue was set back to todo, when the merger sent the work back, or when a next change of the
+// issue started.
 func (r RunRetro) EndedHow() string {
 	switch r.EndedBy {
 	case RetroEndBound:
@@ -102,6 +109,8 @@ func (r RunRetro) EndedHow() string {
 		return "when the issue was set back to todo"
 	case RetroEndReturn:
 		return "when the merger sent the work back"
+	case RetroEndNextChange:
+		return "when a next change of the issue started"
 	}
 	return "by its report"
 }
@@ -180,12 +189,14 @@ func (s *Postgres) DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string,
 
 // RetroTaskHolds is whether issue, as the record holds it, takes the task of the open retro of its
 // run run, a task of no phase: out of the workflow, the retro after its close; or standing in
-// merging at that run's generation (StandsAt), the retro beside the merge, which goes on while a
-// hold keeps the issue there until the merge goes on. Anywhere else in the workflow the issue
-// takes no retro task: a return out of merging stops the open retro beside the merge, and a todo
-// into a new run ends any open retro.
+// merging or verifying at that run's generation (StandsIn), the retro beside the merge, which goes
+// on while a hold keeps the issue in merging until the merge goes on, and after the merge while
+// the issue waits in verifying for its close, which the retro does not hold. Anywhere else in the
+// workflow the issue takes no retro task: a return out of merging stops the open retro beside the
+// merge (verifying has no move back), a todo into a new run ends any open retro, and a later run,
+// a next change's among them, takes no task of an earlier run's retro.
 func RetroTaskHolds(issue Issue, run uint64) bool {
-	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run
+	return !InWorkflow(issue) || StandsIn(issue, phase.Merging, phase.Verifying) && issue.Generation == run
 }
 
 // RetroName is what each text an agent or an operator reads calls the retro of no phase of run
@@ -263,7 +274,8 @@ func (s *Postgres) NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue s
 
 // OpenRetroOfIssue is the issue's open retro after a close, nil for none. An issue holds one at
 // most: the close opens one only on its newest run, and the issue's next run ends it first
-// (RetroEndTodo); were there two, the newest run's is the one answered.
+// (RetroEndTodo, or RetroEndNextChange at a next change); were there two, the newest run's is the
+// one answered.
 func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros
 		where issue = $1 and opened_at is not null and ended_at is null order by generation desc limit 1`, issue))

@@ -26,7 +26,7 @@ const heldParentNeverReleased = "LEGION-211"
 // or the retro alone on a run whose row holds retro_beside_merge false, with
 // (intake.HeldParentRetroStarts), written out so the words are held here.
 const retroHeldStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the

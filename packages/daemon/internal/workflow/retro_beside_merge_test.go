@@ -208,11 +208,12 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 
 // The retro beside the merge holds neither the merge nor the close. While it is open in merging,
 // the implementer's request_backward_move is refused, since the implementer works no phase there,
-// and changes nothing. The pull request then merges while the retro is open: the child closes at
-// the merge, done, and its close spares the retro's agent, its claim and its session, with no
-// IssueSuspend, and leaves the retro and its step row open. The retro's later report is taken: it
-// ends the run's record passed, ends the retro's step row and rates the plan on its record, and
-// moves nothing: the issue stays done and no status or start is queued.
+// and changes nothing. The pull request then merges while the retro is open: the child waits in
+// verifying, its status testing, its close waiting for its checks, and the merge stops none of its
+// claims, the retro's agent's among them, queues no IssueSuspend, and leaves the retro and its step
+// row open. The retro's later report is taken while the child verifies: it ends the run's record
+// passed, ends the retro's step row and rates the plan on its record, and moves nothing: the issue
+// stays in verifying and no status or start is queued.
 func TestRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -237,20 +238,20 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 	merge := lastOutboxID(t, r.pool)
 	r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Done || issue.Status != record.DoneStatus {
-		t.Fatalf("the child after its merge stands in %s, %s; want done at the merge, its retro still open", issue.Phase, issue.Status)
+	if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
+		t.Fatalf("the child after its merge stands in %s, %s; want verifying, testing, at the merge, its retro still open", issue.Phase, issue.Status)
 	}
 	if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() {
 		t.Fatalf("the run_retros row after the merge = %+v, want the retro still open", row)
 	}
 	if starts, ends, _ := retroStepsSince(t, r.pool, "LEGION-209", merge); len(starts) != 0 || len(ends) != 0 {
-		t.Fatalf("the retro's step row at the close: starts %+v, ends %+v; want neither", starts, ends)
+		t.Fatalf("the retro's step row at the merge: starts %+v, ends %+v; want neither", starts, ends)
 	}
 	assertSpared(t, r.pool, "LEGION-209", merge, claim.RoleImplementer)
 
 	report := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-209", 3); result.Refusal != nil {
-		t.Fatalf("the retro's report after the close was refused: %+v", result.Refusal)
+		t.Fatalf("the retro's report while the child verifies was refused: %+v", result.Refusal)
 	}
 	if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
 		t.Fatalf("the run_retros row after the report = %+v, want it ended passed by the report", row)
@@ -259,8 +260,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 	if len(ends) != 1 || resultOf(ends[0]) != string(ResultPassed) || len(rated) != 1 || rated[0].PlanRating.Rating != 4 {
 		t.Fatalf("the retro's step records after the report: ends %+v, ratings %+v; want one end, passed, and the plan rated 4", ends, rated)
 	}
-	if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Done || issue.Status != record.DoneStatus {
-		t.Fatalf("the child after the report stands in %s, %s; want it done as its merge left it", issue.Phase, issue.Status)
+	if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
+		t.Fatalf("the child after the report stands in %s, %s; want it in verifying, testing, as its merge left it", issue.Phase, issue.Status)
 	}
 	if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), report); len(got) != 0 {
 		t.Fatalf("the report queued %d status writes, want none: it moves nothing", len(got))
@@ -345,7 +346,7 @@ func TestOneRetroForEachRun(t *testing.T) {
 	}
 
 	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
-	issueStandsIn(t, r.pool, key, phase.Done)
+	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
 // The merger's claim fails while the retro beside the merge runs: the issue is held from merging,
@@ -448,7 +449,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its merge and its retro " +
 			"while these issues beneath it are still in the workflow: LEGION-209. " +
-			"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 			record.StatusNotTakenYet + " " + record.EndChildRule}}
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
@@ -530,10 +531,12 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 
 // A pull request GitHub merged while its issue stood in accepting leaves the merger nothing to
 // merge: the owner's sign-off moves the issue into merging, starts no merger (record.MergedInMerging)
-// and closes it at once, in the same transition that gives the implementer the retro beside the
-// merge. The retro's task must not tell its agent that the issue is not closed and that the merger
-// merges its pull request beside the retro: no merger runs, the pull request is merged already, and
-// the issue is done when the task is delivered.
+// and takes the merge at once (closeMerged), which stands the issue in verifying for its close, in
+// the same transition that gives the implementer the retro beside the merge. The retro's task
+// (retroMergedTask) says the issue waits in verifying until its checks pass, and must not tell its
+// agent that the merger merges its pull request beside the retro, since no merger runs, nor that
+// the issue is closed, since it is not: its close waits for its checks. Its control: the retro
+// after the close's sentence back in the task of such a retro.
 func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -547,7 +550,7 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
-	issueStandsIn(t, r.pool, key, phase.Done)
+	issueStandsIn(t, r.pool, key, phase.Verifying)
 	supervises := supervisesSince(t, r.pool, key, mark)
 	if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 		t.Fatalf("starts of the merger of a pull request merged before the sign-off = %+v, want none", mergers)
@@ -556,9 +559,13 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	if len(retros) != 1 {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", retros)
 	}
-	for _, wrong := range []string{"This issue is not closed", "the merger merges its pull request beside this retro"} {
+	const waits = "This issue is not closed: its pull request merged before the merge's start, so no merger runs, and the issue waits in verifying until its checks pass."
+	if !strings.Contains(retros[0].Task, waits) {
+		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, waits)
+	}
+	for _, wrong := range []string{"This issue is closed", "the merger merges its pull request beside this retro"} {
 		if strings.Contains(retros[0].Task, wrong) {
-			t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off and which is done, = %q; want it not to say %q",
+			t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off and which verifies, = %q; want it not to say %q",
 				key, retros[0].Task, wrong)
 		}
 	}
@@ -644,8 +651,9 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 // held from retro on the line of a run whose row holds retro_beside_merge false, and from merging on
 // the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
 // hold (StartHeldRetro) moves the parent into merging on the merge already made: it starts no
-// merger, gives the implementer the retro with the task of a retro after a close, and closes the
-// parent.
+// merger, gives the implementer the retro beside the merge, whose task says the parent waits in
+// verifying (retroMergedTask), and takes the merge, which stands the parent in verifying for its
+// close on its checks.
 func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -699,15 +707,16 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if !started {
 			t.Fatalf("the release of %s once Dispatch shows %s done started nothing, want its merge and its retro", key, heldParentNeverReleased)
 		}
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Done || after.Status != record.DoneStatus {
-			t.Fatalf("%s after the release stands in %s, status %s; want it closed on the merge already made", key, after.Phase, after.Status)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {
+			t.Fatalf("%s after the release stands in %s, status %s; want it in verifying, testing, on the merge already made", key, after.Phase, after.Status)
 		}
 		supervises := supervisesSince(t, pool, key, mark)
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger at the release = %+v, want none: the pull request merged already", mergers)
 		}
-		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "This issue is closed") {
-			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue is closed", retros)
+		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "the issue waits in verifying until its checks pass") ||
+			strings.Contains(retros[0].Task, "This issue is closed") {
+			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue waits in verifying and never that it is closed", retros)
 		}
 	})
 }
@@ -849,10 +858,10 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 // of #42 (waitsToCloseOnMerge), which GitHub never sends again, so #43 is not recorded over it, on
 // both lines: held from retro on the line of a run whose row holds retro_beside_merge false, and
 // from merging on the line of the retro beside the merge. Once Dispatch shows the child done, the
-// release of the hold leads the parent into merging, where the merge of #42 closes it with no
-// merger started: at the release itself on the line of the retro beside the merge
-// (StartHeldRetro), and on a run whose row holds false at the completion of the retro the release
-// starts.
+// release of the hold leads the parent into merging, where the merge of #42 is taken with no
+// merger started (closeMerged), which stands the parent in verifying for its close: at the release
+// itself on the line of the retro beside the merge (StartHeldRetro), and on a run whose row holds
+// false at the completion of the retro the release starts.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -911,17 +920,17 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		return mark
 	}
-	// closedOnTheMerge fails unless key is closed on the merge of #42 and the rows since mark start
-	// no merger.
-	closedOnTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
+	// takesTheMerge fails unless key's merge of #42 was taken, standing it in verifying, status
+	// testing, for its close on its checks, and the rows since mark start no merger.
+	takesTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
 		t.Helper()
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Done || after.Status != record.DoneStatus {
-			t.Fatalf("%s stands in %s, status %s; want it closed on the merge of #42", key, after.Phase, after.Status)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {
+			t.Fatalf("%s stands in %s, status %s; want it in verifying, testing, on the merge of #42", key, after.Phase, after.Status)
 		}
 		if mergers := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger since the release = %+v, want none: #42 merged already", mergers)
 		}
-		mergedHolds(t, pool, "at its close")
+		mergedHolds(t, pool, "in verifying")
 	}
 	loggingEngine := func() (*Engine, *testlog.Buffer) {
 		engine, logged := returnEngine(), &testlog.Buffer{}
@@ -943,7 +952,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		mergedHolds(t, pool, "in the retro the release started")
 		move(t, pool, engine, key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-		closedOnTheMerge(t, pool, engine, mark)
+		takesTheMerge(t, pool, engine, mark)
 	})
 
 	t.Run("on the line of the retro beside the merge", func(t *testing.T) {
@@ -956,7 +965,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		mark := opensAfterTheMerge(t, pool, engine, logged, phase.Merging)
 
-		closedOnTheMerge(t, pool, engine, mark)
+		takesTheMerge(t, pool, engine, mark)
 	})
 }
 
