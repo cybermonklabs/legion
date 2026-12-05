@@ -179,6 +179,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	// The takeover grant's answer is the session delivery's, as main.go wires it.
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
 	observer, err := bus.ConnectSessionConsumers([]string{sessionsURL}, 0, nil, heldClient(t)...)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/url"
@@ -25,7 +26,8 @@ import (
 // the container's log (ghContainerLog): one every ghCallReportEvery while gh runs and one when the
 // call ends. The agent that ran the call reads none of them; docs/deployment.md names their
 // fields. gh is a program of its own, so no transport of this process sees its requests: gh's own
-// request lines do (gh_calls_filter.go), which runGhChild reads out of gh's output (ghStreamsOf).
+// request lines do (gh_calls_filter.go), which runGhChild reads out of gh's output (ghStreamsOf),
+// and the guard's in-process visibility read out of its own gh's (ghGuardRead).
 // A caller's own GH_DEBUG never reaches gh (ghChildKeeps): gh's debug output reaches no caller.
 const ghDebugValue = "1"
 
@@ -68,7 +70,9 @@ const (
 	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
 	// of the call log, since the call that ran the guard writes one naming the read's source; its
 	// counts go to that call's line (handGuardCounts), or, where that call names no file for them,
-	// on a line of its own.
+	// on a line of its own. Its gh's output is the guard's, not the caller's, so runGhChild keeps
+	// no stderr tail of it (ghStderrTail) and records no TLS handshake timeout from it (the guard
+	// tells its own).
 	ghKindGuardRead
 )
 
@@ -329,8 +333,14 @@ func (c *ghCallRecord) startReporting() {
 	}()
 }
 
-// end writes the call's logs, by its kind, with the status it exits with.
+// end writes the call's logs, by its kind, with the status it exits with, and closes the
+// container's log where a line of the call opened it (writeLine), whichever path it ends on.
 func (c *ghCallRecord) end(status int) {
+	defer func() {
+		if c.sink != nil {
+			_ = c.sink.Close()
+		}
+	}()
 	if c.stop != nil {
 		close(c.stop)
 		<-c.stopped
@@ -354,9 +364,6 @@ func (c *ghCallRecord) end(status int) {
 		}
 	}
 	c.report(true, status)
-	if c.sink != nil {
-		_ = c.sink.Close()
-	}
 }
 
 // report writes the call's line: what it made since its last line that was written.
@@ -413,6 +420,87 @@ func (c *ghCallRecord) writeLine(data []byte) bool {
 	}
 	_, err := c.sink.Write(data)
 	return err == nil
+}
+
+const ghCallLogBytes = 1 << 20
+
+func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
+	state := env["XDG_STATE_HOME"]
+	if state == "" {
+		return
+	}
+	dir := filepath.Join(state, "legion-gh")
+	if !ghStateDir(dir, os.Getuid()) {
+		return
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "calls.log.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if err := lock.Chmod(0o600); err != nil {
+		return
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+
+	path := filepath.Join(dir, "calls.log")
+	log, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	if err := log.Chmod(0o600); err == nil {
+		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s visibility=%s status=%d\n",
+			time.Now().UTC().Format(time.RFC3339Nano),
+			ghCallLogValue(env["LEGION_ROLE"]),
+			ghCallLogValue(env["LEGION_ISSUE"]),
+			ghCallLogValue(repo),
+			ghCallLogValue(commandPath),
+			ghCallLogValue(visibility),
+			status,
+		)
+	}
+	_ = log.Close()
+	trimGhCallLog(path)
+}
+
+func ghCallLogValue(value string) string {
+	return strconv.Quote(ghCallLogCut(value))
+}
+
+// ghCallLogCut is value cut to the first 256 bytes, which a field of the call log, and of a call's
+// line on the container's log, holds at most.
+func ghCallLogCut(value string) string {
+	const max = 256
+	if len(value) > max {
+		value = value[:max]
+	}
+	return value
+}
+
+func trimGhCallLog(path string) {
+	log, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	info, err := log.Stat()
+	if err != nil || info.Size() <= ghCallLogBytes {
+		return
+	}
+	if _, err := log.Seek(info.Size()-ghCallLogBytes, io.SeekStart); err != nil {
+		return
+	}
+	kept, err := io.ReadAll(io.LimitReader(log, ghCallLogBytes))
+	if err != nil {
+		return
+	}
+	if cut := bytes.IndexByte(kept, '\n'); cut >= 0 {
+		kept = kept[cut+1:]
+	}
+	ghReplaceFile(path, ".calls-", kept)
 }
 
 // ghShimSearch bounds the walk up the process tree to the role's shim.

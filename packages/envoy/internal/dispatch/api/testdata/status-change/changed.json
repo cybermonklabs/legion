@@ -29,6 +29,7 @@
       "route": null,
       "repo": null,
       "resolved_repo": null,
+      "due_date": null,
       "created_by": {
         "kind": "user",
         "id": "alice",
@@ -77,6 +78,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -125,6 +127,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -173,6 +176,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",

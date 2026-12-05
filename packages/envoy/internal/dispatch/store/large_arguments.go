@@ -32,8 +32,6 @@ const keptArgumentSlots = 64
 // millisecond; a connection that has not answered it in a second is closed instead.
 const argumentReleaseTimeout = time.Second
 
-// largeArgumentsKey is the key in a connection's CustomData under which argumentReleaser records
-// how many encoded arguments the connection may keep from a large statement.
 const largeArgumentsKey = "dispatch.store.largeArguments"
 
 // argumentReleaser makes a pooled connection give back the encoded arguments of its last large
@@ -89,8 +87,6 @@ const largeArgumentsKey = "dispatch.store.largeArguments"
 // cannot drive, binds each asset as bytes (dashboard.storeAssets).
 type argumentReleaser struct{}
 
-// withArgumentRelease returns tracer with argumentReleaser added: argumentReleaser alone when
-// tracer is nil, otherwise both through pgx's multitracer.
 func withArgumentRelease(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if tracer == nil {
 		return argumentReleaser{}
@@ -98,13 +94,11 @@ func withArgumentRelease(tracer pgx.QueryTracer) pgx.QueryTracer {
 	return multitracer.New(tracer, argumentReleaser{})
 }
 
-// TraceQueryStart implements pgx.QueryTracer.
 func (argumentReleaser) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	markLargeArguments(conn, data.Args)
 	return ctx
 }
 
-// TraceQueryEnd implements pgx.QueryTracer.
 func (argumentReleaser) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // TraceBatchStart implements pgx.BatchTracer. pgx encodes a batch's queries one after another with
@@ -118,14 +112,10 @@ func (argumentReleaser) TraceBatchStart(ctx context.Context, conn *pgx.Conn, dat
 	return ctx
 }
 
-// TraceBatchQuery implements pgx.BatchTracer.
 func (argumentReleaser) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-// TraceBatchEnd implements pgx.BatchTracer.
 func (argumentReleaser) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// TraceRelease implements pgxpool.ReleaseTracer: it overwrites a marked connection's kept arguments
-// before Release gives the connection back to its pool.
 func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
 	conn := data.Conn
 	custom := conn.PgConn().CustomData()
@@ -151,8 +141,6 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 }
 
-// markLargeArguments records on conn how many encoded arguments it may keep once a statement with
-// args has run, when args are over largeArgumentBytes. A mark already larger stays.
 func markLargeArguments(conn *pgx.Conn, args []any) {
 	size := 0
 	for _, arg := range args {

@@ -35,7 +35,6 @@ trap 'rm -rf "$work"' EXIT
 # read as none, not as the checkout this harness runs in.
 export GIT_CEILING_DIRECTORIES=$work
 
-# git_fixture <args>: git with an identity for the fixture's commits.
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 
 # The origin: 10 commits on main. GitHub serves any commit reachable from a ref by its sha; a bare
@@ -45,7 +44,6 @@ git_fixture init -q --bare -b main "$origin"
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
 seed="$work/seed"
 git_fixture init -q -b main "$seed"
-# add_commits <count>: <count> more commits on the seed's main, pushed to the origin.
 add_commits() {
   local i
   for ((i = 1; i <= $1; i++)); do
@@ -55,8 +53,6 @@ add_commits() {
 }
 add_commits 10
 
-# clone <name> [<clone option>...]: a clone of the origin's main in a directory of its own;
-# prints the directory.
 clone() {
   local dir="$work/$1"
   shift
@@ -67,7 +63,6 @@ whole=$(clone whole)
 whole_control=$(clone whole-control)
 refused=$(clone refused)
 shallow=$(clone shallow --depth=1)
-# Three commits land on the origin's main after the clones, as main moves on after a clone.
 add_commits 3
 tip=$(git -C "$seed" rev-parse HEAD)
 
@@ -82,7 +77,6 @@ fetch() {
   set -e
 }
 
-# holds <dir> <sha>: true when the commit is in the repository, for the check to read.
 holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || echo false; }
 
 echo "fixture: the clones lack the origin's three newest commits"

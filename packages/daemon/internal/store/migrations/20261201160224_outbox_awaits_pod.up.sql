@@ -1,0 +1,32 @@
+-- 20261201160224_outbox_awaits_pod.up.sql — a start that waits because its issue's pod was built
+-- before the deployment defined its role records that wait in a column of its own.
+--
+-- outbox.awaits_pod_since is the moment the daemon's clock read when the row's first try in a run
+-- of such waits ended (record.Store.RetryOutbox, whose caller passes whether the try's error is
+-- runtime.ErrAwaitsPodUpdate), null on every row that does not wait so. A later wait of the same
+-- row keeps it; a try that ends with any other error, and every other write that resets the row's
+-- attempt or its last_error, clears it. Every reader of such a wait tests the column alone
+-- (pods.StartWaitsForPodSQL): the idle view, the release's boundary and its teardown, and the
+-- state's issues.<key>.startWaitsForPod. The text of last_error stays as the outbox writes it, for
+-- the people who read it, and no reader decides on it. It is a nullable timestamptz, null on every
+-- row the table holds now: no release before this one records the wait.
+--
+-- The release before this one names each column of outbox it reads and writes (record's
+-- outboxColumns and its statements), so it neither reads nor writes this one.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It deletes no row:
+-- the drop takes each recorded wait with it, so a start that waited for its pod is, under the
+-- release before, a start on its retry backoff like any other, which that release does not hold
+-- apart. The drop and the delete of this migration's row go together: the delete is what makes the
+-- version the store reports, its highest recorded row (store.SchemaVersionTx), that release's own
+-- again, and with the row deleted store.apply runs this file again at the roll-forward, which adds
+-- the column again, null on every row, and a start that still waits sets it again at its next try.
+--
+-- begin;
+-- alter table outbox drop column if exists awaits_pod_since;
+-- delete from schema_version where version = 20261201160224;
+-- commit;
+alter table outbox add column awaits_pod_since timestamptz;

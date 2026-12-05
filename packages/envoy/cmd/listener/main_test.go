@@ -160,17 +160,12 @@ func TestDependencyHealthStatus(t *testing.T) {
 		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			writeDependencyHealth(rr, "session kv", errors.New("probe failed"), tc.terminal, nil)
-			if rr.Code != tc.statusCode {
-				t.Fatalf("status code = %d, want %d", rr.Code, tc.statusCode)
+			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
+			if answer.code != tc.statusCode {
+				t.Fatalf("status code = %d, want %d", answer.code, tc.statusCode)
 			}
-			var body map[string]string
-			if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if body["status"] != tc.status {
-				t.Fatalf("status = %q, want %q", body["status"], tc.status)
+			if answer.body.Status != tc.status {
+				t.Fatalf("status = %q, want %q", answer.body.Status, tc.status)
 			}
 		})
 	}
@@ -348,8 +343,15 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 // bus.WithClock(clock.Real()) among them.
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
+	return setupPublishTestClientOn(t, testnats.URL(t), options...)
+}
+
+// setupPublishTestClientOn is setupPublishTestClient on the server uri names, for a row with a
+// server of its own, rather than on the package's shared one (testnats.URL).
+func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
 	options = append(heldClient(t, bus.WithReplicas(1)), options...)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -371,6 +373,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
 	return delivery
 }
@@ -1253,14 +1256,14 @@ func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	}
 
 	fields := sessionHealthFields(sessions)
-	if ready, _ := fields["session_cache_ready"].(bool); !ready {
-		t.Fatalf("expected session_cache_ready true, got %v", fields["session_cache_ready"])
+	if !fields.SessionCacheReady {
+		t.Fatalf("expected session_cache_ready true, got %v", fields.SessionCacheReady)
 	}
-	if size, _ := fields["session_cache_size"].(int); size != 1 {
-		t.Fatalf("expected session_cache_size 1, got %v", fields["session_cache_size"])
+	if fields.SessionCacheSize != 1 {
+		t.Fatalf("expected session_cache_size 1, got %v", fields.SessionCacheSize)
 	}
-	if we, _ := fields["session_watch_error"].(string); we != "" {
-		t.Fatalf("expected empty session_watch_error, got %q", we)
+	if fields.SessionWatchError != "" {
+		t.Fatalf("expected empty session_watch_error, got %q", fields.SessionWatchError)
 	}
 }
 
@@ -1677,9 +1680,9 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 
 // A row for a session that has expired from the session cache still carries its last heartbeat
 // while the cache retains it, as the listener retains it for as long as the interest reaper can
-// still hold the row: the heartbeat, not the row's older updated_at. The read comes more than one
-// TTL after the session left, past the default retention (session.LastSeenMemory, or the TTL where
-// that is longer), so only WithLastSeenRetention keeps it.
+// still hold the row unchanged: the heartbeat, not the row's older updated_at. The read comes more
+// than one TTL after the session left, past the default retention (session.LastSeenMemory, or the
+// TTL where that is longer), so only WithLastSeenRetention keeps it.
 //
 // The session registry runs on a clock of the row's own (session.WithSessionClock): the wall clock
 // plus what the row adds (clocktest.Held), since a row the watcher delivers expires a TTL after the
@@ -1716,7 +1719,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
+	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+}
+
+// setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
+// own, rather than on the package's shared one (testnats.URL).
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -2642,8 +2652,7 @@ func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool
 // bound; a row that really hangs still fails by name, inside it, and says what it waited for.
 //
 // A wait whose success is that nothing happens is not one of these: its span is what the row
-// asserts, so it keeps its own (the quiet windows, and the loop in
-// TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone whose only exit is its deadline).
+// asserts, so it keeps its own (the quiet windows).
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
@@ -4058,12 +4067,14 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
-		// The handler refuses a config without its set of held-back agent messages or its
-		// kept-lane drain guards, as main.go's always has both; the harness's two handlers share
-		// these as main.go's do. The harness sets no agent wait, so its set is built for none. The
-		// clock is main.go's too, which a test that crosses a kept copy's hour replaces on its copy.
+		// The handler refuses a config without its set of held-back agent messages, its kept-lane
+		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
+		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
+		// its set is built for none. The clock is main.go's too, which a test that crosses a kept
+		// copy's hour replaces on its copy.
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		// The takeover copy's seams, which a row forces a fault through (setTakeoverFaults):
 		// this listener's own, shared by every copy of this configuration.
@@ -5533,15 +5544,16 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // The listener keeps no last-seen memory of its own: it opens the session registry on
 // session.LastSeenMemory, the package's own value, which must outlast both deadlines the
 // listener reads a departed session's last heartbeat for. The interest reaper can hold a dead
-// session's row until store.InterestReapAllowance after its last write, and /v1/interests/ gives
-// that row's session its real last heartbeat; and a refusal for a session past the gone horizon
-// says when it last registered. A retention shorter than either - the fifteen minutes the
-// listener used to set - leaves a row listed with no heartbeat to give and a gone session's
-// refusal unable to say when it was last seen.
+// session's row unchanged until store.InterestReapAllowance after its last write, and
+// /v1/interests/ gives that row's session its real last heartbeat; and a refusal for a session
+// past the gone horizon says when it last registered. A retention shorter than either leaves
+// an unstopped row listed with no heartbeat to give and a gone session's refusal unable to say
+// when it was last seen. A row the reaper has stopped can outlast this memory and keeps its
+// own last write as updated_at.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {
-		t.Fatalf("session.LastSeenMemory is %s and the interest reaper holds a dead session's row for %s, so a row it still lists can have no last heartbeat", session.LastSeenMemory, allowance)
+		t.Fatalf("session.LastSeenMemory is %s and the reaper leaves a gone session's row unchanged for %s, so a row not yet stopped can have no last heartbeat", session.LastSeenMemory, allowance)
 	}
 	if session.LastSeenMemory <= session.GoneHorizon {
 		t.Fatalf("session.LastSeenMemory is %s and the gone horizon is %s, so a refusal for a session that has just gone cannot say when it was last seen", session.LastSeenMemory, session.GoneHorizon)

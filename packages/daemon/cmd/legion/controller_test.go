@@ -90,17 +90,36 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 }
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set. Any other Dispatch call is a test failure (the embedded nil Client panics).
+// set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
+// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
+// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
+// Dispatch call is a test failure (the embedded nil Client panics).
 type statusWrites struct {
 	dispatch.Client
-	mu     sync.Mutex
-	writes []string
+	mu        sync.Mutex
+	writes    []string
+	sequences []int64
+	lastSeq   map[string]int64
 }
 
-func (s *statusWrites) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+// standsAt has Dispatch hold issue at lastSeq from here on.
+func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes = append(s.writes, key+"="+status)
+	if s.lastSeq == nil {
+		s.lastSeq = map[string]int64{}
+	}
+	s.lastSeq[issue] = lastSeq
+}
+
+func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	s.writes = append(s.writes, reading.Key+"="+status)
+	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
 }
 

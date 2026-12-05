@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
 // CheckLookBound bounds every look of a production check: a check_look row due this long after
@@ -260,16 +261,18 @@ func wokenBy(cause, detail string) string {
 	}
 }
 
-// boundText is the check's bound as the bound's look is told it: whole days or hours as such, any
-// other duration as Go prints it.
+// boundText is the check's bound as the bound's look is told it, in the words a sentence says it
+// in, since an agent reads the look's task: one day as "1 day", any other whole number of days as
+// "<n> days", and every other bound through timewords.Words ("36 hours", "60 minutes", "90
+// minutes"), since production_check_hours takes a decimal number of hours.
 func boundText(bound time.Duration) string {
 	switch {
+	case bound == 24*time.Hour:
+		return "1 day"
 	case bound > 0 && bound%(24*time.Hour) == 0:
 		return fmt.Sprintf("%d days", bound/(24*time.Hour))
-	case bound > 0 && bound%time.Hour == 0:
-		return fmt.Sprintf("%d hours", bound/time.Hour)
 	default:
-		return bound.String()
+		return timewords.Words(bound)
 	}
 }
 

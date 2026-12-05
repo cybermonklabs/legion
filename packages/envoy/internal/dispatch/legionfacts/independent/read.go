@@ -1,6 +1,7 @@
 package independent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,8 +15,10 @@ import (
 // read.go is everything this reading takes out of the database, and the shape it keeps it in.
 // Three tables hold what R1's words are written over: `events` is what Dispatch recorded of an
 // issue, `handoffs` is each phase handed on, and `legion_observations` is what the daemon's
-// sampler saw. The reading reads them itself, with statements of its own, so a fault in another
-// reader's statements cannot reach it.
+// sampler saw. Two more hold the plan each run of an issue ran, which orders the issue's phases
+// before the sampler saw it, and the runs of the steps of the roles a deployment defines, which
+// move them: `workflow_nodes` and `workflow_tuples`. The reading reads them itself, with
+// statements of its own, so a fault in another reader's statements cannot reach it.
 
 // mark is one value as of one moment: a status an event carried, or a field the sampler recorded.
 type mark struct {
@@ -27,6 +30,27 @@ type mark struct {
 type handoff struct {
 	phase string
 	at    time.Time
+}
+
+// plan is one version of the plan of one run of an issue: the run's generation, the moment the
+// version was written, the plan's id, and the order it puts the phases the event log names in
+// (planLine), nil where it reads the default steps' order.
+type plan struct {
+	generation int64
+	made       time.Time
+	id         string
+	line       []string
+}
+
+// stepRun is one run of a step of a role the deployment defines: the run's id, its role, the
+// moment it started, the moment it ended (nil while it runs at the window's end), and whether it
+// failed and returned its task to an earlier step.
+type stepRun struct {
+	id       string
+	role     string
+	start    time.Time
+	end      *time.Time
+	returned bool
 }
 
 // issue is one issue of the project with everything the rules below read of it.
@@ -49,6 +73,12 @@ type issue struct {
 	// askTurns is the stretches an ask opened on this issue by a Legion session of its tree
 	// stood on a person's turn.
 	askTurns []span
+	// plans is every version of the plan of every run of the issue made by the window's end, in
+	// the order the rule walks them (lineAt).
+	plans []plan
+	// runs is every run of a step of a role the deployment defines of the issue that started by
+	// the window's end, in the order the runs started (readRuns).
+	runs []stepRun
 
 	// tree is the tree root the daemon named for the issue, empty where it named none, and
 	// reported is whether the daemon reports the issue at all.
@@ -113,6 +143,12 @@ func readPopulation(ctx context.Context, db Querier, scope Scope, window Window)
 		return nil, err
 	}
 	if err := held.readHandoffs(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := held.readPlans(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := held.readRuns(ctx, q); err != nil {
 		return nil, err
 	}
 	if err := held.readObservations(ctx, q); err != nil {
@@ -363,6 +399,136 @@ func (p *population) readHandoffs(ctx context.Context, db Querier) error {
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the handoffs of %s: %w", p.scope.Project, err)
+	}
+	return nil
+}
+
+// readPlans reads every version of the plan of every run of the project's issues made by
+// window.To, each issue's in the order the rule walks them (lineAt): by the run's generation,
+// then by the moment the version was written, then by the plan's id. The daemon writes a run's
+// plan as one node of kind `plan` in workflow_nodes, part of its issue by a `part_of` tuple in
+// workflow_tuples, and each version of its tasks as a `tasks` value tuple of that node, stamped
+// with the moment of the write. A node whose tasks no tuple holds is read from its own row, made
+// when the node was.
+func (p *population) readPlans(ctx context.Context, db Querier) error {
+	rows, err := db.Query(ctx, `
+		select t.to_id, n.id, coalesce((n.attributes->>'generation')::bigint, 0),
+			coalesce(v.to_id, n.attributes->>'tasks', '[]'), coalesce(v.at, n.made_at)
+		from issues i
+		join workflow_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
+			and t.from_kind = 'plan' and t.asserted
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+			and v.kind = 'tasks' and v.to_kind = 'value' and v.asserted
+		where i.project_key = $1 and coalesce(v.at, n.made_at) <= $2
+	`, p.scope.Project, p.window.To)
+	if err != nil {
+		return fmt.Errorf("read the plans of %s: %w", p.scope.Project, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, tasks string
+		var one plan
+		if err := rows.Scan(&key, &one.id, &one.generation, &tasks, &one.made); err != nil {
+			return fmt.Errorf("scan a plan of %s: %w", p.scope.Project, err)
+		}
+		held := p.issues[key]
+		if held == nil {
+			continue
+		}
+		var read []struct {
+			Steps []string `json:"steps"`
+		}
+		if err := json.Unmarshal([]byte(tasks), &read); err != nil {
+			return fmt.Errorf("read the tasks of plan %s of %s: %w", one.id, key, err)
+		}
+		if len(read) == 1 {
+			one.line = planLine(read[0].Steps)
+		}
+		held.plans = append(held.plans, one)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the plans of %s: %w", p.scope.Project, err)
+	}
+	for _, held := range p.issues {
+		slices.SortFunc(held.plans, func(a, b plan) int {
+			return cmp.Or(cmp.Compare(a.generation, b.generation), a.made.Compare(b.made), cmp.Compare(a.id, b.id))
+		})
+	}
+	return nil
+}
+
+// The kind of a run of a step of a plan's task, as against a retro or a merge, and the result of
+// a run that failed, as the daemon writes them.
+const (
+	runKindStep = "step"
+	runFailed   = "failed"
+)
+
+// readRuns reads every run of a step of a role the deployment defines of the project's issues, as
+// of window.To, each issue's in the order the runs started, the run's id breaking a tie. The
+// daemon writes a run as one node of kind `step` in workflow_nodes, part of its issue by a
+// `part_of` tuple in workflow_tuples, and each fact of it as a `value` tuple of that node, stamped
+// with the moment of the write that set it: its kind and its role with the write that makes the
+// node, its start with the write that starts it, and its end, its result and the step it returned
+// its task to with the write that ends it. So a run is read from the tuples written by window.To:
+// a run they give no start had not started then, and one they give no end still ran. A retro, a
+// merge and a run of a step of one of Legion's own roles are no run of a step of a role the
+// deployment defines (legionRole): their phases come from their roles' own events.
+func (p *population) readRuns(ctx context.Context, db Querier) error {
+	rows, err := db.Query(ctx, `
+		select t.to_id, n.id,
+			coalesce(max(v.to_id) filter (where v.kind = 'kind'), ''),
+			coalesce(max(v.to_id) filter (where v.kind = 'role'), ''),
+			max(v.to_id) filter (where v.kind = 'started_at'),
+			max(v.to_id) filter (where v.kind = 'ended_at'),
+			coalesce(max(v.to_id) filter (where v.kind = 'result'), ''),
+			coalesce(bool_or(v.kind = 'returned_to'), false)
+		from issues i
+		join workflow_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
+			and t.from_kind = 'step' and t.asserted
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value'
+			and v.asserted and v.at <= $2
+		where i.project_key = $1
+		group by t.to_id, n.id
+	`, p.scope.Project, p.window.To)
+	if err != nil {
+		return fmt.Errorf("read the runs of %s: %w", p.scope.Project, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, kind, role, result string
+		var started, ended *string
+		var one stepRun
+		var returnedTo bool
+		if err := rows.Scan(&key, &one.id, &kind, &role, &started, &ended, &result, &returnedTo); err != nil {
+			return fmt.Errorf("scan a run of %s: %w", p.scope.Project, err)
+		}
+		held := p.issues[key]
+		if held == nil || kind != runKindStep || started == nil || legionRole(role) {
+			continue
+		}
+		one.role, one.returned = role, result == runFailed && returnedTo
+		if one.start, err = time.Parse(time.RFC3339Nano, *started); err != nil {
+			return fmt.Errorf("read the start of run %s of %s: %w", one.id, key, err)
+		}
+		if ended != nil {
+			end, err := time.Parse(time.RFC3339Nano, *ended)
+			if err != nil {
+				return fmt.Errorf("read the end of run %s of %s: %w", one.id, key, err)
+			}
+			one.end = &end
+		}
+		held.runs = append(held.runs, one)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the runs of %s: %w", p.scope.Project, err)
+	}
+	for _, held := range p.issues {
+		slices.SortFunc(held.runs, func(a, b stepRun) int {
+			return cmp.Or(a.start.Compare(b.start), cmp.Compare(a.id, b.id))
+		})
 	}
 	return nil
 }

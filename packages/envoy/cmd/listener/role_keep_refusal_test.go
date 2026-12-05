@@ -104,7 +104,7 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 	// The holder's session read fails once, as a read the bus missed does, and every read is
 	// counted, a direct get and a read from the stream's leader alike (faultSessionReads).
 	var reads atomic.Int32
-	faultSessionReads(t, harness.sessions, func(string) error {
+	faultSessionReads(t, nil, harness.sessions, func(string) error {
 		if reads.Add(1) == 1 {
 			return errors.New("the session bucket's read did not answer")
 		}

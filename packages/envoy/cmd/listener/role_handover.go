@@ -93,7 +93,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 		}
 	}
-	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
 	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
@@ -402,11 +402,11 @@ const (
 )
 
 // recordedPrincipal is what the known-session bucket's leader records of the principal sessionID
-// last registered as (principalRecord), read within handoverReadBound on clk (the route's clock
-// for a claim's read, the listener's for a pass's), and that principal, which is "" for every
-// answer but principalRecorded. A read that did not answer is the error.
+// last registered as (principalRecord), read within sendRequestBound(handoverReadBound) on clk (the
+// route's clock for a claim's read, the listener's for a pass's), and that principal, which is ""
+// for every answer but principalRecorded. A read that did not answer is the error.
 func recordedPrincipal(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
-	readCtx, cancel := clock.WithShownTimeout(clk, ctx, handoverReadBound)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {

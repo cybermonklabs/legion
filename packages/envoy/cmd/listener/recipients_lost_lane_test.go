@@ -91,11 +91,11 @@ func storeRawRow(t *testing.T, registry *store.Registry, client *bus.Client, ses
 }
 
 // rebuildFilter has sessionID's relay start again, which filters its consumer on its stored row
-// (sessionRelays.storedFilter, sessionDelivery.storedRowFilter): the filter a session's consumer
-// carries after a listener restart, whatever filter its registration set. It holds the session's
-// consumer lock while it asks for the restart, waits until the restart waits for that lock (two
-// users of it), lets it go, and waits until the restart is done with it (none), each through the
-// shared wait (testwait.Until), whose failure prints the count of users it read last.
+// (sessionRelays.storedFilter, storedRowFilter): the filter a session's consumer carries after a
+// listener restart, whatever filter its registration set. It holds the session's consumer lock
+// while it asks for the restart, waits until the restart waits for that lock (two users of it),
+// lets it go, and waits until the restart is done with it (none), each through the shared wait
+// (testwait.Until), whose failure prints the count of users it read last.
 func rebuildFilter(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
 	locks := &rig.deps.consumers.locks
@@ -279,7 +279,7 @@ func TestAStoppedFormerHolderIsNoRecipientOfItsLostLane(t *testing.T) {
 			const sessionID, next = "ses_lost_lane_stopped", "ses_lost_lane_next"
 			claimRoles(t, rig.harness.registry, sessionID, lostLaneRole)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", lostLane))
-			stopSession(t, rig.mux, sessionID, "")
+			rig.deregister(t, sessionID, "")
 			if record, ok := rig.deps.known.Get(sessionID); !ok || !slices.Contains(record.Topics, lostLane) {
 				t.Fatalf("UNKNOWN: the stopped %s's known-session record is %+v (%t), not one naming %s, so the row tests nothing", sessionID, record, ok, lostLane)
 			}

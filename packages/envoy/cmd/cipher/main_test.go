@@ -15,12 +15,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -235,7 +238,7 @@ func TestTheExecFormSaysWhenTheJudgeHandsARequestOver(t *testing.T) {
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
 	_, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
-		"PENDING_HANDOVER", "--wait", "3s", "--", "sh", "-c", "echo the-child-ran")
+		"PENDING_HANDOVER", "--wait", "200ms", "--", "sh", "-c", "echo the-child-ran")
 	judging := "the model judge is deciding it; nobody is asked to approve it unless the judge cannot decide it"
 	handed := "the model judge could not decide it; waiting for ada@example.com to approve it on the secrets broker: " + broker.URL + "/approve/rec-pending-handover"
 	if exit != exitPending || !strings.Contains(stderr, judging) || !strings.Contains(stderr, handed) || strings.Index(stderr, judging) > strings.Index(stderr, handed) {
@@ -460,6 +463,12 @@ var fakeSettings = Settings{
 	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
 }
 
+// fakeSettingsKinds is the declared kind list served by tests that need a broker with kinds.
+var fakeSettingsKinds = []SettingsKind{
+	{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}},
+	{Name: "example", Variables: []string{}},
+}
+
 // fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
 // host and the store fakeSettings describes. It is built with the CLI's own renderer, because
 // what each of these lines must carry is the source, not one spelling of it; source_test.go pins
@@ -537,28 +546,30 @@ func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	return err
 }
 
+// startAgentSecrets starts the built binary with args against broker and keyDir as a call
+// (startCall), in a world of its own (hostIsolation). env comes after the fixed AGENT_SECRETS_*
+// variables, so it can override any of them.
+func startAgentSecrets(t *testing.T, binary, broker, keyDir string, env []string, args ...string) *call {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
+	return startCall(t, cmd)
+}
+
 // runAgentSecrets runs the built binary against broker and keyDir, returning its separate
 // stdout/stderr and exit code (0 for a clean exit). extraEnv, when non-nil, is appended after the
 // fixed AGENT_SECRETS_* variables, so a test can set an inherited variable the CLI must not let
 // leak into (or shadow) a granted secret. The binary runs in a world of its own (hostIsolation),
-// so a person's sign-in or settings file on the machine running the tests is not a source.
+// so a person's sign-in or settings file on the machine running the tests is not a source. It
+// runs as a call (startCall) whose exit end takes, so a binary that never exits fails the test
+// naming the command, and startCall's cleanup kills one still running when the test ends.
 func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), extraEnv...)
-	var out, errOut strings.Builder
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	err := cmd.Run()
-	if err == nil {
-		return out.String(), errOut.String(), 0
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return out.String(), errOut.String(), exitErr.ExitCode()
-	}
-	t.Fatalf("run agent-secrets %v: %v\nstdout: %s\nstderr: %s", args, err, out.String(), errOut.String())
-	return "", "", -1
+	c := startAgentSecrets(t, binary, broker, keyDir, extraEnv, args...)
+	exitCode = c.end(t)
+	stdout, stderr = c.stdout.String(), c.stderr.String()
+	c.requireRan(t, "run agent-secrets %v: %v\nstdout: %s\nstderr: %s", args, c.err, stdout, stderr)
+	return stdout, stderr, exitCode
 }
 
 // hostIsolation is the environment a binary runAgentSecrets runs gets over the test process's own,
@@ -1105,10 +1116,10 @@ var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airloc
 //
 // The second row is the same grant with one name behind the airlock, and pins the whole of that
 // child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, every bundle variable and WGETRC name the files, and the three session
-// identity variables are kept exactly as in the first row. An inherited copy of anything this
-// CLI sets — the stale proxy, the inherited trust file — is gone, as an inherited copy of a
-// released name is.
+// switch are set, git's pair for the bound host takes that proxy (gitProxyPairs), every bundle
+// variable and WGETRC name the files, and the three session identity variables are kept exactly
+// as in the first row. An inherited copy of anything this CLI sets — the stale proxy, the
+// inherited trust file — is gone, as an inherited copy of a released name is.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1158,6 +1169,9 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
 				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
 				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
+				"GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
+				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
 				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
 				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
@@ -1174,7 +1188,8 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := buildChildEnv(row.environ, map[string]string{"GRANT_ME": "released"}, row.release, testAirlockFiles)
+			values := map[string]string{"GRANT_ME": "released"}
+			got, err := buildChildEnv(row.environ, releasedOf(t, row.environ, values, row.release), row.release, testAirlockFiles)
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1200,7 +1215,7 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 		"a lone carriage return": "sk-live-abc\r",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := buildChildEnv(nil, map[string]string{"GRANT_ME": value}, nil, airlockFiles{})
+			got, err := buildChildEnv(nil, releasedOf(t, nil, map[string]string{"GRANT_ME": value}, nil), nil, airlockFiles{})
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1216,15 +1231,17 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 }
 
 // call is a run of the built binary a test started (startCall), with what it has written to
-// stdout and stderr so far, so that the test can act on a line the call prints while it runs.
+// stdout and stderr so far, so that the test can act on a line the call prints while it runs, and
+// err, the error its Wait returned, set before exited closes.
 type call struct {
 	cmd            *exec.Cmd
 	stdout, stderr *cmdtest.LockedBuffer
 	exited         chan struct{}
+	err            error
 }
 
 // startCall starts cmd with its stdout and stderr kept apart, and kills it when the test ends if
-// it is still running.
+// it is still running, taking that exit through the shared wait (testwait.Receive).
 func startCall(t *testing.T, cmd *exec.Cmd) *call {
 	t.Helper()
 	c := &call{cmd: cmd, stdout: &cmdtest.LockedBuffer{}, stderr: &cmdtest.LockedBuffer{}, exited: make(chan struct{})}
@@ -1233,12 +1250,12 @@ func startCall(t *testing.T, cmd *exec.Cmd) *call {
 		t.Fatalf("start %s: %v", cmd.Path, err)
 	}
 	go func() {
-		_ = cmd.Wait()
+		c.err = cmd.Wait()
 		close(c.exited)
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-c.exited
+		testwait.Receive(t, "the killed "+filepath.Base(cmd.Path)+" to exit", c.exited)
 	})
 	return c
 }
@@ -1254,28 +1271,39 @@ func (c *call) ended() bool {
 	}
 }
 
-// says waits until the call's stderr holds line times times, and fails the test when the call
-// ends before that; when names the point the call ended at. The wait is the package's shared one
-// (testwait.Eventually): it guards against a call that hangs, and bounds nothing the row decides.
+// says waits until the call's stderr holds line times times, and fails the test when the call ends
+// before that; when names the point the call ended at. The wait is testwait.Until, with no bound.
 func (c *call) says(t *testing.T, line string, times int, when string) {
 	t.Helper()
-	testwait.Eventually(t, "the call to say "+line, func() bool {
-		return strings.Count(c.stderr.String(), line) >= times || c.ended()
+	testwait.Until(t, "the call to say "+line+" (the count of times it said it so far)", func() (int, bool) {
+		said := strings.Count(c.stderr.String(), line)
+		return said, said >= times || c.ended()
 	})
 	if strings.Count(c.stderr.String(), line) < times {
 		t.Fatalf("the call ended (exit %d) %s, and never said %q (%d times): stderr=%q", c.cmd.ProcessState.ExitCode(), when, line, times, c.stderr.String())
 	}
 }
 
-// end waits for the call to exit and returns its exit code. The wait is testwait.Receive on the
-// call's exit (docs/testing.md): it sets no span of its own, so a call that is merely slow on a
-// loaded machine still ends the row, and one that never exits fails it by name 30 s before the
-// test binary's deadline. A row whose verdict needs the call to end within a span waits for that
-// itself, before it calls end.
+// end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
+// The wait is testwait.Receive on the call's exit (docs/testing.md), named for the command: it
+// sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
+// and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
+// verdict needs the call to end within a span waits for that itself, before it calls end.
 func (c *call) end(t *testing.T) int {
 	t.Helper()
-	testwait.Receive(t, "the call to end", c.exited)
+	testwait.Receive(t, strings.Join(append([]string{filepath.Base(c.cmd.Path)}, c.cmd.Args[1:]...), " ")+" to exit", c.exited)
 	return c.cmd.ProcessState.ExitCode()
+}
+
+// requireRan fails t with format and args unless the call's Wait returned nil or an
+// *exec.ExitError: a run that ended in an exit status of its own. A row calls it after end, so
+// the arguments it builds from c.err and the call's output are read once the call has exited.
+func (c *call) requireRan(t *testing.T, format string, args ...any) {
+	t.Helper()
+	var exitErr *exec.ExitError
+	if c.err != nil && !errors.As(c.err, &exitErr) {
+		t.Fatalf(format, args...)
+	}
 }
 
 // startExecForm starts the exec form of GRANT_ME against broker from keyDir with no helper to
@@ -1285,9 +1313,7 @@ func (c *call) end(t *testing.T) int {
 // dir a row leaves empty.
 func startExecForm(t *testing.T, binary, broker, keyDir string, extraEnv ...string) *call {
 	t.Helper()
-	cmd := exec.Command(binary, "GRANT_ME", "--", "sh", "-c", "exit 0")
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), extraEnv...)
-	return startCall(t, cmd)
+	return startAgentSecrets(t, binary, broker, keyDir, extraEnv, "GRANT_ME", "--", "sh", "-c", "exit 0")
 }
 
 // runExecForm runs startExecForm's call to its end, returning its exit code and stderr.
@@ -1298,8 +1324,15 @@ func runExecForm(t *testing.T, binary, broker, keyDir string, extraEnv ...string
 }
 
 // writePendingMarker writes the launcher's enrollment.pending into dir (created if absent), aged
-// by age.
+// by age on the wall clock.
 func writePendingMarker(t *testing.T, dir string, age time.Duration) string {
+	t.Helper()
+	return writePendingMarkerAt(t, dir, time.Now().Add(-age))
+}
+
+// writePendingMarkerAt writes the launcher's enrollment.pending into dir (created if absent) with
+// then as its mtime, for a row whose code reads the marker's age on a clock of the row's own.
+func writePendingMarkerAt(t *testing.T, dir string, then time.Time) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1308,7 +1341,6 @@ func writePendingMarker(t *testing.T, dir string, age time.Duration) string {
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	then := time.Now().Add(-age)
 	if err := os.Chtimes(marker, then, then); err != nil {
 		t.Fatal(err)
 	}
@@ -1430,18 +1462,20 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 // which is present: the call stops there rather than go on to a later source of the chain. The
 // call says that it waits before it reads its deadline (awaitEnrollment), so the row requires that
 // line however late a loaded machine runs the call. The refusal says how long the call waited,
-// from the moment it set its deadline, and its bound: "(waited 1.004s, its bound 1s, while ...)".
+// from the moment it set its deadline, and its bound: "(waited 502ms, its bound 500ms, while ...)".
 // The row requires two spans each to be at least the bound, and neither can fail a correct call,
 // since load only lengthens them. The call's own time holds only its wait, so a call whose
 // deadline came early fails it however late it started. The row's own span, from before it starts
 // the call to the call's end, holds the call's start too, so it passes such a call that started
 // late; it is there for a call that cuts its wait short and reports its bound as the time it
-// waited, which the call's own time cannot see. The row reads no upper limit, which load could
-// pass; the call's end (call.end) stands against a call whose bound never ends its wait. The two
-// things that end a wait earlier are checked absent: the marker is still fresh, and key.pem never
-// came.
+// waited, which the call's own time cannot see. The bound is 500 ms, not less, so that a call's
+// start on a loaded machine still takes well under it, which that span needs. The row reads no
+// upper limit, which load could pass; the call's end (call.end) stands against a call whose bound
+// never ends its wait. The two things that end a wait earlier are checked absent: the marker is
+// still fresh, and key.pem never came.
 func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	t.Parallel()
+	const bound = 500 * time.Millisecond
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
@@ -1449,25 +1483,25 @@ func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	marker := writePendingMarker(t, keyDir, 0)
 
 	start := time.Now()
-	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=1s")
+	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT="+bound.String())
 	spanned := time.Since(start)
-	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "1s")) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
+	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", bound.String())) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
 		strings.Contains(stderr, keyDir) || strings.Contains(stderr, "no broker identity for this process") {
 		t.Fatalf("exit = %d, stderr = %q, want exit 1 saying it waits, naming the launcher's marker and the wait, and no later source", exit, stderr)
 	}
 	_, said, found := strings.Cut(stderr, "(waited ")
-	said, _, bounded := strings.Cut(said, ", its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
+	said, _, bounded := strings.Cut(said, ", its bound "+bound.String()+", while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
 	waited, err := time.ParseDuration(said)
 	if !found || !bounded || err != nil {
-		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr)
+		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound %s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr, bound)
 	}
-	if waited < 1*time.Second {
-		t.Fatalf("the call says it waited %s, under its 1s bound: stderr = %q", waited, stderr)
+	if waited < bound {
+		t.Fatalf("the call says it waited %s, under its %s bound: stderr = %q", waited, bound, stderr)
 	}
-	if spanned < 1*time.Second {
-		t.Fatalf("the call ended %s after the row started it, under its 1s bound, though it says it waited %s: stderr = %q", spanned, waited, stderr)
+	if spanned < bound {
+		t.Fatalf("the call ended %s after the row started it, under its %s bound, though it says it waited %s: stderr = %q", spanned, bound, waited, stderr)
 	}
-	if !freshMarker(keyDir) {
+	if !freshMarker(clock.Real(), keyDir) {
 		t.Fatalf("%s is no longer fresh, so the wait may have ended on the marker's age rather than its bound", marker)
 	}
 	if _, err := os.Stat(filepath.Join(keyDir, keyFile)); !errors.Is(err, os.ErrNotExist) {
@@ -1701,14 +1735,85 @@ func fakeLoginHelper(t *testing.T, code string, states []string) string {
 // fakeLoginHelperAt is fakeLoginHelper whose login answer names verificationURI.
 func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []string) string {
 	t.Helper()
+	answers := make([]loginAnswer, len(states))
+	for i, state := range states {
+		answers[i] = loginAnswer{state: state}
+	}
+	return fakeLoginHelperAnswering(t, code, verificationURI, answers, nil)
+}
+
+// The causes for which a helper drops the launcher credential it holds, as login-status's
+// credential_dropped carries them: this package's own copies of internal/cipher/helper's
+// unexported texts, each named for its constant there, so a fake login helper answers a dropped
+// credential in the real helper's words.
+const (
+	dropRefused        = "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch)"
+	dropRefreshRefused = "the broker refused the machine login's refresh: it was revoked, lapsed, or its refresh token was reused"
+	dropExpired        = "the launcher credential reached its expiry"
+)
+
+// loginAnswer is one login-status answer of a fake login helper (fakeLoginHelperAnswering): the
+// most recent login's state, and the fields the real helper's reply carries beside it
+// (helper.Server's loginStatus over Broker.LoginStatus): held is CredentialHeld, a launcher
+// credential an earlier login installed; refused and dropped are LoginRefused and
+// CredentialDropped, a credential the helper dropped and why.
+type loginAnswer struct {
+	state   string
+	held    bool
+	refused bool
+	dropped string
+}
+
+// shape is what the answer carries beside its state, as a trace names it: "held" for a held
+// credential, "refused: <cause>" for a dropped one, both joined by ", ", and "" for an answer
+// that carries its state alone.
+func (a loginAnswer) shape() string {
+	var parts []string
+	if a.held {
+		parts = append(parts, "held")
+	}
+	if a.refused {
+		parts = append(parts, "refused: "+a.dropped)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// loginTrace is the ordered list of what a row's fakes answered a `machine login` command, one
+// entry for each answer, in the order the fakes gave them. Each fake answers on a goroutine of its
+// own, so the list is held by a mutex. The fakes add an entry before they write the answer, so
+// once the command has exited the list holds every answer it read.
+type loginTrace struct {
+	mu      sync.Mutex
+	entries []string
+}
+
+func (tr *loginTrace) add(entry string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.entries = append(tr.entries, entry)
+}
+
+func (tr *loginTrace) list() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return slices.Clone(tr.entries)
+}
+
+// fakeLoginHelperAnswering is fakeLoginHelperAt whose login-status answers are answers, in order,
+// the last one again for every read past them, each with the fields it carries. Where trace is not
+// nil, each login-status answer adds "status <n>: <state>" to it before it is written, n counting
+// the reads from 1, with " (<shape>)" after the state where the answer carries more than its state
+// (loginAnswer.shape).
+func fakeLoginHelperAnswering(t *testing.T, code, verificationURI string, answers []loginAnswer, trace *loginTrace) string {
+	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	var calls int32
 	go func() {
+		reads := 0
 		for {
 			conn, err := ln.AcceptUnix()
 			if err != nil {
@@ -1722,12 +1827,16 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 			case "login":
 				resp = helper.Response{OK: true, Code: code, LoginState: "pending", VerificationURI: verificationURI}
 			case "login-status":
-				idx := int(atomic.AddInt32(&calls, 1)) - 1
-				state := states[len(states)-1]
-				if idx < len(states) {
-					state = states[idx]
+				reads++
+				answer := answers[min(reads, len(answers))-1]
+				resp = helper.Response{OK: true, Code: code, LoginState: answer.state, CredentialHeld: answer.held, LoginRefused: answer.refused, CredentialDropped: answer.dropped}
+				if trace != nil {
+					entry := fmt.Sprintf("status %d: %s", reads, answer.state)
+					if shape := answer.shape(); shape != "" {
+						entry += " (" + shape + ")"
+					}
+					trace.add(entry)
 				}
-				resp = helper.Response{OK: true, Code: code, LoginState: state}
 			}
 			data, _ := json.Marshal(resp)
 			_, _ = conn.Write(append(data, '\n'))
@@ -1737,22 +1846,101 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 	return sock
 }
 
-// TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login: it prints the
-// confirmation code and, since AGENT_SECRETS_APPROVE_URL is unset, the generic Dispatch-page
-// line, then polls login-status through two pending answers before exiting 0 on "issued".
-func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:1745).
-	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"pending", "pending", "issued"})
+// tracedLogin is one `machine login` run of tracedMachineLogin: its exit status and streams, the
+// trace of what its fakes answered it, in order, and the sleeps its build's pollBackoff recorded,
+// one to a line ("" for none).
+type tracedLogin struct {
+	exit           int
+	stdout, stderr string
+	trace          []string
+	backoffs       string
+}
+
+// tracedMachineLogin runs `agent-secrets machine login` from binary, a build with backoffHook
+// (buildRecordingBackoff), with AGENT_SECRETS_APPROVE_URL empty, against a fake login helper whose
+// login-status answers are answers (fakeLoginHelperAnswering). The build's pollBackoff records
+// each sleep it asks for in a file of the run's own (backoffLogEnv), and in place of the sleep
+// posts it to a server of the run's own (backoffClockEnv), which adds "backoff <d>" to the
+// helper's trace and answers 204 at once; it moves no clock, so the command goes on at once. The
+// one trace so orders each status read against each sleep between two reads. The command runs as
+// runAgentSecrets runs it, so one that never exits fails t naming it.
+func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) tracedLogin {
+	t.Helper()
+	trace := &loginTrace{}
+	sock := fakeLoginHelperAnswering(t, "KQ7M-X4PZ", "", answers, trace)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /advance", func(w http.ResponseWriter, r *http.Request) {
+		trace.add("backoff " + r.URL.Query().Get("by"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	clockServer := httptest.NewServer(mux)
+	t.Cleanup(clockServer.Close)
+	backoffs := filepath.Join(t.TempDir(), "backoffs")
 	stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
+		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_APPROVE_URL=", backoffLogEnv + "=" + backoffs, backoffClockEnv + "=" + clockServer.URL + "/advance"},
+		"machine", "login")
+	logged, err := os.ReadFile(backoffs)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return tracedLogin{exit: exit, stdout: stdout, stderr: stderr, trace: trace.list(), backoffs: string(logged)}
+}
+
+// TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login and its poll loop: it
+// prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
+// Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
+// first and 4 s after the second (pollBackoff, then nextBackoff's doubling), before exiting 0 on
+// "issued". Its build records each sleep and, in place of it, posts it to a server of the row's
+// own, which records it in the trace and answers at once, moving no clock (tracedMachineLogin), so
+// the row waits on no sleep, and the ordered trace of the helper's answers and the sleeps fails a
+// loop that succeeds on a pending read, one that does not sleep, one that sleeps 2 s each time,
+// and one that reads once more.
+//
+// Then four re-logins, each a first read of a pending login that the helper answers beside the
+// credential an earlier login installed (held), or beside one it dropped, for each of the three
+// causes it drops one for (refused), and a second read of "denied". Each exits 1 saying denied
+// after one 2 s sleep, so a command that takes a held or a dropped credential for the outcome of
+// the pending login fails its case. The real helper gives the command these pending answers in a
+// re-login (TestLoginStatusFollowsTheCredentialTheHelperHolds,
+// TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile), whose rows hold the
+// command's reads until the helper has settled the login (holdLoginStatus), so this row is the one
+// that shows the command each of them.
+func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
+	t.Parallel()
+	binary := buildRecordingBackoff(t)
+	run := tracedMachineLogin(t, binary, []loginAnswer{{state: "pending"}, {state: "pending"}, {state: "issued"}})
+	if run.exit != 0 {
+		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q, the helper's answers and the sleeps between them %q", run.exit, run.stdout, run.stderr, run.trace)
 	}
 	want := "machine login code: KQ7M-X4PZ\nenter it on the Dispatch credential page\n"
-	if stdout != want {
-		t.Fatalf("stdout = %q, want %q", stdout, want)
+	if run.stdout != want {
+		t.Fatalf("stdout = %q, want %q", run.stdout, want)
+	}
+	if want := []string{"status 1: pending", "backoff 2s", "status 2: pending", "backoff 4s", "status 3: issued"}; !slices.Equal(run.trace, want) {
+		t.Fatalf("the helper's answers and the sleeps between them, in order: %q; want %q", run.trace, want)
+	}
+	if want := "2s\n4s\n"; run.backoffs != want {
+		t.Fatalf("pollBackoff recorded %q, want %q", run.backoffs, want)
+	}
+
+	for _, relogin := range []struct {
+		name, shape string
+		pending     loginAnswer
+	}{
+		{"held", "held", loginAnswer{state: "pending", held: true}},
+		{"refused: dropRefused", "refused: " + dropRefused, loginAnswer{state: "pending", refused: true, dropped: dropRefused}},
+		{"refused: dropRefreshRefused", "refused: " + dropRefreshRefused, loginAnswer{state: "pending", refused: true, dropped: dropRefreshRefused}},
+		{"refused: dropExpired", "refused: " + dropExpired, loginAnswer{state: "pending", refused: true, dropped: dropExpired}},
+	} {
+		t.Run(relogin.name, func(t *testing.T) {
+			run := tracedMachineLogin(t, binary, []loginAnswer{relogin.pending, {state: "denied"}})
+			const wantStderr, wantBackoffs = "agent-secrets machine login: denied\n", "2s\n"
+			wantTrace := []string{"status 1: pending (" + relogin.shape + ")", "backoff 2s", "status 2: denied"}
+			if run.exit != 1 || run.stderr != wantStderr || !slices.Equal(run.trace, wantTrace) || run.backoffs != wantBackoffs {
+				t.Fatalf("a re-login read pending (%s), then denied: exit %d, stdout %q, stderr %q, the helper's answers and the sleeps between them %q, pollBackoff recorded %q; want exit 1, stderr %q, %q, recorded %q",
+					relogin.name, run.exit, run.stdout, run.stderr, run.trace, run.backoffs, wantStderr, wantTrace, wantBackoffs)
+			}
+		})
 	}
 }
 
@@ -2028,7 +2216,7 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 // TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
 // and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2048); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2053).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestHarness).
 	cases := []struct {
 		name          string
 		claude, codex string
@@ -2060,7 +2248,7 @@ func TestRequestSessionIDCodex(t *testing.T) {
 }
 
 func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2077).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	cases := []struct {
 		name               string
 		omp, envoy, claude string

@@ -4,7 +4,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { endWindowScroll } from "../../__tests__/scroll-box";
 import type { DeliveryPR } from "../../api/types";
-import { surfaceBg, surfaceMutedBg, surfaceMutedHoverBg } from "../../theme/classes";
+import { surfaceMutedHoverBg } from "../../theme/classes";
+import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ROW_HEIGHT_PX } from "./lib/prList";

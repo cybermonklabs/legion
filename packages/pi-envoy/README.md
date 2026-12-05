@@ -25,8 +25,9 @@ hour: the next session to hold the role live in that hour is handed it once, and
 answers 202 with `kept_until`, the end of that hour. If no session takes it, the listener drops
 it and sends a dead letter, an Envoy card that names it, to the session the publish named as its
 source, unless it drops it more than an hour late. A `notifications.team.<name>` topic is stored
-like any other followed topic; every other `notifications.` topic the stream does not capture is
-refused by name, at publish and at subscribe, because no session would ever be delivered it.
+like any other followed topic. The listener refuses, by name, a publish to any other
+`notifications.` topic that the stream does not capture, because no session would ever be
+delivered it.
 
 This extension claims the role for the session the host has open, and every automatic claim but
 the launch role's (below) is soft: it names the session it continues, which is a fork's or
@@ -217,7 +218,9 @@ and drops a connection that leaves two pings unanswered, so a connection that st
 without closing is left within 30 seconds and redialed, and the listener restarts the relay at
 the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
-runs nothing. What the consumer does not hold: anything older than 72 hours, anything published
+runs nothing. If the relay already received a side question but closed before it could start,
+the original session posts one refusal instead. That question does not return as a card.
+What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
 fails to show three times is replaced by one card naming it and saying how to read it. The
@@ -257,10 +260,31 @@ Envoy inbound is unavailable nor that it is restored.
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`
 (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too. Only Dispatch's 200 to the
 accept makes a turn, and the turn runs the stored body that answer carries, never the frame's own
-text; every other frame, and every accept that fails, times out or is refused, stays a card. The
-record of handled attempts keys on the attempt a frame names, so a client on the bus that reads
-the `message.created` event and names that attempt first spends it, and the person's own frame
-then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
+text. Other messages stay cards unless the recipient check stops an accept for a command
+candidate. The attempt record keys on the attempt a frame names. A client on the bus that
+reads the `message.created` event and names that attempt first can prevent the person's turn.
+
+If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
+from the original session. The message can still appear as a card when that session resumes,
+without a second accept.
+
+If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
+clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
+not returned at the deadline and Pi is still running, the original session replies that the
+command did not run. A later return neither runs it nor posts another reply.
+
+When the relay closes before a confirmed `/` reaches the host, the original session replies
+that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
+after the relay closes, Pi replies as soon as the accept succeeds. Pi still refuses a command
+on return if the recipient check stopped its first accept POST. When a `!` accept answers after
+the host has left, Pi replies that it did not run and never runs it on return. A host without
+`sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
+
+If Pi stops during or after shell launch without delivering a result, it does not run the
+command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+stored a reply, that reply stands. A reply still in flight across a session switch can finish
+before Pi settles the returned frame. The agent does not receive the raw line of a command
+Pi handles as a command on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
@@ -274,6 +298,17 @@ the session handled that Dispatch message (`handledMessages` in
 `@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
+
+## Stop a turn from Dispatch
+
+Select **Stop** in the live view to end the running turn without closing Oh My Pi or changing
+sessions. The request names that turn, so a late request cannot stop the next one. Dispatch
+confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
+that Stop is unavailable.
+
+Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
+ends. A queued follow-up waits for the next turn. You can also send a new message to the same
+session after a stop.
 
 ## The live view after a restart
 
@@ -571,8 +606,12 @@ machine turns Envoy off as a whole, its tools included, a NATS server named or n
 would cross the network unencrypted; a conflict with a NATS server is named first; this machine's
 own listener may be plain http, and a session not set to `listener` keeps plain http); the
 socket carries no live view, so the session opens none and the start notice says so (the
-`@legion/envoy-client` README, "The listener's relay socket"). `DISPATCH_TOKEN_FILE` (a path whose trimmed contents are the token — how the
-Legion daemon delivers it to a pane) never falls back when unreadable. Omitting
+`@legion/envoy-client` README, "The listener's relay socket"). A session on the socket is relayed
+no Legion task value: only an edge listener serves the socket, and an edge listener runs no task
+relay. Each reopen of the socket still begins a new epoch, which the client's `answered` reports
+and the plugin passes on to the Legion entry's taker, if one is set
+(`@legion/pi-shared/task-values`). `DISPATCH_TOKEN_FILE` (a path whose trimmed contents are the
+token — how the Legion daemon delivers it to a pane) never falls back when unreadable. Omitting
 `dispatch.serverUrl` while `dispatch.enabled` is true targets `http://localhost:8766`, the Go
 server's listen address. With Envoy off the session has no Envoy tools and takes no inbound
 messages; with Envoy on and no NATS server, or with its NATS seed refused (a seed that pairs with
@@ -610,8 +649,9 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
-identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
+comment with `--comment`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -628,7 +668,7 @@ reaches it, and the session's next comment in the thread rejoins it, as does
 reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
 to keeps getting them while the route names it.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
-write result names (`notifications.dispatch.issue.<KEY>.>` or
+write result names (`notifications.dispatch.issue.<PROJECT>.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the
 session's subscriptions, as the Envoy listener records them, covers that owner.
 
@@ -697,6 +737,8 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
+- `dispatch answer`, which records a person's answer to an ask in their name: its options and its
+  text are under review
 - the four corrections of a post the gate already reviewed: `dispatch edit-comment`,
   `dispatch delete-comment`, `dispatch edit-message` and `dispatch delete-message`. An edit's new
   body is the text under review, as the `comment` or `message` that posted it was; a delete

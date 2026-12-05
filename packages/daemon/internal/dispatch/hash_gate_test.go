@@ -24,8 +24,6 @@ func hashGateFixture(t *testing.T, name string) []byte {
 	return raw
 }
 
-// withApproval is the GET body body with its approval changed by change: a read the fixtures hold
-// but for one field.
 func withApproval(t *testing.T, body []byte, change func(approval map[string]any)) []byte {
 	t.Helper()
 	var read map[string]any

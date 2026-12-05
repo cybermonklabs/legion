@@ -43,11 +43,11 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	listeners := []listenerDeliveryHandlerConfig{rig.cfg(), rig.anotherListener()}
 	pass := func(cfg listenerDeliveryHandlerConfig) {
 		t.Helper()
-		stored, _, err := runTakeoverPass(rig.ctx, cfg, latest)
+		result, err := runTakeoverPass(rig.ctx, cfg, latest)
 		if err != nil {
 			t.Fatalf("a pass of %s's record: %v", role, err)
 		}
-		latest = stored
+		latest = result.record
 	}
 
 	// The control runs first, while the record is inside its hour. The row below crosses the hour,

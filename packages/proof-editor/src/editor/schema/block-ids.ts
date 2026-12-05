@@ -60,7 +60,7 @@ export type BlockIdGenerator = () => string;
 const defaultGenerator: BlockIdGenerator = uuidV4;
 let generator: BlockIdGenerator = defaultGenerator;
 
-/** Replaces the id generator - tests and fixture generators use a deterministic one. */
+/** Replaces the id generator so proof-editor tests can use a deterministic one. */
 export function setBlockIdGenerator(next: BlockIdGenerator | null): void {
   generator = next ?? defaultGenerator;
 }

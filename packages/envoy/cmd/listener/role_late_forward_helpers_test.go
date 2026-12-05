@@ -81,6 +81,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
 	rig.t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
@@ -292,10 +293,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	return cost
 }
 
-// counts is what the watch counted, once every message sent before it has reached it and been
-// counted. The flush's round trip brings each such message to the watch's connection, but a
-// subscription's handler runs on a goroutine of its own, so the count is read only once the
-// connection's barrier has passed every handler (nats.Conn.Barrier), waited for through testwait.
+// counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
 	if err := rig.lane.Flush(); err != nil {

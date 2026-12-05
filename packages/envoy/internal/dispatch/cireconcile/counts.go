@@ -7,10 +7,19 @@ type counts struct {
 	// paced says the requests of this count are paced (Reconciler.pace): a pass's are, and the
 	// verify loop's, which answers a listener waiting on it, are not.
 	paced bool
-	// unread counts the heads the pass took up: open pull request heads an event left unread for
-	// CI (unreadHeads). recorded counts those of them whose record the listener's webhooks had
-	// made already, which the pass stamps with no GitHub read, and heads those it read from
-	// GitHub whole.
+	// marks says the pass runs beside a listener that marks records (besideMarks), as the marks
+	// this process has read of the bucket stood once the pass's own read of them ended (readMarks),
+	// which decides which heads it waits on, which it reads again at once and which a record
+	// carries. marksRead says the pass's own read of the marks succeeded; a pass whose read failed
+	// runs on what the process's reads before it found, and on the older listener's rule, clearing
+	// no stamp, where none has succeeded yet.
+	marks     bool
+	marksRead bool
+	// unread counts the heads the pass took up (unreadHeads): the open pull request heads an
+	// event left unread for CI, and beside the older listener, where the process knows which
+	// listener ran in the last hour, every open head it took up, stamped or not. recorded counts
+	// those of them whose record carried them already, which the pass stamps with no GitHub read,
+	// and heads those it read from GitHub whole.
 	unread   int
 	recorded int
 	heads    int
@@ -19,15 +28,16 @@ type counts struct {
 	// records counts the records the pass changed, one for each head a write of the pass changed
 	// the record of: a head's runs, suites and statuses all write the one record cistore.Key names.
 	records int
-	// failed counts the heads whose read failed and which the pass left unread to read again
-	// after a wait, and gaveUp the heads it stamped though it could not read them, a failure no
-	// later read mends (permanentVerifyFailure).
+	// failed counts the heads whose read failed, which the pass reads again after a wait, and
+	// gaveUp the heads it stamped though it could not read them, a failure no later read mends
+	// (permanentVerifyFailure).
 	failed int
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no
 	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
-	// read again after a wait (waits.go), and held the heads it left out of this pass because they
-	// wait still.
+	// read again (waits.go): after a wait beside a listener that marks records, and at the next pass
+	// beside the older listener. held counts the heads it left out of this pass because they wait
+	// still.
 	waiting int
 	held    int
 	// deadline says the pass's own bound ended it, so the heads it did not reach are the next
@@ -69,13 +79,15 @@ func (c *counts) mark(head pullHead) {
 // report writes the one INFO line a pass logs. Its records and rate limit fields keep their names:
 // an alarm counts a pass's records and its rate limits by them.
 //
-// The line says what the pass took up and what that cost GitHub: the unread heads it took up
-// (heads_unread), how many of them the webhooks had recorded already (heads_recorded) and how many
-// it read from GitHub (heads), the first and the last of those (first_head, last_head), the
-// requests it sent for them (requests), the records it changed (records), the heads whose read
-// failed and wait to be read again (heads_failed), the heads whose record carries nothing after
-// their read and wait to be read again (heads_waiting), the heads it left out because they wait
-// still (heads_held), the heads it gave up for a failure no later read mends (heads_given_up),
+// The line says what the pass took up and what that cost GitHub: the heads it took up
+// (heads_unread, counts.unread), how many of them the webhooks had recorded already
+// (heads_recorded) and how many it read from GitHub (heads), the first and the last of those
+// (first_head, last_head), the requests it sent for them (requests), the records it changed
+// (records), the heads whose read failed and wait to be read again (heads_failed), the heads whose
+// record carries nothing after their read and are left to be read again (heads_waiting), the heads
+// it left out because they wait still (heads_held), the heads it gave up for a failure no later
+// read mends (heads_given_up), whether it ran beside a listener that marks records
+// (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
 // whether its own bound ended it (deadline_reached) and how long it took. Last, what this
 // process's verify loop spent on the listener's read requests since the line before
 // (read_requests_read, read_request_requests). Read requests another process answers are on that
@@ -99,6 +111,8 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"heads_waiting", c.waiting,
 		"heads_held", c.held,
 		"heads_given_up", c.gaveUp,
+		"listener_marks", c.marks,
+		"marks_read", c.marksRead,
 		"first_head", c.firstHead.String(),
 		"last_head", c.lastHead.String(),
 		"deadline_reached", c.deadline,
