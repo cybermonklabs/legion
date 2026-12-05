@@ -21,9 +21,11 @@ What the processes of the case wait for, each a timer of the clock at a fake tim
     harness's shims ask for over the clock's port (the protocol below).
 The clock jumps to its earliest timer once the case is quiescent: every thread of every process in
 the case's session (the session that the harness's launcher names with HELLO) sleeps in the
-kernel, three reads of /proc 4 ms apart see the same threads in the same states, no HTTP request
-is between its connection and the moment its handler waits on a timer (or its client has read and
-closed the answer), no connection waits in either listener's queue, nothing reached the clock
+kernel, six reads of /proc 8 ms apart see the same threads in the same states and no process that
+/proc listed gone before its record was read (a child that starts and ends inside one read leaves
+its waiting parent asleep at every read), no HTTP request is between its connection and the moment
+its handler waits on a timer (or its client has read and closed the answer), no connection waits
+in either listener's queue, nothing reached the clock
 meanwhile, every timer that fired has been acknowledged by its owner, and no byte is in flight on
 the stand-in's loopback ports. Then it fires the timers due at that time, by class: answers first,
 then caps, then kill-afters, then sleeps, each class once the case is quiescent again; so an answer
@@ -388,6 +390,11 @@ class Clock:
                 try:
                     with open(f"/proc/{pid}/stat") as handle:
                         stat = handle.read()
+                except (FileNotFoundError, ProcessLookupError):
+                    # Listed and gone before its record was read: a process started and ended
+                    # within this scan, while every thread the scans see may sleep in a wait for
+                    # it, so nothing shows the case at rest.
+                    return None
                 except OSError:
                     continue
                 sid = int(stat[stat.rindex(")") + 2:].split()[3])
@@ -454,13 +461,15 @@ class Clock:
         if self.waiting_connections():
             return False
         before = None
-        for turn in range(3):
+        # Six reads over 40 ms: gVisor shows a task it has woken as sleeping until its scheduler
+        # runs it, which on a busy host took more than the 8 ms that three reads 4 ms apart span.
+        for turn in range(6):
             states = self.scan()
             if states is None or (before is not None and states != before):
                 return False
             before = states
-            if turn < 2:
-                time.sleep(0.004)
+            if turn < 5:
+                time.sleep(0.008)
         if self.tcp_in_flight():
             return False
         with self.cv:

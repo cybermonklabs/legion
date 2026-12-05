@@ -643,10 +643,12 @@ expect_reads() { # expect_reads <job id> <jq filter over its reads> <expected> <
   got=$(job_reads "$1" | jq -c "$2" 2> /dev/null || echo error)
   expect "$4 (got $got)" "$(is "$got" "$3")"
 }
-# The conditional reads of a job each carry the ETag of the job's last 200 before it.
+# The conditional reads of a job each carry the ETag gh_read_conditional keeps for it: the one its
+# last 200 before it carried, or the one a 304 after that 200 carried (gh-read.sh keeps a 304's
+# ETag, GitHub's strong form of the same hash).
 # These are jq variables, not shell variables.
 # shellcheck disable=SC2016
-inm_chain='. as $r | [range(1; length) as $i | ($r[:$i] | map(select(.status == 200)) | last | .etag) as $want | $r[$i].inm == $want and $want != null] | all'
+inm_chain='. as $r | [range(1; length) as $i | ($r[:$i] | map(select(.status == 200 or .status == 304)) | last | .etag) as $want | $r[$i].inm == $want and $want != null] | all'
 
 # ---------------------------------------------------------------------------------------------
 # The runs the rows build on.
@@ -1002,7 +1004,7 @@ case_S1() {
   for id in "$ID_BIN" "$ID_DASH"; do
     expect_reads "$id" '.[0] | [.t, .inm, .status, (.etag // "" | startswith("W/\""))]' '[0,null,200,true]' \
       "primes job $id's ETag at entry: one 200 with a weak ETag, no If-None-Match"
-    expect_reads "$id" "$inm_chain" true "every later read of job $id sends the ETag of its last 200"
+    expect_reads "$id" "$inm_chain" true "every later read of job $id sends the ETag kept from its last 200, or from a 304 after it"
   done
   expect_reads "$ID_BIN" '.[1:] | map([.t, .status])' '[[10,304],[20,200]]' \
     "polls binaries at +10 (304) and +20 (200, success), then never again"
@@ -2408,7 +2410,7 @@ row_S44() {
         expect_output binaries_artifact_id "$ART_BIN"
         expect_reads "$ID_BIN" '.[1:] | map([.t, (.inm != null), .status])' '[[10,false,200],[20,true,304],[30,true,200]]' \
           "reads at +10 with no If-None-Match (200), then with it at +20 (304) and +30 (200)"
-        expect_reads "$ID_BIN" "map(select(.status == 200 or .status == 304)) | $inm_chain" true "each read with If-None-Match sends the ETag of the last 200"
+        expect_reads "$ID_BIN" "map(select(.status == 200 or .status == 304)) | $inm_chain" true "each read with If-None-Match sends the ETag kept from the last 200, or from a 304 after it"
         expect "reads no /rate_limit" "$(is "$(rq '[.[] | select(.route == "rate_limit")] | length')" 0)"
         [ "$which" = a ] || expect_no_survivors
         ;;

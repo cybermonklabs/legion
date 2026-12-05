@@ -1,6 +1,7 @@
 # The wait_in_place_test filter's gate: the harness and its dynamically loaded steps.
 GATE = harness("wait_in_place_test", "Test wait-in-place producer rule",
         f"{SCRIPTS}/wait-in-place.test.sh", [
+    (f"{SCRIPTS}/wait-in-place.sh", "the script under test"),
     (f"{SCRIPTS}/wait-in-place-stand-in.py", "the shell harness starts its local GitHub server"),
     (f"{SCRIPTS}/wait-in-place-workflow.test.py", "the workflows group runs the inventory and real workflow steps"),
     (f"{SCRIPTS}/testdata/wait-in-place/**", "the harness serves the captured producer, artifact and classification fixtures"),
