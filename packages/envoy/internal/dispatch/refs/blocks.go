@@ -1523,7 +1523,7 @@ func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, 
 		MadeAt:        madeAt,
 		ChangedBy:     changedBy,
 		ChangedAt:     removedAt,
-		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref},
+		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref, NamedDocument: documentParentNamed(documentID)},
 		ParentVersion: held,
 	}, nil
 }

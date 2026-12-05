@@ -240,9 +240,10 @@ var commentThreadPageQuery = `
  )` + selectThreadPage
 
 // readCommentThreadPage builds only the threads selected by commentThreadPageQuery. Like the
-// kept list in answerCommentList, it reads as everyReader so a cached answer cannot expose
-// a reply block reserved for one caller.
-func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+// kept list in answerCommentList, it reads each reply's block as everyReader so a cached answer
+// cannot expose a reply block reserved for one caller, and names each comment's document for
+// who, whose answer it is kept as (hydrateCommentReads).
+func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
 	if err != nil {
@@ -263,7 +264,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if err != nil {
 		return commentThreadPage{}, err
 	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	comments, err = s.hydrateCommentReads(ctx, pool, everyReader, who, comments)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -392,12 +393,13 @@ type askThreadPage struct {
 // answer and resolution times are cut as text before the timestamptz cast, which would otherwise
 // round them and move the cursor away from the entry's time at microsecond precision.
 //
-// askThreadRowsQuery reads the selected asks as the list reads them, in page order.
+// askThreadRowsQuery reads the selected asks as the list reads them, in page order, each with its
+// scope for the reader bound at $2 (askScopeColumn).
 var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + askReadColumns + ` ` + askReadFrom + `
+	askThreadRowsQuery         = `select ` + askReadColumns + `, ` + askScopeColumn(2) + ` ` + askReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )
@@ -443,7 +445,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
+	asks, lastReplies, err := queryAskReads(ctx, pool, who, true, askThreadRowsQuery, selected.ids())
 	if err != nil {
 		return askThreadPage{}, err
 	}

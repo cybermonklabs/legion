@@ -142,9 +142,10 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// and a bearer the conversations the session it names in ?session= is in, the claim
 		// the message routes already read. A route the decoder reads names the session it
 		// decoded (requestSession, R4); every other route reads it off the raw query, as it
-		// always did.
+		// always did. A refusal lists the candidates to the caller (writeAmbiguousID), so each
+		// names the document its first line resolves against for who (refs.Viewer.Documents).
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Documents: true}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {

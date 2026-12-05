@@ -76,10 +76,14 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	if kind == ItemAsk {
 		part = "b.type"
 	}
+	scope, built := itemBlockNodeScopes[kind]
+	if !built {
+		scope = ScopeColumn(string(kind), "t.id", "$3")
+	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
-		       `+part+`, `+kind.postMarkColumns("t")+`
+		       `+part+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
@@ -100,8 +104,9 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 		var changedRevision int
 		var author []byte
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart}, marks.targets()...)...); err != nil {
+		var scope *string
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart}, marks.targets()...), &scope)...); err != nil {
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
@@ -121,7 +126,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParent(string(kind), issueKey, project, slug, itemID),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scope),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -152,7 +157,8 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
-		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`
+		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`,
+		       `+messageBlockNodeScope+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
@@ -168,7 +174,8 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 		var author []byte
 		var madeAt, changedAt time.Time
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author}, marks.targets()...)...); err != nil {
+		var scope *string
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author}, marks.targets()...), &scope)...); err != nil {
 			return fmt.Errorf("scan message block node: %w", err)
 		}
 		authors, err := storedActor(author)
@@ -186,7 +193,7 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 			MadeAt:    &madeAt,
 			ChangedBy: authors,
 			ChangedAt: &changedAt,
-			Parent:    itemParent("message", issueKey, project, "", messageID),
+			Parent:    itemParentNamed("message", issueKey, project, "", messageID, scope),
 			EditedAt:  marks.editedAt,
 		}
 		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
@@ -196,6 +203,18 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 	}
 	return rows.Err()
 }
+
+// itemBlockNodeScopes is the scope column itemBlockNodes selects last for the item aliased t, of
+// each kind it reads blocks of, and messageBlockNodeScope loadMessageBlockNodes' for the message
+// aliased m, each for the reader bound at the statement's credential and built once
+// (ScopeColumn): the scope the block's parent names (itemParentNamed).
+var (
+	itemBlockNodeScopes = map[ItemKind]string{
+		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+	}
+	messageBlockNodeScope = ScopeColumn("message", "m.id", "$2")
+)
 
 // CurrentItemBlockText is the whole current text of block nodeID of an item of kind, the text a
 // reference read's node carries. A comment block's and an ask part's is the latest text the
@@ -249,10 +268,11 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 
 // itemBlockParent is the block node nodeID, a reply's replies_to_block ('<item kind>/<item
 // id>#<block id>', read by ParseItemBlockNode), as the reply's parent: a block of an item in the
-// reply's own thread, so addressed under the reply's owner.
+// reply's own thread, so addressed under the reply's owner. A block is no reference source of its
+// own (ScopeOf), so the parent names no document.
 func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: noParentDocument()}
 }
 
 type ItemBlockRevision struct {

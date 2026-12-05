@@ -115,7 +115,7 @@ func (s *server) readReferences(
 ) (graphReferencesRead, bool) {
 	var err error
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Documents: true})
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -582,7 +582,7 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	if text.IsIDPrefix(id) {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Documents: true})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, false

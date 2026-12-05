@@ -576,7 +576,10 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 // the handler's own refusals and no json tag states it: there a property is required only when
 // its Go field carries `required:"true"`, which jsonschema-go has read into the parent's required
 // before this runs. A field rawFieldSchemas names is left out of required by its json tag alone —
-// absent is one of its three states — and carries the schema that table gives it.
+// absent is one of its three states — and carries the schema that table gives it. So is an
+// omitted field whose Go type writes its own JSON and states its own schema
+// (openAPIStatesItsSchema, model.TextScope): absent is the tag's state, and null and the values
+// it writes are the type's, so its null stays.
 //
 // A name is added to required once however often it is reflected. A shaped read shadows a field
 // of the row it embeds - shapedAsk declares `options` in front of the model.Ask it embeds - and
@@ -623,10 +626,18 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		openAPIAllowNullEnum(p.PropertySchema)
 		return nil
 	}
-	if p.PropertySchema != nil {
+	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
 		p.PropertySchema.RemoveType(jsonschema.Null)
 	}
 	return nil
+}
+
+// openAPIStatesItsSchema reports whether a field type writes its own JSON (json.Marshaler) and
+// states the schema of what it writes itself (jsonschema-go's RawExposer), by value: a type
+// whose MarshalJSON writes null as one of its values, which no json tag says.
+func openAPIStatesItsSchema(goType reflect.Type) bool {
+	return goType.Kind() != reflect.Pointer && goType.Implements(reflect.TypeFor[jsonschema.RawExposer]()) &&
+		goType.Implements(reflect.TypeFor[json.Marshaler]())
 }
 
 // openAPIThroughPointer reports whether parent holds field only through an embedded pointer to a
