@@ -544,6 +544,113 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 	}
 }
 
+func TestTheRelayFlushesACompleteKnownLengthAnswerBeforeCacheFinalization(t *testing.T) {
+	t.Parallel()
+	body := `{"pad":"` + strings.Repeat("x", 256<<10) + `"}`
+	var attempts atomic.Int32
+	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+		switch attempt := attempts.Add(1); attempt {
+		case 1:
+			if validator := request.Header.Get("If-None-Match"); validator != "" {
+				t.Errorf("first request supplied a validator: %q", validator)
+			}
+			w.Header().Set("ETag", ghRelayETag)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = io.WriteString(w, body)
+		case 2:
+			if validator := request.Header.Get("If-None-Match"); validator != ghRelayETag {
+				t.Errorf("repeated request supplied validator %q, want %q", validator, ghRelayETag)
+			}
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			t.Errorf("unexpected upstream request %d", attempt)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	relays, config := ghRelayPeer(t, roots)
+	child := relays.children[0]
+	finished := make(chan struct{}, 2)
+	child.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		child.ServeHTTP(w, request)
+		finished <- struct{}{}
+	})
+	child.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+	}
+	cache := ghCacheBoundary(t)
+	relays.cache = cache
+	waiting := make(chan struct{})
+	cache.finalizeContext = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if bound != ghCacheFinalizeBound {
+			t.Errorf("finalization bound = %s, want %s", bound, ghCacheFinalizeBound)
+		}
+		deadline, _, cancel := testwait.StandInDeadline(parent)
+		t.Cleanup(cancel)
+		return &ghLockWaitContext{Context: deadline, waiting: waiting}, cancel
+	}
+	held := ghHoldRelayLock(t, cache.dir)
+	conn, err := net.Dial("unix", ghRelaySocket(t, config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	request := ghCacheBoundaryRequest(t, "/repos/acme/widgets/big/262144")
+	reader := bufio.NewReader(conn)
+	for attempt := range 2 {
+		if err := request.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		type answer struct {
+			response *http.Response
+			body     []byte
+			err      error
+		}
+		received := make(chan answer, 1)
+		go func() {
+			response, err := http.ReadResponse(reader, request)
+			if err != nil {
+				received <- answer{err: err}
+				return
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(response.Body)
+			received <- answer{response, data, err}
+		}()
+		if attempt == 0 {
+			testwait.Receive(t, "the completed store to find the cache lock held", waiting)
+		}
+		got := testwait.Receive(t, "the HTTP client to receive the complete known-length answer", received)
+		if got.err != nil || string(got.body) != body {
+			t.Fatalf("answer %d has %d bytes, want %d: %v", attempt+1, len(got.body), len(body), got.err)
+		}
+		if got.response.StatusCode != http.StatusOK ||
+			got.response.Header.Get("ETag") != ghRelayETag ||
+			got.response.Header.Get("Content-Type") != "application/json" ||
+			got.response.ContentLength != int64(len(body)) {
+			t.Fatalf("answer %d changed status or headers: %d %v", attempt+1, got.response.StatusCode, got.response.Header)
+		}
+		if attempt == 0 {
+			held.requireHeld(t)
+			select {
+			case <-finished:
+				t.Fatal("handler returned before the cache lock was released")
+			default:
+			}
+			held.release()
+		}
+		testwait.Receive(t, "the handler to finish cache finalization", finished)
+	}
+	if count := attempts.Load(); count != 2 {
+		t.Errorf("made %d upstream requests, want one initial request and one revalidation", count)
+	}
+	line := ghReportLine(t, relays.call, true)
+	ghRelayWantTotals(t, []map[string]any{line}, 1, 1, 0)
+	if line["cache_errors"] != float64(0) {
+		t.Errorf("cache finalization failed after lock release: %v", line)
+	}
+}
+
 func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	t.Parallel()
 	for _, expired := range []bool{false, true} {

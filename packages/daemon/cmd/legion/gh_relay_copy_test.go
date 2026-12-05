@@ -60,6 +60,7 @@ func TestTheRelayHandlesResponseCopyFailures(t *testing.T) {
 		{name: "truncated upstream body", truncated: true, abort: true},
 		{name: "short downstream write", short: true, abort: true},
 		{name: "downstream write returns bytes and error", writeErr: io.ErrClosedPipe, abort: true},
+		{name: "completed known-length flush error", flushErrAt: 1, abort: true},
 		{name: "initial flush error", unknown: true, flushErrAt: 1, abort: true},
 		{name: "chunk flush error", unknown: true, flushErrAt: 2, abort: true},
 		{name: "event stream flush error", event: true, flushErrAt: 2, abort: true},
@@ -120,7 +121,7 @@ func TestTheRelayHandlesResponseCopyFailures(t *testing.T) {
 			if row.truncated && sink.body.String() != body {
 				t.Error("read error discarded the upstream's final bytes")
 			}
-			if row.flushErrAt == 1 && sink.body.Len() != 0 {
+			if (row.unknown || row.event) && row.flushErrAt == 1 && sink.body.Len() != 0 {
 				t.Error("initial flush failure did not stop the body copy")
 			}
 			cached := cache.request(request, relays.call.cacheError)

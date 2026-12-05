@@ -343,6 +343,7 @@ Those files do not count toward the owned cache entries' byte limit or prevent u
 A larger answer still streams to gh in full and is not stored.
 A marker records that a cache write is in progress.
 After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
+Before waiting for storage, the relay flushes every completed eligible response so gh receives its final buffered bytes.
 Once an eligible body has fully streamed, its cache store uses a separate five-second deadline, independent of gh's hangup or relay shutdown.
 This lets concurrent pod cache writers finish without waiting forever on a stuck lock.
 The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.

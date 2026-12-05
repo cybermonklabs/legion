@@ -288,6 +288,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			break
 		}
 	}
+	// net/http can hold a known-length tail until this handler returns.
+	// Deliver it before a contended cache store waits for its finalization deadline.
+	if capture != nil && !streaming {
+		if err := controller.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
 	// Stay in this handler: close waits for finalization before final counts and cleanup.
 	capture.store()
 	for name, values := range response.Trailer {
