@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -80,6 +83,90 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	want := []string{"ses_checker", "ses_impl_1", "ses_impl_2"}
 	if len(reads) != 1 || reads[0].Issue != "LEGION-208" || !slices.Equal(reads[0].Sessions, want) {
 		t.Fatalf("the release asked the shim to read %+v, want LEGION-208 with sessions %v", reads, want)
+	}
+}
+
+// The release's read of an issue's workspace carries whether the issue's merge merged
+// (runtime.UnpushedRead.Merged), which decides the trailer term the shim counts the issue's commits
+// by, and the issue's merge is the pull request of the task that merges, the one task of its plan
+// that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
+// LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
+// at its merge. b took legion/LEGION-208.b at its start and a, which started after it in this
+// record, the issue's own branch legion/LEGION-208 (record.Store.AssignTaskBranch); a's pull
+// request is #43 and b's #45. With b's #45 merged and a's #43 open the read carries merged; with
+// a's #43 merged and b's #45 open it carries not merged.
+//
+// The fault it catches is another task's pull request read as the issue's merge (its control: the
+// read of the issue's own pull request, the row of its branch, which is a's #43).
+func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st := outboxTreeStore(t, pool)
+	records := record.NewStore()
+	const key = "LEGION-208"
+	branches := map[string]string{}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+			Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskDone,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", Needs: []string{"a"}, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		for _, task := range []string{"b", "a"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, key, 1, task)
+			if err != nil {
+				return err
+			}
+			branches[task] = branch
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed %s and its two tasks: %v", key, err)
+	}
+	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
+		t.Fatalf("the tasks of %s took the branches %v, want a on legion/LEGION-208 and b on legion/LEGION-208.b", key, branches)
+	}
+	r := &projectReleaser{ctx: ctx, project: "legion", store: releasingStore{st}, now: time.Now, log: quietLogger()}
+	for _, tc := range []struct {
+		name   string
+		merged int
+		want   bool
+	}{
+		{name: "the merging task's pull request merged", merged: 45, want: true},
+		{name: "only the other task's pull request merged", merged: 43, want: false},
+	} {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			for number, branch := range map[int]string{43: branches["a"], 45: branches["b"]} {
+				pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: number, Branch: branch,
+					HeadSHA: fmt.Sprintf("head-%d", number), Failing: []string{}}
+				if number == tc.merged {
+					pr.State, pr.MergeSHA = record.PullRequestMerged, fmt.Sprintf("merge-%d", number)
+				}
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: record the pull requests: %v", tc.name, err)
+		}
+		read, err := r.unpushedRead(ctx, key)
+		if err != nil || read.Merged != tc.want {
+			t.Errorf("%s: the read of %s's workspace = %+v, %v; want merged %t", tc.name, key, read, err, tc.want)
+		}
 	}
 }
 
