@@ -377,3 +377,14 @@ test("the keyboard exit arms only the next key", async ({ page }) => {
     await expect(field, between).toBeFocused();
   }
 });
+
+// SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
+// R2: outside a list Tab does what it does at main, where it moves from the note to Cancel.
+test("decline note: Tab outside a list reaches Cancel, as at main", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field, scope } = await openBox(page, world, "decline note");
+  await field.fill("Plain text");
+  await field.focus();
+  await field.press("Tab");
+  await expect(scope.getByRole("button", { exact: true, name: "Cancel" })).toBeFocused();
+});
