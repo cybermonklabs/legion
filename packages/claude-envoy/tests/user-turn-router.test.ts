@@ -4,6 +4,7 @@
  * refusal keeps.
  */
 import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1550,7 +1551,7 @@ test.each([
       if (token === undefined) throw new Error("the recovered command has no owner")
       jest.useFakeTimers()
       jest.advanceTimersByTime(3_001)
-      session.observe({ kind: "command-complete", token: "not-this-command" })
+      session.observe({ kind: "command-complete", token: randomUUID() })
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("another command"))
       expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
