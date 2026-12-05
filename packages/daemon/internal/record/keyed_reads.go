@@ -108,6 +108,24 @@ func (s *Postgres) SessionClaimsOf(ctx context.Context, tx pgx.Tx, issues []stri
 	return claims, nil
 }
 
+// ArchitectIssueOfSession is Store.ArchitectIssueOfSession: the nearest issue of issues, in the
+// order given, whose architect claim session holds now.
+func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, issues []string, session string) (string, bool, error) {
+	if len(issues) == 0 || session == "" {
+		return "", false, nil
+	}
+	var issue string
+	err := tx.QueryRow(ctx, `select issue from claims where issue = any($1) and session = $2 and role = $3 and session <> ''
+		order by array_position($1, issue) limit 1`, issues, session, string(claim.RoleArchitect)).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the architect claim of session %s among %v: %w", session, issues, err)
+	}
+	return issue, true, nil
+}
+
 // SessionOf reads both halves in one statement, a case that asks the current half first and the
 // left half only where the current one finds no claim: PostgreSQL evaluates a case's branches in
 // order, where a select list of two exists would compute both. The current half is

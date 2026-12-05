@@ -77,6 +77,17 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
+	// The owning architect's done on a child whose work merged is set back like any other
+	// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
+	if agent && write.Status == record.DoneStatus {
+		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		if err != nil {
+			return false, err
+		}
+		if byChecks {
+			return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
+		}
+	}
 	return true, e.tellSetBack(ctx, tx, issue, write, agent)
 }
 
@@ -209,13 +220,21 @@ func (e *Engine) tellSetBack(ctx context.Context, tx pgx.Tx, issue record.Issue,
 //
 // The issue's own architect is no issue above it, and a claim failed, or suspended by any source
 // but the idle release or a pause's stop, when the write was made held no published role, so those
-// writes are set back with every other. A move that stands writes its own log line, which names
-// the architect's issue, and so does a judgment within a second of a crossing of the claim, where
-// the skew between Dispatch's clock and the database's can place the write on the wrong side of
-// it.
+// writes are set back with every other. A done of an issue whose current generation's work merged
+// does not stand either: a merged issue closes by its checks or a person (closesByChecks), so the
+// architect's done is set back, and it is told why (sessionStatusWrite). A move that stands writes
+// its own log line, which names the architect's issue, and so does a judgment within a second of a
+// crossing of the claim, where the skew between Dispatch's clock and the database's can place the
+// write on the wrong side of it.
 func (e *Engine) architectAbovesMove(ctx context.Context, tx pgx.Tx, chains *record.Chains, issue record.Issue, write record.HeldSessionWrite) (bool, error) {
 	if !record.OutOfWorkflow(write.Status) {
 		return false, nil
+	}
+	if write.Status == record.DoneStatus {
+		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		if err != nil || byChecks {
+			return false, err
+		}
 	}
 	// The conversion's time decides a claim whose crossings are both unstamped
 	// (record.RoleHolderAt.PublishedAt), read once for the write that needs it.

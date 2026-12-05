@@ -44,8 +44,8 @@ agents stay live beside it. A started issue that waits on another issue gives it
 nothing of its work stops, except when an open Dispatch child holds a parent's next phase.
 The parent's phase stops even if the child is in another project.
 The parent waits in `awaiting_children` until no child under it is open.
-In `accepting`, `retro` and
-`merging` an issue holds no slot at all,
+In `accepting`, `retro`,
+`merging` and `verifying` an issue holds no slot at all,
 and a step after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
 A label an agent session set on an issue in `triage` goes to the controller instead: the controller
@@ -131,11 +131,11 @@ template, and the later phases fill in their own lines:
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- The `after_merge` check, recorded after the merge closes the issue by the role your project's
-  `production_check` names — the tester, unless the setting is `off`, where no production check
-  opens — once your deploy carries the change; its line reads `not yet run` until then, or a `fail`
-  at the check's last look for a requirement only the deploy can show that is still unobserved,
-  whether or not production carries the merge.
+- Each check that runs after the merge, recorded by the role your project's `production_check`
+  names — the tester, unless the setting is `off`, where no production check opens — once your
+  deploy carries the change. Its line reads `not yet run` until then. On the production check's
+  last look, a requirement still unobserved is `pending`, which closes the production check as not
+  run, and one observed as not met is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -167,25 +167,32 @@ The repository's branch protection and code-owner rules decide when it lands: a 
 only you can give is waited for. Legion turns auto-merge on nowhere, approves no pull request on
 your behalf and changes nobody's right to merge.
 
-The merge closes the issue: it moves to `done` the moment GitHub reports the pull request merged.
-An issue with a child that is not `done` is the exception: its merge is recorded and the issue
-waits until each child is `done`, since Dispatch closes a parent only once each of its children
-is, so no child's finished work is cut off, and then it closes. Where the issue's task has the
-architect's acceptance step, the architect accepted the change before that (on the default steps,
-once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of
-its spec among it; the daemon refuses that acceptance while an issue beneath it is still being
-worked, so a parent is accepted after its children. After the close the role your project's
-`production_check` names — the tester, unless the setting is `off` — checks the change in
-production and records what it saw
-as the result of the issue's `after_merge` check, with that result's line on the pull request; a
-closed issue takes a result for such a check or a `default_branch` one, a comment and a message,
-so look in both places.
+The merge does not close the issue by itself. Once GitHub reports the pull request merged, the
+issue moves to `verifying`, with the status `testing`, and holds no slot. It closes when each check
+of its Verification document passes at the newest merge, its production check passes where your
+project runs one, no issue beneath it is in the workflow, each of its Dispatch children is `done`
+(Dispatch closes a parent only once each of its children is), no defect waits and no next change
+is open. So an issue with a child that is not `done` waits there until each child is `done`, and no child's finished work is cut off. The issue's document `close-wait.md`
+says what its close waits for: Legion writes it again at each change of the wait, and its last
+version says when the issue closed. A check that fails after the merge, or a failed production
+check, starts the next change of the same issue by itself: a new pull request on the same branch,
+for which nobody asks you to approve the design again. Only a new version of the Verification
+document that you approve removes or rewords a check. Where the issue's task has the architect's
+acceptance step, the architect accepted the change before the merge (on the default steps, once
+the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
+and each requirement of its spec among it; the daemon refuses that acceptance while an issue
+beneath it is still being worked, so a parent is accepted after its children. After the merge the
+role your project's `production_check` names — the tester, unless the setting is `off` — checks
+the change in production and records what it saw as results of the issue's checks that run after
+the merge, with each result's line on the pull request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
-check's bound and the retry of a look nobody reported bring it back.
+check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
+still unobserved is `pending`, which closes the check as not run and leaves the issue open; after
+that, each result recorded for a check without a pass brings it back once more.
 The issue's pod goes at the close, and the conversation of each of its roles stays in the session
-database. A merged issue whose production check opens, and an issue whose retro after the close is
-open, keep their pods past the close. A retro holds its pod until it ends; a check's pod goes when
-each look ends, comes back for the next look, and goes for good when the check closes.
+database. An issue whose retro after the close is open keeps its pod past the close, until the
+retro ends. An issue whose production check is open has its pod for each look: the pod goes when
+the look ends, comes back for the next look, and goes for good when the check closes.
 
 ## Stop, park or rerun
 
@@ -213,7 +220,8 @@ each look ends, comes back for the next look, and goes for good when the check c
 The daemon sets back a status that an agent session of the issue's tree writes on a running issue, with one
 exception. The architect of an issue above it on its Dispatch chain, its parent's or a
 grandparent's alike, can write `done`, `backlog`, `icebox` or `triage` on it, and the daemon takes
-that write as it takes a person's move: the issue leaves the workflow. Dispatch closes an issue
+that write as it takes a person's move: the issue leaves the workflow. Its `done` on an issue whose
+pull request merged is set back: such an issue closes by its checks. Dispatch closes an issue
 only once each issue under it is `done`, so that architect closes each open child of the issue
 `done` first, from the bottom, and gives a `backlog` or `icebox` of an issue with open children
 Dispatch's `--include-children`, which moves those children with it. Until the release in which
@@ -241,7 +249,7 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `backlog` | a person, the controller, or the architect of an issue above it | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect of an issue above writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), with `--include-children` where it has open children, and it closes an issue whose work is done, folded or no longer needed with `done`, each open child of it `done` first, from the bottom. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
-| `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. |
+| `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
-| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. An issue with a child that is not `done` stays here after its merge too, in the phase `merging`, until its close. |
-| `done` | the daemon at the merge, a person, or the architect of an issue above it | Finished: the pull request merged, or the architect of an issue above it closed it because its work is done, folded into another issue or no longer needed. An issue with a child that is not `done` waits in the status `retro`, its phase `merging`, until each child is `done`. Then it closes. The production check that your project's `production_check` opens after a merge — the tester's, unless the setting is `off` — follows on the pull request. |
+| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. |
+| `done` | the daemon when the checks pass, a person, or the architect of an issue above it on an issue whose pull request has not merged | Finished: the pull request merged, the checks of the issue passed, with its production check where your project runs one, and each of its children is `done` ([Merge](#merge)); or a person closed it; or, before its pull request merged, the architect of an issue above it closed it because its work is done, folded into another issue or no longer needed. |

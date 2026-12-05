@@ -111,7 +111,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 // root architect and the daemon's narrowing of a held task, and so does the catch-up
 // (treeCatchUp).
 func ArchitectCarried(root record.Issue) (carried, gate bool) {
-	if root.CarriedGeneration == 0 || root.CarriedGeneration != root.Generation {
+	if root.CarriedGeneration == 0 || root.CarriedGeneration != root.ArchitectGeneration() {
 		return false, false
 	}
 	return true, root.CarriedGate
@@ -154,7 +154,7 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.Generation, entry) {
+	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.ArchitectGeneration(), entry) {
 		held := *run.Claim
 		held.Pending = nil
 		run.Claim = &held
@@ -374,5 +374,5 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 	kept *record.KeptDecisions, entry int64, decided bool,
 ) error {
 	return e.EnqueueNaming(ctx, tx, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
+		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
 }

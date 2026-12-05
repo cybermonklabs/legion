@@ -1105,7 +1105,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 	for _, issue := range candidates {
 		for _, worker := range a.phaseWorkersOf(project, issue, byKey, facts, entries) {
 			workers = append(workers, worker)
-			keys = append(keys, record.RoleRunKey{Token: worker.token, Issue: issue.Key, Role: worker.role, Generation: issue.Generation})
+			keys = append(keys, record.RunKey(worker.token, issue, worker.role))
 		}
 	}
 	if len(keys) == 0 {
@@ -2728,9 +2728,12 @@ func (a *Admission) catchingUpFor(key string) bool {
 // issue waits, and the state names what for — and a new run of the parent, which opens a new
 // generation, tells it anew, because that run's architect has not heard it.
 //
-// The run is the parent's own generation (R17: a run is a fact of the issue), and the mark is
-// keyed on the parent alone, so a change of parent neither tells it again nor keeps it from being
-// told. The mark's own table says so (20261104004500_children_first_notices).
+// The run is the run of the parent's architect (record.Issue.ArchitectGeneration): the parent's
+// own generation (R17: a run is a fact of the issue), or, for a parent that holds its own design
+// gate, the gate's run, which the parent's next change leaves, so that change ends no run of its
+// architect and tells it nothing again. The mark is keyed on the parent alone, so a change of
+// parent neither tells it again nor keeps it from being told. The mark's own table says so
+// (20261104004500_children_first_notices).
 //
 // The parents are told in key order so that one pass's rows read the same whatever order the
 // judgement's map iterated in.
@@ -2748,7 +2751,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		if !recorded {
 			continue
 		}
-		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.Generation, now)
+		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.ArchitectGeneration(), now)
 		if err != nil {
 			return err
 		}
@@ -3309,7 +3312,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
 		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
-		keys = append(keys, record.RoleRunKey{Token: held.token, Issue: held.issue.Key, Role: held.role, Generation: held.issue.Generation})
+		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
 		if !c.architectOnly {
@@ -3356,7 +3359,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if send != raiseArchitectEntry && !workflow.OwedEntry(run, entry.Entry) {
 			continue
 		}
-		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.Generation, held.issue.Phase, c.State) {
+		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 			continue
 		}
 		// A claim whose pod the idle rule released has no skip of its own, and the entry rule

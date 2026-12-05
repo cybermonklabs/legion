@@ -4,22 +4,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A merged issue's close waits for each Dispatch child of it that is not done (R24 of
-// dispatch://INFRA-3320), and is queued once the last of them is done. The wait is no tree root's
-// alone: an intermediate parent stands in merging after its merge, waiting for its child, and what
-// must follow is the close's write when that child is done and the parent's done once Dispatch
-// shows it.
+// A merged issue's close waits for the issues beneath it and comes at the read after the last of
+// them leaves, and for each Dispatch child of it that is not done (R24 of dispatch://INFRA-3320).
+// The wait is no tree root's alone: the close's Beneath term reads the issues under it on the
+// Dispatch chain (record.OpenBeneath). So an intermediate parent stands in verifying after its
+// merge, waiting for a grandchild, and what must follow is the close's write at the read after
+// that grandchild goes, and the parent's done once Dispatch shows it.
 //
-// It matters beyond the one issue: a merged issue in merging is in the workflow, so while it
-// stands there its tree's root cannot be accepted (SIGNOFF_CHILD_IN_WORKFLOW) or closed. The
-// issue itself holds no admission slot, since merging keeps none (record.KeepsSlot), and stands
-// in no part of the waiting line. Its merging phase is finished (PhaseFinished), so nothing but
-// this close moves it on.
+// It matters beyond the one issue: a merged issue in verifying is in the workflow, so while it
+// stands there its tree's root cannot be closed. The issue itself holds no admission slot, since
+// verifying keeps none (record.KeepsSlot), and stands in no part of the waiting line. No role works
+// verifying, so nothing but the judge of its close moves it on.
 func TestAMergedChildClosesWhenTheIssueBeneathItIsDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -43,8 +44,8 @@ func TestAMergedChildClosesWhenTheIssueBeneathItIsDone(t *testing.T) {
 
 	apply := applyFacts(t, pool, engine)
 	apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge"})
-	if at := issueAt(t, pool, child); at != phase.Merging {
-		t.Fatalf("%s stands at %s after its merge, want merging while %s is not done", child, at, grandchild)
+	if at := issueAt(t, pool, child); at != phase.Verifying {
+		t.Fatalf("%s stands at %s after its merge, want verifying while %s is still in the workflow", child, at, grandchild)
 	}
 	assertOutboxCount(t, pool, "dispatch_status", 0)
 
@@ -53,8 +54,13 @@ func TestAMergedChildClosesWhenTheIssueBeneathItIsDone(t *testing.T) {
 	if at := issueAt(t, pool, child); at != phase.Merging || storedIssue(t, pool, child).PendingClose == nil {
 		t.Fatalf("%s stands at %s with close %+v once its last child is done, want merging with its close queued", child, at, storedIssue(t, pool, child).PendingClose)
 	}
+	if got := len(issueOutboxOf(t, pool, child, "close_read")); got != 1 {
+		t.Fatalf("%s's close_read rows after the last issue beneath it left = %d, want one", child, got)
+	}
+	apply("child-read", intake.CloseChecksRead{Issue: child, Generation: 3, ReadAt: now.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}, Children: []dispatch.IssueChild{{Key: grandchild, Status: "done"}}}})
 	landClose(t, pool, engine, child)
 	if at := issueAt(t, pool, child); at != phase.Done {
-		t.Fatalf("%s stands at %s once Dispatch shows it done, want done", child, at)
+		t.Fatalf("%s stands at %s after the read that followed the last issue beneath it and the landing of its close, want done", child, at)
 	}
 }

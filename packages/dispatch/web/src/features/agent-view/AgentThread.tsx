@@ -23,6 +23,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -44,6 +45,8 @@ import {
   dangerText,
   disclosureButtonText,
   inputClasses,
+  linkHoverText,
+  linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
   secondaryButtonBorder,
@@ -54,7 +57,11 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import {
+  appendToDraft,
+  DraftUploadStatus,
+  useDraftUploadWithCounter,
+} from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -66,7 +73,8 @@ import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import type { LivePlace } from "./live-views";
+import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
+import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
@@ -79,11 +87,20 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
  */
 
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
   const [expanded, setExpanded] = useState(false);
+  const previewAsk = useAuiState(
+    (state) =>
+      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
+  );
+  const question = useMemo(
+    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
+    [previewAsk, argsText]
+  );
   const failed = isError === true;
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
   return (
@@ -91,6 +108,18 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       className={`my-1 rounded-lg border px-3 py-1 ${card} ${failed ? calloutDangerBorder : borderDefault}`}
       data-testid="agent-tool-call"
     >
+      {question === undefined ? null : (
+        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
+          <p className="text-xs font-semibold">Question from the agent</p>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
+          <p className={`text-xs ${textSecondaryOnCanvas}`}>
+            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
+            If this question stays here after your message is sent, the form is still open, and the
+            agent reads your message only once the form is answered or closed where the session
+            runs.
+          </p>
+        </div>
+      )}
       <button
         aria-expanded={expanded}
         className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
@@ -719,18 +748,29 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
-  // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
-  // a direct message on the Agents page is, and its line joins the draft rather than replacing
-  // it: the person keeps what they had typed.
-  const aui = useAui();
-  const upload = useDraftUpload((text) =>
-    aui.composer.setText(appendToDraft(aui.composer.getState().text, text))
+  // Finish in the session's draft even if its composer went to sleep while the file was out.
+  // Each press carries this opening of the view, so a Close in the meantime takes its reference.
+  const views = useLiveViews();
+  const attachmentTarget = views.attachmentTarget(sessionId);
+  const attachmentsPending = useSyncExternalStore(views.subscribe, () =>
+    views.pendingAttachments(sessionId)
   );
-  // The picture is in the draft only once the upload lands, so a message sent before that would
-  // go without it and the picture's line would join whatever is typed next. Send says the upload
-  // is what holds it and the form refuses the send under it, so neither way out of this box
-  // sends a message the picture would miss - the rule every upload host keeps
-  // (`MentionComposer`, `AskBody`).
+  const interrupted = useSyncExternalStore(views.subscribe, () =>
+    views.hasInterruptedAttachment(sessionId)
+  );
+  const upload = useDraftUploadWithCounter<AttachmentTarget>({
+    add: (count, target) => views.startAttachments(sessionId, count, target),
+    pending: attachmentsPending,
+    settle: (reference, target) =>
+      views.finishAttachment(
+        sessionId,
+        target,
+        reference === undefined ? undefined : (text) => appendToDraft(text, reference)
+      ),
+  });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // A file's reference joins the draft only once the upload succeeds. The Send control says
+  // why it waits, and the form refuses a send while the upload is pending.
   const uploading = upload.pending > 0;
   // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
   // to them before the composer reads the key.
@@ -851,20 +891,29 @@ export function AgentThread({
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
           // makes the form a drop target at all - without it the browser opens the file.
           onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => upload.drop(event, { session: sessionId })}
-          onPaste={(event) => upload.paste(event, { session: sessionId })}
+          onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
+          onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
           // Where both ways out of this box arrive - the button's press and Enter, which
-          // assistant-ui's input turns into this form's own submit - so this is the one place a
-          // picture still uploading holds the message: the composer root runs its send only
-          // where this handler has not prevented the default (`composeEventHandlers`).
+          // assistant-ui's input turns into this form's own submit - so this is the one place an
+          // upload holds the message. The composer root sends only if this handler has not
+          // prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
-            if (uploading) event.preventDefault();
+            if (views.pendingAttachments(sessionId) > 0) event.preventDefault();
           }}
           ref={composerRef}
         >
           <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
           <ReferenceTriggers keys={referenceKeys} />
+          <input
+            hidden
+            multiple
+            onChange={(event) =>
+              upload.selectFiles(event, { session: sessionId }, attachmentTarget)
+            }
+            ref={fileInputRef}
+            type="file"
+          />
           <div className="flex items-end gap-2">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
@@ -873,7 +922,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
@@ -883,18 +932,34 @@ export function AgentThread({
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
-              // Enter stays the send's key while a picture uploads: taking it off the box would
-              // hand the reader a stray line break in their message instead of the reason the
-              // send waits, which the form's own refusal above gives them (`onSubmit`).
+              // Enter stays the send's key during an upload. The form refuses the send rather
+              // than leaving a stray line break in the draft.
               submitMode="enter"
             />
+            <button
+              aria-label="Attach file"
+              className={composerIconButton}
+              onClick={() => fileInputRef.current?.click()}
+              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+              title="Attach file"
+              type="button"
+            >
+              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
+                <path
+                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </button>
             {/* The phone's keyboard, put away while the box has focus and brought back while it
                 holds a draft. A focus the script gives a textarea puts its selection back. A press
                 here keeps the box's focus until the click decides. */}
             {phone && (typing || !boxEmpty) ? (
               <button
                 aria-label={keyboardLabel}
-                className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                className={composerIconButton}
                 onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
                 onMouseDown={(event) => event.preventDefault()}
                 title={keyboardLabel}
@@ -932,9 +997,24 @@ export function AgentThread({
               </RefusableButton>
             )}
           </div>
-          {/* An upload still out, and the reason one was refused with its Retry, under the box
-              the file was dropped into. */}
+          {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
           <DraftUploadStatus upload={upload} />
+          {interrupted ? (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+                The page reloaded before it could add every file reference. Attach any missing files
+                again.
+              </p>
+              <button
+                aria-label="Dismiss attachment notice"
+                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
+                onClick={() => views.dismissInterruptedAttachment(sessionId)}
+                type="button"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At

@@ -1038,8 +1038,11 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
+// idleIssueSQL is readIdleView's read of the issue. The stored tree and its root's run,
+// root.tree_generation, which the release before fences an issue release by, are read for rollback
+// readers alone (pods.IdleView.TreeGeneration).
 var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation,
-		coalesce((select root.generation from issues root where root.key = i.tree), i.generation),
+		coalesce((select root.tree_generation from issues root where root.key = i.tree), i.generation),
 		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, ` + retroOpenOnIssue + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i where i.key = $1 and lower(i.project) = $2`
 

@@ -39,8 +39,8 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 				t.Fatalf("held merge writes = %+v, want the retro's end, the merge's start and its matching end", writes)
 			}
 			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
-			if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-				t.Fatalf("merged held child stands at %s, want done", got)
+			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}

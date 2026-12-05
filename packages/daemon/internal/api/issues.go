@@ -162,7 +162,8 @@ func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key s
 }
 
 // callerOf is who a status call is made for, as its writes' log lines name it
-// (intake.StatusWriteLanded): `operator` for a controller grant the operator's bearer minted,
+// (intake.StatusWriteLanded) and as the event of its write names its asker (intake.StatusRowAsker):
+// `operator` (intake.OperatorCaller) for a controller grant the operator's bearer minted,
 // `controller session <session>` for one a controller session minted, and `<role> claim <token>`
 // for a claim's grant, `architect claim <token>` on the architect routes. It names the identity
 // that minted the grant and never the grant's id, which is the bearer of its calls and is never
@@ -170,7 +171,7 @@ func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key s
 func callerOf(grant credential.Grant) string {
 	switch {
 	case grant.Operator:
-		return operatorCaller
+		return intake.OperatorCaller
 	case grant.Controller:
 		return controllerSessionCaller(grant.Session)
 	default:

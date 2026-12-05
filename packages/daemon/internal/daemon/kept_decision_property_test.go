@@ -1254,7 +1254,8 @@ func (r *keptRun) readmit() {
 func (r *keptRun) readmitRoot() error {
 	r.root.issue.Generation++
 	r.root.issue.Status, r.root.issue.Phase = "in_progress", phase.Admitted
-	if err := r.putIssueErr(r.root.issue); err != nil {
+	// A new run raises the run of the root's gate with its generation (workflow's NewRun).
+	if err := putReadmittedRoot(r.ctx, r.pool, r.records, r.root.issue); err != nil {
 		return err
 	}
 	if err := r.takeSlot(keptRoot); err != nil {

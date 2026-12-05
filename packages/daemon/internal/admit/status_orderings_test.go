@@ -589,7 +589,7 @@ func (r *statusOrderRig) rowQueued(id int64) bool {
 	var queued bool
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
 		var err error
-		queued, err = record.NewStore().OutboxQueued(r.t.Context(), tx, id)
+		queued, err = record.NewStore().OutboxRowQueued(r.t.Context(), tx, id)
 		if err != nil {
 			r.t.Fatal(err)
 		}

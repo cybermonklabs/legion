@@ -29,6 +29,10 @@ import {
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   LegionControllerSecretResponse,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
+  LegionDefectWithdrawRequest,
+  LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionEscalateRequest,
@@ -252,7 +256,7 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claims.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
-  // Entry 20261203040110 (chain): writes the controller's set_status or an architect's rerun_child queued.
+  // Entry 20261205170000 (chain): writes the controller's set_status or an architect's rerun_child queued.
   "issue-status.json": LegionStatusCallResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -299,6 +303,10 @@ const schemas: Record<string, z.ZodType> = {
   // a replay with one record of each outcome and one left, and the ids a discard closed.
   "intake-replay.json": LegionIntakeReplayResponse,
   "intake-discard.json": LegionIntakeDiscardResponse,
+  // The defect routes (the defect-calls entry), each written by internal/api's golden of what the
+  // route answers: a report the daemon recorded, and the withdrawal of one.
+  "defect-report.json": LegionDefectReportResponse,
+  "defect-withdraw.json": LegionDefectWithdrawResponse,
   // Nor this one: the numbers of the numbered entries of `internal/api/version.go`, from the
   // serving floor to L, its greatest, ascending. No later change adds to it: a contract change is
   // an entry with one fixture under `contracts/`, so the number a build speaks is L plus its count
@@ -677,6 +685,8 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
+  "defect-report": [LegionDefectReportResponse],
+  "defect-withdraw": [LegionDefectWithdrawResponse],
   owed: [LegionOwedResponse],
 };
 
@@ -1382,7 +1392,8 @@ test("the state golden carries an issue at step and the role of the deployment t
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
 // `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and dispatch://INFRA-4730 added two at entry 20261203040110 (chain): `chain_unknown`, an
+// `accepted_ancestor`, the defect-calls entry added `close_waits`, a merged issue whose close
+// waits in verifying, after `task_stopped`, and dispatch://INFRA-4730 added two at entry 20261205170000 (chain): `chain_unknown`, an
 // issue on a Dispatch chain the daemon's copy cannot show to its top, at the head of the ladder,
 // and `awaiting_todo`, a run that starts as a root's does and waits for a person's todo, between
 // `awaiting_children` and `design_gate`.
@@ -1402,6 +1413,7 @@ test("the held words are the daemon's, with chain_unknown first and awaiting_chi
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
+    "close_waits",
     "at_work",
     "unclassified",
   ]);
@@ -2035,9 +2047,9 @@ test("a state with a stopped task and a parent held for its children parses", ()
 
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
-// it still in the workflow, and `task_stopped`, a stopped task that keeps no slot, with no
-// `heldBy`. A state whose held rows carry them parses, each row kept as served; a word outside
-// `LEGION_HELD_REASONS` is refused.
+// it still in the workflow and not in `verifying`, and `task_stopped`, a stopped task that keeps no
+// slot, with no `heldBy`. A state whose held rows carry them parses, each row kept as served; a
+// word outside `LEGION_HELD_REASONS` is refused.
 test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
@@ -2626,6 +2638,23 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     ["stop task", LegionTaskStopRequest, { grantId: "grant-208", issue: "LEGION-209", task: "a" }],
+    // The defect routes (the defect-calls entry): a report of a defect of the change, at
+    // the head it was seen at, and the owning architect's withdrawal of one by its id.
+    [
+      "defect report",
+      LegionDefectReportRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        defect: "The merged widget drops its last row.",
+        head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+      },
+    ],
+    [
+      "defect withdrawal",
+      LegionDefectWithdrawRequest,
+      { grantId: "grant-208", issue: "LEGION-208", defect: "41", reason: "the fixture's own row" },
+    ],
     // The claim wire's own bodies (contracts 21 and 46), read from the goldens the Go side
     // writes rather than invented here.
     ["ready", LegionReadyRequest, ready],
@@ -2673,7 +2702,7 @@ test("an escalation rejects empty required fields", () => {
   }
 });
 
-// Entry 20261203040110 (chain): set_status takes the two arguments of Dispatch's parent rule and rerun_child the
+// Entry 20261205170000 (chain): set_status takes the two arguments of Dispatch's parent rule and rerun_child the
 // parent one, each in the daemon's own words (`intake.IncludeArgument`, `intake.UnlinkArgument`):
 // `children` is `include` or `unlink` and `parent` is `include`. A word the daemon refuses
 // (`INVALID_CHILDREN`, `INVALID_PARENT`) is refused here before the request leaves the pane, and
@@ -2696,6 +2725,80 @@ test("a status call's children and parent arguments are the daemon's words", () 
   const rerun = { grantId: "grant-208", issue: "LEGION-209" };
   expect(LegionChildRequest.safeParse({ ...rerun, parent: "unlink" }).success).toBeFalse();
   expect(LegionChildRequest.safeParse({ ...rerun, children: "include" }).success).toBeFalse();
+});
+
+// The defect routes (the defect-calls entry): a report names the issue, the defect's text and
+// the head it was seen at, and may name the check it is about; a withdrawal names the issue, the
+// defect's id and why. Each refuses a body that leaves out a field it requires, or sends it
+// empty, and a report that leaves out its check is the report it was.
+test("a defect report and a withdrawal refuse each field they require, and a report may leave out its check", () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "The merged widget drops its last row.",
+    head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+  };
+  const withdrawal = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "41",
+    reason: "the fixture's own row",
+  };
+  expect(LegionDefectReportRequest.parse(report)).toEqual(report);
+  expect(LegionDefectReportRequest.parse({ ...report, check: "c-after" })).toEqual({
+    ...report,
+    check: "c-after",
+  });
+  expect(LegionDefectReportRequest.safeParse({ ...report, check: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawRequest.parse(withdrawal)).toEqual(withdrawal);
+  expect(
+    LegionDefectWithdrawRequest.safeParse({ ...withdrawal, check: "c-after" }).success
+  ).toBeFalse();
+  const cases: ReadonlyArray<readonly [z.ZodType, Record<string, string>, readonly string[]]> = [
+    [LegionDefectReportRequest, report, ["grantId", "issue", "defect", "head"]],
+    [LegionDefectWithdrawRequest, withdrawal, ["grantId", "issue", "defect", "reason"]],
+  ];
+  for (const [schema, request, required] of cases) {
+    for (const field of required) {
+      const missing = Object.fromEntries(Object.entries(request).filter(([key]) => key !== field));
+      expect(schema.safeParse(missing).success, `${field} left out`).toBeFalse();
+      expect(schema.safeParse({ ...request, [field]: "" }).success, `${field} empty`).toBeFalse();
+    }
+  }
+});
+
+// No plugin code reads a defect answer: the `legion` tool hands it to its agent whole, so every
+// field is optional (`LEGION_ANSWER_READS`) and `state` is a word, not an enumeration, which the
+// daemon's table therefore declares none of: a word a later daemon adds is read rather than
+// refused. A field that is present is still held to its type.
+test("a defect answer is read with every field optional and its state as a word", () => {
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  for (const state of ["recorded", "same", "joined", "a_later_word"]) {
+    expect(LegionDefectReportResponse.parse({ ...recorded, state })).toEqual({
+      ...recorded,
+      state,
+    });
+  }
+  expect(LegionDefectReportResponse.parse({})).toEqual({});
+  for (const wrong of [
+    { defect: 41 },
+    { defect: "" },
+    { state: "" },
+    { state: 7 },
+    { nextChange: 0 },
+    { nextChange: 1.5 },
+    { nextChange: "4" },
+  ]) {
+    expect(
+      LegionDefectReportResponse.safeParse({ ...recorded, ...wrong }).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
+  const withdrawn = { defect: "41", state: "withdrawn" };
+  expect(LegionDefectWithdrawResponse.parse(withdrawn)).toEqual(withdrawn);
+  expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
 });
 
 /** An issue's `closeWait` with every member the daemon serves (the verifying entry). */
@@ -2913,7 +3016,7 @@ test("the state golden names what every blocked issue waits on", () => {
 
 // Contract 51: the cap counts the issues at work, so `active` and `waiting` name issues of any
 // depth and say nothing about which roots are in work. `trees` says it instead — the roots in
-// Legion's work, read from Dispatch's chain since entry 20261203040110 (chain) — and each issue's `tree` names its
+// Legion's work, read from Dispatch's chain since entry 20261205170000 (chain) — and each issue's `tree` names its
 // gate root, so a child is told from a root. The computed golden carries a child: LEGION-209's
 // gate root is LEGION-208, and all three roots in work are named while one issue alone holds a
 // slot. Neither key is required: a daemon at this contract strips both from the state it serves a
@@ -2951,7 +3054,7 @@ test("the state names the roots in work and each issue's gate root", () => {
 });
 
 // Contract 38: a release says which of its children it started and which it left held, with what
-// each held child waits on, and since entry 20261203040110 (chain) each status write it queued
+// each held child waits on, and since entry 20261205170000 (chain) each status write it queued
 // (`queued`), a todo for each child in the wave's order. No plugin code reads the answer — the
 // `legion` tool hands it to the agent whole — so a body with `released` alone is read, and
 // `held` carries the same `{issue, blockedBy}` row the state's `blocked` does.
@@ -2976,7 +3079,7 @@ test("a wave release answers what it started, what it held and what it queued", 
   ).toBeFalse();
 });
 
-// Entry 20261203040110 (chain): set_status and rerun_child answer once their call's transaction commits, naming
+// Entry 20261205170000 (chain): set_status and rerun_child answer once their call's transaction commits, naming
 // each status write the call queued, and no write where the call writes none (a todo on an issue
 // in Legion's work). The `legion` tool hands the answer to the agent whole, so a body without
 // `queued`, which a daemon below that entry answered, is read too; a row that is no outbox row's id is

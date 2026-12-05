@@ -307,9 +307,11 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 // heldSentences serves under `blocked` exactly the words the ladder reads before
 // dispatch_blocker (record.HeldBefore), and under `unlisted` every word of the ladder but
-// dispatch_blocker and children_first, which no unlisted issue carries because every issue the
-// ladder gives either stands in `admission.blocked`. Each of its words is a word of the ladder.
-// A reorder of the ladder, or an entry that drifts from it, fails here.
+// dispatch_blocker, children_first and close_waits, which no unlisted issue carries: every issue
+// the ladder gives dispatch_blocker or children_first stands in `admission.blocked`, and every
+// issue it gives close_waits stands in verifying, which whyStates answers `waiting` before it
+// reads a held word (closeWaitReason). Each of its words is a word of the ladder. A reorder of the
+// ladder, or an entry that drifts from it, fails here.
 func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T) {
 	for word := range heldSentences {
 		if !slices.Contains(record.HeldReasons, word) {
@@ -323,7 +325,7 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 				word, blocked, want, want)
 		}
 		_, unlisted := heldWordReason(api.WhyUnlisted, record.HeldIssue{Reason: word})
-		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst; unlisted != want {
+		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst && word != record.HeldCloseWaits; unlisted != want {
 			t.Errorf("heldSentences serves %s under unlisted = %t, want %t", word, unlisted, want)
 		}
 	}

@@ -219,8 +219,11 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //   - The claim's role works a running step at the phase the issue stands on
 //     (record.Issue.RunsAt), and the issue is in Legion's work: a stop or a person's done
 //     keeps its phase, but a completion there moves nothing (R20 of dispatch://INFRA-3320).
-//     A merger whose pull request has already merged owes no merge (record.MergedInMerging).
-//     A role whose phase ended owes nothing, whatever work it was handed.
+//     A merger whose pull request has already merged owes no merge (record.MergedInMerging),
+//     while its issue stands in merging until the merge moves it on to verifying (closeMerged),
+//     or for good where the merge went into another issue's branch, which moves nothing
+//     (record.PullRequest.MergedIntoIssueBase). A role whose phase ended owes nothing, whatever
+//     work it was handed.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).

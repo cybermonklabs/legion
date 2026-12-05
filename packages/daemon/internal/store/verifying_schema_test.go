@@ -19,7 +19,8 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
 // migrated through the release before done-by-checks. TaskCopies writes the last kind check,
 // OutboxKinds moves its kinds into outbox_kinds, and retentionEndVersion inserts retention_end.
-// The four task migrations above it write no kinds.
+// The four task migrations above it, 20261204000400_tree_run and
+// 20261204000500_stacked_merge_snapshots write no kinds.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

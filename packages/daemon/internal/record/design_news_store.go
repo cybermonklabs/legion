@@ -217,7 +217,7 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
 			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
 			and said.value ->> 'root' = $4::text
-			and design_news_counts($1::text, (said.value ->> 'generation')::bigint, $4::text, (said.value ->> 'tree_generation')::bigint)
+			and design_news_counts($1::text, 'holder', (said.value ->> 'generation')::bigint, $4::text, (said.value ->> 'tree_generation')::bigint)
 		group by standing.claim_token, standing.confirmed_at`,
 		issue, string(agent.Name), *source, root); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
@@ -321,10 +321,11 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 // root among them (Chains.GateTree: the gate root and the issues in Legion's work whose gate root it
 // is, whatever tree their records store), their told rows, and whether each member's pull request
 // has merged, read from the pull request's own state whatever phase the member stands in, in one
-// read for the whole tree (Store.PullRequestsOf). chains is a read that started from root or from an
-// issue under it (ReadChains). Every reader of a tree's owed news reads its facts here, so the
-// opening, a phase move, the reconcile, a start, the merger's hold, the sweep and the root
-// architect's summary weigh one rule over one read.
+// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged. chains is a
+// read that started from root or from an issue under it (ReadChains). Every reader of a tree's
+// owed news reads its facts here, so the opening, a phase move, the reconcile, a start, the
+// merger's hold, the sweep and the root architect's summary weigh one rule over one read.
 func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, chains *Chains, root string) (NewsFacts, error) {
 	gates, err := store.GatesOf(ctx, tx, root)
 	if err != nil {
@@ -349,7 +350,8 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	}
 	merged := make(map[string]bool, len(members))
 	for _, member := range members {
-		merged[member.Key] = requests[member.Key].State == PullRequestMerged
+		pr := requests[member.Key]
+		merged[member.Key] = IssueMerged(&pr)
 	}
 	return NewsFacts{Root: root, Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
 }
@@ -367,28 +369,53 @@ func ReadTreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []Desi
 	return facts, chains, err
 }
 
+// designNewsNotBegun is the rule of a reconcile of tree $2's news (kind $1) that has not begun to
+// run at $3: one due, backing off or retrying, under no live lease.
+const designNewsNotBegun = `kind = $1 and issue = $2 and (lease_until is null or lease_until <= $3)`
+
 // DesignNewsPending says whether the outbox holds a reconcile of tree's news (DesignNewsReconcile)
 // that has not begun to run at now: one due, backing off or retrying, under no live lease. A row a
 // lane runs now is not counted, since it may have read the record before the caller's write.
 func (s *Postgres) DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2
-		and (lease_until is null or lease_until <= $3))`, string(OutboxKindDesignChanges), tree, now).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+designNewsNotBegun+`)`,
+		string(OutboxKindDesignChanges), tree, now).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether the news of tree %s is queued for its reconcile: %w", tree, err)
 	}
 	return pending, nil
 }
 
-// QueueDesignNews queues the reconcile of tree's news of its approved design, due at now, unless one
-// that has not begun to run is queued already (Store.DesignNewsPending): the reconcile reads the
-// record when it runs, so the row already queued does all a second would. Its writers — the write
-// of a gate row that raises an approved version or opens the standing gate (workflow's
-// putGateTold), a phase move that leaves its member owed news (workflow's transition), a send that
-// drops an item it carried (the daemon's designNews) and the sweep — each take the lock every
-// fact applies under, so no two of them can each find none and both queue one.
+// DesignNewsWaiting says whether a reconcile of tree's news has not begun to run at now, by
+// DesignNewsPending's rule. It holds the earliest such row alone until tx ends (limit 1 for
+// update), and that row is enough: a lane's claim of it (ClaimRow) waits for tx to commit, so it
+// reads the record after the writer's change, and the writer that finds one waiting queues none.
+func (s *Postgres) DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `select id from outbox where `+designNewsNotBegun+`
+		order by next_at, id limit 1 for update`, string(OutboxKindDesignChanges), tree, now).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the reconcile of the news of tree %s that waits to run: %w", tree, err)
+	}
+	return true, nil
+}
+
+// QueueDesignNews queues the reconcile of tree's news of its approved design, due at now, unless
+// one that has not begun to run is queued already (Store.DesignNewsWaiting): the reconcile reads
+// the record when it runs, so the row already queued does all a second would. That read holds the
+// row until tx ends, so no lane claims it before this write commits. A row on the backoff of a
+// failed run keeps its backoff: that backoff rides out a moment's fault of Dispatch over the row's
+// bounded attempts (the daemon's designChangesAttempts), and the row carries this write's news at
+// its next attempt, at most RetryBackoffMost later. Its writers — the write of a gate row that
+// raises an approved version or opens the standing gate (workflow's putGateTold), a phase move that
+// leaves its member owed news (workflow's transition), a send that drops an item it carried (the
+// daemon's designNews) and the sweep — each take the lock every fact applies under, so no two of
+// them can each find none and both queue one.
 func QueueDesignNews(ctx context.Context, store Store, tx pgx.Tx, tree string, now time.Time) error {
-	pending, err := store.DesignNewsPending(ctx, tx, tree, now)
-	if err != nil || pending {
+	waiting, err := store.DesignNewsWaiting(ctx, tx, tree, now)
+	if err != nil || waiting {
 		return err
 	}
 	row, err := NewOutboxRow(tree, DesignNewsReconcile{}, now)

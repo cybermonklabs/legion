@@ -15,6 +15,22 @@ func IsTreeArchitect(role Role, issue, tree string) bool {
 	return role == RoleArchitect && IsTreeRoot(issue, tree)
 }
 
+// StartGeneration is the generation a start of role serves on an issue whose own generation is
+// generation and whose gate's run is treeRun (issues.tree_generation, 0 where the record names
+// none, when the issue's own generation stands for it): the gate's run for the architect of an
+// issue that holds its own design gate (holdsGate, the claim IsTreeArchitect names), which the
+// issue's next change leaves, and the issue's own generation for every other start, the own
+// architect of an issue under a gate root among them. It is the one rule: record.Issue.GenerationOf
+// reads it for a start, and the store, which reads no record.Issue, reads it for the resumes a
+// cancelled release queues (store.IssueRun.StartOf), so every writer of a start and the outbox's
+// fence agree.
+func StartGeneration(role Role, holdsGate bool, generation, treeRun uint64) uint64 {
+	if role == RoleArchitect && holdsGate && treeRun != 0 {
+		return treeRun
+	}
+	return generation
+}
+
 // IsController is whether a claim is the project controller's: on the controller role, with no
 // issue and no tree. IsTreeRoot alone would call such a claim its own tree's root, since its empty
 // issue equals its empty tree, so every caller that sorts claims by tree asks this first.

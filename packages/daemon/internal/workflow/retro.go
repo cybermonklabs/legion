@@ -147,7 +147,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 			plan.retroStart = latest.StartedAt
 		}
 	}
-	run, err := e.store.RoleRun(ctx, tx, agent, issue.Key, role, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, agent, issue, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -642,7 +642,7 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if _, architect, err := RetroWakeOf(ctx, e.store, tx, *issue, token, e.now()); err != nil || !architect {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, *issue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}

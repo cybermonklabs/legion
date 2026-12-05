@@ -274,7 +274,7 @@ const sandboxSettingsBlock = `    sandbox:
 // serving-down that forgets one is caught where a thinner sample would pass.
 //
 // The two keys make this body an older daemon's state as well, one from before entry
-// 20261203040110 (chain). No tree lingers and the daemon stores no chain (R20 and R15 of
+// 20261205170000 (chain). No tree lingers and the daemon stores no chain (R20 and R15 of
 // dispatch://INFRA-3320, recordfields.go), so the state the daemon composes over its seeded
 // store (populatedState) carries neither key, while api.Issue keeps both and every record from
 // recordFieldsContract up describes them. Each key is optional to every reader that names it: the
@@ -489,7 +489,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	heldWords := []record.HeldReason{record.HeldChainUnknown, record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldAwaitingTodo,
 		record.HeldDesignGate, record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor,
-		record.HeldChildrenBeforeRetro, record.HeldTaskStopped, record.HeldAtWork, record.HeldUnclassified}
+		record.HeldChildrenBeforeRetro, record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}

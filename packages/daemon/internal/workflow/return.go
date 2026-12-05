@@ -382,8 +382,8 @@ func (e *Engine) leaveTaskOfRun(ctx context.Context, tx pgx.Tx, issue record.Iss
 // them, is late where it commits (record.LateAt).
 //
 // A phase no worker of it works starts no worker (runOwner), its step starting again where it
-// stands (StartStepRecord), and a merge that landed while the issue was out of work closes it once
-// nothing beneath it is in the workflow (closeAwaitingMerge). The return of a parent in
+// stands (StartStepRecord), and a merge that landed while the issue was out of work moves it into
+// verifying (takeAwaitedMerge). The return of a parent in
 // awaiting_children raises the entry all the same, with no start (raiseReturnEntry): the parent
 // keeps the start its wait holds. Every other such return raises no entry, and the count of
 // returns its return raised first (raiseReturns) is what refuses each effect of the entry before
@@ -403,7 +403,7 @@ func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 		if err := e.StartStepRecord(ctx, tx, issue); err != nil {
 			return err
 		}
-		return e.closeAwaitingMerge(ctx, tx, issue)
+		return e.takeAwaitedMerge(ctx, tx, issue)
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -639,6 +639,7 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	var keys []record.RoleRunKey
+	var roles []claim.Role
 	for _, role := range claim.Roles {
 		if slices.Contains(skip, role) {
 			continue
@@ -648,18 +649,19 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 			// An issue whose key yields no claim token holds no claim row at all.
 			return nil
 		}
-		keys = append(keys, record.RoleRunKey{Token: token, Issue: issue.Key, Role: role, Generation: issue.Generation})
+		keys = append(keys, record.RunKey(token, issue, role))
+		roles = append(roles, role)
 	}
 	runs, err := e.store.RoleRuns(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if runs[key.Token].Claim == nil {
+	for i, key := range keys {
+		if runs[key.Token()].Claim == nil {
 			continue
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: key.Role,
-			Generation: issue.Generation, Phase: issue.Phase}); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: roles[i],
+			Generation: issue.GenerationOf("start", roles[i]), Phase: issue.Phase}); err != nil {
 			return err
 		}
 	}
@@ -748,7 +750,15 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 		return err
 	}
 	run := observedIssue(issue, fact)
+	// A new run raises the run of the issue's gate with its generation (record.Issue.TreeGeneration),
+	// which the issue's next change leaves. A next change the issue was on is of the generation this
+	// leaves, and so is the merger's completion that change waited for, so both go with it:
+	// NextChange would name a generation no merge of the new one can end, and MergerCompletionOwed,
+	// which carries no generation, would let the merger report in verifying for a merge that is not
+	// this generation's.
 	run.Generation++
+	run.TreeGeneration = run.Generation
+	run.NextChange, run.MergerCompletionOwed = 0, false
 	run.Phase, run.Hold, run.Awaiting, run.ChildrenWait, run.PendingClose = phase.Admitted, nil, nil, nil, nil
 	run.TakenBack = false
 	run.Status = fact.Status
@@ -868,7 +878,7 @@ func (e *Engine) retryFailedArchitect(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
 	if err != nil || run.Claim == nil || run.Claim.State != supervise.StateFailed {
 		return err
 	}

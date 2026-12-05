@@ -60,6 +60,16 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				}
 			}
 			conn := openWayBackConn(t, st)
+			// A rollback runs the ways back newest first: this release's gate run and main's two
+			// above the task migrations stand above every version this test rolls back.
+			for _, newer := range []struct {
+				version int
+				release string
+			}{{gateRunVersion, gateRunRelease}, {stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease}, {treeRunVersion, treeRunRelease}} {
+				if _, err := conn.run(t, wayBackOf(t, newer.version, newer.release), ""); err != nil {
+					t.Fatalf("way back of %d: %v", newer.version, err)
+				}
+			}
 			if !tc.keepTaskMigrations {
 				for _, version := range []int{deliveryBranchVersion, waitedStartsVersion, stepWaitVersion, taskHeldVersion} {
 					if _, err := conn.run(t, wayBackOf(t, version, "the task migrations"), ""); err != nil {
@@ -113,8 +123,8 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatalf("roll forward: %v", err)
 			}
-			if version, err := st.SchemaVersion(ctx); err != nil || version != deliveryBranchVersion {
-				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, deliveryBranchVersion)
+			if version, err := st.SchemaVersion(ctx); err != nil || version != gateRunVersion {
+				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, gateRunVersion)
 			}
 			var inserted bool
 			if err := st.pool.QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`, retentionEndVersion).Scan(&inserted); err != nil || !inserted {

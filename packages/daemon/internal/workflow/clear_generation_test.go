@@ -349,3 +349,27 @@ func TestANewRunForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded(t *testin
 		})
 	}
 }
+
+// A todo on an issue at done during a next change opens a new run (NewRun), and the change it
+// leaves was of the generation before: the new run takes NextChange and MergerCompletionOwed with
+// that generation, as it takes the hold and the wait on a person, and raises the run of the issue's
+// gate with its generation (ruling option B on dispatch://INFRA-4730). Left set, the record named a
+// change no merge of the new generation could end, so the close waited on it for good. (Ported
+// from main's readmission case, TestReadmissionDuringANextChangeLeavesNoChangeOpen, whose path
+// this branch removed: the new run is the route that remains.)
+//
+// Negative control, run when this was written: with NewRun leaving NextChange and
+// MergerCompletionOwed as they stood, the new run keeps change 3 open and the merger owed.
+func TestANewRunDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-502"
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: "Closed during its change", Phase: phase.Done, Generation: 3, TreeGeneration: 2,
+		Status: record.DoneStatus, Rank: "W", LastDispatchSeq: 1, NextChange: 3, NextChanges: 1, MergerCompletionOwed: true})
+	newRunOf(t, pool, testEngine(config.DesignGateRootIssues, nil), key, "")
+	got := issueRecord(t, pool, key)
+	if got == nil || got.Generation != 4 || got.TreeGeneration != 4 || got.NextChange != 0 || got.MergerCompletionOwed {
+		t.Fatalf("%s after its new run = %+v, want generation 4, its gate's run 4, no change open and nothing owed", key, got)
+	}
+}

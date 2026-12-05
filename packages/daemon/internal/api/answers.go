@@ -513,9 +513,11 @@ var stateEnumeratedFields = []EnumeratedField{
 	// at OwnerPlanContract, after the field, and the chain entry's `enumeratedValues` adds
 	// `chain_unknown` and `awaiting_todo` at chainContract, and a row of any of those words is
 	// served as `unclassified` below the contract its word arrived at (shaping.go's
-	// withoutUnadmittedHeldWords); and the gate-basis entry's adds `awaiting_children` at
-	// gateBasisContract, and a row of it is served as `children_first` below that contract, the
-	// one word the strip stands another in for (shaping.go's heldReasonStandIn).
+	// withoutUnadmittedHeldWords); the gate-basis entry's adds `awaiting_children` at
+	// gateBasisContract, and a row of it is served as `children_first` below that contract; and
+	// `close_waits` arrived at defectCallsContract, and a row of it is served as `at_work` below
+	// that contract. Those are the two words the strip stands another in for (shaping.go's
+	// heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -673,11 +675,12 @@ var lineKinds = []EnumeratedValue{
 // `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the chain entry adds `chain_unknown`, an issue on a Dispatch chain the copy cannot
+// own file, the chain entry adds `chain_unknown`, an issue on a Dispatch chain the copy cannot
 // read to its top (record.HeldChainUnknown), and `awaiting_todo`, a run that starts as a root's
-// does and waits for a person's todo (record.HeldAwaitingTodo), in its own. It names each constant
-// rather than reading record.HeldReasons, because a word added to the ladder later arrives at its
-// own contract.
+// does and waits for a person's todo (record.HeldAwaitingTodo), in its own, and the defect-calls
+// entry adds `close_waits`, a merged issue whose close waits in verifying (record.HeldCloseWaits),
+// in its own. It names each constant rather than reading record.HeldReasons, because a word added
+// to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},

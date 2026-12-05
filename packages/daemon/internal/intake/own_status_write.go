@@ -16,12 +16,38 @@ import (
 // view of written (ObservedIssue), carrying the event the write made (OwnStatusWrite) as the one it
 // stands for. ApplyFact applies the view to an issue the workflow does not record, as the consumer
 // prepares an unrecorded issue's event, and the event itself, with the daemon's own actor, to one
-// it records.
-func OwnWriteFact(written dispatch.Issue) DispatchIssue {
-	event := OwnStatusWrite(written)
+// it records. write is the queued status row that made the write, whose status call names who
+// asked for it (StatusRowAsker), the asker the event carries.
+func OwnWriteFact(written dispatch.Issue, write record.StatusWrite) DispatchIssue {
+	requester, person := StatusRowAsker(write)
+	event := OwnStatusWrite(written, requester, person)
 	fact := ObservedIssue(written)
 	fact.Delivered = &event
 	return fact
+}
+
+// OperatorCaller is the caller a status call made through the operator's grant names
+// (record.StatusWrite.Caller): `legion issue status`, or the controller's door with a controller
+// grant the operator's bearer minted, which names no controller session. The record keeps it too as
+// who closed a give-up through either door.
+const OperatorCaller = "operator"
+
+// StatusRowAsker is who asked for the write a queued status row makes (DispatchIssue.Requester)
+// and the person who asked, "" for any other asker (DispatchIssue.PersonActor), read from the
+// status call that queued it: a person, named OperatorCaller, for set_status through the
+// operator's grant; the controller for a controller session's set_status; an architect for
+// release_children and rerun_child; and no one for a write the daemon queued on its own.
+func StatusRowAsker(write record.StatusWrite) (claim.Role, string) {
+	switch StatusCallOp(write.Call) {
+	case SetStatusCall:
+		if write.Caller == OperatorCaller {
+			return record.RequesterPerson, OperatorCaller
+		}
+		return claim.RoleController, ""
+	case RerunChildCall, ReleaseChildrenCall:
+		return claim.RoleArchitect, ""
+	}
+	return "", ""
 }
 
 // ApplyOwnStatusWrite applies the daemon's own status write to the record once Dispatch has
@@ -59,7 +85,7 @@ func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, eventID, projec
 	if written.LastSeq <= 0 || !claim.KeyOfOwnProject(project, written.Key) {
 		return nil, nil
 	}
-	fact := OwnWriteFact(written)
+	fact := OwnWriteFact(written, write)
 	if prepare != nil {
 		prepared, err := prepare(ctx, fact)
 		if err != nil {

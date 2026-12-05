@@ -1,27 +1,36 @@
 package record
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
 
 // OpenBeneath is the sorted keys of the issues in Legion's work whose Dispatch chains pass
-// through key (Chains.Under), and nothing at all when none is. It is the one set the two
-// acceptance rules read: an architect's sign-off, its acceptance of the step before it (signOff),
-// and its close of an issue that never started a phase (closeRoot) are both refused while it is
-// not empty, and an issue whose pull request merged waits in merging until it empties
-// (closeMerged). A parent is accepted once its checks pass on a base commit that carries its
-// children's merges, so a parent that is accepted or closed first would merge with no check of it
-// run on its children's work.
+// through key (Chains.Under), and nothing at all when none is. The close of an issue that never
+// started a phase (workflow's closeRootRefusal) is refused while it is not empty, and the close of
+// an issue whose pull request merged waits in verifying until it empties (CloseFacts.Beneath,
+// through workflow's closeMerged and the close wait). An architect's sign-off, its acceptance of
+// the step before it (workflow's signOff), reads WorkBeneath instead: this set less each issue in
+// verifying, whose work has merged (D10). A parent is accepted once its checks pass on a base
+// commit that carries its children's merges, so a parent accepted first would merge with no check
+// of it run on its children's work.
 //
 // One kind of issue beneath is left out: one the daemon is itself holding at phase.Admitted,
-// because an issue above it has already been accepted (HeldUnderAccepted). Without that exclusion
-// the three rules deadlock. An issue held at admitted under an issue in merging is in Legion's
-// work, so it keeps that issue open through this set for ever, while the held issue itself is
-// pinned at admitted while the issue above it stands in retro or merging; an issue held under an
-// ancestor above an issue in accepting deadlocks that issue's sign-off the same way. Excluding
-// exactly the issues the daemon's own hold has stopped costs nothing else: every other issue
-// beneath still refuses the sign-off and still holds the merged issue open, and the held issue
-// still holds every ancestor that has not been accepted, because the hold is what the exclusion
-// is read from. This is the one recorded departure from the spec of dispatch://INFRA-980, decided
-// by that tree's architect (dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104).
+// because an issue above it has already been accepted (HeldUnderAccepted). The exclusion was made
+// while an issue whose pull request merged waited in merging until this set emptied: an issue held
+// at admitted under it is in Legion's work, so it kept that issue open through this set for ever,
+// while the held issue itself stayed pinned at admitted while the issue above it stood in retro or
+// merging, and an issue held under an ancestor above an issue in accepting deadlocked that issue's
+// sign-off the same way. A merged issue now waits in verifying (workflow's closeMerged), which is
+// no accepted phase (AcceptedPhase), so it holds nothing beneath it at admitted
+// (HeldUnderAccepted, D10). Excluding exactly the issues the daemon's own hold has stopped costs
+// nothing else: every other issue beneath still holds the close of a merged issue above it open
+// (CloseFacts.Beneath), each of them not in verifying still refuses the sign-off (WorkBeneath), and
+// the held issue still holds every ancestor that has not been accepted, because the hold is what
+// the exclusion is read from. This is the one recorded departure from the spec of
+// dispatch://INFRA-980, decided by that tree's architect
+// (dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104).
 func OpenBeneath(chains *Chains, key string) []string {
 	open := []string{}
 	for _, under := range chains.Under(key) {
@@ -32,6 +41,24 @@ func OpenBeneath(chains *Chains, key string) []string {
 	}
 	slices.Sort(open)
 	return open
+}
+
+// WorkBeneath is the issues beneath key whose work has still to happen: OpenBeneath less the
+// issues whose close waits in verifying, whose work merged and is on the base already (D10). It
+// is what the acceptance of an issue waits for — the architect's sign-off (workflow's
+// acceptanceHeldOver) and a parent's hold before its retro (HoldForChildren's Beneath, and
+// acceptanceHeldOver in the workflow) — where its close waits for OpenBeneath whole, a child in
+// verifying included: the parent's head should carry that child's fix, and its own close waits
+// until the child closes.
+func WorkBeneath(chains *Chains, key string) []string {
+	work := []string{}
+	for _, under := range OpenBeneath(chains, key) {
+		if issue, _ := chains.Record(under); issue.Phase == phase.Verifying {
+			continue
+		}
+		work = append(work, under)
+	}
+	return work
 }
 
 // AcceptedAncestorIn is the issue above key in Legion's work that the daemon has already accepted

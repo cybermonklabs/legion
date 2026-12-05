@@ -490,10 +490,11 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // namesFindings says whether the task of issue, whose pull request is pr (nil for none), names
-// where a requirement its retro finds unmet goes (findingsClause): a retro's task once the pull
-// request merged.
+// where a requirement its retro finds unmet goes (findingsClause): a retro's task once the issue's
+// own pull request merged (record.IssueMerged). A merge into another issue's branch is no merge of
+// the issue and names nothing.
 func namesFindings(issue record.Issue, pr *record.PullRequest) bool {
-	return issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged
+	return issue.Phase == phase.Retro && record.IssueMerged(pr)
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its

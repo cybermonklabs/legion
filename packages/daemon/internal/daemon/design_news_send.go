@@ -335,7 +335,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			if !itemStands(item, tree.gates, heard.told) {
 				continue
 			}
-			items[i] = inRun(rekeyed(item, heard.told), issue.Generation, tree.root)
+			items[i] = inRun(rekeyed(item, heard.told), newsRun(listener.audience, issue, tree.root), tree.root)
 			heard.items = append(heard.items, i)
 			// An item told by the unread history it carries asks the record nothing of it.
 			if items[i].From != nil || items[i].HistoryUnread == nil {
@@ -427,14 +427,14 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 //     told it, or the gate is closed and the delivery carried none.
 func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
 	listener, open := heard.listener, heard.tree.open
-	generation, root := heard.issue.Generation, heard.tree.root
+	generation, root := newsRun(listener.audience, heard.issue, heard.tree.root), heard.tree.root
 	switch {
 	case open && heard.told.OpeningOwed:
 		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
-			Generation: generation, Root: root.Key, TreeGeneration: root.Generation}
+			Generation: generation, Root: root.Key, TreeGeneration: root.TreeRun()}
 	case !open && listener.opening != nil:
 		closed := *listener.opening
-		closed.Closed, closed.Generation, closed.Root, closed.TreeGeneration = true, generation, root.Key, root.Generation
+		closed.Closed, closed.Generation, closed.Root, closed.TreeGeneration = true, generation, root.Key, root.TreeRun()
 		return &closed
 	}
 	return nil
@@ -522,16 +522,28 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 	return item
 }
 
-// inRun is item marked with the run the send renders it in: generation, the generation of the
-// item's issue, and root, the gate root of the tree the issue stands in on the Dispatch chain, with
-// its generation (record.DeliveryNewsItem.Generation, Root and TreeGeneration), as the transaction
-// reads them. The credit of the prompt that carries it counts only while the record still holds
-// that run, and only in a read of that gate root's tree (record.Postgres.TreeTold), so a send
-// after a clear of a generation marks the item with the next run,
-// and tells that run what it is owed now.
+// inRun is item marked with the run the send renders it in (newsRun): generation, the run of the
+// item's audience on its issue, and root, the gate root of the tree the issue stands in on the
+// Dispatch chain, with its gate run (record.DeliveryNewsItem.Generation, Root and TreeGeneration),
+// as the transaction reads them. The credit of the prompt that carries it counts only while the
+// record still holds that run, and only in a read of that gate root's tree
+// (record.Postgres.TreeTold), so a send after a clear of a generation marks the item with the next
+// run, and tells that run what it is owed now.
 func inRun(item record.DeliveryNewsItem, generation uint64, root record.Issue) record.DeliveryNewsItem {
-	item.Generation, item.Root, item.TreeGeneration = generation, root.Key, root.Generation
+	item.Generation, item.Root, item.TreeGeneration = generation, root.Key, root.TreeRun()
 	return item
+}
+
+// newsRun is the run news told to audience on issue is rendered in, as design_news_counts reads it
+// back: the gate run of the gate root for that root's own architect, told on the root itself
+// (record.Issue.ArchitectGeneration), and the issue's own generation for every other audience and
+// issue. A gate root's next change raises its own generation alone, so news its architect took
+// counts on, and news its holders took of the run that ended counts nothing.
+func newsRun(audience record.DesignAudience, issue, root record.Issue) uint64 {
+	if audience == record.AudienceArchitect && issue.Key == root.Key {
+		return issue.TreeRun()
+	}
+	return issue.Generation
 }
 
 // carriedChange is what a send tells of item, a carried item as re-keyed against its told row

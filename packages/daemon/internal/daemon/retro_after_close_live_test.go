@@ -456,9 +456,9 @@ func (r *retroLive) backlogThenClosed() {
 	r.completesRetro(c, agent, mark, 4)
 }
 
-// retro-had: a fourth child runs its plan through its retro, which completes; it then closes by its
-// merge, which lands once Dispatch echoes the daemon's write of done (echoClose), and no task
-// follows that close.
+// retro-had: a fourth child runs its plan through its retro, which completes; it then merges and
+// closes on its checks, which hold none here, the close landing once Dispatch echoes the daemon's
+// write of done (echoClose), and no task follows that close.
 func (r *retroLive) retroHad() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -478,7 +478,7 @@ func (r *retroLive) retroHad() {
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
 	}
-	r.note("read back: %s's retro passed, it closed by its merge, and over %s no task, row or launch followed", c, liveSettle)
+	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
 }
 
 // never-started: a fifth child, held by a blocked_by link to an open issue, is closed by a person
@@ -570,8 +570,9 @@ func (r *retroLive) closedInRetro() {
 // merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
 // while the issue is open, names the test root's architect, the architect of its gate root, as
 // where a requirement it finds unmet goes and says that one another open child carries is
-// pending; the retro completes; the child closes by its merge at merging, which lands once
-// Dispatch echoes the daemon's write of done (echoClose), and no retro task follows that close.
+// pending; the retro completes; the child reaches merging with its merge made and closes on its
+// checks, the close landing once Dispatch echoes the daemon's write of done (echoClose), and no
+// retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -595,7 +596,7 @@ func (r *retroLive) mergedEarly() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed by its merge, and over %s no retro task followed the close", c, liveSettle)
+	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
 }
 
 // sent-back-then-closed (step 17): another child runs to its retro, which moves the work back; a

@@ -13,10 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The paths that queue the daemon's own close of an issue it records (record.PendingClose.Kind).
+// The paths that queue the daemon's own close of an issue it records (record.PendingClose.Kind):
+// the merge's close of a release before, which queued it at the merge; close_root; and the close
+// on the checks of the goal of a merged issue that waits in verifying (closeOnChecks).
 const (
-	closeKindMerge = "merge"
-	closeKindRoot  = "close_root"
+	closeKindMerge  = "merge"
+	closeKindRoot   = "close_root"
+	closeKindChecks = "checks"
 )
 
 // childrenNotDone lists the same-project children of key that Dispatch has not closed.
@@ -76,15 +79,16 @@ func (e *Engine) writeClose(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // closeLanded is Dispatch showing done on an issue whose close the daemon queued
 // (record.PendingClose), the echo of that close or a person's own: the issue ends its run. The
-// merge's close and close_root move the record to phase done (decision 8 of
-// dispatch://INFRA-4730), and its task ends where it stands (endTaskWithLeave): done at the
-// merge's close, where its last step passed, and left at close_root, where it never did. An issue
-// held from merging, a stopped task's hold among them, closes at its merge with its task kept at
-// the merge. The issue leaves as every done does (leave): its claims retire, after the production
-// check a merged issue opens now, and its pod goes. What the close owes the retro of its run is
-// decided first, on the issue as it stands in its phase (retroAtClose), since the phase-done write
-// below would read a retro running when the close lands as one the run had and keeps no turn of:
-// a retro running then keeps its turn and its agent, as at a person's done (leaveWith).
+// merge's close, the close on the checks and close_root move the record to phase done (decision 8
+// of dispatch://INFRA-4730), and its task ends where it stands (endTaskWithLeave): done at the
+// merge's close and at the close on the checks, where its last step passed, and left at
+// close_root, where it never did. An issue held from merging, a stopped task's hold among them,
+// closes at its merge with its task kept at the merge. The issue leaves as every done does
+// (leave): its claims retire, after the production check a merged issue opens now, and its pod
+// goes. What the close owes the retro of its run is decided first, on the issue as it stands in
+// its phase (retroAtClose), since the phase-done write below would read a retro running when the
+// close lands as one the run had and keeps no turn of: a retro running then keeps its turn and its
+// agent, as at a person's done (leaveWith).
 func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	kind := issue.PendingClose.Kind
 	from := issue.Phase
@@ -93,19 +97,25 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	if err != nil {
 		return err
 	}
-	if kind == closeKindMerge {
-		// The merge step ends with the close, as the merge's transition ended it (nameMoveEnd).
-		trigger = string(TriggerPullRequestMerged)
+	if kind == closeKindMerge || kind == closeKindChecks {
+		// The merge step ends with the merge's close, as the merge's transition ended it
+		// (nameMoveEnd), and the wait in verifying with the close on the checks, as the table's row
+		// out of verifying ended it on main's release.
+		ending := TriggerPullRequestMerged
+		if kind == closeKindChecks {
+			ending = TriggerChecksPassed
+		}
+		trigger = string(ending)
 		s, err := e.mergingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if err := e.nameMoveEnd(ctx, s.walk, s.issue, TriggerPullRequestMerged, placeNamed(s.walk.Place, phase.Done), record.PhaseRow{}); err != nil {
+		if err := e.nameMoveEnd(ctx, s.walk, s.issue, ending, placeNamed(s.walk.Place, phase.Done), record.PhaseRow{}); err != nil {
 			return err
 		}
 	}
 	issue.PendingClose, issue.Status = nil, "done"
-	if err := e.endTaskWithLeave(ctx, tx, &issue, kind == closeKindMerge); err != nil {
+	if err := e.endTaskWithLeave(ctx, tx, &issue, kind == closeKindMerge || kind == closeKindChecks); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -159,24 +169,24 @@ func ClosePassCandidate(issue record.Issue) bool {
 }
 
 // WriteDueCloses is the decision pass's reading of the close each of issues owes
-// (ClosePassCandidate), in the order given, once the pass's copy, chains, shows each Dispatch
-// child the issue has now done: a close Dispatch refused (record.PendingClose.Refused) is queued
-// again (writeClose), at the run and the phase entry it was decided at and at no other, and a
-// merged issue that waits in merging for its children queues its close (closeMergedOn), which
-// catches the child the daemon records nothing of whose own done no departure reads. A child a
-// person unlinked since holds the close no more, since the copy no longer shows it under the issue.
-// A close on its way, one of an earlier run or phase entry, an issue out of Legion's work and an
-// issue with a merge recorded as going into another issue's branch queue nothing. It answers
-// whether it queued a close.
+// (ClosePassCandidate), in the order given: a close Dispatch refused (record.PendingClose.Refused)
+// is queued again (writeClose), at the run and the phase entry it was decided at and at no other,
+// once the pass's copy, chains, shows each Dispatch child the issue has now done; and a merged
+// issue that still awaits its merge in merging, as a release before left one waiting for its
+// children, moves into verifying (closeMergedOn), where its close waits for those children and the
+// checks of its goal. A child a person unlinked since holds the close no more, since the copy no
+// longer shows it under the issue. A close on its way, one of an earlier run or phase entry, an
+// issue out of Legion's work and an issue with a merge recorded as going into another issue's
+// branch write nothing. It answers whether it wrote.
 //
 // The pull requests of the issues that await their merge are read in one statement
-// (record.Store.PullRequestsOf), and the merged path asks the children of chains: a close writes
-// only its own issue's record and its outbox rows, which neither read takes.
+// (record.Store.PullRequestsOf): a close or a move writes only its own issue's record and its
+// outbox rows, which neither read takes.
 func (e *Engine) WriteDueCloses(ctx context.Context, tx pgx.Tx, issues []record.Issue, chains *record.Chains) (bool, error) {
 	var due []record.Issue
 	var merging []string
 	for _, issue := range issues {
-		if !ClosePassCandidate(issue) || !record.InLegionsWork(issue) || len(childrenNotDone(chains, issue.Key)) > 0 {
+		if !ClosePassCandidate(issue) || !record.InLegionsWork(issue) || (issue.PendingClose != nil && len(childrenNotDone(chains, issue.Key)) > 0) {
 			continue
 		}
 		due = append(due, issue)
@@ -221,6 +231,5 @@ func (e *Engine) writeDueClose(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if !awaitsMerge(issue) || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 		return false, nil
 	}
-	waiting, err := e.closeMergedOn(ctx, tx, chains, issue, pr)
-	return err == nil && len(waiting) == 0, err
+	return true, e.closeMergedOn(ctx, tx, issue, pr)
 }

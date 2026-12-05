@@ -615,15 +615,14 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			t.Fatalf("seed merging child PR: %v", err)
 		}
 
-		// Merging PR #44 queues the close, and Dispatch showing done replaces the earlier check
-		// and starts look 1 of the new check.
+		// Merging PR #44 stands the child in verifying, and the first read of its checks that counts
+		// after the merge opens the check of that merge, which replaces the earlier check and starts
+		// look 1 of the new check (workflow's openCheckAtRead).
 		r.apply("later-merge", intake.PullRequestMerged{
 			Repo: "acme/widgets", Number: 44, MergeSHA: "merge-44",
 		})
-		r.apply("later-merge-done", intake.DispatchIssue{
-			Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed",
-			Status: "done", Title: "child", Parent: lookEndsRoot, Rank: "V",
-		})
+		r.apply("read-after-the-merge", intake.CloseChecksRead{Issue: lookEndsChild, Generation: 2, ReadAt: r.clock.now().Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: lookEndsChild}}})
 		r.drain()
 		assertOldTaskGone(t, "a check replaced by a later merge", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})

@@ -17,16 +17,16 @@ import (
 //     implementer resolves the bot threads the reviewer names, or with no reviewer each it fixed
 //     or declined (roles/core/implementer.md), and the reviewer answers each bot thread
 //     (roles/core/reviewer.md);
-//   - a merged issue's wait for its children: its phase stays merging while its Dispatch status is
-//     retro, until each Dispatch child of it is done (workflow's closeMerged, childrenNotDone,
-//     PhaseStatus);
+//   - a merged issue's wait: the merge moves it to verifying, whose Dispatch status is testing, and
+//     it closes when its checks pass and each Dispatch child of it is done (workflow's
+//     closeMerged, closeOnChecks, childrenNotDone, PhaseStatus);
 //   - a resumed session's model: every pod launch names `--model` (sandbox's agentArgv), and the
 //     pinned Oh My Pi restores a saved model only for a launch that names none;
 //   - the roles the boot gate refuses: an unset `smol` or `slow` takes the `default` role's model,
 //     and a missing `default` is refused nowhere (probe.mjs's agentModels);
-//   - a merged issue's pod: an issue closed by its merge where a production check opens keeps its
-//     pod past the close, each look's end suspends it, the next look's wake makes it again and the
-//     check's close ends it (workflow's leave, endLookPending, closeCheck);
+//   - a merged issue's pod: a merged issue that closes while its production check is still to
+//     open or open keeps its pod past the close, each look's end suspends it, the next look's wake
+//     makes it again and the check's close ends it (workflow's leave, endLookPending, closeCheck);
 //   - a wake of a suspended agent: it starts a released one, and a retro after a close starts its
 //     agent and the architect of that issue's gate root, whose claim the gate root's stop
 //     suspended or its close retired (workflow's retroWake);
@@ -104,17 +104,19 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			}},
 		},
 		{
-			name: "a merged issue with a child that is not done waits in the status retro and the phase merging",
+			name: "a merged issue waits in verifying, with the status testing, until its checks and its children let it close",
 			texts: []text{{
 				path: usingLegion,
 				want: []string{
-					"An issue with a child that is not `done` stays here after its merge too, in the phase `merging`, until its close.",
-					"An issue with a child that is not `done` waits in the status `retro`, its phase `merging`, until each child is `done`.",
+					"Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.",
+					"So an issue with a child that is not `done` waits there until each child is `done`, and no child's finished work is cut off.",
 				},
 				gone: []string{
 					"A root whose tree still runs",
 					"through the wait between its merge and its close",
 					"A root whose tree is still running waits in `retro` until the last of it is done",
+					"A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close.",
+					"A root whose tree still runs waits in the status `retro`, its phase `merging`",
 				},
 			}},
 		},
@@ -163,7 +165,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			texts: []text{
 				{
 					path: concepts,
-					want: []string{"Where the close is the issue's merge and a production check opens, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
+					want: []string{"Where a merged issue closes while its production check is still to open or open, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
 					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends.", "Where the close is the child's merge"},
 				},
 				{

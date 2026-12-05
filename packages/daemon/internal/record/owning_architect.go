@@ -191,7 +191,8 @@ func isArchitectOf(project string, architect claim.Token, issue string) bool {
 }
 
 // ClaimEnded reports that the claim is absent, failed or retired. A suspended claim can
-// resume and has not ended.
+// resume and has not ended. A notice for an ended claim waits while a start that brings it work
+// is queued (internal/daemon's architectComing).
 func ClaimEnded(state supervise.ClaimState) bool {
 	return state == "" || supervise.FailedOrRetired(state)
 }

@@ -1088,12 +1088,13 @@ func TestARetroWakeOfAClosedGateRootsArchitectIsSentNotHeld(t *testing.T) {
 const retroWakeTask = "Your issue left Legion's work, and the daemon stopped your session with it. Somebody published a message to your role topic."
 
 // retroWakeRow is the start of the wake of root's architect for a retro's finding, row id: the
-// architect's start of the role message's kind at the root's generation, marked as a retro's wake
-// (record.SuperviseRequest.RetroWake), as the workflow's retroWake queues it.
+// architect's start of the role message's kind at the run it serves, the tree's
+// (record.Issue.GenerationOf), marked as a retro's wake (record.SuperviseRequest.RetroWake), as
+// the workflow's retroWake queues it (wakeRow).
 func retroWakeRow(t *testing.T, root record.Issue, id int64) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
-		Generation: root.Generation, WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}, time.Now())
+		Generation: root.GenerationOf("start", claim.RoleArchitect), WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}, time.Now())
 	row.ID = id
 	return row
 }
@@ -1106,7 +1107,8 @@ func retroWakeRow(t *testing.T, root record.Issue, id int64) record.OutboxRow {
 // gate root is the chain's: a retro of a closed child under the root counts, though the child's
 // stored tree names the child itself. The start finishes without acting, and starts and resumes
 // nothing, once that hour has passed, and once the gate root is back in Legion's work, whose own
-// starts bring its architect back.
+// starts bring its architect back. A gate root whose next change raised its own generation and
+// left the run of its gate still takes the wake, which names that run.
 func TestARetroWakeStartIsFencedOnTheHourAfterTheLastRetroUnderTheGateRootEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1124,6 +1126,11 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheLastRetroUnderTheGateRootEnded(
 			fence: func(_ *retroOutboxRig, root, _ record.Issue, _ uint64) record.Issue { return root }},
 		{name: "the last retro ended a minute ago", acts: true, fence: func(r *retroOutboxRig, root, closed record.Issue, run uint64) record.Issue {
 			r.endRetroAfterCloseAt(closed, run, time.Now().Add(-time.Minute), record.RetroOutcomePassed, record.RetroEndReport)
+			return root
+		}},
+		{name: "the gate root's next change raised its generation, a retro under it is open", acts: true, fence: func(r *retroOutboxRig, root, _ record.Issue, _ uint64) record.Issue {
+			root.Generation, root.TreeGeneration, root.HoldsGate = 2, 1, true
+			putOutboxIssue(r.t, r.pool, r.records, root)
 			return root
 		}},
 		{name: "the last retro ended over an hour ago", fence: func(r *retroOutboxRig, root, closed record.Issue, run uint64) record.Issue {
@@ -1261,11 +1268,11 @@ func TestARetroWakeTaskIsDroppedOnceTheGateRootIsBackInWork(t *testing.T) {
 	}
 	sent := len(r.promptsOf(token))
 
-	// A todo opens the root's next run: it runs again at its next generation, and that run starts
-	// the root's architect with a task of its own.
+	// A todo opens the root's next run: it runs again at its next generation, with the run of its
+	// gate raised to it, and that run starts the root's architect with a task of its own.
 	back := root
 	back.Phase, back.Status, back.Generation = phase.Planning, "in_progress", root.Generation+1
-	putOutboxIssue(t, r.pool, r.records, back)
+	readmitOutboxRoot(t, r.pool, r.records, back)
 	const newRunTask = "Continue root. Issue: LEGION-208. Its next run starts."
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: back.Generation, Task: newRunTask}, time.Now())
@@ -1494,36 +1501,54 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 // delivery a retro wake's (supervise.RetroWakeTaskID), which the claim holds until the turn that
 // takes it ends, and whose send the same fence drops once the wake stands no more
 // (supervise.Deps.RetroWakeHolds).
+//
+// A gate root whose next change raised its own generation and left the run of its gate is resumed
+// the same way: the resume names the run the architect's start serves (store.IssueRun.StartOf), the
+// gate's.
 func TestACancelsResumeOfTheGateRootsArchitectARetrosFindingWokeResumesIt(t *testing.T) {
 	t.Parallel()
-	root, child := checkRoot(), retroClosedChild()
-	child.Tree = child.Key
-	r := newRetroOutboxRig(t, []record.Issue{root, child})
-	architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
-	r.openRetroAfterClose(child, mustClaimToken(t, child.Key, claim.RoleImplementer))
-	dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
-	resume, err := r.runner.releaseResume(root.Key, root.Tree)(claim.RoleArchitect, root.Generation,
-		store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})
-	if err != nil {
-		t.Fatalf("build the cancel's resume of the root architect: %v", err)
+	nextChange := checkRoot()
+	nextChange.Generation, nextChange.TreeGeneration, nextChange.HoldsGate = 2, 1, true
+	for _, tc := range []struct {
+		name string
+		root record.Issue
+	}{
+		{name: "the gate root at its gate's run", root: checkRoot()},
+		{name: "the gate root after its next change", root: nextChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, child := tc.root, retroClosedChild()
+			child.Tree = child.Key
+			r := newRetroOutboxRig(t, []record.Issue{root, child})
+			architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
+			r.openRetroAfterClose(child, mustClaimToken(t, child.Key, claim.RoleImplementer))
+			dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
+			resume, err := r.runner.releaseResume(root.Key, root.Tree)(claim.RoleArchitect,
+				store.IssueRun{Generation: root.Generation, TreeGeneration: root.TreeGeneration, HoldsGate: root.HoldsGate},
+				store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})
+			if err != nil {
+				t.Fatalf("build the cancel's resume of the root architect: %v", err)
+			}
+			row := record.OutboxRow{ID: 83, Kind: record.OutboxKind(resume.Kind), Issue: root.Key, Payload: resume.Payload}
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatalf("the cancel's resume of the root architect = %v, want the architect resumed", err)
+			}
+			got := architect.Claim()
+			if got.State == supervise.StateSuspended || got.LastStartRow != 83 {
+				t.Fatalf("the root architect after the cancel's resume = %s by %s with last start %d, want it resumed by row 83",
+					got.State, got.SuspendedBy, got.LastStartRow)
+			}
+			want := workflow.TakenOverWakeTask(pods.WakeRoleMessage, string(token), dropped)
+			if p := got.Pending; p == nil || p.ID != supervise.RetroWakeTaskID("outbox:83") || !p.RetroWake() || p.Task != want || p.Generation != 0 {
+				t.Fatalf("the root architect's pending delivery = %+v, want the retro wake's task of row 83, %q, at generation 0", p, want)
+			}
+			if strings.Contains(want, "while your pod was gone") {
+				t.Fatalf("the resume's task %q says the pod went away, which the cancel made false", want)
+			}
+			relaunchedInItsSession(t, r.rt, token)
+		})
 	}
-	row := record.OutboxRow{ID: 83, Kind: record.OutboxKind(resume.Kind), Issue: root.Key, Payload: resume.Payload}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the cancel's resume of the root architect = %v, want the architect resumed", err)
-	}
-	got := architect.Claim()
-	if got.State == supervise.StateSuspended || got.LastStartRow != 83 {
-		t.Fatalf("the root architect after the cancel's resume = %s by %s with last start %d, want it resumed by row 83",
-			got.State, got.SuspendedBy, got.LastStartRow)
-	}
-	want := workflow.TakenOverWakeTask(pods.WakeRoleMessage, string(token), dropped)
-	if p := got.Pending; p == nil || p.ID != supervise.RetroWakeTaskID("outbox:83") || !p.RetroWake() || p.Task != want || p.Generation != 0 {
-		t.Fatalf("the root architect's pending delivery = %+v, want the retro wake's task of row 83, %q, at generation 0", p, want)
-	}
-	if strings.Contains(want, "while your pod was gone") {
-		t.Fatalf("the resume's task %q says the pod went away, which the cancel made false", want)
-	}
-	relaunchedInItsSession(t, r.rt, token)
 }
 
 // retroWindow is one claim of s26: the implementer of a child standing in its retro, its machine,

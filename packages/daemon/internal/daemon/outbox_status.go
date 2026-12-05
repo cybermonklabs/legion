@@ -458,7 +458,7 @@ func (r *outbox) awaitAfter(ctx context.Context, row record.OutboxRow, payload r
 	var queued bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		queued, err = r.records.OutboxQueued(ctx, tx, payload.After)
+		queued, err = r.records.OutboxRowQueued(ctx, tx, payload.After)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether the write %s follows is done: %w", row.Issue, err)
@@ -1151,7 +1151,7 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 			entry.Key != row.Issue && recorded.LastDispatchSeq != entry.PreviousLastSeq {
 			continue
 		}
-		fact := intake.OwnWriteFact(*entry.Issue)
+		fact := intake.OwnWriteFact(*entry.Issue, payload)
 		fact.Delivered.StatusRow = row.ID
 		if entry.Key == row.Issue && payload.CallFenced() && !payload.TracksCount {
 			fact.Delivered.StatusCounted = true

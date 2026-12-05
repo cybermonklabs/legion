@@ -170,11 +170,12 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 
 // withoutHeldUnderAccepted is waits, the open children of started parents, with one child left
 // out of each, and a parent left with none dropped: a child the daemon holds at admitted under an
-// accepted issue above it (HeldUnderAccepted). That child starts nothing before the accepted issue
-// closes, and that issue's merge waits for the parent, so a parent held on it would wait for ever;
-// the sign-off of a parent in accepting leaves it out for the same reason (OpenBeneath). chains is
-// the chain the waits were judged over (childWaits), which holds each child's record and walk. It
-// changes waits in place and returns it.
+// accepted issue above it (HeldUnderAccepted). That child starts nothing while that issue stands
+// in retro or merging (AcceptedPhase), so a parent held on it would wait on the daemon's own hold
+// and not on work; the sign-off of a parent in accepting leaves it out for the same reason
+// (WorkBeneath, through OpenBeneath). chains is the chain the waits were judged over
+// (childWaits), which holds each child's record and walk. It changes waits in place and returns
+// it.
 func withoutHeldUnderAccepted(waits map[string]ChildWait, chains *Chains) map[string]ChildWait {
 	for key, wait := range waits {
 		open := make([]OpenChild, 0, len(wait.Open))
@@ -224,6 +225,15 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
 		return false
+	}
+	// A child whose own close waits in verifying has merged its work, which is on the base already,
+	// so the parent's first phase and its sign-off wait for it no longer (D10). The parent's close
+	// still waits for it, through the issues beneath (OpenBeneath), and Dispatch's parent rule holds
+	// the parent's done while the child is not done (R24), not here.
+	if recorded != nil && recorded.Phase == phase.Verifying {
+		return false
+	}
+	switch child.Status {
 	case "backlog", "triage":
 		return recorded == nil || InLegionsWork(*recorded)
 	default:

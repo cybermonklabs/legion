@@ -20,17 +20,13 @@ import (
 )
 
 // A child leaving Legion's work ends only the child (R20 of dispatch://INFRA-3320): here the root is
-// mid-implementation when its child's pull request merges, or a human moves the child out of work.
-// The merge queues the child's close, and Dispatch's done on it closes the child into phase done;
-// a human's move keeps its phase. The root keeps its
-// phase, no deadline is armed, none of its claims is stopped, and the architect above is told which
-// child left and how. What the child's claims get is the status's: a child closed as done by a
-// human has every claim closed (issue_close); one closed at its merge has five claims closed and
-// the role that works its production check kept for the check the merge opens, whose close writes
-// the suspension (merge_close_test.go); and one parked in backlog, icebox or triage has every claim
-// suspended, and its pod goes with the Sandbox the one IssueSuspend its leave writes deletes. The
-// merged child writes none at its close: that role's claim and the pod stay for the production
-// check's first look.
+// mid-implementation when a human moves its child out of work, and the child keeps its phase. The
+// root keeps its phase, no deadline is armed, none of its claims is stopped, and the architect
+// above is told which child left and how. What the child's claims get is the status's: a child
+// closed as done by a human has every claim closed (issue_close), and one parked in backlog,
+// icebox or triage has every claim suspended, and its pod goes with the Sandbox the one
+// IssueSuspend its leave writes deletes. A merge no longer takes a child out of the workflow: it
+// waits in verifying for the checks of its goal (close_wait_test.go).
 func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,10 +34,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 		fact   intake.Fact
 		notice record.NoticeKind
 		op     string
-		// check is the merge's: the tester is left out of the stops and owes the check.
-		check bool
 	}{
-		{name: "merged", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, notice: "child-closed", op: "issue_close", check: true},
 		{name: "closed by a human", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-closed", op: "issue_close"},
 		{name: "moved to backlog", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
 		{name: "moved to icebox", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
@@ -77,12 +70,8 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			}
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {
-				want := 1
-				if tc.check && role == claim.RoleTester {
-					want = 0
-				}
-				if stopped["LEGION-209/"+string(role)] != want || stopped["LEGION-208/"+string(role)] != 0 {
-					t.Fatalf("%s rows %v, want one for every one of the child's claims but a merge's tester, and none of the root's", tc.op, stopped)
+				if stopped["LEGION-209/"+string(role)] != 1 || stopped["LEGION-208/"+string(role)] != 0 {
+					t.Fatalf("%s rows %v, want one for every one of the child's claims, and none of the root's", tc.op, stopped)
 				}
 			}
 			for _, other := range []string{"suspend", "issue_close"} {
@@ -90,18 +79,11 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 					t.Fatalf("the child's leave as %s queued %s rows %v, want %s rows alone", tc.notice, other, superviseRequests(t, pool, other), tc.op)
 				}
 			}
-			wantStarts := 0
-			if tc.check {
-				wantStarts = 1
-			}
-			if started := superviseRequests(t, pool, "start"); len(started) != wantStarts || started["LEGION-209/tester"] != wantStarts {
-				t.Fatalf("starts = %v, want the tester's check look alone for a merge and none otherwise", started)
+			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
+				t.Fatalf("starts = %v, want none", started)
 			}
 			got := issueSuspensions(t, pool, "LEGION-209")
-			if tc.check && len(got) != 0 {
-				t.Fatalf("issue suspensions of the merged child = %+v, want none until its check closes", got)
-			}
-			if !tc.check && (len(got) != 1 || got[0].Tree != "LEGION-208" || got[0].Generation != 7 || got[0].TreeGeneration != 7) {
+			if len(got) != 1 || got[0].Tree != "LEGION-208" || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions of the child = %+v, want one of its tree at both generations 7", got)
 			}
 			if got := issueSuspensions(t, pool, "LEGION-208"); len(got) != 0 {
@@ -366,7 +348,7 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 		want  record.PullRequestState
 		phase phase.Phase
 	}{
-		{name: "merged when merging", at: phase.Merging, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Merging},
+		{name: "merged when merging", at: phase.Merging, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Verifying},
 		{name: "merged early", at: phase.Reviewing, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Reviewing},
 		{name: "closed unmerged", at: phase.Reviewing, fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, want: record.PullRequestClosed, phase: phase.Reviewing},
 	} {

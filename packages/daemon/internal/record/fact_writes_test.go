@@ -71,6 +71,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	gate := DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 1}
 	phaseRow := PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "legion-LEGION-310-tester"}
 	slot := Slot{Issue: key, Index: 7, AdmittedAt: at}
+	merge := Merge{Number: 1310, Head: "h1", SHA: "m1", Base: "main", Repo: "acme/widgets", MergedAt: at}
+	merged := PullRequest{Issue: key, Repo: "acme/widgets", Number: 1310, Branch: "legion/" + key, HeadSHA: "h1", HeadUpdatedAt: at,
+		State: PullRequestMerged, Failing: []string{}, Cancelled: []string{}}
+	architectRow := PhaseRow{Issue: key, Role: claim.RoleArchitect, Claim: "legion-LEGION-310-architect"}
 	type step func(t *testing.T, ctx context.Context, tx pgx.Tx)
 	seedPlan := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 		v, tasks, steps := ownersPlan(key, generation, 1, "architect-310", planGivenAt)
@@ -116,6 +120,20 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 				must(t, store.AdvanceSeenSeq(ctx, tx, key, 50))
 			}},
+		{name: "its merge snapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
+				t.Fatal(err)
+			}
+		}, marks: true, issue: true},
+		{name: "control: a merge snapshot older than the one recorded", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
+				t.Fatal(err)
+			}
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, Merge{Number: 1309, SHA: "m0", MergedAt: at.Add(-time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "a phase row", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, marks: true},
@@ -134,6 +152,23 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: a clear of a generation that holds nothing", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			must(t, err)
+		}},
+		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
+		// (clearPullRequests), and the snapshot's writer names the issue.
+		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPullRequest(ctx, tx, merged))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
+		}, marks: true, issue: true},
+		{name: "a next change's clear of its phase rows", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPhase(ctx, tx, phaseRow))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
+		}, marks: true},
+		{name: "control: a next change's clear of a root's architect row, which it keeps", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPhase(ctx, tx, architectRow))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}},
 		{name: "a handout", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.StartHandout(ctx, tx, key))

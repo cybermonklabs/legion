@@ -274,9 +274,9 @@ func queuedRowCovers(run record.RoleRun, current phase.Phase) bool {
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: it works an open step (readyStep) of a recorded issue in Legion's work. claimReady
 // reads token and the phase rows together. The step's terminating fact has not arrived
-// (PhaseFinished). A merged issue can stand in merging until its Dispatch children are done,
-// but its merger must
-// not be handed merging again at every launch. A claim of another project's issue finds no record
+// (PhaseFinished). An issue whose pull request merged into another issue's branch stands in
+// merging, since that merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger
+// must not be handed merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
 // another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
 // has work, and a second task would be a second prompt for work under way. So is a role a queued
@@ -358,7 +358,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || finished {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
 	if err != nil {
 		return err
 	}
@@ -401,9 +401,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
-	// of a phase worker's start (startRequest), so it names the plan task of its step as every
-	// other start of the step does; a reviewer's carries its round named, so the queue adds none
-	// (startMarks.roundNamed).
+	// of a phase worker's start (startRequest), so it names the plan task of its step and the
+	// generation of its role's start (record.Issue.GenerationOf) as every other start of the step
+	// does; a reviewer's carries its round named, so the queue adds none (startMarks.roundNamed).
 	request, err := startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})
 	if err != nil {
 		return err

@@ -373,3 +373,56 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
+
+// architectComing says whether the owning architect named by token, whose claim has ended at
+// state (record.ClaimEnded: this daemon supervises none, or it failed or retired), is coming all
+// the same: a start of it that brings work is still queued (workflow.ArchitectStartPending, read
+// with no claim, which asks the same question of the sweep: is the addressee coming, not is it
+// here). A failed child architect is such a case: its child's next phase start brings it back
+// (workflow's reviveArchitect). For a claim this daemon supervises none of, it is coming too once
+// it has made its claim since the caller read none. A notice for such an architect is held until
+// it comes (noticeAnswered): finished, it would be recorded as delivered to nobody, and a record
+// that tells once a generation (the branch-refused notice) would then silence every later row. The
+// architect's issue is the notice's issue or the issue above it on the route's Dispatch chain that
+// token names (record.Chains.Above, Record); a token that names none of them is not coming.
+//
+// state is the claim the caller read once, for its record.ClaimEnded too, so both checks read one
+// claim: a start that made its claim between two reads would be gone to the first check and here
+// to the second, and the notice would finish undelivered to an architect that had just come. For
+// a claim this daemon supervises none of, the claim is read again after the start rows, the order
+// a role run is read in (record.Postgres.RoleRuns): a start makes its claim (supervisor.Create)
+// before the outbox finishes its row, so a start the rows no longer show has its claim by the
+// second read. Read before the rows alone, a start that ran between the two reads would show in
+// neither, and the notice would finish undelivered to an architect that had just come. A failed or
+// retired claim is read no second time: it is never empty, so the second read would hold the
+// notice for ever; it is coming only while a start that brings it work is queued.
+func (r *outbox) architectComing(ctx context.Context, route noticeRoute, key string, token claim.Token, state supervise.ClaimState) (bool, error) {
+	if !record.ClaimEnded(state) || r.pool == nil || r.records == nil || route.chains == nil {
+		return false, nil
+	}
+	for _, at := range append([]string{key}, route.chains.Above(key)...) {
+		owner, err := claim.NewToken(route.project, at, claim.RoleArchitect)
+		if err != nil || owner != token {
+			continue
+		}
+		issue, recorded := route.chains.Record(at)
+		if !recorded {
+			return false, nil
+		}
+		var coming bool
+		err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			run, err := r.records.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
+			if err != nil {
+				return err
+			}
+			run.Claim = nil
+			_, coming = workflow.ArchitectStartPending(issue, 0, run)
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return coming || (state == "" && r.claimState(token) != ""), nil
+	}
+	return false, nil
+}

@@ -465,8 +465,9 @@ func TestControllerStatusOnAnotherProjectsIssueRecordsNothing(t *testing.T) {
 // (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
 // R6). Each check that refuses it says so: the route's check of the issue the request names
 // (rootArchitectOf), and the workflow's check of the close fact on the Dispatch chain it commits on
-// (workflow's closeRoot, architectCallRefusal), which the copy of Dispatch's issues holds here
-// (statusHarness; R18 of dispatch://INFRA-3320). Each row holds only that much of the wording.
+// (workflow's closeRootRefusal, which closeRoot calls, and architectCallRefusal), which the copy of
+// Dispatch's issues holds here (statusHarness; R18 of dispatch://INFRA-3320). Each row holds only
+// that much of the wording.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
