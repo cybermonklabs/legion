@@ -15,12 +15,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"only named it. " + eventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueEventsV2,
 		Resource: "events", Kind: kindLog, Position: seqPosition,
-		Query: ownerEventsV2Query{},
-		List:  listBounds{Default: maxEventPage, Max: maxEventPage},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[scopedEvent]{},
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
-		},
+		Query:    ownerEventsV2Query{},
+		List:     listBounds{Default: maxEventPage, Max: maxEventPage},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[scopedEvent]{}},
 		Refusals: listRefusals(positionRefusal, issueMissingRefusal),
 	}
 })
