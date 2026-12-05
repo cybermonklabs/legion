@@ -668,6 +668,7 @@ async function runSharedCodexOwner(
     }
   }
   const backoff = new ThreadStartBackoff()
+  let cleanupBackoff: ThreadStartBackoff | undefined
   let cleanup: Promise<void> | undefined
   signal.addEventListener("abort", stopThreads, { once: true })
   try {
@@ -714,9 +715,12 @@ async function runSharedCodexOwner(
             ({ record }) => !threads.has(record.session_id),
           )
           if (ended.length > 0) {
-            cleanup = cleanEndedSharedRegistrations(ended, options).finally(() => {
+            cleanupBackoff ??= new ThreadStartBackoff()
+            cleanup = cleanEndedSharedRegistrations(ended, options, cleanupBackoff).finally(() => {
               cleanup = undefined
             })
+          } else {
+            cleanupBackoff = undefined
           }
         }
         if (standbyFor !== undefined && state.live.size === 0 && threads.size === 0) {
@@ -743,12 +747,21 @@ async function runSharedCodexOwner(
 
 /** A successor cleans registrations the previous owner left when a thread was still loaded.
  *  Each DELETE names the recorded instance, so a late cleanup cannot remove a resumed thread. */
-async function cleanEndedSharedRegistrations(
+export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],
-  { configFile, warn }: CodexRuntimeOptions,
+  { configFile, warn }: Pick<CodexRuntimeOptions, "configFile" | "warn">,
+  backoff: ThreadStartBackoff,
 ): Promise<void> {
+  // Registration files name individual client instances, not thread loads.
+  backoff.forgetChanged(
+    new Map(
+      registrations.map(({ file, clientInstanceID }) => [file, { generation: clientInstanceID }]),
+    ),
+  )
   await Promise.all(
     registrations.map(async ({ record, clientInstanceID, file }) => {
+      if (!backoff.mayStart(file)) return
+      const startedAt = performance.now()
       try {
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
@@ -767,7 +780,9 @@ async function cleanEndedSharedRegistrations(
           timeoutMs: 1_000,
         })
         await rm(file, { force: true })
+        backoff.ended(file)
       } catch (error) {
+        backoff.failed(file, clientInstanceID, startedAt)
         warn(`could not deregister ended Codex thread ${record.session_id}: ${messageFor(error)}`)
       }
     }),

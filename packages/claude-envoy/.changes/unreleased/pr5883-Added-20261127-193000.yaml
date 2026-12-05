@@ -3,6 +3,7 @@ body: |-
   Codex threads in the shared app server now register with Envoy at their first prompt.
   Each thread appears on the Agents page and receives its own messages through Codex's queue and hooks.
   When Codex unloads a thread, its registration ends. Resuming the thread restores its registration.
+  Failed cleanup retries wait longer after each failure, up to one minute per registration instance.
   Shared app-server and own-process checks cover Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
   Single-MCP checks cover 0.172.0 and 0.173.0. Interactive own-process checks also cover 0.154.0.
 time: 2026-11-27T19:30:00Z
