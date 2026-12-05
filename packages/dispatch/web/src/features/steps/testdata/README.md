@@ -4,7 +4,6 @@ Each `<row>.json` here is the answer of the real route `GET /api/v1/issues/{key}
 The answers were captured on 2026-11-28 from Dispatch at `main` `f16e32b476bf`, over a PostgreSQL 18.7 database, by `TestCaptureTheStepsReadOfEachStateTableRow` (`packages/envoy/internal/dispatch/api/steps_capture_test.go`).
 Each row seeds its own issue through the route's own writes, as the daemon writes them: `PUT /api/v1/issues/{key}/plans/{id}` and `PUT /api/v1/issues/{key}/steps/{id}` over the daemon's credential, and then reads the steps as a person.
 Ids, times and issue keys are the test's own.
-The planner of INFRA-4113 kept the first capture in dispatch://INFRA-4113/artifact/steps-captures-md version 1.
 
 | File | Seed |
 | --- | --- |
