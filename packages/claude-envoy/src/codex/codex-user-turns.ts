@@ -35,7 +35,6 @@ export interface CodexUserTurnOptions {
     delivery: DispatchDelivery,
     result: { readonly body?: string; readonly error?: string },
   ) => Promise<void>
-  /** Puts a line into the session (`./codex-delivery`). */
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
@@ -46,7 +45,6 @@ export interface CodexUserTurnOptions {
 
 const ACCEPT_TIMEOUT_MS = 10_000
 
-/** Why a `/` message from Dispatch was not run in a Codex session. */
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 

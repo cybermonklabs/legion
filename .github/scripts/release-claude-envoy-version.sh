@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# The version this run releases, written into all five manifests of packages/claude-envoy and its
-# Codex package, and the tree's daemon API contract, written into its package.json, before the
-# packages are built and packed.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/release-claude-envoy-version.sh
-#
-# No arguments. It reads one variable of the step's environment, $VERSION, the version this run
-# releases, which the step's `env:` carries from the version step, and rewrites the five manifests
-# of the checkout in place. It names them, and scripts/daemon-contract.sh, by their paths from the
-# repository root, so that is the working directory.
-#
-# Run from the repository root: .github/scripts/release-claude-envoy-version.sh
-# CI runs it in release.yaml's claude_envoy_build job, at the step "Set release version".
 set -euo pipefail
 
 # All five manifests, and for different readers. package.json's version is what npm
