@@ -1485,6 +1485,7 @@ ap.add_argument("--no-log", action="append", default=[], help="a job whose log t
 ap.add_argument("--listed", action="append", default=[], help="a file of the reading whose window held no run")
 ap.add_argument("--merge", action="append", default=[],
                 help="RUN=SHA: the run's referenced workflows name the merge commit SHA, as a pull_request run's do")
+ap.add_argument("--runs-file", default=None, help="the reading's --runs file: its key")
 ap.add_argument("runs", nargs="*", type=int)
 args = ap.parse_args()
 
@@ -1592,7 +1593,8 @@ for p in sorted((fixtures / "job-logs").glob("*.txt")):
 for name in args.unread:
     files[name].unread.append("HTTP 502 on a page of its runs, 6 tries")
 names = sorted(Path(n).name for n in args.files) or None
-reading.save(cache / "state.json", sl.reading_key(end, args.days, names), args.days, names)
+only = sl.read_run_ids(Path(args.runs_file)) if args.runs_file else None
+reading.save(cache / "state.json", sl.reading_key(end, args.days, names, only), args.days, names)
 PY
 
 mkdir -p "$work/bin"
@@ -2357,5 +2359,24 @@ R="$restore_key" awk -F '\t' 'NR == 1 || $1 == ENVIRON["R"]' <<<"$whole" > "$wor
 reading_tool "$fixtures/heads/$h_lanes" rebound --limits "$work/rebound-lacks.tsv" --add "$work/rebound-add-other.tsv"
 check "with an --add TSV that holds no row of its key either, it exits 2, prints no TSV, and names the step and both TSVs" \
   "$(is "$status|$out|$(contains "$(<"$work/stderr")" '^rebound: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux) \[.*\]: .*/rebound-lacks\.tsv holds no row of it, and 0 of its name whose key the head lacks; .*/rebound-add-other\.tsv holds no row of its key either: run limits over a reading$')" '2||true')"
+
+echo "case: limits --runs takes the reading read --runs kept with the same file of run ids"
+# The reading of the case "limits --files writes the rows ...", kept as a read --runs of a file that
+# names its one run keeps it: the runs whose revision holds a step a later merge added.
+printf '46971203955\n' > "$work/runs-arm.txt"
+make_cache runs-arm 7 --files ci-job-tool-fallback-arm.yaml --runs-file "$work/runs-arm.txt" 46971203955
+reading_tool "$fixtures/heads/$h_merge" limits --cache "$work/runs-arm" --end "$t0" \
+  --files ci-job-tool-fallback-arm.yaml --runs "$work/runs-arm.txt"
+check "its rows are those the same reading gives without --runs, and it exits 0 with no API call" \
+  "$(is "$(grep -v '^#' <<<"$out" || true)|$status|$gh_calls" "$arm_rows|0|")"
+reading_tool "$fixtures/heads/$h_merge" limits --cache "$work/files-arm" --end "$t0" \
+  --files ci-job-tool-fallback-arm.yaml --runs "$work/runs-arm.txt"
+check "over a cache whose reading kept no list of runs, it exits 2 and names the key with the list's count and digest" \
+  "$(is "$status|$out|$(contains "$(<"$work/stderr")" "holds no reading end=$t0 days=7 files=ci-job-tool-fallback-arm\.yaml runs=1:[0-9a-f]\{16\}: run read first$")" '2||true')"
+printf '46971203955\nnot-a-run\n' > "$work/runs-bad.txt"
+reading_tool "$fixtures/heads/$h_merge" read --end "$t0" --days 7 --cache "$work/runs-bad" \
+  --files ci-job-tool-fallback-arm.yaml --runs "$work/runs-bad.txt"
+check "read --runs refuses a line that is no run id: it exits 2, names the line and makes no API call" \
+  "$(is "$status|$gh_calls|$(contains "$(<"$work/stderr")" "runs-bad\.txt:2: 'not-a-run' is no run id$")" '2||true')"
 
 summary "step-limits.py"

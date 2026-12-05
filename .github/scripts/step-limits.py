@@ -34,7 +34,7 @@ The inventories:
                            listed whatever it repeats.
 
 The reading:
-  read --end <T0> --days <n> --cache <dir> [--files <file>...]
+  read --end <T0> --days <n> --cache <dir> [--files <file>...] [--runs <file>]
       Reads GitHub's Actions API for the runs created in [T0 - n days, T0): `gh api -i` for REST and
       `gh api -i graphql` for GraphQL, never more than 4 calls at once. It keeps each answer verbatim
       in <dir>, so a second run with the same arguments makes no call.
@@ -45,7 +45,9 @@ The reading:
     Runs: `actions/workflows/<file>/runs?created=<a>..<b>&per_page=100&page=<n>`, every event and
       every page, the window cut into slices halved until each slice's total_count is below 1,000
       (a list pages no further than 1,000 runs, and total_count stops at 2,500). A run is kept when
-      its created_at is in the window and its conclusion is not skipped.
+      its created_at is in the window and its conclusion is not skipped, and, with --runs, its id
+      is one of the ids that file names, one a line: the runs whose revision holds a step that a
+      later merge added, so that a reading of them needs no read of every run of their callers.
     Steps: GraphQL `nodes(ids:)` over the kept runs' node ids, the runs of every file together, in
       two queries a run. First each run's check-run count, `checkRuns(first: 1, filterBy:
       {checkType: ALL}) { totalCount }`, 100 runs a query (1 point). Then its check runs,
@@ -127,7 +129,7 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       longest first until one is kept, and one is kept when the log holds no ##[error] line from
       the step's started_at to a second past its completed_at; a log GitHub does not give makes the
       sample unknown and unused.
-  limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>] [--files <file>...]
+  limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>] [--files <file>...] [--runs <file>]
       Each `in` step's limit at the head (the working tree), as `check --limits` reads it (below),
       from the reading `read --end <T0> --days <n>` kept in <dir>: min(job - 1, max(2, ceil(1.5 x
       longest / 60))) minutes over every leg it ran on, the job's limit its smallest applicable.
@@ -165,6 +167,7 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       its files in the same window, and rebound --add puts that row into the TSV. Every other part
       is as above for those rows: the `#` lines of steps and the counts cover the rows written, and
       the join's (unmatched records, unresolved jobs, refused runs) the runs of that reading.
+      With --runs, from the reading `read --runs` kept with the same file of run ids.
   rebound --limits <tsv> [--add <tsv>]
       The TSV `limits` wrote, again under the BOUNDS of the head: each row of an `in` step keeps
       what the reading gave it (its samples and longest run, its fallback and kind of no
@@ -3089,8 +3092,10 @@ class Reading:
     """One `read`: the runs of a window, their check runs and steps, and the workflow files at their heads."""
 
     def __init__(self, gh: ActionsReader, files: dict[str, ReadFile], start: datetime, end: datetime,
-                 log: Callable[[str], None]) -> None:
+                 log: Callable[[str], None], only_runs: frozenset[int] | None = None) -> None:
         self.gh, self.files, self.start, self.end, self.log = gh, files, start, end, log
+        # With `read --runs`, the runs of the listings kept are the ones that file names alone.
+        self.only_runs = only_runs
         self.lock = threading.Lock()
         self.runs: dict[int, dict[str, Any]] = {}
         self.results: dict[int, dict[str, Any]] = {}
@@ -3166,6 +3171,8 @@ class Reading:
             f.listed += 1
             if r.get("conclusion") == "skipped":
                 f.skipped += 1
+                continue
+            if self.only_runs is not None and run_id not in self.only_runs:
                 continue
             f.runs.append(run_id)
             with self.lock:
@@ -3622,27 +3629,46 @@ def cmd_read(args: argparse.Namespace) -> int:
         print(f"read: --days {args.days} is not above 0", file=sys.stderr)
         return 2
     try:
-        reading = run_reading(root, end, args.days, Path(args.cache), args.files, _Log())
+        runs = read_run_ids(Path(args.runs)) if args.runs else None
+        reading = run_reading(root, end, args.days, Path(args.cache), args.files, _Log(), runs)
     except ValueError as exc:
         print(f"read: {exc}", file=sys.stderr)
         return 2
     return reading.summary(Path(args.cache))
 
 
-def reading_key(end: datetime, days: float, names: list[str] | None) -> str:
-    """A reading's key in state.json: one reading per argument set."""
+def read_run_ids(path: Path) -> frozenset[int]:
+    """The run ids a `--runs` file names, one a line; ValueError for a line that is no run id, or for none."""
+    ids = []
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        if line.strip():
+            if not line.strip().isdigit():
+                raise ValueError(f"{path}:{n}: {line.strip()!r} is no run id")
+            ids.append(int(line))
+    if not ids:
+        raise ValueError(f"{path} names no run")
+    return frozenset(ids)
+
+
+def reading_key(end: datetime, days: float, names: list[str] | None, runs: frozenset[int] | None = None) -> str:
+    """A reading's key in state.json: one reading per argument set, a `--runs` list by its count and the SHA-256 of
+    its sorted ids."""
     chosen = sorted(Path(n).name for n in names) if names else None
-    return f"end={_iso(end)} days={days:g} files={','.join(chosen) if chosen else 'in-step'}"
+    key = f"end={_iso(end)} days={days:g} files={','.join(chosen) if chosen else 'in-step'}"
+    if runs is not None:
+        digest = hashlib.sha256("\n".join(str(i) for i in sorted(runs)).encode()).hexdigest()[:16]
+        key += f" runs={len(runs)}:{digest}"
+    return key
 
 
 def run_reading(root: Path, end: datetime, days: float, cache: Path, names: list[str] | None,
-                log: Callable[[str], None]) -> Reading:
-    """One `read` of [end - days, end) into `cache`, kept in its state.json under the reading's key. ValueError for a
-    file name that is no workflow file."""
+                log: Callable[[str], None], runs: frozenset[int] | None = None) -> Reading:
+    """One `read` of [end - days, end) into `cache`, kept in its state.json under the reading's key, of the listed
+    runs `runs` names alone where it is given. ValueError for a file name that is no workflow file."""
     files = reading_files(root, names)
     gh = ActionsReader(cache, log)
-    reading = Reading(gh, files, end - timedelta(days=days), end, log)
-    key = reading_key(end, days, names)
+    reading = Reading(gh, files, end - timedelta(days=days), end, log, runs)
+    key = reading_key(end, days, names, runs)
     names = sorted(Path(n).name for n in names) if names else None
     log(f"read {key}: {len(files)} files, {len(reading.tops())} with runs of their own; cache {cache}")
     reading.list_runs()
@@ -4676,7 +4702,12 @@ def cmd_limits(args: argparse.Namespace) -> int:
     cache = Path(args.cache)
     cache30 = Path(args.cache_30) if args.cache_30 else cache
     log = _Log(sys.stderr)
-    key = reading_key(end, args.days, args.files)
+    try:
+        runs = read_run_ids(Path(args.runs)) if args.runs else None
+    except ValueError as exc:
+        print(f"limits: {exc}", file=sys.stderr)
+        return 2
+    key = reading_key(end, args.days, args.files, runs)
     reading = _readings(cache).get(key)
     if reading is None:
         print(f"limits: {cache / 'state.json'} holds no reading {key}: run read first", file=sys.stderr)
@@ -5181,6 +5212,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--files", nargs="+", default=None, metavar="FILE",
                         help="Read these files under .github/workflows (and the workflows that call them) instead of "
                              "each file with an in step")
+    p_read.add_argument("--runs", default=None, metavar="FILE",
+                        help="Keep only the listed runs whose ids this file names, one a line")
     p_read.set_defaults(func=cmd_read)
 
     p_limits = sub.add_parser("limits", parents=[root_parent],
@@ -5193,6 +5226,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_limits.add_argument("--files", nargs="+", default=None, metavar="FILE",
                           help="Take the reading `read --files` kept of these files under .github/workflows, and write "
                                "the rows of their in steps alone")
+    p_limits.add_argument("--runs", default=None, metavar="FILE",
+                          help="Take the reading `read --runs` kept with this file of run ids")
     p_limits.set_defaults(func=cmd_limits)
 
     p_rebound = sub.add_parser("rebound", parents=[root_parent],
