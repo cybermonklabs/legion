@@ -32,12 +32,12 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 	want := embeddedMigrations(t)
 	template(t, raw)
 
-	// Made before the second login makes anything, so newLogin's cleanup, which drops the second
-	// login's template and every copy it still owns and then the login, runs after each copy's own
-	// drop.
+	// Made before the second login makes anything, so newLogin's cleanup, which drops through the
+	// server's login the second login's template and every database it still owns and then the
+	// login, runs after the copy's drop, which databaseOn's cleanup runs through the server's login.
 	second := newLogin(t, *server, "broker_login_test")
-	raw = second.String()
-	dsn := testdb.DatabaseOn(t, raw, template(t, raw), "broker_test", "search_path="+testSchema)
+	raw = second.url.String()
+	dsn := second.databaseOn(t, template(t, raw), "broker_test", "search_path="+testSchema)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect as the second login to its test database: %v", err)
@@ -54,13 +54,15 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 
 // A login of the test's own (newLogin) owns its template and the copies it makes, and a backend of
 // another role can be on one of them when the test ends: an autovacuum worker, which has no role,
-// or another login's connection. The login's cleanup still drops each such database, and then the
-// login. The test has the login make a database and holds a connection to it as the server's login
-// past the end of the subtest whose login it is, so newLogin's cleanup runs with that backend on
-// the database, then reads pg_database and pg_roles for both. Control: a cleanup that drops as the
-// login, which may end only its own role's backends, fails on that backend with "permission denied
-// to terminate process" (SQLSTATE 42501) and then cannot drop the login, which still owns the
-// database, as CI job 145692591513 did.
+// or another login's connection. The login's cleanups still drop each such database, and then the
+// login. The test has the login make two databases, one that only newLogin's cleanup drops, as
+// only it drops the login's template, and one a copy made through databaseOn, and holds a
+// connection to each as the server's login past the end of the subtest whose login it is, so the
+// login's cleanups run with those backends on the databases, then reads pg_database and pg_roles
+// for all three. Control: a drop of either database as the login, which may end only its own
+// role's backends, fails on the held backend with "permission denied to terminate process"
+// (SQLSTATE 42501) and fails the test; where no cleanup drops the database through the server's
+// login, the login then still owns it and cannot be dropped, as in CI job 145692591513.
 func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,12 +77,12 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 	// in the one the server's URL names.
 	admin := testdb.DatabaseOn(t, raw, "", "broker_cleanup_test")
 	parent := t
-	var role, name string
-	t.Run("a login whose database another role is on", func(t *testing.T) {
+	var role, made, copied string
+	t.Run("a login whose databases another role is on", func(t *testing.T) {
 		login := newLogin(t, *server, "broker_cleanup_test")
-		role = login.User.Username()
+		role = login.role
 		var err error
-		name, err = testdb.NewDatabaseName("broker_cleanup_test")
+		made, err = testdb.NewDatabaseName("broker_cleanup_test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +91,7 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 			t.Fatal("the URL of the test's own database does not parse")
 		}
-		asLogin.User = login.User
+		asLogin.User = login.url.User
 		owner, err := pgx.Connect(ctx, asLogin.String())
 		if err != nil {
 			t.Fatalf("connect as the login %s to the test's own database: %v", role, err)
@@ -97,24 +99,29 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 		defer owner.Close(ctx)
 		// Nothing but newLogin's cleanup drops this database, as nothing else dropped the login's
 		// template in CI job 145692591513.
-		for _, statement := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
+		for _, statement := range []string{"create database " + made + " strategy file_copy", testdb.WithoutJIT(made)} {
 			if _, err := owner.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s as the login %s: %v", statement, role, err)
 			}
 		}
-		holder, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, name))
-		if err != nil {
-			t.Fatalf("connect as the server's login to the database %s: %v", name, err)
-		}
-		// Closed when the parent ends, so this subtest's cleanups, newLogin's among them, run while
-		// this backend is on the database.
-		parent.Cleanup(func() { holder.Close(context.Background()) })
-		var on string
-		if err := holder.QueryRow(ctx, "select current_database()").Scan(&on); err != nil {
-			t.Fatalf("read the database the server's login is on: %v", err)
-		}
-		if on != name {
-			t.Fatalf("the server's login is on the database %s, want %s", on, name)
+		// A copy made as the login, which databaseOn's cleanup drops before testdb.DatabaseOn's own
+		// drop as the login runs.
+		copied = databaseName(t, login.databaseOn(t, "", "broker_cleanup_test"))
+		for _, name := range []string{made, copied} {
+			holder, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, name))
+			if err != nil {
+				t.Fatalf("connect as the server's login to the database %s: %v", name, err)
+			}
+			// Closed when the parent ends, so this subtest's cleanups, newLogin's and databaseOn's
+			// among them, run while this backend is on the database.
+			parent.Cleanup(func() { holder.Close(context.Background()) })
+			var on string
+			if err := holder.QueryRow(ctx, "select current_database()").Scan(&on); err != nil {
+				t.Fatalf("read the database the server's login is on: %v", err)
+			}
+			if on != name {
+				t.Fatalf("the server's login is on the database %s, want %s", on, name)
+			}
 		}
 	})
 	conn, err := pgx.Connect(ctx, admin)
@@ -123,11 +130,13 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 	}
 	defer conn.Close(ctx)
 	var left bool
-	if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&left); err != nil {
-		t.Fatalf("read whether the database %s is on the server: %v", name, err)
-	}
-	if left {
-		t.Errorf("the database %s is still on the server after the cleanup of the login %s, which owns it", name, role)
+	for _, name := range []string{made, copied} {
+		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&left); err != nil {
+			t.Fatalf("read whether the database %s is on the server: %v", name, err)
+		}
+		if left {
+			t.Errorf("the database %s is still on the server after the cleanups of the login %s, which owns it", name, role)
+		}
 	}
 	if err := conn.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", role).Scan(&left); err != nil {
 		t.Fatalf("read whether the login %s is on the server: %v", role, err)
