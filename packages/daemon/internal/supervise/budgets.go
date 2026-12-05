@@ -2,11 +2,11 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -213,8 +213,25 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}
+	charging := !m.deathLaunchFailureCharged(failureCause(o))
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
+	}
+	// The charge — the count, its moment in the hour of failed launches and the cause it records
+	// pending, which says a later raise of a death's relaunch charges none
+	// (deathLaunchFailureCharged) — is written here, before the launch, where the launch could
+	// otherwise return on its own lifecycle check (checkLaunch, relaunchRefused) or park in the wake
+	// pacing over the process the claim still records (reserveWake, waitOnMachine), neither of
+	// which writes the claim. Left in memory, a restart's replay of the death would charge it again
+	// at the restart's moment, which moves its place in the hour and can hold the claim past the
+	// hour of its real failures (dispatch://INFRA-8048 R3). A decision that let its process go
+	// already (registrationDeadline) awaits the record of that let-go, which acts outside the
+	// machine only once it lands (awaitRecord): this write would be that record, early, so it is
+	// left to the write the launch makes of the claim launching with no process, which carries the
+	// charge with it. A write the store would not take is owed and logged where it fails, and the
+	// launch goes on under it, as died's write of the decision does.
+	if charging && Charges(o) && m.awaitingRecord.empty() {
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
 }
@@ -310,21 +327,44 @@ func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
 // hour old, when the claim may launch again (dispatch://INFRA-8048 R3). A limit of 0 holds
 // nothing, as it spends no budget elsewhere (spentAt).
 //
-// The project controller's claim is never held. The pacing never holds it either (gatePaces), so
-// it takes no turn of the queues R3 protects; its keeper spaces its own retries out, up to half
-// an hour apart (internal/daemon's controllerKeeper); and no person can retry it
-// (Claim.KeeperRetries), so an hour's hold would leave the project with no controller and no way
-// to bring one back before the hour ends.
+// Every claim is held to it, the project controller's too. Its keeper's retry is the daemon's own
+// (RequestRetry), which leaves the hour as the workflow's does, so the keeper's backoff does not
+// stand in for the hour; the operator's retry of a controller held so is admitted (askedRetry)
+// and starts the hour over, as it does for every other claim.
 func (m *Machine) launchFailuresFull() (time.Time, bool) {
-	limit := m.deps.Limits.LaunchFailures
-	if limit <= 0 || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+	return launchFailuresFullAt(m.claim.LaunchFailureTimes, m.deps.Limits.LaunchFailures, m.deps.Clock.Now())
+}
+
+// launchFailuresFullAt is launchFailuresFull's rule over the moments times, read against limit at
+// now: the one rule the machine's hold and the boot's placing read (LaunchHeldForFailures).
+func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Time, bool) {
+	if limit <= 0 {
 		return time.Time{}, false
 	}
-	within := launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())
+	within := launchFailuresWithin(times, now)
 	if len(within) < limit {
 		return time.Time{}, false
 	}
 	return within[len(within)-limit].Add(launchFailureWindow), true
+}
+
+// LaunchHeldForFailures is whether a launch of c raised now would be held for its failed launches
+// (launchFailuresFull), so that it takes no turn of the wake pacing: the boot reads it before it
+// hands the unfinished launches and the recorded deaths it raises their places in the pacing
+// (internal/daemon's placeRelaunches), since a place joined for a held launch spends a turn that
+// leaving it does not give back. The claim's machine then holds the launch with no place, as it
+// holds every other (waitOutLaunchFailures). charging is whether the launch raised will charge one
+// launch failure first, at now: the boot's replay of a recorded death whose charge no raise made
+// yet (deathLaunchFailureCharged). Read so, a death whose charge fills the hour is held, and one
+// whose outcome the policy charges nothing (Charges) is given no place and joins the pacing at its
+// own gate, which costs it only its place in line.
+func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {
+	times, now := c.LaunchFailureTimes, deps.Clock.Now()
+	if charging {
+		times = append(slices.Clone(times), now)
+	}
+	_, full := launchFailuresFullAt(times, deps.Limits.LaunchFailures, now)
+	return full
 }
 
 // launchFailureHoldLine is the one line a launch held for its claim's failed launches writes

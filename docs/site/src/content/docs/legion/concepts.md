@@ -1033,10 +1033,12 @@ claim waits `launching` with no process, and the daemon logs one WARN line, `sup
 claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
 `limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.
 `legion state` shows the claim's wake as `launch-held`, due at that moment. Only the agent's ready,
-or a retry by a person or the controller (`legion claims retry`, or the controller's retry or fresh
-session), clears the count: such a retry launches the claim at once, a phase worker too, whose
-retry starts its phase again. The project controller's own claim is never held this way: its
-keeper spaces out its own retries.
+or a retry by a person or the controller (`legion claims retry`, with or without `--fresh-session`,
+or the controller's retry or fresh session), clears the count: such a retry launches the claim at
+once, a phase worker too, whose retry starts its phase again. The project controller's own claim is
+held the same way: its keeper's retry launches nothing inside the hour, and the operator's
+`legion claims retry` of the controller, which the daemon otherwise leaves to the keeper, is taken
+while the controller is held and launches it at once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin

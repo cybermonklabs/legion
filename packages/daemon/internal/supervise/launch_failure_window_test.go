@@ -211,6 +211,57 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantState(StateLaunching)
 	})
 
+	// The project controller is held as every claim is: its keeper's retry (RequestRetry) leaves
+	// the hour, and the operator's retry (RequestAskedRetry), which the controller otherwise refuses
+	// to its keeper, starts it over and launches the controller at once.
+	t.Run("the project controller over the limit is held, and the operator's retry launches it", func(t *testing.T) {
+		held := controllerClaim()
+		held.State, held.Generation = StateFailed, failureLimit
+		held.Budgets.LaunchFailures = failureLimit
+		held.Failure, held.FailureCause, held.FailedAt = "launch failures ran out", CauseDied, epoch
+		held.LaunchFailureTimes = failedWithinTheHour(failureLimit).LaunchFailureTimes
+		h := windowHarnessOf(t, held, true)
+
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+		h.wantBudgets(Budgets{})
+
+		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the retried controller counts the failed launches %v, want none", times)
+		}
+	})
+
+	// A death's launch-failure charge is written with its moment and died pending before its
+	// relaunch parks in the pacing, which writes nothing over the process the claim records: so a
+	// restart's replay of the death finds it charged, charges nothing, and keeps its moment.
+	t.Run("a death whose relaunch waits in the pacing keeps its charge's moment across a restart", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
+		h.reach(StateIdle)
+		queueAhead(h, 1)
+		died := h.clock.Now()
+		h.observe(runtime.Gone)
+		h.wantWaitingWake(WakeLaunch)
+		stored := h.store.load(h.token)
+		if len(stored.LaunchFailureTimes) != 1 || !stored.LaunchFailureTimes[0].Equal(died) || stored.PendingCause != CauseDied ||
+			stored.Budgets.LaunchFailures != 1 {
+			t.Fatalf("while the death's relaunch waits the store counts %+v with the failed launches %v and %q pending, want its one charge at %s with died pending",
+				stored.Budgets, stored.LaunchFailureTimes, stored.PendingCause, died)
+		}
+
+		restartBehindAWave(t, h)
+		h.advance(10 * time.Minute)
+		h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation})
+
+		if c := h.claim(); len(c.LaunchFailureTimes) != 1 || !c.LaunchFailureTimes[0].Equal(died) || c.Budgets.LaunchFailures != 1 {
+			t.Fatalf("after the restart's replay the claim counts %+v with the failed launches %v, want the one death charged once, at %s",
+				c.Budgets, c.LaunchFailureTimes, died)
+		}
+	})
+
 	t.Run("a suspension of a claim that waits out the hour suspends it at once", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
 		h.must(RequestRetry{Claim: h.token})

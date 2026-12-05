@@ -3620,10 +3620,12 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 // the machine (api's retryStart starts the phase itself for every other one).
 // The daemon's controller has a retry of its own, its keeper, so it alone is refused, unless it is
 // held for a cyber-policy refusal, which the keeper retries no more, so the operator's retry is
-// its one way back (Claim.KeeperRetries). A claim's role never changes, and whether it is held is
-// the machine's own state, read inside this decision, so the refusal cannot race the decision it
-// guards. The retry names who asks (RequestAskedRetry.By, askedBy), which is what the wake pacing
-// reads (exemptWake).
+// its one way back (Claim.KeeperRetries), or its launches failed launch_failure_limit times within
+// the hour (launchFailuresFull): the keeper's retry leaves that hour, so the operator's retry is
+// the one that starts it over and launches the controller before it ends (dispatch://INFRA-8048
+// R3). A claim's role never changes, and whether it is held is the machine's own state, read
+// inside this decision, so the refusal cannot race the decision it guards. The retry names who
+// asks (RequestAskedRetry.By, askedBy), which is what the wake pacing reads (exemptWake).
 //
 // It relaunches the session the claim records, unless the retry asks for a new one
 // (RequestAskedRetry.FreshSession) or the claim is held for a cyber-policy refusal: retry then
@@ -3633,7 +3635,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "retry", ev.(RequestAskedRetry).By); err != nil {
 		return err
 	}
-	if m.claim.KeeperRetries() {
+	if _, held := m.launchFailuresFull(); m.claim.KeeperRetries() && !held {
 		return &RefusedError{State: m.claim.State, Request: "retry",
 			Err: fmt.Errorf("%w; the daemon's controller keeper retries the controller", ErrRetryNotTheController)}
 	}

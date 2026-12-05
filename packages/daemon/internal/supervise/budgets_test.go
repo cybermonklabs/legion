@@ -874,7 +874,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 }
 
 // The operator's retry is no route to the daemon's controller, which its keeper retries, so the
-// operator's retry of it is refused, naming that keeper, and changes nothing.
+// operator's retry of it is refused, naming that keeper, and changes nothing. The controller here
+// failed an hour before the retry, so its launches did not fail launch_failure_limit times within
+// the hour, which would admit the operator's retry (TestALaunchThatFailsPastTheLimitWaitsOutTheWindow).
 func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, names string
@@ -889,6 +891,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})

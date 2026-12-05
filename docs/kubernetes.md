@@ -14415,7 +14415,7 @@ The controller is one claim, `legion-<project>-controller`, on the role `control
 It is supervised like any claim: a pod that dies is relaunched and resumes the same Oh My Pi session, within `launch_failure_limit`, unless the session has finished a turn and that death is its second end in a row before another finished turn, or the session is older than `controller_session_max_age_hours`, when the relaunch starts a fresh session;
 a daemon that restarts re-adopts the running pod and launches no second one.
 A claim whose budget ran out fails, as any claim does, and the daemon retries it with fresh budgets after a minute, doubling the wait at each retry that fails again up to thirty minutes, and resetting it once the controller is ready.
-The controller is the one claim the daemon never holds for its failed launches within the hour (every other claim that reaches `launch_failure_limit` failed launches within an hour is launched no more until the oldest of them is an hour old, dispatch://INFRA-8048): that keeper spaces out its retries itself, and no person retries the controller.
+The controller is held for its failed launches as every claim is (dispatch://INFRA-8048): once its launches failed `launch_failure_limit` times within an hour, the keeper's retry starts its budgets over and launches nothing until the oldest of them is an hour old, and the operator's `legion claims retry` of the controller, which the daemon otherwise leaves to the keeper, is taken while it is held so, starts that hour over and launches it at once.
 `legion claims list` shows the claim; the workflow never sees it.
 
 **The credential.**

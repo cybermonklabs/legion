@@ -111,4 +111,29 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		}
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
+
+	// The fresh session of a held worker is that retry in a new session: the route admits the one
+	// launching claim held for its failed launches over no process, which it would answer as
+	// unsettled, and the retry's own ask leaves the session behind and spawns a new agent.
+	t.Run("a worker the workflow's retry holds, retried in a fresh session, launches in a new session", func(t *testing.T) {
+		h, facts, token := failedWithinTheHour(t)
+		spawns := len(h.runtime.CallsOf("Spawn"))
+		workflowRetry(t, h, token)
+		resumes := len(h.runtime.CallsOf("Resume"))
+		held := h.stored(token)
+
+		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true}); recorder.Code != http.StatusAccepted {
+			t.Fatalf("the operator's fresh-session retry = %d, want 202; body %s", recorder.Code, recorder.Body)
+		}
+		if applied := facts.recorded(); len(applied) != 0 {
+			t.Fatalf("the fresh-session retry of a launching worker applied %#v, want nothing: its machine retries it", applied)
+		}
+		wantLaunchedAtOnce(t, h, token, spawns)
+		if got := len(h.runtime.CallsOf("Resume")); got != resumes {
+			t.Fatalf("the fresh-session retry resumed the worker: %d resumes, want %d", got, resumes)
+		}
+		if after := h.stored(token); held.Session != "" && (after.Session == held.Session || after.Abandoned.Session != held.Session) {
+			t.Fatalf("after the fresh-session retry the worker records session %q and abandoned %q, want %q left behind", after.Session, after.Abandoned.Session, held.Session)
+		}
+	})
 }
