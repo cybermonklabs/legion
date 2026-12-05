@@ -4434,19 +4434,17 @@ A release before `20261201223437` knows no phase `verifying`.
 Every earlier release decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 Stop every project's daemon on the database before running any way back or pinning the earlier image.
-The rollback target determines which ways back and blocks run.
+
+Which blocks run depends on the release the rollback goes to, and so does which ways back run before them.
 `git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
-First select newer migrations that the database recorded and the target release lacks.
-Run their ways back newest first, as each migration's rollback section instructs.
-Use the [merged-new-work rollback's version order](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) for migrations above `20261201223437_done_by_checks`.
-This includes [stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots) and [tree run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run) where applicable.
-Run those newer ways back even if the database never recorded `20261201223438_merged_new_work`.
-If selected, the way back of `20261201223438_merged_new_work` runs last because it stands just above `20261201223437`.
-Then run block A for each project.
-Run block B only if the target release also lacks `20261201223437`.
-A target release that holds `20261201223437` reads every column and value that block B drops.
-For that target, run block A alone.
-Run the applicable blocks below with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+With every project's daemon on that database stopped, first run the way back of each migration above `20261201223437_done_by_checks` that the store recorded and the release the rollback goes to does not hold, newest first, as that migration's own rollback section gives it, such as the way back of [the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots) or of [the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+Where `20261201223438_merged_new_work` is one of them, its way back, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), runs last of them, since it stands just above this one.
+Then run block A for each project, and block B only where the release the rollback goes to does not hold `20261201223437` either.
+A release that holds `20261201223437` reads every column and value that block B drops, so a rollback to it runs block A alone.
+At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+
+Run the way back of each newer migration that the store recorded and the release the rollback goes to does not hold, even where the store never recorded `20261201223438_merged_new_work`.
+
 It is two transactions.
 Block A, from its `-- Block A` line to its `commit;`, runs once for each project, with `<PROJECT>` the project's key, in any order.
 Block B, from its `-- Block B` line to the end, runs once, after block A ran for every project, and only in a rollback to a release before `20261201223437`.
