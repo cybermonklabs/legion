@@ -134,7 +134,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every answer and decline names its ask after the ask's opening event", func(t *testing.T) {
 		assertAnswersAndDeclinesNameTheirAsks(t, first)
 	})
-	t.Run("every issue's updates end in its row, and only a backlogged issue is re-ranked after its newest move", func(t *testing.T) {
+	t.Run("every issue's updates end in its row, and only an issue in backlog or icebox is re-ranked after its newest move", func(t *testing.T) {
 		assertIssueUpdatesEndInTheRow(t, first)
 	})
 	t.Run("every project's default assignee is a person who has signed in", func(t *testing.T) {

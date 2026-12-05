@@ -372,7 +372,7 @@ var updatedIssueQuery = `with recursive subjects as (select key from issues), ` 
 // builds it (api's newIssueEventPayload, over model.NewIssueEventPayload): the issue as its row
 // holds it (updatedIssueQuery); no reference changes, as on every write that indexes no text; and
 // the issue's parent chain, parent first up to the root, as `ancestors`. issueUpdatePayload fills
-// in what each update changed, the status, the rank, the time and the seq.
+// in what each update changed, the status, the rank, `thread_logins`, the time and the seq.
 //
 // The issue's advances and its components are left empty. The server resolves both up the
 // parent chain on each read of the issue (api's issueAdvancesTerms and issueComponentsTerms,
@@ -422,7 +422,11 @@ func (r *seedRun) issuePayloads(ctx context.Context) (map[string]model.IssueEven
 	return payloads, nil
 }
 
-// issueUpdatePayload is the payload of event, update of its issue: the issue's payload
+// changedStatus and changedRank are the `changed` of a status move and of a re-rank. Every payload
+// shares one of the two, which json.Marshal only reads.
+var changedStatus, changedRank = []string{"status"}, []string{"rank"}
+
+// issueUpdatePayload is the payload of event, an update of its issue: the issue's payload
 // (issuePayloads) with the status the update leaves it in and the rank it leaves it at
 // (rankBefore), `changed` naming the field it changes, the event's time as the time the row was
 // last written, and the event's seq as the issue's last_seq, as the append fills it in
@@ -432,9 +436,9 @@ func (r *seedRun) issuePayloads(ctx context.Context) (map[string]model.IssueEven
 func issueUpdatePayload(payload model.IssueEventPayload, update issueUpdate, event eventRow) (string, error) {
 	payload.Status = update.status
 	payload.Rank = rankBefore(payload.Rank, update.ranksAfter)
-	payload.Changed = []string{update.changed}
+	payload.Changed = changedRank
 	if update.changed == "status" {
-		payload.ThreadLogins = []string{}
+		payload.Changed, payload.ThreadLogins = changedStatus, []string{}
 	}
 	payload.UpdatedAt = event.createdAt
 	encoded, err := json.Marshal(payload.WithOwnerLastSeq(event.seq))
@@ -451,6 +455,9 @@ func issueUpdatePayload(payload model.IssueEventPayload, update issueUpdate, eve
 // after the one before it. So no two issues of a project hold one key at any point of the log, and
 // the board orders them at each point as it does now.
 func rankBefore(row string, steps int) string {
+	if steps == 0 {
+		return row
+	}
 	next, key := rank.Between(row, ""), row
 	for range steps {
 		key = rank.Between(key, next)
@@ -499,7 +506,7 @@ func fillerMessagePayload(position int) string {
 // document or a project and of the re-ranks keeps its few bytes, so the statements that read
 // events by owner and seq (the appends of the five write routes, the priorities read's newest
 // event), by actor and time (agentLastActivity) or in id order read the rows they read before. The
-// status moves are drawn and written as before. The answers read reads a person's words only
+// status moves are drawn as before. The answers read reads a person's words only
 // inside its window, the last 72 hours of the seed's span, where every filler event is a
 // project's (planEvents lays the owners out over the span: the issues first, then the documents,
 // then the projects, which take its last 4%), and the person's messages there stay
