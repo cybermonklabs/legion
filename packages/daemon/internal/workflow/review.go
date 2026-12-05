@@ -1072,8 +1072,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
 				"entry", reviewer.Entry, "entry_raised_at", reviewer.EntryRaisedAt)
 			if seen {
-				_, err := e.seeReview(ctx, tx, pr, fact)
-				return intake.Result{}, err
+				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
 			}
 			return intake.Result{}, nil
 		}
@@ -1142,7 +1141,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// has had across rounds, so a review submitted before one already processed - redelivered, or
 	// from an earlier round - records nothing. A review without an id is ordered by when it
 	// arrives.
-	if fresh, err := e.seeReview(ctx, tx, pr, fact); err != nil || !fresh {
+	if err := e.seeReview(ctx, tx, pr, fact); err != nil {
 		return intake.Result{}, err
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
@@ -1283,21 +1282,14 @@ func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
 }
 
 // seeReview records review as the newest deciding review pr has had (record.PullRequest.ReviewSeen)
-// and says whether it was newer than the one pr held: not, with nothing written, for a review
-// submitted before one already processed, which records nothing. A review with no id has no order
-// to record, and is always new.
-func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) (bool, error) {
-	if review.ID == 0 {
-		return true, nil
-	}
-	if !reviewFresh(*pr, review) {
-		return false, nil
+// and writes pr. It writes nothing for a review submitted before one already processed, which
+// records nothing, nor for a review with no id, which has no order to record.
+func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
+	if review.ID == 0 || !reviewFresh(*pr, review) {
+		return nil
 	}
 	pr.ReviewSeen = review.Order()
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return false, err
-	}
-	return true, nil
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
