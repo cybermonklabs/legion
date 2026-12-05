@@ -69,7 +69,11 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 
 // taskMoves runs one transition of task of key on trigger, as a completion of the step task
 // stands at moves it: on the copy of key read for task, with the phases row of that step's role
-// and the issue's pull request, and reason for the move's notice and the step its work returns to.
+// and the pull request of that task (Engine.scopePullRequest), as the completion reads it, and
+// reason for the move's notice and the step its work returns to. The implementer's pass moves a
+// task only on an open or merged pull request of its own (hasOpenOrMergedPR): stepRoot's #42 on
+// the issue's branch where the task holds that branch (record.StoredPlan.TaskOfBranch), and else
+// one the test gives it (seedTaskPRs).
 // A move to done starts each task whose needs it made done, and a task that starts on a branch of
 // its own waits for the join of its needs, so the join of each such task ends after the move
 // (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
@@ -157,10 +161,11 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step and task b at its review, b's review that requests
-// changes takes b back to its implementer and writes the issue in implementing with the status
-// in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
-// review and leaves the issue in implementing, where b now stands, writing no needs_review.
+// status: with task a at its implementer's step, with its own pull request, and task b at its
+// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
+// its implementer and writes the issue in implementing with the status in_progress, over the
+// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
+// issue in implementing, where b now stands, writing no needs_review.
 //
 // The fault it catches is the issue that takes one task's phase as its own (its control: the
 // transition's write of the copy read for the task with the store's PutIssue, which its refusal of
@@ -177,6 +182,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 
