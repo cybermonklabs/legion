@@ -128,11 +128,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
 		if trigger != TriggerGateOpened {
-			pr, err := e.scopePullRequest(ctx, tx, s)
-			if err != nil {
-				return err
-			}
-			open, err := e.childrenHoldingStart(ctx, tx, s.issue, steps[0], pr)
+			open, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
 			}

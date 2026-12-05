@@ -376,8 +376,8 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // childrenHoldingStart is R9's guard on a start of to whatever issue stands in: the open Dispatch
 // children of issue that hold it, none where to is no phase of planning through accepting or the
 // pull request has merged. The guard of a move between phases reads it after the phase the issue
-// leaves (childrenHolding); the restart of a stopped task at its first step reads it alone
-// (startAtFirstStep), since that start is raised from held whatever place the stop stood at.
+// leaves (childrenHolding); a start of a task's step reads it alone (childrenHoldingTaskStart),
+// since that start is raised whatever place the task stood at.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
 	if !record.OpenChildHolds(to) || (pr != nil && pr.State == record.PullRequestMerged) {
 		return nil, nil
@@ -385,36 +385,33 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// childrenHoldingFirstStep is R9's guard on the restart of s's task at its first step, first
-// (startAtFirstStep): the open Dispatch children of the issue that hold that start
-// (childrenHoldingStart, which holds no start once the pull request has merged), read whatever
-// place the stop stood at. The pull request is that of s's task (scopePullRequest), read whole,
-// which it answers too: the restart's task names it (readPull), whether or not children hold the
-// start.
-func (e *Engine) childrenHoldingFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
+// childrenHoldingTaskStart is R9's guard on a start of s's task at to, whatever place the task
+// stood at: the open Dispatch children of the issue that hold that start (childrenHoldingStart,
+// which holds no start once the pull request has merged). Its callers are the restart of a stopped
+// task at its first step (startAtFirstStep), the start of a ready task at its first step
+// (startReady) and the start of the step s's copy stands in (childrenHoldingSamePhaseStart). The
+// pull request is that of s's task (scopePullRequest), read whole, which it answers too, whether
+// or not children hold the start: the restart's task names it (readPull), and the same-phase
+// start composes its retry's task from it and hands it to the move a settled round makes
+// (settleRound, transition), which take the record as a whole read leaves it.
+func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return nil, nil, err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, s.issue, first, pr)
+	open, err := e.childrenHoldingStart(ctx, tx, s.issue, to, pr)
 	return open, pr, err
 }
 
 // childrenHoldingSamePhaseStart is R9's guard on a start of the step s's copy stands in, which a
 // retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
 // (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
-// (childrenHoldingStart, which holds no start once the pull request has merged), none where the
-// role of that step stands on an entry R9 exempts (samePhaseExempt). The pull request is that of
-// s's task (scopePullRequest), read whole, which it answers too: the retry composes its task from
-// it, reads its review round on it and hands it to the move a settled round makes (settleRound,
-// transition), whether or not children hold the start.
+// (childrenHoldingTaskStart), none where the role of that step stands on an entry R9 exempts
+// (samePhaseExempt). The pull request is that of s's task, read whole, which it answers too: the
+// retry composes its task from it, reads its review round on it and hands it to the move a settled
+// round makes (settleRound, transition), whether or not children hold the start.
 func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
-	issue := s.issue
-	pr, err := e.scopePullRequest(ctx, tx, s)
-	if err != nil {
-		return nil, nil, err
-	}
-	open, err := e.childrenHoldingStart(ctx, tx, issue, issue.Phase, pr)
+	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.issue.Phase)
 	if err != nil || len(open) == 0 {
 		return nil, pr, err
 	}

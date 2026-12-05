@@ -254,7 +254,7 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 // merge; the retry of its held implementing, which starts its implementer again (retryPhase,
 // restart); and a person's todo on the root a plan of one task holds for its stopped task, which
 // restarts the task at its first step on the row the guard of open children read
-// (startAtFirstStep, childrenHoldingFirstStep). The release of the example plan's task that merges,
+// (startAtFirstStep, childrenHoldingTaskStart). The release of the example plan's task that merges,
 // e, held for its children at its retro, reads e's row once, at its standing (StartHeldRetro, which
 // reads none of its own), and names e's #5, not a's #1 on the issue's own branch. Each start names
 // the row it read, once. The merge forward a move asks after its start reads the whole record of

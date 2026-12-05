@@ -365,7 +365,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
 // would have been given and the restart's reason as its cause (awaitChildren), in place of the
 // start, so no role is started and Dispatch is written the status of awaiting_children over the
-// one it shows. The guard reads the start alone (childrenHoldingFirstStep), since the restart
+// one it shows. The guard reads the start alone (childrenHoldingTaskStart), since the restart
 // raises it from held whatever place the stop stood at, the retro or the merge among them, on the
 // pull request of the task, which it answers too. The return starts step 1 once no child is open
 // (ReturnFromChildren).
@@ -405,7 +405,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		return err
 	}
 	from, first := record.StandsAt(issue), steps[0]
-	open, pr, err := e.childrenHoldingFirstStep(ctx, tx, s, first)
+	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, first)
 	if err != nil {
 		return err
 	}

@@ -116,10 +116,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheStateServesEachTaskOfAnIssue"},
 	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingFirstStep"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P7",
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingTaskStart"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingSamePhaseStart"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
-		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P4",
 		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P4",
@@ -194,8 +192,6 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"},
 	{file: "internal/workflow/standing.go", fn: "Engine.standingPart"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "P7",
 		test: "TestAResumedStepNamesItsTasksPullRequest"},
-	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
-		test: "TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne"},
 }
 
 // Every production reader names a task, a branch, or a pull request number. Its inventory row
