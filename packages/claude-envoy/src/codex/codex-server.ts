@@ -642,7 +642,9 @@ async function runSharedCodexOwner(
     // left its record for this scan; a later hook sees the marker and prepares a successor.
     // An idle standby must also replace itself when that earlier hook wrote a new thread.
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
-    if (live.size < 2 && [...live.keys()].every((thread) => threads.has(thread))) return false
+    // Even one recorded thread needs a successor: Codex can stop this MCP process for an
+    // unrecorded ephemeral thread while the recorded thread remains loaded.
+    if (live.size === 0) return false
     await provisionStandby()
     await delay(STANDBY_START_MS)
     return hasStandbyServer(serversDirectory, owner)
@@ -705,7 +707,7 @@ async function runSharedCodexOwner(
             )
             .finally(() => threads.delete(thread))
         }
-        if (standbyFor === undefined && state.live.size > 1) {
+        if (standbyFor === undefined && state.live.size > 0) {
           void provisionStandby().catch((error: unknown) => {
             warn(`could not prepare the Codex Envoy standby: ${messageFor(error)}`)
           })
