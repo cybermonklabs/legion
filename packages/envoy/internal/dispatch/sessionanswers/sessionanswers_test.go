@@ -183,7 +183,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "broadcast thread reply stays unmarked", line: "/cost", scope: "broadcast", unaccepted: true},
 		{name: "message written by an agent for a person stays unmarked", line: "/cost", scope: "act", unaccepted: true},
 		{name: "delivery to a session other than the target stays unmarked", line: "/cost", scope: "target", unaccepted: true},
-		{name: "another person's retry stays unmarked", line: "/cost", scope: "requester", unaccepted: true},
+		{name: "another person's retry is a command with no known outcome", line: "/cost", scope: "requester", unaccepted: true, want: "not_known"},
 	}
 	for i := range cases {
 		tc := &cases[i]
@@ -538,8 +538,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
-		"select attempt, delivery, requested_by, session_id, state, created_at",
-		"select message_id, attempt, delivery, requested_by, session_id, state, created_at",
+		"select attempt, delivery, session_id, state, created_at",
+		"select message_id, attempt, delivery, session_id, state, created_at",
 		"where message_id = m.id and accepted.session_id is null and cmd.head is not null",
 		"where accepted.session_id is null and cmd.head is not null"+
 			" and session_id = $1 and state in "+model.DeliveryTakenStatesSQL+" and created_at >= $2 - interval '1 hour'",

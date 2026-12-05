@@ -331,3 +331,38 @@ func TestCommandAnswersRequireCapabilityForFailedReceipts(t *testing.T) {
 		})
 	}
 }
+
+// A person's command that the session took and never accepted is listed as a command with no
+// known outcome whoever asked for the attempt it took: another person's retry or a session's
+// bearer retry marks it too, though the accept route refuses to make either the session's turn.
+func TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			f := newCommandReplyFixture(t, version)
+			for _, tc := range []struct {
+				name  string
+				retry func(t *testing.T, handler http.Handler, messageID, delivery, by string) *httptest.ResponseRecorder
+				by    string
+				code  string
+			}{
+				{"another person's retry", retryDelivery, "bob", "ACCEPT_NOT_REQUESTED_BY_AUTHOR"},
+				{"a session's bearer retry", bearerRetryDelivery, "s-other", "ACCEPT_NOT_REQUESTED_BY_PERSON"},
+			} {
+				message := f.send("/cost", "steer", false)
+				retry := tc.retry(t, f.handler, message.ID, "steer", tc.by)
+				if retry.Code != http.StatusCreated {
+					t.Fatalf("%s: status=%d body=%s", tc.name, retry.Code, retry.Body.String())
+				}
+				if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != 2 || attempt.SessionID != "s1" || !model.DeliveryTaken(attempt.State) {
+					t.Fatalf("%s = %+v, want attempt 2 taken by s1", tc.name, attempt)
+				}
+				refused := acceptDelivery(t, f.handler, message.ID, 2, "s1")
+				if refused.Code != http.StatusConflict || responseCode(t, refused) != tc.code {
+					t.Fatalf("accept of %s: status=%d body=%s, want 409 %s", tc.name, refused.Code, refused.Body.String(), tc.code)
+				}
+				requireCommandAnswer(t, f.answers(), message, "not_known")
+			}
+		})
+	}
+}

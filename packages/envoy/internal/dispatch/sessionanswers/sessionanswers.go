@@ -335,8 +335,7 @@ var itemRows = `
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
-		    when taken.delivery in ('steer', 'aside') and taken.requested_by->>'kind' = 'user'
-			 and lower(taken.requested_by->>'id') = lower(m.author->>'id')
+		    when taken.delivery in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end
 	from message_ids x
@@ -358,11 +357,12 @@ var itemRows = `
 	) accepted on true
 	left join lateral (
 		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
+		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
 		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
 		-- subquery lets the planner scan that same window again for every command.
-		select d.delivery, d.requested_by
+		select d.delivery
 		from (
-			select attempt, delivery, requested_by, session_id, state, created_at
+			select attempt, delivery, session_id, state, created_at
 			from message_deliveries
 			where message_id = m.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0
