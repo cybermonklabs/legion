@@ -894,14 +894,20 @@ def ceiling_reads(job, workflow=""):
 # .github/scripts/postgres-service-settings.sh prints and reads the settings back with that script
 # in its SERVICE_SETTINGS_STEP, before its tests (.github/scripts/check-workflow-files.sh refuses a
 # service or a job that does not). The check reads the step's run: line, not what the script runs,
-# so each such gate declares the script.
+# so each such gate declares the script, and FETCH_DEPTH_IF_SHALLOW, through which the script
+# fetches a workflow revision the checkout lacks.
 SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
+FETCH_DEPTH_IF_SHALLOW = ".github/scripts/fetch-depth-if-shallow.sh"
 
 
 def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
-    """postgres-service-settings.sh itself, which `job`'s read-back step runs."""
-    return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
+    """postgres-service-settings.sh itself, which `job`'s read-back step runs, and the script it
+    fetches a workflow revision through."""
+    where = at(job, step, workflow)
+    return reads((SERVICE_SETTINGS, f"{where} runs it"),
+                 (FETCH_DEPTH_IF_SHALLOW, f"postgres-service-settings.sh, which {where} runs, fetches a "
+                                          "workflow revision through it"))
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each

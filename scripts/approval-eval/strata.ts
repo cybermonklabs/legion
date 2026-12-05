@@ -58,48 +58,36 @@ Options:
   --out <dir>      Where strata.json is written. It must be an absolute path outside this
                    repository's workspace. Nothing is written where no --out is given.`;
 
-/** The run printed its reading. */
 const EXIT_PRINTED = 0;
 
-/** The run could not start at all. */
 const EXIT_CANNOT_RUN = 2;
 
 /** The rate the question is asked at: one in twenty. */
 export const RATE = 0.05;
 
-/** The question every table of this reading answers, in the words it is asked in. */
 export const QUESTION =
   "Does any identifiable stratum hold a request-changes rate under 5 percent, and what share " +
   "of the volume is in it?";
 
-/** How many crossings are printed, the lowest bound first, of however many were found. */
 const CROSSINGS_PRINTED = 15;
 
-/** One cut of the approval cases: a name, a line saying what it is, and the band of a case. */
 export interface StratumCut {
   name: string;
   /** What the cut is and why it is one a request carries before it is answered. */
   about: string;
-  /** The bands in the order the table prints them. An absent order prints by count, largest
-   * first, which is what a cut whose bands are data (the projects) takes. */
   order?: readonly string[];
-  /** Which band this case falls in, and null for a case the cut cannot place. */
   bandOf: (row: CaseRow) => string | null;
 }
 
-/** One stratum as the table prints it: how often the person asked for changes, and how much. */
 export interface StratumLine {
   name: string;
   cases: number;
   requestChanges: number;
   rate: number;
-  /** The one-sided upper bound, and null for a stratum under `MINIMUM_DECIDED` cases. */
   bound: number | null;
-  /** The share of this reading's approval volume the stratum carries. */
   share: number;
 }
 
-/** One cut's whole table, with the answer the question takes over it. */
 export interface StrataTable {
   name: string;
   about: string;
@@ -107,44 +95,35 @@ export interface StrataTable {
   answer: string;
 }
 
-/** One reading: the whole corpus, or the part of it after the cut. */
 export interface StrataReading {
   name: string;
   about: string;
-  /** The approval cases the reading is over. */
   cases: number;
   requestChanges: number;
   rate: number;
   bound: number | null;
   tables: StrataTable[];
-  /** Every pair of bands that reaches a lower bound than either band it was made of. */
   crossings: StrataTable;
-  /** The answer over every stratum of this reading, the crossings included. */
   answer: string;
 }
 
-/** What one run read and answered, as `strata.json` holds it. */
 export interface StrataRecord {
   corpus: string;
   person: string;
   cut: string | null;
-  /** Where the cut came from: a flag, the draw of this corpus, or nowhere. */
   cutFrom: string;
   approvalCases: number;
-  /** Approval cases carrying no verdict of the person, which no rate is counted over. */
   withoutVerdict: number;
   readings: StrataReading[];
   ranAt: string;
 }
 
-/** The flags as the command reads them. */
 interface Flags {
   corpus: string;
   cut: string | null;
   out: string | null;
 }
 
-/** The band an hour of the person's own day falls in. */
 function hourBand(hour: number): string {
   if (hour < 7) return "00 to 06, the night";
   if (hour < 11) return "07 to 10, the morning";
@@ -153,7 +132,6 @@ function hourBand(hour: number): string {
   return "18 to 23, the evening";
 }
 
-/** The band a count of the day's earlier answers falls in. */
 function answeredBand(answered: number): string {
   if (answered === 0) return "none yet that day";
   if (answered < 10) return "1 to 9 that day";
@@ -163,7 +141,6 @@ function answeredBand(answered: number): string {
   return "100 and more that day";
 }
 
-/** The band a request's size falls in. */
 function bytesBand(bytes: number): string {
   if (bytes < 400) return "under 400 bytes";
   if (bytes < 700) return "400 to 699 bytes";
@@ -264,13 +241,11 @@ export const CUTS: readonly StratumCut[] = [
   },
 ];
 
-/** The bound as a cell, or the words that say why a stratum this small carries none. */
 function bound(line: StratumLine): string {
   if (line.bound !== null) return `at most ${num(line.bound)}`;
   return `no bound at this count (${counted(line.cases, "case")}, ${MINIMUM_DECIDED} needed)`;
 }
 
-/** One stratum read: the person's request-changes rate over it, bounded where it is large enough. */
 export function stratumLine(
   name: string,
   cases: readonly CaseRow[],
@@ -291,7 +266,6 @@ export function stratumLine(
   };
 }
 
-/** The cases of each band of one cut, in the order the cut's table prints them. */
 function bandsOf(cut: StratumCut, cases: readonly CaseRow[]): Map<string, CaseRow[]> {
   const bands = new Map<string, CaseRow[]>();
   for (const row of cases) {
@@ -314,7 +288,6 @@ function bandsOf(cut: StratumCut, cases: readonly CaseRow[]): Map<string, CaseRo
   );
 }
 
-/** What the strata of one answer are called, in the one and in the many. */
 export interface StratumNames {
   one: string;
   many: string;
@@ -360,7 +333,6 @@ export function answerOf(lines: readonly StratumLine[], what: StratumNames): str
   );
 }
 
-/** One cut's table: a line per band, and the answer the question takes over them. */
 export function strataTable(
   cut: StratumCut,
   cases: readonly CaseRow[],
@@ -422,7 +394,6 @@ export function crossings(
   };
 }
 
-/** One reading over one set of approval cases: every cut, every crossing, and the answer. */
 export function readStrata(
   name: string,
   about: string,
@@ -447,7 +418,6 @@ export function readStrata(
   };
 }
 
-/** The approval cases a rate can be counted over: the person answered them one way or the other. */
 export function approvalCases(rows: readonly CaseRow[]): CaseRow[] {
   return rows.filter(
     (row) =>
@@ -455,7 +425,6 @@ export function approvalCases(rows: readonly CaseRow[]): CaseRow[] {
   );
 }
 
-/** One table of one reading, with the question it answers printed over its answer. */
 function tableLines(one: StrataTable, printed: number): string[] {
   return [
     `### ${one.name}`,
@@ -485,7 +454,6 @@ function tableLines(one: StrataTable, printed: number): string[] {
   ];
 }
 
-/** One whole reading, in the order it is printed. */
 function readingLines(reading: StrataReading): string[] {
   return [
     `## ${reading.name}`,
@@ -508,7 +476,6 @@ function readingLines(reading: StrataReading): string[] {
   ];
 }
 
-/** The whole record, in the order it is printed and written. */
 export function renderStrata(record: StrataRecord): string[] {
   return [
     "# The ceiling an oracle could reach, from the corpus alone",
@@ -555,7 +522,6 @@ function readFlags(argv: readonly string[]): Flags {
   return { corpus, cut, out: values.out?.trim() || null };
 }
 
-/** The record one run makes: the whole corpus, and the part of it after the cut. */
 export function strataRecord(
   rows: readonly CaseRow[],
   options: { corpus: string; person: string; cut: string | null; cutFrom: string; ranAt: string }
@@ -595,11 +561,9 @@ export function strataRecord(
   };
 }
 
-/** The run as the command makes it: the real corpus, and nothing else read. */
 async function strata(flags: Flags): Promise<number> {
   const out = flags.out === null ? null : await outDirectory(flags.out);
   const corpus = await readCorpus(flags.corpus);
-  // The cut the draw of this corpus used, where the corpus carries a draw that names one.
   const drawn =
     flags.cut === null ? ((await readDraw(corpusDrawPath(corpus.directory)))?.cut ?? null) : null;
   const cut = flags.cut ?? drawn;
@@ -627,7 +591,6 @@ async function strata(flags: Flags): Promise<number> {
   return EXIT_PRINTED;
 }
 
-/** The command: the flags, the reading, and the exit status it takes. */
 export async function main(argv: readonly string[]): Promise<number> {
   let flags: Flags;
   try {

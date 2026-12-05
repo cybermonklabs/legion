@@ -66,7 +66,6 @@ const cards = (shown: readonly Shown[], eventId: string) =>
 const notices = (shown: readonly Shown[], eventId: string) =>
   shown.filter((entry) => entry.content.includes(NOTICE) && entry.content.includes(eventId))
 
-/** A peer session's message to `sessionID`. */
 function peerMessage(sessionID: string, label: string): { raw: string; eventId: string } {
   const eventId = `evt-${label}`
   return {
@@ -83,7 +82,6 @@ function peerMessage(sessionID: string, label: string): { raw: string; eventId: 
   }
 }
 
-/** A person's removal of `sessionID`'s subscription to `topic`, as Dispatch publishes it. */
 function removalFrame(sessionID: string, topic: string): string {
   return JSON.stringify({
     event_id: "dispatch-remove-1",
@@ -175,7 +173,6 @@ test("a frame the channel never takes is named in one notice on its third delive
     }),
   )
   try {
-    // The listener delivers the frame again after each `nak`, counting its deliveries.
     for (const delivered of [1, 2]) {
       const reply = `_INBOX.try-${delivered}`
       nats.emitRelay(SESSION, { subject: DIRECT, seq: 9, raw: frame.raw, reply, delivered })
@@ -277,8 +274,6 @@ test("a removal the relay delivers after a restart re-registered the topic takes
   await first.shutdown()
   expect(registry.topicsOf(SESSION)).toContain(ISSUE_TOPIC)
 
-  // The restart follows the topic again from its state and registers it; the removal a person
-  // made while the session was stopped is the first frame its consumer relays.
   const secondNats = new FakeNats()
   const second = await start(secondNats)
   try {
@@ -480,18 +475,15 @@ test("the delivery state file is private to its user and replaced whole by each 
   )
   const file = replayStateFile(directory, SESSION)
   try {
-    // Nothing is written until the session has something to record: the first follow stamps it.
     await session.follow([ISSUE_TOPIC])
     await waitFor(async () => (await stat(file).catch(() => undefined)) !== undefined, "the file")
     expect((await stat(file)).mode & 0o777).toBe(0o600)
     const firstText = await readFile(file, "utf8")
-    // The file as the first write left it, held open across the next write.
     const held = await open(file, "r")
     try {
       await session.follow(["notifications.team.deploy"])
       await waitFor(async () => (await readFile(file, "utf8")) !== firstText, "the next write")
       expect((await stat(file)).mode & 0o777).toBe(0o600)
-      // A rename put a new file in its place; nothing was written into the old one.
       expect(await held.readFile("utf8")).toBe(firstText)
     } finally {
       await held.close()
@@ -594,15 +586,12 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
       "the new id's relay subscription",
     )
 
-    // The new id's relay subject is the only one this process holds; the old id's is gone.
     expect([...nats.subscriptions.keys()]).toEqual(["notifications.envoy.deliver.ses_new"])
     await waitFor(
       async () =>
         (await stat(replayStateFile(directory, "ses_new")).catch(() => undefined)) !== undefined,
       "the new id's state file",
     )
-    // A new id starts afresh, in a file of its own: nothing the id before it was shown comes
-    // back, and the id before it keeps its own record whole.
     expect((await stateOf(directory, "ses_new")).ledger).toEqual([])
     const old = await stateOf(directory, "ses_old")
     expect(old.ledger.map((entry) => entry.event_id)).toEqual([before.eventId])
@@ -668,7 +657,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
           .enqueue({ subject: legacyAgentSubject("ses_old"), raw: blocker.raw })
           .catch(() => undefined)
       }
-      // Every card of a frame fails, so each of its deliveries fails; the notice is taken.
       throw new Error("the session refused the write")
     },
   }
@@ -685,7 +673,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     }),
   )
   try {
-    // One delivery of a frame, answered on its own inbox.
     const deliver = (sessionID: string, frame: { raw: string }, seq: number, delivered: number) => {
       const reply = `_INBOX.${seq}-${delivered}`
       nats.emitRelay(sessionID, {
@@ -711,8 +698,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
       "the give-up of the old id's frame",
     )
 
-    // The `/clear` lands while the notice waits: the handoff file names the new id, and the
-    // heartbeat adopts it.
     await writeSessionHandoff(handoff, "ses_new")
     await waitFor(
       async () => nats.subscriptions.has("notifications.envoy.deliver.ses_new"),
@@ -732,7 +717,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     }
     expect(notices(shown, after.eventId)).toHaveLength(1)
 
-    // And it was shown nothing of the old id's frame.
     expect(notices(shown, old.eventId)).toHaveLength(0)
   } finally {
     held.resolve()
