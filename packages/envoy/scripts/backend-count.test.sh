@@ -38,7 +38,6 @@ judge() { # <0 for a pass> <property> <what was seen>
   fi
 }
 
-# The stub go prints the report $STUB_REPORT names, as go test -json would, and exits 0.
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/go" <<'EOF'
 #!/usr/bin/env bash
@@ -46,11 +45,8 @@ cat "$STUB_REPORT"
 EOF
 chmod +x "$WORK/bin/go"
 
-# ev ACTION TEST: one event of a go test -json report of ./cmd/cipher.
 ev() { jq -nc --arg a "$1" --arg t "$2" '{Action: $a, Package: "github.com/sjawhar/envoy/cmd/cipher", Test: $t}'; }
 
-# count NAME [ENV...]: runs the counter on TestNamed with the stub go, keeping its output and exit
-# status as NAME.
 count() {
   local name="$1"
   shift

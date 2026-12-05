@@ -53,6 +53,7 @@ type scriptedTry struct {
 // a row, each followed by main's wait of a second, the tenth too, whatever the bound, so no start
 // ends sooner than main's would; a refusal ends such a row.
 func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
+	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
 	denied := fmt.Errorf("ensure stream: %w: nats: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\"", ErrPublishDenied)
 	other := errors.New("nats: no servers available for connection")
@@ -217,6 +218,7 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 // after main's ten other errors in a row, past its bound, names the last of them and the last
 // refusal before them.
 func TestACredentialWaitThatEndsNamesTheLastRefusal(t *testing.T) {
+	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
 	other := errors.New("nats: no servers available for connection")
 	for _, row := range []struct {

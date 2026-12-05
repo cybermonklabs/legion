@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -132,7 +131,7 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
 	}
-	token, err := ghDirToken(dir)
+	token, err := ghconfig.DirToken(dir)
 	if err != nil {
 		if route != "" {
 			err = fmt.Errorf("%s, and %w", route, err)
@@ -159,19 +158,4 @@ func readCredentialRequest(r io.Reader) map[string]string {
 		}
 	}
 	return request
-}
-
-// ghDirToken is the github.com token of the gh directory dir: its hosts.yml read as a regular file
-// and never through a link (ghconfig.ReadRegular), and the token read out of it
-// (ghconfig.TokenFromHosts). A hosts.yml that names no token is an error that names dir.
-func ghDirToken(dir string) (string, error) {
-	hosts, err := ghconfig.ReadRegular(filepath.Join(dir, ghconfig.HostsFile))
-	if err != nil {
-		return "", err
-	}
-	token, err := ghconfig.TokenFromHosts(hosts)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", dir, err)
-	}
-	return token, nil
 }

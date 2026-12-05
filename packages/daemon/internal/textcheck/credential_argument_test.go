@@ -242,7 +242,7 @@ func (h held) expands(word string) bool {
 // that stands outside quotes and outside a `$(…)`, so a quoted body with blanks in it, or with a
 // `$(cat "…")` inside its quotes, is one word.
 func shellWord(s string) string {
-	var open []byte // each '\'', '"' or '(' this word is inside, innermost last
+	var open []byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		inner := byte(0)

@@ -75,7 +75,7 @@ const (
 )
 
 // suiteProtocol is the protocol every rig's client speaks unless its row names one: TestMain sets
-// it before each of its two runs of the suite.
+// it before each of its runs of the suite.
 var suiteProtocol = protocolHTTP1
 
 // TestMain runs every row of this package under each protocol a client may speak to a bound host,
@@ -84,10 +84,29 @@ var suiteProtocol = protocolHTTP1
 // request handling whichever framing carried the request. A row that speaks to the proxy on a
 // socket of its own - a CONNECT written by hand, an upgrade, a frame written by hand - runs the
 // same bytes in both runs. The banner before each run names the protocol of the run below it.
+//
+// AIRLOCK_PROXY_TEST_PROTOCOL, set to http/1.1 or h2, runs that one protocol alone, and any other
+// value that is not empty runs nothing and exits 2. scripts/airlock-mutants.sh sets it so that each
+// named test of a mutant has a run of its own, with a deadline of its own, under each protocol.
+// Under one go test of the whole suite, a row whose wait gives up in the HTTP/1.1 run takes that
+// run to its deadline, every later row of the run fails at once on the spent deadline, and go test
+// kills the binary a minute past its -timeout, in the h2 run, before that run gives a verdict.
 func TestMain(m *testing.M) {
+	protocols := []string{protocolHTTP1, protocolH2}
+	switch protocol := os.Getenv("AIRLOCK_PROXY_TEST_PROTOCOL"); protocol {
+	case "":
+	case protocolHTTP1, protocolH2:
+		protocols = []string{protocol}
+	default:
+		fmt.Fprintf(os.Stderr, "AIRLOCK_PROXY_TEST_PROTOCOL is %q, want %q or %q\n", protocol, protocolHTTP1, protocolH2)
+		os.Exit(2)
+	}
+
 	code := 0
-	for _, protocol := range []string{protocolHTTP1, protocolH2} {
+	for _, protocol := range protocols {
 		suiteProtocol = protocol
+		// run_named_test in scripts/airlock-mutants.sh matches this line word for word to check
+		// that the binary ran only the requested protocol. Update the script if this text changes.
 		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
 		if run := m.Run(); run != 0 {
 			code = run

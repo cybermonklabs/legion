@@ -173,9 +173,9 @@ func TestEveryCharacterReferenceInAnAttributeReadsBackAsStored(t *testing.T) {
 			add("&" + name + "x")
 		}
 	}
-	engineNames := strings.Fields(string(genResult(t, "entity-names.ts")))
+	engineNames := engineEntityNames(t)
 	if len(engineNames) <= 2000 {
-		t.Fatalf("entity-names.ts wrote %d names, want the more than 2,000 of character-entities", len(engineNames))
+		t.Fatalf("the engine's answer holds %d entity names, want the more than 2,000 of character-entities", len(engineNames))
 	}
 	for _, name := range engineNames {
 		add("&" + name + ";")

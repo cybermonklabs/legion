@@ -453,6 +453,10 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
+		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
+		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
+			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
 			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
@@ -463,13 +467,27 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
+	// A failure while the start the one before it queued still waits queues no second start, and
+	// its notice to the controller says the start is queued and how the owner is stopped.
+	for n := 5; n <= 6; n++ {
+		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
+			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 1 {
+		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
+	}
+	died := noticesOf(t, pool, root.Key, "worker-died")
+	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	}
 }
 
 // The architect above stops a child's own architect that fails at each start of its acceptance.
 // After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
 // task is held task-stopped, and the next failure of the owner's claim queues no start and no
 // worker-died. For a child whose experiment's group runs the project's default steps, stop_task
-// answers PLAN_NOT_TAKEN; the architect above's status write backlog takes the child out of the
+// answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
 // workflow, and the next failure queues no start.
 //
 // The control: a restart that does not read a stopped task or a child out of the workflow starts

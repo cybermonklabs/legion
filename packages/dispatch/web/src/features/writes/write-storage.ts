@@ -305,6 +305,12 @@ export class WriteStorage {
     this.#confirm(key, true);
   }
 
+  /** Whether a write the reader sees is still out, which is while leaving the page asks to confirm:
+   *  a page that reloads by itself does so only while this is false (`DeploymentResilience`). */
+  holdsUnconfirmed(): boolean {
+    return this.#unconfirmed.size > 0;
+  }
+
   /** Every write `login` kept, in press order. An entry that is not one of this format's, or one
    *  another person kept, is dropped. The one place an entry of an older shape becomes a write of
    *  this one: it holds no `carried`, or no `keyed`, and each is read as the release that wrote

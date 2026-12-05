@@ -67,11 +67,15 @@ type broadcastSend struct {
 // resolution may take. See resolveBroadcastSessions for why a send needs both.
 const broadcastResolveConcurrency = 8
 
+// broadcastResolveTimeout runs on the server's clock (Deps.Clock), as the listener client's
+// window on each read does: a test whose stand-in holds a read runs the server on a clocktest
+// fake and holds it still, so that neither the budget nor the window ends the read before the
+// test lets the listener answer.
 const broadcastResolveTimeout = 5 * time.Second
 
-// broadcastResolveAllowance is the budget a send's recipient resolution runs under:
-// broadcastResolveTimeout on every server the deployment builds, since register sets no
-// broadcastResolveBudget, and whatever a test set otherwise.
+// broadcastResolveAllowance is the budget a send's recipient resolution runs under, on the
+// server's clock: broadcastResolveTimeout on every server the deployment builds, since register
+// sets no broadcastResolveBudget, and whatever a test set otherwise.
 func (s *server) broadcastResolveAllowance() time.Duration {
 	return cmp.Or(s.broadcastResolveBudget, broadcastResolveTimeout)
 }
@@ -90,9 +94,11 @@ type broadcast struct {
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
-// from the table's row of that text or, where there is none, from a reading of it.
+// from the table's row of that text or, where there is none, from a reading of it. A broadcast is
+// a message, so its body is read in the body mode (displayTreeReader.body), as each recipient's
+// copy of it is (shapedMessage.shape).
 func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.text(&b.BodyTree, b.Body)
+	reader.body(&b.BodyTree, b.Body)
 }
 
 // broadcastSummary is one row of the broadcast list: the send, how many sessions it reached,
@@ -349,17 +355,19 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // session the listener knows nothing about is still missing from the map, and still excluded.
 //
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
-// request's context (broadcastResolveAllowance), and those two together are what keep a send's
-// resolution short: one request may name contracts.MaxBroadcastRecipients sessions, so a
-// hundred reads that each wait out a five-second listener timeout, run one after another,
-// would hold the request for the better part of ten minutes. Bounded at eight in flight and
-// cut off at five seconds altogether, the resolution costs a send five seconds at worst,
-// whatever the listener does.
+// request's context (broadcastResolveAllowance) on the server's clock, and those two together
+// are what keep a send's resolution short: one request may name contracts.MaxBroadcastRecipients
+// sessions, so a hundred reads that each wait out a five-second listener timeout, run one after
+// another, would hold the request for the better part of ten minutes. Bounded at eight in flight
+// and cut off at five seconds altogether, the resolution costs a send five seconds at worst,
+// whatever the listener does. The budget ends the reads by its context's end, and nothing here
+// reads it back through ctx.Deadline(): on a clocktest fake that context reports its parent's
+// deadline, never the fake's own, so a test's budget reaches no wall-clock deadline of net/http's.
 func (s *server) resolveBroadcastSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
 	budget := s.broadcastResolveAllowance()
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
@@ -564,8 +572,9 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
-	// and all of them share the one row keying on the text alone gives them.
-	s.storeDisplayTrees(ctx, sent.ID, body)
+	// and all of them share the one row keying on the text alone gives them, in the body mode
+	// every copy and the broadcast itself are read in.
+	s.storeBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 

@@ -70,8 +70,6 @@ export default async function probeLegionPluginLoaded(pi) {
   });
 }
 
-// resolve answers, under variable, which of the names it lists Oh My Pi's discovery finds, and
-// returns the entries found among them.
 async function resolve(variable, discover) {
   const wanted = (process.env[variable] ?? "").split(",").filter(Boolean);
   if (wanted.length === 0) return undefined;
@@ -109,7 +107,6 @@ async function agentModels(agents, ctx) {
     const overrides = cfgTaskAgentModelOverrides.get(settings);
     const parent = settings.getModelRole("default");
 
-    // problem is why the task tool would not run an agent on the model it declares, or undefined.
     const problem = async (declared) => {
       const patterns = resolver.resolveConfiguredModelPatterns(declared, settings);
       const result =

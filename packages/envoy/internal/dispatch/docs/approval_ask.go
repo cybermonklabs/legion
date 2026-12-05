@@ -245,8 +245,6 @@ func RewriteApprovalAsk(
 	return rewriteApprovalAsk(ctx, tx, broker, ask, actor, documents, summary, origins, quiet)
 }
 
-// rewriteApprovalAsk is the rewording RewriteApprovalAsk and MoveApprovalAsk share. Each caller
-// decides quiet, which marks its ask.edited (model.AskEditEventPayload.Quiet), by its own rule.
 func rewriteApprovalAsk(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -329,8 +327,6 @@ func EncodeApproval(approval *model.AskApproval) ([]byte, error) {
 	return encoded, nil
 }
 
-// ApprovalQuestion renders the server-owned question prefix - every document the request names,
-// each with the version it names - with its optional summary.
 func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) string {
 	named := make([]string, 0, len(documents))
 	for _, document := range documents {
@@ -343,7 +339,6 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	return question + " " + summary
 }
 
-// joinWithAnd lists parts as English does: "a", "a and b", "a, b and c".
 func joinWithAnd(parts []string) string {
 	if len(parts) < 2 {
 		return strings.Join(parts, "")
@@ -357,8 +352,6 @@ func joinWithAnd(parts []string) string {
 // during a rolling deploy.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
-	// The lead alone is a second candidate only when the request names more than one document:
-	// over one it is the same list, and over none there is nothing to slice.
 	if len(ask.Approval.Documents) > 1 {
 		candidates = append(candidates, ask.Approval.Documents[:1])
 	}
@@ -374,8 +367,6 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 	return "", fmt.Errorf("approval ask %s has a question not written by the approval route", ask.ID)
 }
 
-// approvalMoves reports whether rewriting an approval's documents as next moves any document to
-// another version.
 func approvalMoves(current, next []model.AskApprovalDocument) bool {
 	for _, document := range next {
 		for _, before := range current {

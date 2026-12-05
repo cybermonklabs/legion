@@ -4,6 +4,7 @@ import type {
   Actor,
   Advised,
   Agent,
+  AnswerAskInput,
   ApprovalRequestResponse,
   ArchitectureSource,
   Artifact,
@@ -84,6 +85,7 @@ import type {
   SpecCheckResultInput,
   SpecCheckResults,
   SpecFormRead,
+  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Suggestions,
@@ -145,6 +147,15 @@ export type {
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
+
+/** The owner and the name of a repository written `owner/name`, refused in any other form. */
+function ownerAndName(repo: string): [string, string] {
+  const [owner, name, ...rest] = repo.split("/");
+  if (!owner || !name || rest.length > 0) {
+    throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
+  }
+  return [owner, name];
+}
 
 /** The stored bytes of one version of an uploaded file, and the MIME type Dispatch serves them as. */
 export interface ArtifactFileVersion {
@@ -1217,11 +1228,14 @@ function refusalError(
  * write goes through `#sendWrite`, which asks it again under its key as its table says
  * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs it
  * once.
+ * A GET also waits out `503 SEARCH_BUSY`, which refuses a search before its meaning statement runs.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
   if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
   return (
-    status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
+    status === 503 &&
+    method === "GET" &&
+    (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT" || code === "SEARCH_BUSY")
   );
 }
 
@@ -1586,6 +1600,8 @@ interface WriteOptions {
   readonly key?: string | undefined;
   /** Cipher's proxy the write goes through (`#throughProxy`), for a person's review alone. */
   readonly via?: ProxyTransport | undefined;
+  /** A synchronous check before the first request of an acceptance. */
+  readonly beforeFirstSend?: (() => void) | undefined;
 }
 
 /**
@@ -2538,10 +2554,7 @@ export class DispatchClient {
    *  its components or its previous ones stay up. 404 SOURCE_NOT_FOUND when the project has no
    *  such source. */
   async syncArchitectureSource(project: string, repo: string): Promise<ArchitectureSource> {
-    const [owner, name, ...rest] = repo.split("/");
-    if (!owner || !name || rest.length > 0) {
-      throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
-    }
+    const [owner, name] = ownerAndName(repo);
     return this.#write(
       "POST",
       ["api", "v1", "projects", project, "architecture-sources", owner, name, "sync"],
@@ -2549,8 +2562,53 @@ export class DispatchClient {
     );
   }
 
+  /** `GET /api/v1/projects/{key}/spec-sources`: the repositories whose approved spec the project
+   *  holds, by repository; [] when it names none. */
+  async listSpecSources(project: string): Promise<SpecSource[]> {
+    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+  }
+
+  /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: name `repo` (`owner/name`) a spec
+   *  source of the project, read from `branch`, or move it to that branch. A source stays on until
+   *  it is removed. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not
+   *  one of its branches; a move to another branch needs the person scope (403
+   *  OAUTH_SCOPE_REQUIRED otherwise). */
+  async putSpecSource(
+    project: string,
+    repo: string,
+    branch: string,
+    actor: Actor
+  ): Promise<SpecSource> {
+    const [owner, name] = ownerAndName(repo);
+    return this.#json("PUT", ["api", "v1", "projects", project, "spec-sources", owner, name], {
+      branch,
+      actor,
+    });
+  }
+
+  /** `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: remove `repo` from the
+   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the person
+   *  scope, so a credential without it is 403 OAUTH_SCOPE_REQUIRED, and its writer is the person
+   *  the credential acts for. */
+  async deleteSpecSource(project: string, repo: string): Promise<void> {
+    const [owner, name] = ownerAndName(repo);
+    await this.#json("DELETE", ["api", "v1", "projects", project, "spec-sources", owner, name]);
+  }
+
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {
     return this.#write("POST", ["api", "v1", "asks", id, "resolve"], WRITE_ROWS.resolveAsk, input);
+  }
+
+  /**
+   * `POST /api/v1/asks/{id}/answer`: records the answer of the person the credential names to an
+   * open ask (`answerAsk` in packages/envoy/internal/dispatch/api/ask_transitions.go). The route
+   * needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and takes the person from the
+   * credential; the body's session actor names the agent that made the answer. A body must carry
+   * `expected_edited_at`, the question's `edited_at` the caller read, null for a question nobody
+   * edited: a question edited since is refused 409 ASK_EDITED, and nothing is recorded.
+   */
+  async answerAsk(id: string, input: AnswerAskInput): Promise<AskWithTrees> {
+    return this.#write("POST", ["api", "v1", "asks", id, "answer"], WRITE_ROWS.answerAsk, input);
   }
 
   /**
@@ -2594,9 +2652,9 @@ export class DispatchClient {
   /**
    * Records the review of the person the credential names on one version of a document:
    * `approved`, or `changes_requested` with its `reason`. It sends
-   * `POST /api/v1/artifacts/{id}/versions/{number}/reviews` with `{state, reason?}` and nothing
-   * else (`createArtifactVersionReview` in packages/envoy/internal/dispatch/api/reviews.go); the
-   * body names no actor, since the route records the person the credential names. `version` is
+   * `POST /api/v1/artifacts/{id}/versions/{number}/reviews` with `{state, reason?, actor?}`
+   * (`createArtifactVersionReview` in packages/envoy/internal/dispatch/api/reviews.go). The optional
+   * actor names the caller's session; the credential still decides the person. `version` is
    * the version the caller read, sent as the path's `{number}` rather than as a member of the
    * body: a Dispatch route ignores a member it does not declare (`decodeJSON`;
    * packages/envoy/cmd/dispatch/README.md, "Two builds at once"), so a build without this route
@@ -2617,15 +2675,19 @@ export class DispatchClient {
   async reviewArtifact(
     artifactID: string,
     version: number,
-    input: { readonly state: "approved" | "changes_requested"; readonly reason?: string }
+    input: {
+      readonly actor?: Actor;
+      readonly state: "approved" | "changes_requested";
+      readonly reason?: string;
+    }
   ): Promise<ArtifactReview> {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
-    // Built from the two members the route takes, so nothing else a caller's object carries can
-    // reach the wire; JSON leaves out a reason that is undefined.
-    const body = { state: input.state, reason: input.reason };
+    // Only the route's declared members reach the wire; JSON leaves out undefined values.
+    const body = { actor: input.actor, state: input.state, reason: input.reason };
     try {
-      // A person's sign-in on this machine approves only through Cipher's proxy; the review is
-      // the same keyed write either way, its 2xx read into the same row.
+      // A box sign-in whose token lacks approve approves through Cipher's proxy. A sign-in
+      // whose token holds approve has no approve route, so the review goes straight to Dispatch.
+      // The review is the same keyed write either way, its 2xx read into the same row.
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
@@ -2987,17 +3049,20 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. */
+   *  refusal throws a `DispatchServiceError` naming the check. If `beforeFirstSend` throws after
+   *  the credential is ready, no POST is sent. Once the POST starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor }
+    input: { readonly actor: Actor },
+    beforeFirstSend?: () => void
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      input
+      input,
+      { beforeFirstSend }
     );
   }
 
@@ -3479,7 +3544,8 @@ export class DispatchClient {
       "application/json",
       undefined,
       write,
-      options.via
+      options.via,
+      options.beforeFirstSend
     );
     return {
       status: answer.response.status,
@@ -4121,7 +4187,8 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     write: WriteCall,
-    via?: ProxyTransport
+    via?: ProxyTransport,
+    beforeFirstSend?: () => void
   ): Promise<WriteAnswer> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
@@ -4191,6 +4258,8 @@ export class DispatchClient {
           presented,
         };
       }
+      // A local refusal before the first POST is not a failed transport attempt to retry.
+      if (progress.sent === 0) beforeFirstSend?.();
       const sent = { as: identity, with: presented };
       progress.sent += 1;
       let response: Response;

@@ -21,13 +21,6 @@ import {
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-/**
- * Two of the one table drawn together, each with its own address prefix, its own stored layout
- * key and its own columns — the case a page that draws two of them meets. The address and the
- * stored layout are this test's own: it reads what each table wrote and draws both again from it.
- */
-
-/** A line of either table: what it is, where it went and how long it took. */
 interface Line {
   id: string;
   what: string;
@@ -124,8 +117,6 @@ const RELEASES: Line[] = [
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 
-/** One table of the page, reading and writing its view under its own prefix and keeping its own
- *  widths, order and visibility under its own whole key. */
 function PrefixedTable({
   columns,
   grammar,
@@ -195,7 +186,6 @@ function PrefixedTable({
   );
 }
 
-/** The page the two tables sit on, with the address it is at drawn where the test can read it. */
 function TwoTables(): ReactNode {
   const location = useLocation();
   return (
@@ -298,24 +288,19 @@ test("sorting, narrowing, paging and hiding a column on one table leave the othe
   await user.click(screen.getByRole("checkbox", { name: "Minutes" }));
   await user.keyboard("{Escape}");
 
-  // Every one of the four is written under this table's own prefix, and nothing of the other's.
   expect(address()).toContain("d.sort=minutes");
   expect(address()).toContain("d.f.service=billing");
   expect(address()).toContain("d.page=2");
   expect(address()).not.toContain("r.");
 
-  // The deploys table is sorted, narrowed, on its second page and short of a column.
   expect(headings("deploys")).toEqual(["Deploy", "Service"]);
   expect(listed("deploys", "data-deploy-row")).toEqual(["d2", "d1"]);
 
-  // The releases table is exactly as it was drawn.
   expect(headings("releases")).toEqual(["Release", "Channel"]);
   expect(listed("releases", "data-release-row")).toEqual(before);
   expect(within(releases).getAllByText("stable")).toHaveLength(2);
   expect(screen.getByText("3 of 3 releases")).toBeInTheDocument();
 
-  // Each table's stored layout is under its own whole key: the hidden column is the deploys
-  // table's alone.
   expect(JSON.parse(localStorage.getItem("two.deploys") ?? "{}")).toEqual({
     order: [],
     sizing: {},
@@ -336,12 +321,10 @@ test("both tables are drawn again from the address and the layout they wrote", a
   draw("/page?d.sort=minutes&d.f.service=billing&d.page=2");
 
   await screen.findByRole("table", { name: "deploys" });
-  // The deploys table comes back sorted, narrowed, on its second page, with Minutes still hidden.
   expect(headings("deploys")).toEqual(["Deploy", "Service"]);
   expect(listed("deploys", "data-deploy-row")).toEqual(["d2", "d1"]);
   expect(screen.getByText("12 of 15 deploys")).toBeInTheDocument();
 
-  // The releases table comes back as it opens: nothing of the other table's address reached it.
   expect(headings("releases")).toEqual(["Release", "Channel"]);
   expect(listed("releases", "data-release-row")).toEqual(["r1", "r2", "r3"]);
   expect(screen.getByText("3 of 3 releases")).toBeInTheDocument();

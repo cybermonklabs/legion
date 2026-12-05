@@ -28,7 +28,6 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 		t.Fatalf("%s does not parse", DatabaseURLEnv)
 	}
 	want := embeddedMigrations(t)
-	// The server URL's login finds or makes the template first, as the first binary of a run does.
 	template(t, raw)
 
 	// Made before the second login makes anything, so newLogin's cleanup, which drops the second

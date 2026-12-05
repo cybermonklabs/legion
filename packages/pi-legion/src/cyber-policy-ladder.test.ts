@@ -323,6 +323,33 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual([]);
   });
 
+  test("a republished taken rung settles the refusal without ending the hold", async () => {
+    const advanced = rig();
+    const reply = refused();
+    const messages = [reply];
+    await advanced.stop(reply);
+    expect(advanced.ladder.runEnded({ messages, willContinue: true })).toBeUndefined();
+    expect(
+      advanced.ladder.runEnded({ messages: [...messages, { role: "custom" }] })
+    ).toBeUndefined();
+    expect(advanced.ladder.runEnded({ messages })).toBeUndefined();
+
+    const pane = rig();
+    expect(await pane.stop(reply)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.ladder.runEnded({ messages, willContinue: true })).toBeUndefined();
+    const dropped = pane.ladder.runEnded({ messages: [...messages] });
+    await pane.continues();
+    expect(pane.calls).toEqual([]);
+    expect(await pane.stop(refused())).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(dropped).toBe(reply);
+  });
+
   test("only the request of the rung's continuation ends the hold and starts the compaction", async () => {
     const pane = rig();
     const user = { role: "user", content: [{ type: "text", text: "Do the task." }] };

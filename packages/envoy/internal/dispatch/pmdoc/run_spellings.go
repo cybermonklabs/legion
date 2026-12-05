@@ -228,7 +228,6 @@ type runSpelling struct {
 type markOrder int
 
 const (
-	// marksAsWritten: in their written order (spelledMarks).
 	marksAsWritten markOrder = iota
 	// marksKeptOpen: keepingOpen.
 	marksKeptOpen
@@ -261,8 +260,6 @@ func runSpellings(needs runNeeds) []runSpelling {
 			break
 		}
 		ats := needs.ats || bareEmails
-		// lead is the run written with no flag but bareEmails: the first writing, or the first
-		// spelling of the email pass.
 		lead := runSpelling{bareEmails: bareEmails}
 		if bareEmails {
 			spellings = append(spellings, lead)
@@ -306,8 +303,6 @@ func runSpellings(needs runNeeds) []runSpelling {
 	return spellings
 }
 
-// escapesFrom is the delimiter escapes a run whose text first needs held is written in, from the
-// fewest: the rules alone, then held and each after it.
 func escapesFrom(held delimiterEscapes) []delimiterEscapes {
 	escapes := []delimiterEscapes{delimitersAsRuled}
 	if held != delimitersAsRuled {
@@ -424,8 +419,6 @@ func keepingOpen(active, marks, following []Mark) []Mark {
 	return codeInnermost(ordered)
 }
 
-// sharedOpenMarks is how long a run of active, the marks written open before a text, from the
-// outermost, marks, the text's marks, carries every mark of.
 func sharedOpenMarks(active, marks []Mark) int {
 	kept := 0
 	for kept < len(active) && containsSameMark(marks, active[kept]) {
@@ -443,8 +436,6 @@ func sharedOpenMarks(active, marks []Mark) int {
 func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	kept := sharedOpenMarks(active, marks)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
-	// rest is each of the text's other marks with how many texts from its own, that one counted,
-	// carry it in a row.
 	type reach struct {
 		mark  Mark
 		texts int
@@ -455,8 +446,6 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 			rest = append(rest, reach{mark: mark, texts: 1})
 		}
 	}
-	// The texts after are read in order, each once, while a mark still reaches them: a mark whose
-	// reach is the texts read so far carries on into the next one or stops there.
 	for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
 		later := spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
 		reaching = 0
@@ -603,8 +592,6 @@ func writesBareURL(nodes []*Node, escapePipes bool) bool {
 	return false
 }
 
-// writesBareEmail reports whether nodes hold an email link the bareEmails spelling writes as its
-// address (isBareEmailLink).
 func writesBareEmail(nodes []*Node) bool {
 	for _, node := range nodes {
 		if node.Type == "text" && isBareEmailLink(node, node.Marks) {
@@ -614,8 +601,6 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
-// spelledMarks is the marks spelling writes node's text under: its writtenMarks, less an email
-// link's where the spelling writes it as its address (runSpelling.bareEmails, isBareEmailLink).
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	marks := writtenMarks(node, escapePipes, wwwBare)
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
@@ -690,8 +675,6 @@ func (r *renderer) readsBackUnder(from int, prefix string, labels, signature []s
 	return readBackReaderCount
 }
 
-// readBackObserver, where a test sets it, is given each markdown readsBackUnder parses and the
-// reader it parses it under.
 var readBackObserver func(markdown string, reader inlineReader)
 
 // delimiterBesidePunctuation reports whether nodes write a delimiter run (a strong, emphasis or

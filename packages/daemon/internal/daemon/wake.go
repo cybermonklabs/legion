@@ -654,12 +654,14 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for the
-// worker of the pod's open phase (workflow.OpenPhaseRole) while that worker gets one
+// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
+// worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
+// steps with the issue) while that worker gets one
 // (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
 // stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
 // due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
-// neither does an issue whose phase no role works. The row records now as its arm time, the
+// neither does a held step or an issue with no step that takes work. Each row records now as its
+// arm time, the
 // instant its due time is computed from: the backstop of an issue the daemon records as waiting on
 // another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
@@ -703,8 +705,8 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if issue.Phase == phase.Accepting {
 		return r.armOwnerBackstop(ctx, issue)
 	}
-	role := workflow.OpenPhaseRole(issue.Phase)
-	if role == "" {
+	workers := workflow.OpenWorkers(issue)
+	if len(workers) == 0 {
 		return nil
 	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
@@ -712,37 +714,46 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return err
 	}
 	for _, c := range released {
-		if c.Role != role {
+		if !slices.Contains(workers, c.Role) {
 			continue
 		}
-		// The released-claim read carries no pending delivery, served entry or update round, which
-		// the run and the entry the claim serves are read from (getsBackstop,
-		// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
-		// role's record.
-		var facts pods.IdleClaim
-		var gets bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			whole, err := store.ClaimTx(ctx, tx, c.Token)
-			if err != nil {
-				return err
-			}
-			facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
+		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
-		}); err != nil {
-			return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, role, err)
 		}
-		if !gets {
-			r.log.Info("wake: the release of an issue's pod arms no backstop for its open phase's role, which owes that phase nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
-				"issue", issue.Key, "role", role, "serving", facts.ServingGeneration, "generation", issue.Generation,
-				"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
-				"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
-			return nil
-		}
-		return r.armReleasedBackstop(ctx, issue.Key, role,
-			"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
-			"wake: the release of an issue's pod arms its open phase's backstop")
 	}
 	return nil
+}
+
+// armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
+// take work, where it gets one (getsBackstop) and no wake is bringing it back already
+// (armBackstops says why each).
+func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
+	// The released-claim read carries no pending delivery, served entry or update round, which
+	// the run and the entry the claim serves are read from (getsBackstop,
+	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
+	// role's record.
+	var facts pods.IdleClaim
+	var gets bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		whole, err := store.ClaimTx(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
+	}
+	if !gets {
+		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
+			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
+			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
+			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
+		return nil
+	}
+	return r.armReleasedBackstop(ctx, issue.Key, c.Role,
+		"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open step's role back",
+		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
 
 // armOwnerBackstop arms the backstop of the owner of issue's acceptance, the issue's own
@@ -894,9 +905,9 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 // run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a news
 // task that is confirmed, or that is of another run or another phase, gets none." The
 // daemon sends such news to a claim level with its row's entry whatever that claim completed, such
-// as a reviewer whose approval stands while GitHub holds the merge (newsClaimTakes). A send that
-// fails before any turn leaves it waiting for the claim to come back, and neither the news
-// reconcile, which passes over a claim that holds an untaken task (holdsUntakenTask), nor
+// as a reviewer whose approval stands while GitHub holds the merge (record.NewsClaimTakes). A send
+// that fails before any turn leaves it waiting for the claim to come back, and neither the news
+// reconcile, which passes over a claim that holds an untaken task (record.HoldsUntakenTask), nor
 // admission's repair, nor the silence sweep sends it again, so for a claim level with its row's
 // entry the backstop is the one wake that delivers it. For a claim behind its entry, admission's
 // owed-entry repair also sends that entry's task in the news task's place, which wakes the pod

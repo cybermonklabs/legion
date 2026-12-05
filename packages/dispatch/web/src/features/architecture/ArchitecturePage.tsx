@@ -9,6 +9,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -16,26 +17,28 @@ import { addressPath } from "../../lib/page-address";
 import {
   badgeHigh,
   badgeLow,
-  borderStrong,
-  calloutDangerBg,
-  calloutDangerBorder,
-  card,
   cardHoverBorder,
-  dangerText,
-  focusVisibleRing,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   progressFill,
   progressFillDone,
   progressTrack,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
   trustWarningBorder,
 } from "../../theme/classes";
+import {
+  borderStrong,
+  calloutDangerBg,
+  calloutDangerBorder,
+  card,
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -259,7 +262,9 @@ function ArchitectureTreeView({
   useKeymapScope("architecture");
   useKeymap("architecture", [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
+    // Every binding here moves the focus to a row, a level or a component's page.
     {
+      effect: "moves the reader",
       id: "next",
       keys: "j",
       label: "Next component",
@@ -267,6 +272,7 @@ function ArchitectureTreeView({
       run: () => rove(1),
     },
     {
+      effect: "moves the reader",
       id: "previous",
       keys: "k",
       label: "Previous component",
@@ -274,6 +280,7 @@ function ArchitectureTreeView({
       run: () => rove(-1),
     },
     {
+      effect: "moves the reader",
       id: "arrows",
       keys: ["ArrowDown", "ArrowUp"],
       label: "Next / previous component while one is focused",
@@ -282,6 +289,7 @@ function ArchitectureTreeView({
     },
     {
       // Both keys do the same thing, so the palette offers it; a row presses Enter.
+      effect: "moves the reader",
       id: "open",
       keys: ["Enter", "o"],
       label: "Open the focused component: its children, else its details",
@@ -302,6 +310,7 @@ function ArchitectureTreeView({
     {
       // Out of the palette: on a row with children `open` above already goes into them, and on
       // a leaf this row would do nothing.
+      effect: "moves the reader",
       id: "descend",
       keys: ["l", "ArrowRight"],
       label: "Into the focused component's children",
@@ -311,6 +320,7 @@ function ArchitectureTreeView({
     },
     {
       // Both keys do the same thing, and its `when` needs no focused row, so it is a row.
+      effect: "moves the reader",
       id: "ascend",
       keys: ["h", "ArrowLeft"],
       label: "Up one level",
@@ -319,6 +329,7 @@ function ArchitectureTreeView({
       when: () => level !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "back",
       inEditable: true,
       keys: "Escape",
@@ -383,16 +394,16 @@ function ArchitectureTreeView({
           {tree.totals.retired_links === 0 ? null : (
             <>
               <span aria-hidden="true">·</span>
-              <button
-                aria-pressed={view === "retired"}
-                className={`inline-flex min-h-11 items-center rounded-full px-2 text-xs font-medium md:min-h-6 ${badgeHigh.bg} ${badgeHigh.text}`}
+              <Chip
                 onClick={() => update({ view: view === "retired" ? null : "retired" })}
-                type="button"
+                selected={view === "retired"}
+                size="compact"
+                tone="high"
               >
                 {tree.totals.retired_links}{" "}
                 {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
                 components
-              </button>
+              </Chip>
             </>
           )}
         </p>
@@ -655,11 +666,12 @@ function ComponentRow({
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
-              {/* Phone styles.css makes every `a` inline-flex: as an inline-level box a `block`
-                  link shrink-wraps to its nowrap title and widens the page, and a nowrap title
-                  straight inside an inline-flex link is an anonymous flex item that cannot
-                  shrink. So the link is a flex item (its width comes from the flex algorithm)
-                  and the title a `min-w-0` item that truncates inside it. */}
+              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
+                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
+                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
+                  link is an anonymous flex item that cannot shrink. So the link is a flex item
+                  (its width comes from the flex algorithm) and the title a `min-w-0` item
+                  that truncates inside it. */}
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}

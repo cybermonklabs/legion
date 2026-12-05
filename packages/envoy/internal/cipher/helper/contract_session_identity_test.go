@@ -110,10 +110,9 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
+		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range next.Registry.List() {
-			if next.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			next.Registry.Remove(sess)
 		}
 		next.Registry.Close()
 		cancel()

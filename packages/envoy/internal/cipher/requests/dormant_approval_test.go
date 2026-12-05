@@ -116,7 +116,7 @@ func TestAnApprovalAfterTheEnrollmentEndedForGoodIsStillDenied(t *testing.T) {
 // TestAnApprovalRacingTheAdoptionGrantsToTheEnrollmentTheRequestNamesNow is the race between the
 // two reads one attempt makes. The attempt locks the enrollment the request names and only then
 // locks the request, the order every enrollment-then-request writer here takes; an adoption that
-// commits in between holds the predecessor for update and moves the request off it (enroll.adopt)
+// commits in between holds the predecessor for update and moves the request off it (enroll.Service.adopt)
 // without updating the predecessor's own row, so the share lock is granted with no recheck and
 // the first read still names the box the session has left. Granting on it hangs the grant off
 // that box: the moved session reads ErrNotYours and the box it left can read the secret. The
@@ -183,7 +183,7 @@ func lapseLease(t *testing.T, m *Machine, id string) {
 }
 
 // nameTheSession writes onto enrollment id what enroll.Service.Create writes for a named
-// session: the session's name, and the principal that session belongs to (enroll.carryPrincipal
+// session: the session's name, and the principal that session belongs to (enroll.Service.carryPrincipal
 // spells it). The pair is what a later enrolment adopts by, so it is also what decides whether
 // an end of the box leaves the row dormant. Either may be empty here, which writes null, for the
 // rows no end of the box could leave dormant.
@@ -296,7 +296,7 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 // TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied is the other side of that window. The
 // row names a session but records no principal, which is every enrollment that was live when
 // migration 0027 applied and every later one the broker could name no principal for
-// (enroll.carryPrincipal), so nothing could ever adopt what it holds and the end the sweep is
+// (enroll.Service.carryPrincipal), so nothing could ever adopt what it holds and the end the sweep is
 // about to write revokes rather than carries. The approval is recorded as the person's answer
 // and then denied, as it always was.
 //

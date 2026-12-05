@@ -20,7 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -406,28 +407,36 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 // A closure read that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT naming that
 // bound, and gives its connection back. refs is locked in another connection until the test ends,
 // so the read, which reads refs, waits however fast it would run, and only the bound can end it: a
-// read with no bound never answers, and the wait for the answer fails. The answer names the
-// constant whatever ended the read, so the read is held to its bound from both sides:
-//   - From below, on the test's own clock around the request: the read starts inside the request,
-//     and the bound ends it only once the bound has passed since it started, less the millisecond
-//     setStatementBudget rounds down: the statement it cuts was given what was left of the bound,
-//     and the budget is spent (errClosureBudgetSpent) only with less than a millisecond left. A
-//     loaded machine only lengthens that clock, so it cannot fail a read that keeps its bound.
-//   - On the server's own statements on the read's connection (requireReadEndedAtItsBudget): its
-//     first budget statement gives no more than the bound; each later budget statement gives no
-//     more than what is left of the bound once the read has run from its first budget statement
-//     to the end of the statement before; from its last budget statement to the rollback
-//     boundedClosure sends once the read has ended, the read runs at least the budget that
-//     statement gave, less a millisecond; and it ends on Postgres's statement timeout, which the
-//     budget sets, not on the context. Each of these holds however late this process runs the
-//     product's goroutines, so the test's own setup and scheduling count for nothing.
+// read with no bound never answers, and the wait for the answer fails.
 //
-// A read ended sooner or later than its bound fails. The control is the first read, before the
-// lock: the same request answers 200.
+// What ended the read is told by the server's own statements on the read's connection, not by how
+// long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
+// the test moves it (clocktest.New). boundedClosure reads the read's start, what is left of the
+// bound and its context's bound on that clock. The read's transaction is held on the read's own
+// goroutine before its begin reaches the database (closureReadTrace.holdBegin), after the read
+// has read its start; the test moves the clock to readBoundLeft short of the bound and lets the
+// begin go, so the read has spent all but readBoundLeft of its bound before its first statement,
+// as one waiting for a connection or for the CPU spends it. The budget that statement is given is
+// then readBoundLeft, to the millisecond, and the context's bound, a second past the bound, never
+// ends the read. That statement waits on the lock, so that budget is the only one the read sends,
+// and the read ends on Postgres's statement timeout (57014), which that budget set. A read that
+// read the bound on another clock gives nearly the whole bound; one given more than one budget, or
+// ended by its context, fails. The read gives its connection back, and Postgres frees its
+// backend: the pool then holds no more than the connections it held before the request, and no
+// backend of the test's database waits on a lock. The control is the first read, before the lock:
+// the same request answers 200. No document settles during the test (pastTheRun), so no write of
+// the server's own waits on refs beside the read.
+//
+// The lock on refs, not the bound's length, ends the statement: it holds the statement until the
+// statement_timeout the read set, which Postgres keeps on its own clock in another process, so how
+// long the budget is decides no verdict, and no check reads how long the read took. The verdict is
+// the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budget the read sent on the
+// server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
-	span := &requestSpan{}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: span})
+	trace := &closureReadTrace{}
+	fake := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -435,181 +444,260 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	}
 	holdLock(t, database, "lock table refs in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
-	span.arm()
-	type answer struct {
-		response *httptest.ResponseRecorder
-		took     time.Duration
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		began := time.Now()
-		response := issueReferencesRequest(t, handler, issue.Key, "")
-		answered <- answer{response: response, took: time.Since(began)}
-	}()
-	got := testwait.Receive(t, "the answer of references past the bound while refs stays locked", answered)
-	response := got.response
+	held, release := trace.holdBegin(t)
+	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
+	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
+	fake.Advance(referencesClosureBound - readBoundLeft)
+	release()
+	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	if lower := referencesClosureBound - time.Millisecond; got.took < lower {
-		t.Errorf("references past the bound answered %s after the request began, before %s, its %s bound less the millisecond its budget rounds down", got.took, lower, referencesClosureBound)
+	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
+	if budgets := requireReadEndedAtItsBudget(t, trace, "references past the bound"); !slices.Equal(budgets, []string{left}) {
+		t.Errorf("references past the bound gave its read the budgets %v, want the one %s its first statement, waiting on refs, was given: what the server's clock left of the bound once its transaction began", budgets, left)
 	}
-	requireReadEndedAtItsBudget(t, span, "references past the bound")
-	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the walk to give its connection back: the pool's acquired connections down to the %d it held before the request", acquired), func() (int32, bool) {
-		conns := database.Pool.Stat().AcquiredConns()
-		return conns, conns <= acquired
+	type freed struct {
+		AcquiredConns int32
+		LockWaiters   int
+	}
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
+		reading := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), LockWaiters: lockWaiters(t, database)}
+		return reading, reading.AcquiredConns <= acquired && reading.LockWaiters == 0
 	})
 }
 
-// requestSpan is a tracer on the server's pool (testServerOptions.tracer) that reads one bounded
-// closure read on the server's own statements, from the hooks pgx calls as each starts and ends:
-// from the read's first budget statement after arm (setStatementBudget, which closureBudget sends
-// before each statement of the read, starting it with refs.ClosureTag) to the start of the
-// rollback boundedClosure sends on that same connection once the read has ended. It keeps the
-// first budget the read gave and the last, each with when its statement started and when the
-// statement before it on that connection ended, and the error of the first statement to fail on
-// that connection, the one the bound cut. Statements of other connections, the server's
-// background work among them, count for nothing.
-type requestSpan struct {
-	mu    sync.Mutex
-	armed bool
-	// conn is the read's connection; first and last are its first and its latest budget
-	// statements; lastEnd is when the latest statement on conn ended; ended is when the rollback
-	// started, and err the first error a statement on conn answered.
-	conn        *pgx.Conn
-	first, last spanBudget
-	lastEnd     time.Time
-	ended       time.Time
-	err         error
+// readBoundLeft is what the closure-bound tests leave of referencesClosureBound on the server's
+// clock before the statement the bound cuts is sent, so Postgres cuts it that soon: the lock the
+// test holds keeps the statement waiting until its statement_timeout, whatever that is, and the
+// verdict reads the budget the read sent, never how long it took.
+const readBoundLeft = 200 * time.Millisecond
+
+// awaitReadHeld waits until held closes, the read the closure trace holds being held, and fails
+// at once should the read answer first; what names the hold.
+func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case early := <-answered:
+			t.Fatalf("the read answered (status=%d body=%s) before %s", early.Code, early.Body.String(), what)
+		default:
+		}
+		select {
+		case <-held:
+			return "held", true
+		default:
+			return "not held", false
+		}
+	})
 }
 
-// spanBudget is one budget statement of the read: the statement_timeout it gave, as set_config
-// takes it ("1998ms"), when it started, and when the statement before it on the read's connection
-// ended (zero for the read's first budget statement).
-type spanBudget struct {
-	gave    string
-	started time.Time
-	after   time.Time
+// closureReadTrace is a tracer on the server's pool (testServerOptions.tracer) that reads one
+// bounded closure read on the server's own statements, from the hooks pgx calls as each starts and
+// ends: from the read's first budget statement after it is armed (setStatementBudget, which
+// closureBudget sends before each statement of the read, starting it with refs.ClosureTag) to the
+// rollback boundedClosure sends on that same connection once the read has ended. It keeps what each
+// budget statement gave, as set_config takes it ("2000ms"), in the order the read sent them,
+// whether the rollback came, and the error of the first statement to fail on that connection, the
+// one the bound cut. Statements of other connections, the server's background work among them,
+// count for nothing. Armed through holdRead, it also holds the read's first statement after its
+// first budget statement, on the read's own goroutine before pgx sends it, until the test lets it
+// go; armed through holdBegin, it holds the begin of a transaction of a request startRead sent
+// instead (readOfTheTest).
+type closureReadTrace struct {
+	mu sync.Mutex
+	// conn is the read's connection; budgets are what its budget statements gave, in order;
+	// rolledBack is whether its rollback started, and err the first error a statement on conn
+	// answered.
+	conn       *pgx.Conn
+	budgets    []string
+	rolledBack bool
+	err        error
+	// hold, when not nil, is the hold of the read's first statement after its first budget
+	// statement (holdRead); beginHold, the hold of the begin of a transaction of a request
+	// startRead sent (holdBegin).
+	hold, beginHold *readHold
 }
 
-// arm starts the span at the next budget statement the server's pool starts.
-func (s *requestSpan) arm() {
+// readHold is closureReadTrace's hold of one statement: held closes once the statement is held,
+// and the statement goes on once release closes, or once its own context ends. taken is whether
+// a statement has taken it.
+type readHold struct {
+	held, release chan struct{}
+	taken         bool
+}
+
+// holdRead arms the trace to hold the read's first statement after its first budget
+// statement before pgx sends it, and answers a channel that closes once that statement is held and
+// the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
+// no read held.
+func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release func()) {
+	hold, held, release := newReadHold(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.armed = true
+	s.hold = hold
+	return held, release
 }
 
-func (s *requestSpan) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+// holdBegin arms the trace to hold the first begin of a transaction of a request
+// startRead sent (readOfTheTest) before pgx sends it: for a closure read, after boundedClosure has
+// read the read's start on the server's clock and before closureBudget reads what is left of the
+// bound for its first statement. It answers as holdRead does.
+func (s *closureReadTrace) holdBegin(t *testing.T) (held <-chan struct{}, release func()) {
+	hold, held, release := newReadHold(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.beginHold = hold
+	return held, release
+}
+
+// newReadHold is a hold of one statement, the channel that closes once a statement is held, and
+// the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
+// no statement held.
+func newReadHold(t *testing.T) (*readHold, <-chan struct{}, func()) {
+	hold := &readHold{held: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold.release) }) }
+	t.Cleanup(release)
+	return hold, hold.held, release
+}
+
+func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
 	budget := strings.HasPrefix(data.SQL, refs.ClosureTag) && strings.Contains(data.SQL, "set_config('statement_timeout'")
+	reading := s.conn != nil && conn == s.conn && !s.rolledBack
+	var hold *readHold
 	switch {
-	case budget && s.armed && (s.conn == nil || conn == s.conn) && s.ended.IsZero():
-		statement := spanBudget{started: time.Now(), after: s.lastEnd}
+	case budget && (s.hold != nil || s.beginHold != nil) && (s.conn == nil || reading):
+		gave := ""
 		if len(data.Args) == 1 {
-			statement.gave, _ = data.Args[0].(string)
+			gave, _ = data.Args[0].(string)
 		}
-		if s.conn == nil {
-			s.conn, s.first = conn, statement
+		s.conn, s.budgets = conn, append(s.budgets, gave)
+	case reading && data.SQL == "rollback":
+		s.rolledBack = true
+	case reading && s.hold != nil && !s.hold.taken:
+		hold, s.hold.taken = s.hold, true
+	case s.beginHold != nil && !s.beginHold.taken && strings.HasPrefix(data.SQL, "begin") && ctx.Value(readOfTheTest{}) != nil:
+		hold, s.beginHold.taken = s.beginHold, true
+	}
+	s.mu.Unlock()
+	if hold != nil {
+		close(hold.held)
+		select {
+		case <-hold.release:
+		case <-ctx.Done():
 		}
-		s.last = statement
-	case s.conn != nil && conn == s.conn && s.ended.IsZero() && data.SQL == "rollback":
-		s.ended = time.Now()
 	}
 	return ctx
 }
 
-func (s *requestSpan) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+func (s *closureReadTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.conn == nil || conn != s.conn || !s.ended.IsZero() {
+	if s.conn == nil || conn != s.conn || s.rolledBack {
 		return
 	}
-	s.lastEnd = time.Now()
 	if s.err == nil && data.Err != nil {
 		s.err = data.Err
 	}
 }
 
-// spanReading is what requestSpan read of the read: its first and last budget statements, when
-// its rollback started (zero when none did), and the first error a statement of it answered.
-type spanReading struct {
-	first, last spanBudget
-	ended       time.Time
-	err         error
+// closureReading is what closureReadTrace read of the read: what its budget statements gave, in
+// order, whether its rollback started, and the first error a statement of it answered.
+type closureReading struct {
+	budgets    []string
+	rolledBack bool
+	err        error
 }
 
-func (s *requestSpan) read() spanReading {
+func (s *closureReadTrace) read() closureReading {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return spanReading{first: s.first, last: s.last, ended: s.ended, err: s.err}
+	return closureReading{budgets: slices.Clone(s.budgets), rolledBack: s.rolledBack, err: s.err}
 }
 
-// requireReadEndedAtItsBudget requires the bounded closure read span timed, which what names, to
-// have kept its budget, on the server's own statements on the read's connection: its first budget
-// statement gave no more than referencesClosureBound; its last budget statement gave no more than
-// what was left of the bound once the read had run from its first budget statement to the end of
-// the statement before the last (the read started before the first, and closureBudget reads the
-// time left only after the statement before has ended, so on the one clock of this process the
-// product had spent at least that span, whenever it ran); from its last budget statement to its
-// rollback it ran at least the budget that statement gave, less a millisecond, since the statement
-// that budget was for starts after it; and it ended on Postgres's statement timeout (57014), which
-// the budget sets. Under pgx's default context handler a statement the context ends answers an
-// error of pgx's own, so a read the context ended fails here. No check reads how long the read
-// took: a process that runs the product late only widens the margins these checks leave.
-func requireReadEndedAtItsBudget(t *testing.T, span *requestSpan, what string) {
+// requireReadEndedAtItsBudget requires the bounded closure read trace read, which what names, to
+// have given its statements a statement_timeout budget on the server's pool (setStatementBudget),
+// to have rolled back its transaction on its connection, and to have ended on Postgres's statement
+// timeout (57014), which the budget sets: under pgx's default context handler a statement the
+// context ends answers an error of pgx's own, so a read the context ended fails here. It answers
+// what the read's budget statements gave, in the order it sent them, which the caller holds to
+// what the server's clock left of the bound. No check reads how long the read took: the budgets
+// are read on the server's clock, and Postgres enforces the one it cut on its own.
+func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what string) []string {
 	t.Helper()
-	read := span.read()
+	read := trace.read()
 	switch {
-	case read.first.gave == "":
+	case len(read.budgets) == 0:
 		t.Errorf("%s gave its read no statement_timeout budget on the server's pool (setStatementBudget): the read is not bounded in the database", what)
-		return
-	case read.ended.IsZero():
+	case !read.rolledBack:
 		t.Errorf("%s never rolled back its read's transaction on the read's connection", what)
-		return
-	}
-	if ms, err := strconv.ParseInt(strings.TrimSuffix(read.first.gave, "ms"), 10, 64); err != nil || ms > referencesClosureBound.Milliseconds() {
-		t.Errorf("%s gave the read's first statement a statement_timeout of %q, want at most its %s bound", what, read.first.gave, referencesClosureBound)
-	}
-	ms, err := strconv.ParseInt(strings.TrimSuffix(read.last.gave, "ms"), 10, 64)
-	if kept := time.Duration(ms)*time.Millisecond - time.Millisecond; err != nil || read.ended.Sub(read.last.started) < kept {
-		t.Errorf("%s ended its read (%v) %s after its last budget statement, which gave %q: it did not keep that budget, less a millisecond", what, read.err, read.ended.Sub(read.last.started), read.last.gave)
-	}
-	if !read.last.after.IsZero() {
-		spent := read.last.after.Sub(read.first.started)
-		if left := referencesClosureBound - spent; time.Duration(ms)*time.Millisecond > left {
-			t.Errorf("%s gave its last budget statement %q after its read had run at least %s, more than the %s left of its %s bound: its statements do not share the one bound", what, read.last.gave, spent, left, referencesClosureBound)
-		}
 	}
 	var timeout *pgconn.PgError
 	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
 		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
 	}
+	return read.budgets
+}
+
+// readOfTheTest marks the context of a request startRead sent, so closureReadTrace tells that
+// request's statements from the server's background work by the context pgx hands its hooks.
+type readOfTheTest struct{}
+
+// startRead sends a GET of target as alice to handler on a goroutine of its own, under the shared
+// wait's context (testwait.Context) marked as the test's own read (readOfTheTest), and answers the
+// response once the route has written it.
+func startRead(t *testing.T, handler http.Handler, target string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(context.WithValue(testwait.Context(t), readOfTheTest{}, true))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return answered
 }
 
 // The statements of an issue's references read share the one budget of referencesClosureBound
 // (c-bound-later). The issue's links hold an issue and an ask, whose node loaders,
 // loadIssueNodes and loadAskNodes, are the only statements of the read that read events, and
-// they run after the out and in statements. events is locked, and refs is locked for 1.5 s, from
-// other connections: the out statement waits out the lock on refs, and a loader then waits on
-// events. A read that gave each statement the whole bound would wait 1.5 s and then 2 s more, and
-// the context's 3 s would end it; with one budget the loader's statement ends at 2 s, on the
-// statement timeout the budget set, and the route answers 503 REFERENCES_TIMEOUT then
-// (requireReadEndedAtItsBudget reads which ended it, on the server's own statements). The 1.5 s
-// is a hold the test releases: load only delays the release, and a release after the budget is
-// spent makes the out statement the one the bound cuts, on the same statement timeout, which a
-// correct read still answers. The read gives its connection back: the pool then holds exactly the
-// connections it held with events locked, the lock's own among them. The control is the first
-// read, before the locks: the same request answers 200.
+// they run after the out and in statements. events is locked from another connection, so a loader
+// waits on it, and only the bound can end the read. The server runs on a clock that stands still
+// until the test moves it (clocktest.New): the read's first statement, the out statement, is held
+// on the read's own goroutine before pgx sends it (closureReadTrace.holdRead), the test moves the
+// clock to readBoundLeft short of the bound, and then lets the statement go, so the read has spent
+// all but readBoundLeft of its bound before its first statement runs, as one waiting on a lock or
+// for the CPU spends it. The out statement's budget is then the whole bound, and every statement
+// after it has the readBoundLeft the bound leaves, to the millisecond (setStatementBudget): a read
+// that gave each statement the whole bound would give the loaders 2000ms, and one that read the
+// bound on another clock would give them nearly that. The loader's statement ends at its
+// statement_timeout and the route answers 503 REFERENCES_TIMEOUT (requireReadEndedAtItsBudget
+// reads which ended it, on the server's own statements); the context's bound, a second past the
+// bound on the same clock, never fires. The hold is taken before the statement reaches the
+// database rather than by a lock there: Postgres counts a statement_timeout on its own clock from
+// the statement's start, so a statement a lock held in the database while the test moved the
+// clock would be cut at its 2 s budget by a test slow to let it go, and the read would end on the
+// out statement. The read gives its connection back: the pool then holds exactly the connections
+// it held with events locked, the lock's own among them. The control is the first read, before
+// the lock: the same request answers 200.
+//
+// The lock on events, not the bound's length, ends the loader's statement: it holds the statement
+// until the statement_timeout the read set, which Postgres keeps on its own clock in another
+// process, so how long the budget is decides no verdict, and no check reads how long the read
+// took. The verdict is the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budgets the
+// read sent on the server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
-	// No document settles during the test, so no write of the server's own waits on events with a
-	// connection of the pool (blockIndexHandler's server, here with requestSpan on its pool).
-	span := &requestSpan{}
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: span})
+	trace := &closureReadTrace{}
+	fake := clocktest.New(time.Now())
+	// No document settles during the test (pastTheRun), so no write of the server's own waits on
+	// events with a connection of the pool.
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -618,39 +706,32 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	ask := createReferenceAPIAsk(t, handler, linked.Key, "Is the issue the comment waits on done?")
 	createReferenceAPIComment(t, handler, issue.Key, "It waits on dispatch://"+linked.Key+" and dispatch://"+linked.Key+"/ask/"+ask.ID+" here.")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
-		t.Fatalf("references before the locks: status=%d body=%s, want 200", response.Code, response.Body.String())
+		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
-	releaseRefs := holdLock(t, database, "lock table refs in access exclusive mode")
-	refsReleased := make(chan struct{})
-	go func() {
-		defer close(refsReleased)
-		time.Sleep(1500 * time.Millisecond)
-		releaseRefs()
-	}()
-	// Cleanups run last first, so this wait ends before holdLock's own release of refs runs.
-	t.Cleanup(func() { testwait.Receive(t, "the release of refs", refsReleased) })
-	span.arm()
-	started := time.Now()
-	response := issueReferencesRequest(t, handler, issue.Key, "")
-	took := time.Since(started)
-	testwait.Receive(t, "the release of refs, 1.5 s after the read began", refsReleased)
+	held, release := trace.holdRead(t)
+	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
+	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
+	fake.Advance(referencesClosureBound - readBoundLeft)
+	release()
+	response := testwait.Receive(t, "the answer of references with events locked, once a loader's statement reached what was left of the bound", answered)
 	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("references with events locked: status=%d after %s body=%s, want 503 after %s", response.Code, took, response.Body.String(), referencesClosureBound)
+		t.Fatalf("references with events locked: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	// From below on the test's own clock, which load only lengthens; the rest on the server's own
-	// statements.
-	if lower := referencesClosureBound - time.Millisecond; took < lower {
-		t.Errorf("references with events locked answered after %s, before %s, its %s bound less the millisecond its budget rounds down", took, lower, referencesClosureBound)
+	whole := fmt.Sprintf("%dms", referencesClosureBound.Milliseconds())
+	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
+	if budgets := requireReadEndedAtItsBudget(t, trace, "references with events locked"); len(budgets) < 2 || budgets[0] != whole ||
+		slices.ContainsFunc(budgets[1:], func(budget string) bool { return budget != left }) {
+		t.Errorf("references with events locked gave its statements the budgets %v, want %s for the out statement and %s for every statement after it: one budget of %s, all but %s of it spent on the server's clock before the out statement ran",
+			budgets, whole, left, referencesClosureBound, readBoundLeft)
 	}
-	requireReadEndedAtItsBudget(t, span, "references with events locked")
-	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
 		conns := database.Pool.Stat().AcquiredConns()
 		return conns, conns == acquired
 	})
@@ -1286,7 +1367,9 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 // narrow it and malformed input is 400.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	// The server's clock is a fake the test never moves, so its since reads wait out a held-back
+	// horizon rather than answering short at referencesSinceWait (wholeSinceRead).
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "LEGION")
 	createReferenceAPIProject(t, handler, "ACME")
 	legion := createReferenceAPIIssue(t, handler, "LEGION")
@@ -1375,17 +1458,19 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	if response := graphRequest(t, handler, url.Values{"to": {askRef}}); strings.Contains(response.Body.String(), "unknown_kinds") {
 		t.Fatalf("a read naming no kind answered %s; want no unknown_kinds", response.Body.String())
 	}
-	if since := graphEdges(t, handler, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID, 10)}}); len(since.Edges) != 0 {
-		t.Fatalf("since the introducing event kept %#v; want no edges", since.Edges)
-	}
-	// The read waits for an observation taken after it to be proven safe, so it answers the
-	// message committed before it. A read that answered inside referencesSinceWait had that
-	// proof, so its answer is final and a wrong one fails the test at once; awaitSinceRead reads
-	// again only a read held past that wait, which an event write of the server's database held
-	// open that long can cause, as a loaded machine can keep one.
-	since := awaitSinceRead(t, database, "since the event before the message, ?to= "+askRef+", wanting the message's backlink",
-		func() model.GraphReferences {
-			return graphEdges(t, handler, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID-1, 10)}})
+	// A since read waits for an observation taken after it to be proven safe; the server's clock
+	// never reaches referencesSinceWait, so an event write of the server's database held open, as
+	// a loaded machine can keep one, only delays the answer, and each answer is final
+	// (wholeSinceRead). Since the introducing event, the read owes no edge; since the event before
+	// the message, it answers the message committed before it.
+	wholeSinceRead(t, "since the introducing event, ?to= "+askRef+", wanting no edges", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID, 10)}})
+		},
+		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
+	since := wholeSinceRead(t, "since the event before the message, ?to= "+askRef+", wanting the message's backlink", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID-1, 10)}})
 		},
 		func(read model.GraphReferences) bool { return len(read.Edges) == 1 })
 	if since.Edges[0].SourceSeq == nil || *since.Edges[0].SourceSeq != messageEventID {
@@ -1501,64 +1586,169 @@ func TestReferencesKeepTheExcerptOfATextOpeningWithALongURL(t *testing.T) {
 	}
 }
 
-// awaitSinceRead reads again until holds accepts the answer, because a since read answers only
-// the edges at or below the event log's safe horizon (awaitHorizonRead). The what argument names
-// the read in a failure, and database is the one the server reads. It returns the answer holds
-// accepted.
-func awaitSinceRead(
+// wholeSinceRead reads once, and fails the test unless holds accepts the answer. A since read
+// answers only the edges at or below the event log's safe horizon, and an event write of the
+// server's database holds that horizon back for as long as it stays open - the test's own
+// fixtures, the server's own request writes - while a transaction in another database, or one
+// that writes no event, holds nothing (events.Horizon). Its caller's server runs on a clocktest
+// fake the test does not move while the read runs, so the read is never cut at
+// referencesSinceWait (sinceHorizon waits on the server's clock): it waits until the horizon
+// passes every event committed before it, and what it lists is every edge it owes, so holds
+// failing on it - a missing edge as much as a duplicate or a wrongly stamped one - is a product
+// failure. The read is served under the shared wait's context (underTheSharedWait), so a horizon
+// that never passes ends it at the shared wait's give-up rather than at the binary's alarm: its
+// request ends, which fails the test naming the read. read sends the read to the handler it is
+// given; what names the read in a failure. It returns the answer.
+func wholeSinceRead(
 	t *testing.T,
-	database *store.Store,
 	what string,
-	read func() model.GraphReferences,
+	handler http.Handler,
+	read func(http.Handler) model.GraphReferences,
 	holds func(model.GraphReferences) bool,
 ) model.GraphReferences {
 	t.Helper()
-	return awaitHorizonRead(t, database, what, read, holds, func(answer model.GraphReferences) string {
-		return fmt.Sprintf("%#v", answer.Edges)
+	answer := read(underTheSharedWait(t, what, handler))
+	if !holds(answer) {
+		t.Fatalf("%s answered %s: the read waited for a horizon past every event before it, so that is every edge it owes",
+			what, showEdges(answer))
+	}
+	return answer
+}
+
+// underTheSharedWait is handler serving each request under the shared wait's context
+// (testwait.Context), for a read of a route that waits for the event log's horizon on a server
+// whose clock never cuts that wait (sinceHorizon on a clocktest fake): a horizon that never passes
+// ends the request at the shared wait's give-up rather than at the binary's alarm, and the test
+// fails naming the read what names.
+func underTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
+	ctx := testwait.Context(t)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(ctx))
+		if ctx.Err() != nil {
+			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
+		}
 	})
 }
 
-// awaitHorizonRead reads again until holds accepts the answer, for a route that answers only what
-// stands at or below the event log's safe horizon (sinceHorizon): an event write of the server's
-// database holds that horizon back for as long as it stays open - the test's own fixtures, the
-// server's own request writes - and a transaction in another database, or one that writes no
-// event, holds nothing (events.Horizon).
-// Such a read waits out referencesSinceWait and then answers at the horizon it was left with,
-// which may be short of what committed before it, so it is read again until the answer is whole,
-// however long that is: the watch reads no warning, and only a hold of database past
-// horizontest.OwnHoldBound or the drain before the run's deadline ends it
-// (horizontest.NewWatchInProcess); database is the one the server reads. A read that answered
-// within referencesSinceWait was not held back: what it answered is what it owed, so holds failing
-// on it is a product failure and fails the test at once. what names the read and show its answer
-// in either failure.
-func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
+// cutSinceRead sends the since read query to handler, whose server runs on fake, and answers it
+// once the read has waited out referencesSinceWait on fake. The read runs on a goroutine of its
+// own, under the shared wait's context (startRead). Once it has armed its wait for the horizon
+// (sinceHorizon), due referencesSinceWait past fake's present, and while it has not answered, the
+// test moves fake to that deadline, and the read answers at the horizon it then finds
+// (Horizon.Safe). A read that answers before the move did not wait for the horizon, which fails
+// the test; what names the read.
+func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, query url.Values, what string) model.GraphReferences {
 	t.Helper()
-	watch := horizontest.NewWatchInProcess(t, database)
-	for {
-		started := time.Now()
-		answer := read()
-		took := time.Since(started)
-		if holds(answer) {
-			return answer
-		}
-		if took < referencesSinceWait {
-			t.Fatalf("%s answered %s in %s, inside %s: the horizon held nothing back, so that is all it owes",
-				what, show(answer), took, referencesSinceWait)
-		}
-		if failure := watch.Failure("the whole answer of " + what); failure != "" {
-			t.Fatalf("%s; the last read, taking %s, answered %s", failure, took, show(answer))
+	due := fake.Now().Add(referencesSinceWait)
+	answered := startRead(t, handler, "/api/v1/references?"+query.Encode())
+	answeredEarly := func() {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s answered (status=%d body=%s) before the server's clock reached the end of its wait for the horizon, %s: it did not wait for the horizon",
+				what, early.Code, early.Body.String(), due)
+		default:
 		}
 	}
+	testwait.Until(t, fmt.Sprintf("%s to arm its wait for the horizon on the server's clock, due at %s", what, due), func() ([]time.Time, bool) {
+		answeredEarly()
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, due.Equal)
+	})
+	answeredEarly()
+	fake.Set(due)
+	response := testwait.Receive(t, what+", once the server's clock reached the end of its wait for the horizon", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+	return decodeBody[model.GraphReferences](t, response)
 }
+
+// awaitHorizonRead reads again until holds accepts the answer, for a route on a server of the real
+// clock that answers only what stands at or below the event log's safe horizon (sinceHorizon): an
+// event write of the server's database holds that horizon back for as long as it stays open - the
+// test's own fixtures, the server's own request writes - and a transaction in another database, or
+// one that writes no event, holds nothing (events.Horizon). Such a read waits out
+// referencesSinceWait and then answers at the horizon it was left with, which may be short of what
+// committed before it, so it is read again until the answer is whole, however long that is: the
+// reads run on the shared wait (testwait.Until), and nothing else ends the wait, however long a
+// transaction holds the horizon back. A hold that never ends fails
+// the test at the shared wait's give-up, and that failure names the holder: beside the last answer
+// it prints the database's oldest event writer, read on the server's pool when the failure prints
+// (horizonReadReading). Which reads the horizon held back is not judged, since only the wall clock
+// could tell; a server on a clocktest fake, whose reads are never cut at referencesSinceWait,
+// reads once instead (wholeSinceRead). database is the one the server reads; what names the read
+// and show its last answer in a failure.
+func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
+	t.Helper()
+	var answer T
+	testwait.Until(t, "the whole answer of "+what, func() (horizonReadReading, bool) {
+		answer = read()
+		return horizonReadReading{t: t, database: database, answer: show(answer)}, holds(answer)
+	})
+	return answer
+}
+
+// horizonReadReading is awaitHorizonRead's reading: the last answer, and the oldest event writer
+// of the server's database, which holds the horizon back. Its String is what the shared wait's
+// failure prints, so the writer is read once, when the wait gives up, never at each read.
+type horizonReadReading struct {
+	t        *testing.T
+	database *store.Store
+	answer   string
+}
+
+func (r horizonReadReading) String() string {
+	return "the last read answered " + r.answer + "; " + oldestEventWriter(r.t, r.database)
+}
+
+// oldestEventWriter names the oldest event writer of database, the transaction that holds the
+// event log's horizon back, as the horizon's own stall diagnosis reads it (events.StallHolderSQL):
+// its client and how long its transaction has stood, on the database's clock. It reads on the
+// server's pool under t's context, with no bound of its own: it runs once the
+// shared wait has given up, so only the test binary's own guard bounds it.
+func oldestEventWriter(t *testing.T, database *store.Store) string {
+	var kind, state, application, name, query string
+	var pid int32
+	var stood *float64
+	err := database.Pool.QueryRow(t.Context(), `select kind, pid, state, application_name, database, query, extract(epoch from clock_timestamp() - started)::float8 from (`+
+		events.StallHolderSQL+`) holder`).Scan(&kind, &pid, &state, &application, &name, &query, &stood)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "no event write of the server's database is open now"
+	case err != nil:
+		return fmt.Sprintf("the read of the server's database's oldest event writer failed: %v", err)
+	}
+	held := "an unknown time"
+	if stood != nil {
+		held = (time.Duration(*stood * float64(time.Second))).Round(time.Millisecond).String()
+	}
+	return fmt.Sprintf("the oldest event writer of database %s, which holds the horizon back, is a %s, pid %d, application_name %q, state %s, whose transaction has stood %s: %q",
+		name, kind, pid, application, state, held, query)
+}
+
+// showEdges is a references answer's edges as a failure prints them.
+func showEdges(read model.GraphReferences) string { return fmt.Sprintf("%#v", read.Edges) }
 
 // A since read answers every mention committed before it, also on a server where nothing else
 // observes the event log: no event stream has started the relay and no Delivery page the hub.
 // Each observation is proven safe only by a later one, so a read that stopped at the horizon
 // proven so far would answer nothing here, the first after boot, and each later read would stop
-// at the previous read's observation, however old. awaitSinceRead settles which answer is final.
+// at the previous read's observation, however old. The server runs on a clocktest.Held fake the
+// test never moves, so the one read is never cut at referencesSinceWait: an open event write of
+// the server's database only delays its answer, and the answer must hold the mention
+// (wholeSinceRead). A read again would let a read that stops at the horizon proven so far pass on
+// its second try.
+//
+// The event log's page (listEventLog, GET /api/v1/events/log) stops at the same horizon
+// (sinceHorizon), so it is held to the same rule on the same server. Once the since read has
+// proven the horizon past the mention, the test writes one more comment, and one read of the
+// event log's first page, under the shared wait's context (underTheSharedWait), must list the
+// newest event, that comment's: a page that stopped at the horizon proven so far, the since
+// read's, would end below it. No document settles during the test (pastTheRun), so every event is
+// one of the test's own writes.
 func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
 	citingResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Rotate the database credentials"}, "alice")
@@ -1570,12 +1760,24 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 	comment := createReferenceAPIComment(t, handler, citing.Key, "Blocked on "+targetRef)
 
 	query := url.Values{"to": {targetRef}, "since": {"0"}}
-	awaitSinceRead(t, database, "since 0 ?to= "+targetRef+", wanting the mention by comment "+comment.ID,
-		func() model.GraphReferences { return graphEdges(t, handler, query) },
+	wholeSinceRead(t, "since 0 ?to= "+targetRef+", wanting the mention by comment "+comment.ID, handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, query) },
 		func(read model.GraphReferences) bool {
 			return len(read.Edges) == 1 && read.Edges[0].Kind == "mentions" &&
 				blockOf(read.Edges[0].Node, "comment", comment.ID)
 		})
+
+	createReferenceAPIComment(t, handler, citing.Key, "Still waiting on the credentials.")
+	newest := eventHead(t, database)
+	rows, _ := readEventLogPage(t, underTheSharedWait(t, "the event log's first page", handler), "")
+	if !slices.ContainsFunc(rows, func(row eventLogRow) bool { return row.ID == newest }) {
+		listed := make([]string, len(rows))
+		for index, row := range rows {
+			listed[index] = fmt.Sprintf("%d %s", row.ID, row.Type)
+		}
+		t.Fatalf("the event log's first page lists [%s], without event %d, the newest committed before the read: the page waited for a horizon past every event before it, so it owes that one",
+			strings.Join(listed, ", "), newest)
+	}
 }
 
 // A poller reads ?since=<the highest source_seq it was shown>. Event ids are not commit order:
@@ -1586,9 +1788,17 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 // referencesSinceWait for the horizon, then answers the mentions at or below it, which are none.
 // Once a commits it answers both. Each edit indexes its comment's body as a comment write does
 // (planFoundReferences and the replacement it plans, then refs.Stamp with the edit's event).
+//
+// The server runs on a clock that stands still until the test moves it (clocktest.New): each read
+// while a is open arms its wait for the horizon on that clock, and the test moves the clock to the
+// end of that wait once the read has armed it without answering (cutSinceRead), so the read waits
+// out referencesSinceWait on the server's clock and no read costs a second of the wall clock. Once
+// a commits, the clock stands still through the last read, which is never cut and so answers every
+// mention committed before it (wholeSinceRead).
 func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	fake := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
 	broker := deps.Events
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := func(title string) model.Issue {
@@ -1655,17 +1865,18 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	query := url.Values{"to": {targetRef}, "since": {strconv.FormatInt(low-1, 10)}}
 	// Two reads, each held for referencesSinceWait by a's transaction: the second is the poller's
 	// next read, after an observation the first one took.
-	for range 2 {
-		if read := graphEdges(t, handler, query); len(read.Edges) != 0 {
-			t.Fatalf("since %d while event %d is open = %#v; want no mention, not even the committed event %d's", low-1, low, read.Edges, high)
+	for read := 1; read <= 2; read++ {
+		what := fmt.Sprintf("read %d since %d while event %d is open", read, low-1, low)
+		if edges := cutSinceRead(t, fake, handler, query, what).Edges; len(edges) != 0 {
+			t.Fatalf("%s = %#v; want no mention, not even the committed event %d's", what, edges, high)
 		}
 	}
 
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the lower event: %v", err)
 	}
-	read := awaitSinceRead(t, database, "since "+strconv.FormatInt(low-1, 10)+" ?to= "+targetRef+", wanting both mentions once the lower event has committed",
-		func() model.GraphReferences { return graphEdges(t, handler, query) },
+	read := wholeSinceRead(t, "since "+strconv.FormatInt(low-1, 10)+" ?to= "+targetRef+", wanting both mentions once the lower event has committed", handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, query) },
 		func(read model.GraphReferences) bool { return len(read.Edges) == 2 })
 	var seqs []int64
 	for _, edge := range read.Edges {

@@ -11,11 +11,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  deliverSubject,
-  RelayHeader,
-  type RelayReply,
-} from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -725,6 +722,14 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
   };
 }
 
+/** `file`, for a `--preload` word a case writes into a child's `BUN_OPTIONS`, in whichever form
+ *  the case writes it. Bun splits `BUN_OPTIONS` on whitespace, so a path that holds any is refused,
+ *  naming it, rather than handed to the child as two words. */
+export function bunOptionsPath(file: string): string {
+  if (/\s/.test(file)) throw new Error(`BUN_OPTIONS cannot carry the preload's path ${file}`);
+  return file;
+}
+
 /** The transcript files under `sessions`, oldest first: one per life of a session, each named
  *  `<timestamp>_<sessionId>.jsonl`, which sorts chronologically. */
 async function transcripts(sessions: string): Promise<string[]> {
@@ -914,7 +919,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3249-3257` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3304-3312` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It

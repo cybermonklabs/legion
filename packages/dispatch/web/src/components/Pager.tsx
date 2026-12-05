@@ -1,6 +1,6 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
-import { textSecondaryOnCanvas } from "../theme/classes";
+import { textSecondaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
@@ -24,8 +24,6 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly table: Table<TData>;
   /** Measured by `useTableLayout`, which gives the box the room left under this line. */
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
-  /** How much room the steps and the list of page sizes take (`ControlSize`): the table's own
-   *  `size`, which is the page's. */
   readonly size?: ControlSize;
 }
 

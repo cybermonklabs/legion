@@ -11,7 +11,9 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-shard-suite.sh',
     '.github/scripts/dispatch-browser-reading-rows.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
-    '.github/scripts/dispatch-browser-fetch-binaries.sh',
+    '.github/scripts/dispatch-browser-fetch-artifact.sh',
+    # The dashboard job of dispatch-browser.yaml runs this script in every lane.
+    '.github/scripts/install-frozen-bun.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
     'packages/dispatch/e2e/bare-references.e2e.ts',
     'packages/dispatch/e2e/btw.e2e.ts',
@@ -48,7 +50,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     'packages/dispatch/web/src/features/doc/editor.ts',
     'packages/dispatch/web/src/features/doc/ApprovalChip.tsx',
     'packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx',
-    'packages/dispatch/web/src/features/agents/AgentsPage.tsx',
+    'packages/dispatch/web/src/features/agents/BroadcastComposer.tsx',
     'packages/dispatch/web/src/features/agent-view/AgentThread.tsx',
     'packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx',
     'packages/dispatch/web/src/features/decision-card/DecisionCard.tsx',

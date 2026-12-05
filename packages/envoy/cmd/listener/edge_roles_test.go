@@ -475,7 +475,7 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	// of the holder it would take the role from (roleSupersessionVerdict). Each such read ends at
 	// its bound, roleHolderReadTimeout on the routes' clock, which the row moves past once the read
 	// has begun and the bound is armed (callPastStalledReads).
-	began := stallSessionReads(t, rig.deps.sessions, gone)
+	began := stallSessionReads(t, rig.deps.consumers, rig.deps.sessions, gone)
 	sent := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role"}`, contracts.RoleTopicPrefix+"PRIV."+goneRole, reader)
 	for _, unread := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/roles/" + goneRole, ""},
@@ -614,7 +614,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		// with no context; the leader reads that confirm movedTo at the edge
 		// (edgeScope.holderConfirmed) answer, and are not counted.
 		var readsSinceMove atomic.Int32
-		began = stallSessionReadsWhen(t, rig.harness.sessions, func(read stalledRead) bool {
+		began = stallSessionReadsWhen(t, rig.deps.consumers, rig.harness.sessions, func(read stalledRead) bool {
 			return read.key == movedTo && read.ctx == nil && moved.Load() && readsSinceMove.Add(1) == 2
 		})
 		live, _ := rig.deps.sessions.Windows()

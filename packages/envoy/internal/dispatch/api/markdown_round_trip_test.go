@@ -13,15 +13,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // markdownCorpus is every markdown document of the parser's corpus, which holds what the two
@@ -45,92 +48,145 @@ func markdownCorpus(t *testing.T) []string {
 // good Markdown wherever the two renderers differ by a byte, which is what `dispatch artifact`
 // reads the route for, so a second rendering written beside the store's is what this test fails.
 //
-// Each corpus document is written into a document of its own, seeded with a text holding no
-// typed block, so no block id of the seed is carried into the rendering. The ids a write mints
-// are random, so both sides mint from one counter that is reset before each of them: the parse
-// is the same parse, so it mints the same ids in the same order, and the two renderings are
-// comparable byte for byte.
+// Each corpus document is written over one seed document, a text holding no typed block, in a
+// transaction that is rolled back (replacementRendering): the store's answer is the rendering the
+// write would store, and the seed still holds its own text once every document is compared, so
+// each write saw the seed alone. The ids a write mints are random, so the two renderings are
+// compared with each minted id renamed in the order it first appears (canonicalMintedIDs), a
+// renaming that is one to one, so an id repeated, dropped or moved still tells them apart. An id
+// carried over from the seed would be renamed as a minted one is, so no stored text may hold an id
+// the seed holds.
 func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator).
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
-	issue := createInteractionIssue(t, handler, "ROUND", "Markdown round trip", "The seed.\n")
+	const seedText = "The seed.\n"
+	issue := createInteractionIssue(t, handler, "ROUND", "Markdown round trip", seedText)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	var prefix atomic.Value
-	var next atomic.Int64
-	prefix.Store("seed")
-	pmdoc.SetBlockIDGenerator(func() string { return fmt.Sprintf("%s-%d", prefix.Load(), next.Add(1)) })
-	t.Cleanup(func() { pmdoc.SetBlockIDGenerator(nil) })
-	// mint restarts the ids under their own prefix, so the seed's ids are no write's and the
-	// write and the route mint the same ones.
-	mint := func(under string) {
-		prefix.Store(under)
-		next.Store(0)
+	seed := seedUploadedDocument(t, handler, issue.Key, "corpus.md", seedText)
+	// The spec and the seed owe the settlement an issue's create and an upload schedule (docs'
+	// SeedText), which a settle timer on a fake clock no one moves would leave to the cleanup's
+	// Shutdown. It runs here instead, so the seed's ids are read settled and, every write over the
+	// seed being rolled back, the cleanup has nothing to settle.
+	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
+	seedBlocks, err := documentService.Blocks(context.Background(), seed)
+	if err != nil {
+		t.Fatalf("read the seed's blocks: %v", err)
+	}
+	var seedIDs []string
+	for _, block := range seedBlocks {
+		seedIDs = append(append(seedIDs, block.ID), block.DescendantIDs...)
+	}
+	if len(seedIDs) == 0 {
+		t.Fatalf("the seed holds no block id, so none could be seen carried into a write: %#v", seedBlocks)
+	}
+	// Every write over the seed is rolled back, so each one replaces the seed as it stands here,
+	// under the one precondition read now.
+	precondition, err := replacementPrecondition(context.Background(), documentService, seed)
+	if err != nil {
+		t.Fatalf("read the seed's precondition: %v", err)
 	}
 
+	paths := markdownCorpus(t)
 	refused, compared := 0, 0
-	for index, path := range markdownCorpus(t) {
-		name := filepath.Base(path)
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		mint("seed")
-		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-			"name": fmt.Sprintf("corpus-%d.md", index), "content": "The seed.\n", "actor": sessionActor(),
-		}, "alice")
-		if created.Code != http.StatusCreated {
-			t.Fatalf("%s: seed its document: status=%d body=%.300s", name, created.Code, created.Body.String())
-		}
-		artifactID := decodeBody[struct {
-			Artifact struct {
-				ID string `json:"id"`
-			} `json:"artifact"`
-		}](t, created).Artifact.ID
-
-		mint("write")
-		stored, storeErr := replaceDocumentText(database, documentService, artifactID, string(source), alice)
-		mint("write")
-		answered := roundTripOf(t, handler, "inline", string(source), true)
-		if answered.Code != http.StatusOK {
-			// A text the round trip refuses, asked as `dispatch artifact` asks it, for a new
-			// document's refusals, as an upload of it as a new document does. The upload must refuse
-			// it too, else the command would refuse a text the upload would store.
-			upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"name": fmt.Sprintf("refused-%d.md", index), "content": string(source), "actor": sessionActor(),
-			}, "alice")
-			if upload.Code < http.StatusBadRequest {
-				t.Fatalf("%s: round trip: status=%d body=%.300s, and the upload of the same text answers %d", name, answered.Code, answered.Body.String(), upload.Code)
+	// One document at a time: every write takes the seed's locks (docs' ReplaceText), so parallel
+	// subtests would only queue on them.
+	for index, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			refused++
-			t.Logf("%s: both the round trip and the upload refuse this text: %s", name, answered.Body.String())
-			continue
-		}
-		roundTripped := decodeBody[markdownRoundTripResponse](t, answered).Markdown
-		if storeErr != nil {
-			// The store refuses this text as a replacement, for a rule of its own that a new
-			// document's seed, which the round trip runs, does not hold it to. There is no stored
-			// text to compare the route's answer with, so this document proves nothing either way.
-			refused++
-			t.Logf("%s: the store refuses this text: %v", name, storeErr)
-			continue
-		}
-		compared++
-		if roundTripped != stored {
-			t.Fatalf("%s: the round trip answers %q, and the store holds %q", name, roundTripped, stored)
-		}
+			source := string(raw)
+			stored, storeErr := replacementRendering(database, documentService, seed, source, alice, precondition)
+			answered := roundTripOf(t, handler, "inline", source, true)
+			if answered.Code != http.StatusOK {
+				// A text the round trip refuses, asked as `dispatch artifact` asks it, for a new
+				// document's refusals, as an upload of it as a new document does. The upload must
+				// refuse it too, else the command would refuse a text the upload would store.
+				upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+					"name": fmt.Sprintf("refused-%d.md", index), "content": source, "actor": sessionActor(),
+				}, "alice")
+				if upload.Code < http.StatusBadRequest {
+					t.Fatalf("round trip: status=%d body=%.300s, and the upload of the same text answers %d", answered.Code, answered.Body.String(), upload.Code)
+				}
+				refused++
+				t.Logf("both the round trip and the upload refuse this text: %s", answered.Body.String())
+				return
+			}
+			roundTripped := decodeBody[markdownRoundTripResponse](t, answered).Markdown
+			if storeErr != nil {
+				// The store refuses this text as a replacement, for a rule of its own that a new
+				// document's seed, which the round trip runs, does not hold it to. There is no
+				// stored text to compare the route's answer with, so this document proves nothing
+				// either way.
+				refused++
+				t.Logf("the store refuses this text: %v", storeErr)
+				return
+			}
+			compared++
+			for _, id := range seedIDs {
+				if strings.Contains(stored, id) {
+					t.Fatalf("the store holds %q, which carries the seed's block id %s", stored, id)
+				}
+			}
+			if canonical, held := canonicalMintedIDs(roundTripped, source), canonicalMintedIDs(stored, source); canonical != held {
+				t.Fatalf("the round trip answers %q, and the store holds %q (each minted block id renamed in the order it first appears)", canonical, held)
+			}
+		})
 	}
 	// A test that compared nothing would pass whatever the route answered.
-	if compared < len(markdownCorpus(t))/2 {
+	if compared < len(paths)/2 {
 		t.Fatalf("the store refused %d of %d corpus documents, so too few proved the route", refused, compared+refused)
 	}
+	// Every write was rolled back, so each one replaced the seed and nothing else.
+	if held := documentMarkdown(t, handler, seed); held != seedText {
+		t.Fatalf("the seed holds %q after the corpus was written over it, want its own %q: a write was not rolled back", held, seedText)
+	}
 	t.Logf("compared %d corpus documents, %d refused by the store", compared, refused)
+}
+
+// replacementRendering is what ReplaceText stores for markdown over the document artifactID under
+// precondition (replacementPrecondition), or its refusal, as replaceDocumentText writes it, in a
+// transaction that is rolled back rather than committed: the document keeps its text and owes no
+// settlement.
+func replacementRendering(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documentService.Join(ctx, tx)
+	defer ledger.Discard()
+	return documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
+}
+
+// canonicalMintedIDs is markdown with each distinct block id the parse of source minted renamed
+// minted-1, minted-2 and so on, in the order it first appears. A minted id is a match of
+// mintedBlockIDs that source does not hold: an id source writes is the text's own and stays as
+// written. Minted ids are random, so two renderings of one text differ in them alone, and the
+// renaming is one to one, so a rendering that repeats, drops or moves an id still differs from
+// one that does not.
+func canonicalMintedIDs(markdown, source string) string {
+	names := map[string]string{}
+	return mintedBlockIDs.ReplaceAllStringFunc(markdown, func(id string) string {
+		if strings.Contains(source, id) {
+			return id
+		}
+		name, ok := names[id]
+		if !ok {
+			name = fmt.Sprintf("minted-%d", len(names)+1)
+			names[id] = name
+		}
+		return name
+	})
 }
 
 // TestMarkdownRoundTripNamesWhatTheStoreChanges is the route's answer for the texts the command
@@ -262,7 +318,8 @@ var (
 const renderedCheck = `when="before_merge" ` + ciCheckOrdinary
 
 // mintedBlockIDs matches a block id the parse mints (pmdoc's newBlockID, a version 4 UUID), which
-// is random, so a rendering holding one is compared with each written "minted".
+// is random, so a rendering holding one is compared with each written "minted", or with each
+// renamed in the order it first appears (canonicalMintedIDs).
 var mintedBlockIDs = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
 
 // roundTripRefusal is a text an upload refuses for the text alone, how the round trip is sent it
@@ -599,31 +656,37 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range roundTripRefusals(t) {
 		t.Run(test.name, func(t *testing.T) {
+			// The rendering main's parse stores for the text, which the round trip without
+			// new_document answers where the row names no other answer (requireReplacementAnswer),
+			// built at most once for both ways the text is sent, and only where it is compared.
+			stored := sync.OnceValue(func() string { return storedMarkdown(test.text) })
 			for _, kind := range test.sent {
-				roundTrip := roundTripOf(t, handler, kind, test.text, true)
-				var uploaded *httptest.ResponseRecorder
-				if kind == "file" {
-					uploaded = multipartRequest(t, handler, uploads, map[string]string{"name": fmt.Sprintf("file-%d.md", index)},
-						"file.md", "text/markdown", []byte(test.text), "alice")
-				} else {
-					uploaded = dispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
-						"name": fmt.Sprintf("inline-%d.md", index), "content": test.text,
-					}, "alice")
-				}
-				code, message := refusalOf(t, roundTrip)
-				if roundTrip.Code != test.status || code != test.code || !strings.Contains(message, test.words) {
-					t.Fatalf("the round trip of the %s: status=%d body=%.300s, want %d %s naming %q",
-						kind, roundTrip.Code, roundTrip.Body.String(), test.status, test.code, test.words)
-				}
-				if mark := roundTrip.Header().Get(contracts.TextRefusalHeader); mark != textRefusalMark {
-					t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, contracts.TextRefusalHeader, mark, textRefusalMark)
-				}
-				uploadCode, uploadMessage := refusalOf(t, uploaded)
-				if uploaded.Code != roundTrip.Code || uploadCode != code || uploadMessage != message {
-					t.Fatalf("the %s upload answers %d %s %.200q, want the round trip's %d %s %.200q",
-						kind, uploaded.Code, uploadCode, uploadMessage, roundTrip.Code, code, message)
-				}
-				requireReplacementAnswer(t, kind, test, roundTrip, roundTripOf(t, handler, kind, test.text, false))
+				t.Run(kind, func(t *testing.T) {
+					roundTrip := roundTripOf(t, handler, kind, test.text, true)
+					var uploaded *httptest.ResponseRecorder
+					if kind == "file" {
+						uploaded = multipartRequest(t, handler, uploads, map[string]string{"name": fmt.Sprintf("file-%d.md", index)},
+							"file.md", "text/markdown", []byte(test.text), "alice")
+					} else {
+						uploaded = dispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
+							"name": fmt.Sprintf("inline-%d.md", index), "content": test.text,
+						}, "alice")
+					}
+					code, message := refusalOf(t, roundTrip)
+					if roundTrip.Code != test.status || code != test.code || !strings.Contains(message, test.words) {
+						t.Fatalf("the round trip of the %s: status=%d body=%.300s, want %d %s naming %q",
+							kind, roundTrip.Code, roundTrip.Body.String(), test.status, test.code, test.words)
+					}
+					if mark := roundTrip.Header().Get(contracts.TextRefusalHeader); mark != textRefusalMark {
+						t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, contracts.TextRefusalHeader, mark, textRefusalMark)
+					}
+					uploadCode, uploadMessage := refusalOf(t, uploaded)
+					if uploaded.Code != roundTrip.Code || uploadCode != code || uploadMessage != message {
+						t.Fatalf("the %s upload answers %d %s %.200q, want the round trip's %d %s %.200q",
+							kind, uploaded.Code, uploadCode, uploadMessage, roundTrip.Code, code, message)
+					}
+					requireReplacementAnswer(t, kind, test, stored, roundTrip, roundTripOf(t, handler, kind, test.text, false))
+				})
 			}
 		})
 	}
@@ -631,51 +694,61 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	// A body naming no text asks about the empty text, on either route, whether or not it asks for
 	// a new document's refusals, and is answered "" with no mark, as the markdown round trip
 	// answered such a body before it made any refusal.
-	for _, pattern := range []string{markdownRoundTripPattern, fileRoundTripPattern} {
-		for _, body := range []map[string]any{{}, {"new_document": true}} {
-			empty := dispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
-			if stored := decodeBody[markdownRoundTripResponse](t, empty).Markdown; empty.Code != http.StatusOK || stored != "" ||
-				empty.Header().Get(contracts.TextRefusalHeader) != "" {
-				t.Fatalf("%s with %v: status=%d headers=%v body=%.300s, want 200, the empty markdown and no %s",
-					pattern, body, empty.Code, empty.Header(), empty.Body.String(), contracts.TextRefusalHeader)
+	t.Run("a body naming no text", func(t *testing.T) {
+		for _, pattern := range []string{markdownRoundTripPattern, fileRoundTripPattern} {
+			for _, body := range []map[string]any{{}, {"new_document": true}} {
+				empty := dispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
+				if stored := decodeBody[markdownRoundTripResponse](t, empty).Markdown; empty.Code != http.StatusOK || stored != "" ||
+					empty.Header().Get(contracts.TextRefusalHeader) != "" {
+					t.Fatalf("%s with %v: status=%d headers=%v body=%.300s, want 200, the empty markdown and no %s",
+						pattern, body, empty.Code, empty.Header(), empty.Body.String(), contracts.TextRefusalHeader)
+				}
 			}
 		}
-	}
+	})
 
 	// Text of whitespace alone that the seed takes is answered "", whether the seed stores it empty
 	// or keeps it (markdownRoundTrip).
-	for _, space := range []string{"   \n", "\u00a0\n"} {
-		for _, newDocument := range []bool{false, true} {
-			answered := roundTripOf(t, handler, "inline", space, newDocument)
-			if stored := decodeBody[markdownRoundTripResponse](t, answered).Markdown; answered.Code != http.StatusOK || stored != "" {
-				t.Fatalf("the round trip of %q, new_document %v: status=%d body=%.300s, want 200 and the empty markdown",
-					space, newDocument, answered.Code, answered.Body.String())
+	t.Run("text of whitespace alone", func(t *testing.T) {
+		for _, space := range []string{"   \n", "\u00a0\n"} {
+			for _, newDocument := range []bool{false, true} {
+				answered := roundTripOf(t, handler, "inline", space, newDocument)
+				if stored := decodeBody[markdownRoundTripResponse](t, answered).Markdown; answered.Code != http.StatusOK || stored != "" {
+					t.Fatalf("the round trip of %q, new_document %v: status=%d body=%.300s, want 200 and the empty markdown",
+						space, newDocument, answered.Code, answered.Body.String())
+				}
 			}
 		}
-	}
+	})
 
 	within := strings.Repeat("* a\n", 9_000)
 	want := strings.Repeat("- a\n", 9_000)
-	for _, newDocument := range []bool{false, true} {
-		answered := roundTripOf(t, handler, "inline", within, newDocument)
-		if answered.Code != http.StatusOK {
-			t.Fatalf("the round trip of text within both limits, new_document %v: status=%d body=%.300s",
-				newDocument, answered.Code, answered.Body.String())
-		}
-		if stored := decodeBody[markdownRoundTripResponse](t, answered).Markdown; stored != want {
-			t.Fatalf("the round trip, new_document %v, answers %.40q, want the store's spelling %.40q", newDocument, stored, want)
-		}
-	}
-	uploaded := dispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
-		"name": "within.md", "content": within,
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("the upload of text within both limits: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
-	}
-	artifact := decodeBody[artifactUploadResponse](t, uploaded).Artifact
-	if markdown := documentMarkdown(t, handler, artifact.ID); markdown != want {
-		t.Fatalf("the upload stored %.40q, want the round trip's answer %.40q", markdown, want)
-	}
+	t.Run("text within both limits", func(t *testing.T) {
+		t.Run("round trips", func(t *testing.T) {
+			for _, newDocument := range []bool{false, true} {
+				answered := roundTripOf(t, handler, "inline", within, newDocument)
+				if answered.Code != http.StatusOK {
+					t.Fatalf("the round trip of text within both limits, new_document %v: status=%d body=%.300s",
+						newDocument, answered.Code, answered.Body.String())
+				}
+				if stored := decodeBody[markdownRoundTripResponse](t, answered).Markdown; stored != want {
+					t.Fatalf("the round trip, new_document %v, answers %.40q, want the store's spelling %.40q", newDocument, stored, want)
+				}
+			}
+		})
+		t.Run("upload", func(t *testing.T) {
+			uploaded := dispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
+				"name": "within.md", "content": within,
+			}, "alice")
+			if uploaded.Code != http.StatusCreated {
+				t.Fatalf("the upload of text within both limits: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
+			}
+			artifact := decodeBody[artifactUploadResponse](t, uploaded).Artifact
+			if markdown := documentMarkdown(t, handler, artifact.ID); markdown != want {
+				t.Fatalf("the upload stored %.40q, want the round trip's answer %.40q", markdown, want)
+			}
+		})
+	})
 }
 
 // requireReplacementAnswer fails t unless unasked, the round trip of test's text sent as kind
@@ -686,10 +759,10 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 // code, words and mark. A text whose scope is new-document is answered as test.replaced says:
 // refused, marked, for a refusal that replacement makes (the new document's own, or one it came
 // before); or else answered 200, with no mark, with the rendering that replacement stores - for a
-// text main's parse takes, storedMarkdown's answer, main's, and for one it refused, a block id
-// named twice, the rendering with the second block's id minted, where main answered the text
-// itself.
-func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, asked, unasked *httptest.ResponseRecorder) {
+// text main's parse takes, main's answer, which stored answers (storedMarkdown of the text), and
+// for one it refused, a block id named twice, the rendering with the second block's id minted,
+// where main answered the text itself.
+func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {
 	t.Helper()
 	mark := unasked.Header().Get(contracts.TextRefusalHeader)
 	code, message := refusalOf(t, unasked)
@@ -712,9 +785,11 @@ func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, 
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want 200 and no mark",
 				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String())
 		}
-		answered, want := decodeBody[markdownRoundTripResponse](t, unasked).Markdown, storedMarkdown(test.text)
-		if test.replaced.rendering != "" {
-			answered, want = mintedBlockIDs.ReplaceAllString(answered, "minted"), test.replaced.rendering
+		answered, want := decodeBody[markdownRoundTripResponse](t, unasked).Markdown, test.replaced.rendering
+		if want != "" {
+			answered = mintedBlockIDs.ReplaceAllString(answered, "minted")
+		} else {
+			want = stored()
 		}
 		if answered != want {
 			t.Fatalf("the round trip of the %s without new_document answers %d bytes %.200q, want %d bytes %.200q",

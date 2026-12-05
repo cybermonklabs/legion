@@ -349,13 +349,24 @@ function repositoryLine(issue: {
   return `Repository: ${issue.resolved_repo} (inherited or project default)`;
 }
 
-/** The warnings a read from a Dispatch server without the repository fields or without
- *  priorities carries, one per field it lacks: each names the refusal this client does not make,
- *  so a session's clients can update before its server does. */
+/** The day the issue is due, or none. A Dispatch server from before due dates sends no
+ *  `due_date`, and its answer is unknown, never none, as `repositoryLine` says of the
+ *  repository. */
+function dueDateLine(issue: { readonly due_date?: string | null }): string {
+  if (issue.due_date === undefined) {
+    return "Due date: unknown (this Dispatch server predates due dates; upgrade it)";
+  }
+  return `Due date: ${issue.due_date ?? "none"}`;
+}
+
+/** The warnings a read from a Dispatch server without the repository fields, without priorities
+ *  or without due dates carries, one per field it lacks: each names the refusal this client does
+ *  not make, so a session's clients can update before its server does. */
 export function olderServerWarnings(issue: {
   readonly key: string;
   readonly resolved_repo?: string | null;
   readonly advances?: readonly IssueAdvance[] | null;
+  readonly due_date?: string | null;
 }): { readonly warnings?: readonly string[] } {
   const warnings = [
     ...(issue.resolved_repo !== undefined
@@ -367,6 +378,11 @@ export function olderServerWarnings(issue: {
       ? []
       : [
           `dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities ${issue.key} advances are unknown; upgrade the server`,
+        ]),
+    ...(issue.due_date !== undefined
+      ? []
+      : [
+          `dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so ${issue.key}'s due date is unknown; upgrade the server`,
         ]),
   ];
   return warnings.length === 0 ? {} : { warnings };
@@ -518,6 +534,7 @@ export function issueSummary(
     advancesLine(issue),
     `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
+    dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
     ...(specApproval === undefined
       ? []

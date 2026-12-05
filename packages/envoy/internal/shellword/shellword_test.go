@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestWordReadsBackAsItself: each word, quoted, reads back from a real shell as the one argument
-// it was, a bare word left bare and any other quoted.
 func TestWordReadsBackAsItself(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ in, quoted string }{
@@ -29,8 +27,6 @@ func TestWordReadsBackAsItself(t *testing.T) {
 	}
 }
 
-// TestCommandQuotesEachWordAfterThePrefix: the prefix comes first as it is, then agent-secrets,
-// then each word quoted.
 func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 	t.Parallel()
 	got := Command("CLOUDSDK_CORE_ACCOUNT=ada@example.com ", "secret", "show", "MY KEY")

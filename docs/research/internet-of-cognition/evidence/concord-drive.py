@@ -27,7 +27,6 @@ def rule(title):
 
 
 def apply_reply(st, agent, text):
-    """parse_reply, then the matching engine call, then advance — the initiator's order."""
     r = parse_reply(text)
     if r["kind"] == "anchor":
         add_anchor(st, agent, r["raw_reject"], r["raw_ideal"])

@@ -52,16 +52,17 @@ GATE = gate("docs", "docs", runs=[
         ("internal/cipher/proxy", "`packages/envoy/cmd/cipher-refgen/recorder.go#airlockDir` and `packages/envoy/cmd/cipher-refgen/recorder.go#checkRefusalWrites`"),
     ) for path in files_but_tests(f"{ENVOY}/{directory}")],
     # The store registry and each store's own package: broker-refgen reads the registry's files
-    # for the stores this build holds (`packages/envoy/cmd/cipher-refgen/config.go#storeIDs`) and
-    # parses each store's package for the BROKER_* variables it alone documents
+    # for the stores this build holds (`packages/envoy/cmd/cipher-refgen/config.go#registryIDs`,
+    # which reads the identity registry's kinds the same way) and parses each store's package for
+    # the BROKER_* variables it alone documents
     # (`packages/envoy/cmd/cipher-refgen/config.go#storeDir`), so a store added, removed or
     # renamed moves the configuration page.
-    *[(path, "broker-refgen parses it (`packages/envoy/cmd/cipher-refgen/config.go#storeIDs` and "
+    *[(path, "broker-refgen parses it (`packages/envoy/cmd/cipher-refgen/config.go#registryIDs` and "
              "`packages/envoy/cmd/cipher-refgen/config.go#storeDir`)")
       for path in files_but_tests(f"{ENVOY}/internal/cipher/secretstore", tree=True)],
 ) + setup_go(DOCS_JOB, f"{DAEMON}/go.mod", DOCS_SITE)
   + dispatch_api_types(at_docs("Typecheck the docs site"))
-  + reads((SERVICE_SETTINGS, at_docs(SERVICE_SETTINGS_STEP) + " runs it"))
+  + service_settings_reads(DOCS_JOB, DOCS_SITE)
   + bun_job(DOCS_JOB, DOCS_SITE) + CI_SELF + DOCS_SITE_SELF, workflow=CI)
 GATE = with_reads(GATE, [
     Read('packages/daemon/internal/daemon/**', "filter docs held packages/daemon/internal/daemon/** by hand before the filters were computed: it selected 7 file(s) no other read of this gate declares", but=('**/*_test.go',)),

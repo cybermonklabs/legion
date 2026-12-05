@@ -637,7 +637,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 //
 // The row runs the listener binary (startRoleLaneListeners), so what it proves is the binary's own
 // wiring of the role lane: main.go gives the delivery configuration the forward over the
-// listener's client (forwardRole: startRoleForward(client)), wires the role forwarder over that
+// listener's client (forwardRole: startRoleForward(client, clock.Real())), wires the role forwarder over that
 // configuration (wireRoleForwarder) and subscribes the role lane with its handler (startRoleLane,
 // coreNATSDeliveryHandler). A forward that does not wait for the stream to store it, or a wait
 // that reads a forward the stream did not store as stored, is logged delivered, and the row fails.

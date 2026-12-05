@@ -176,7 +176,6 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	})
 }
 
-// stringOf is the string a nullable column holds, or "".
 func stringOf(value *string) string {
 	if value == nil {
 		return ""
@@ -300,8 +299,6 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	return artifact, written, nil
 }
 
-// versionedSeedContextKey marks a seed whose first version its caller writes at the seed's head
-// (withVersionedSeed).
 type versionedSeedContextKey struct{}
 
 // withVersionedSeed marks the seed made with ctx (SeedText) as CreateDocument's: its first version
@@ -314,7 +311,6 @@ func withVersionedSeed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, versionedSeedContextKey{}, true)
 }
 
-// isVersionedSeed is whether ctx marks its seed as CreateDocument's (withVersionedSeed).
 func isVersionedSeed(ctx context.Context) bool {
 	versioned, _ := ctx.Value(versionedSeedContextKey{}).(bool)
 	return versioned

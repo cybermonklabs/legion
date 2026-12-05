@@ -137,7 +137,7 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 	}
 	// The skeleton is each on-time synchronize and its settlement, in order.
 	var skeleton, oracleSkeleton [][2]runFact
-	onTimeAt := make([]int, len(steps)) // the skeleton index of each on-time step
+	onTimeAt := make([]int, len(steps))
 	failing := map[int][]string{}
 	id := int64(2)
 	for k, s := range steps {
@@ -171,7 +171,7 @@ func sentFacts(rng *rand.Rand, steps []sentStep, bounded bool) sentDeliveries {
 	// One other order: a random walk over the skeleton, each extra fact placed once it may be.
 	type extra struct {
 		fact  runFact
-		after int // the skeleton facts that must be delivered first
+		after int
 		key   [2]string
 		k     int
 	}
