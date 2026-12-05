@@ -76,6 +76,7 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 // written at the linger's start now, and the hand-over is decided at its end from the member's
 // own state (the workflow's unfinishedHandOvers).
 func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses, logs := heldChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {

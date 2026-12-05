@@ -158,6 +158,7 @@ func milliseconds(d time.Duration) float64 {
 // count on any machine. Each ask's time is logged, and TestClaimOwedTimingOnAChainOf1024Issues
 // reads the time on its own when it is asked to.
 func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	counted := &statementCount{}
 	config := h.store.Pool().Config()
@@ -189,6 +190,7 @@ func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 // slowest, the median and the fastest answer are logged on one line. It fails only when the
 // slowest takes over 1 s, a third of the 3 s the worker's reminder waits for the answer.
 func TestClaimOwedTimingOnAChainOf1024Issues(t *testing.T) {
+	// Not parallel: under LEGION_OWED_TIMING=1 it holds the owed route's slowest answer to one second of wall clock, which the parallel tests' load could make it miss.
 	if os.Getenv(owedTimingEnabled) != "1" {
 		t.Skip("set LEGION_OWED_TIMING=1 to time the owed route on a chain of 1024 issues: a wall-clock bound in the " +
 			"package's suite fails on the load of the pod it runs on, so the suite holds the route's statement count instead")

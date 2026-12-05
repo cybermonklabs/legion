@@ -774,8 +774,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
-  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-  `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
+  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+  `internal/ghroute` and `internal/api` (#5660; "A test in a daemon package that states the rule"
+  below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -789,7 +790,7 @@ go test starts no parallel test until every serial one has run, so a test with n
 nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
-or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
+or the file that declares `TestMain` in eight daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
 daemon module's packages call the same check, since that module requires this one. A package that
@@ -843,30 +844,39 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Seven packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Eight packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
-`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-`internal/ghroute`. Each `TestMain` sets how many run at once (`daemonTestParallelism`,
-`workflowTestParallelism` and `storeTestParallelism` 4, `sandboxTestParallelism`,
-`workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8). Each test of
+`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+`internal/ghroute` and `internal/api`. Each `TestMain` sets how many run at once
+(`daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and
+`apiTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism`
+and `ghrouteTestParallelism` 8). Each test of
 `internal/daemon` already has a database of
 its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
 state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
 `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from
-values of its own, each of `internal/store` opens a database of its own, and each of
-`internal/runtime/sandbox` drives a rig of its own (`newRig`). go test starts no parallel test
+values of its own, each of `internal/store` opens a database of its own, each of
+`internal/runtime/sandbox` drives a rig of its own (`newRig`), and each of `internal/api` serves its
+routes over a clone of its own (`testStore`, which `newHarness` takes). In `internal/api`'s
+`recovery_refusals_test.go`, `claims_owed_test.go`, `look_id_hidden_test.go` and
+`freshsession_test.go`, a subtest that takes a clone of its own calls `t.Parallel()` before it takes
+it, so those cases run beside each other too; a subtest that shares its test's harness runs in its
+test's order. go test starts no parallel test
 until every serial one has run, so a serial test runs alone while the runner's other cores wait.
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first
 line: it calls `t.Setenv` or `t.Chdir`; it writes a package variable (`readinessRetry`, through
-`fastReadiness`, or `record.StatusRowKinds`); it changes the process's signal disposition; it is a
-helper process that exits the test binary (`TestIdleRigRoleProcess`); or it holds a wall-clock
+`fastReadiness`, `record.StatusRowKinds`, or `internal/api`'s contract registry through
+`installContractRegistry`) or the default logger (`slog.SetDefault`); it writes fixtures under the
+source tree (`TestEntryFixtures` under `-update`); it changes the process's signal disposition; it
+is a helper process that exits the test binary (`TestIdleRigRoleProcess`); or it holds a wall-clock
 bound that the parallel tests' load could make it miss, which the comment names (`podStopBound`'s
-one second in `TestAPodStartsItsRolesOneLoadAtATime`, or the rig's two-second boot timeout in
-`TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`). A new test with neither the call nor
+one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot timeout in
+`TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`, or the owed route's one second in
+`TestClaimOwedTimingOnAChainOf1024Issues`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the seven packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+So each of the eight packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
 in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
 beside each other" above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
@@ -1587,6 +1597,7 @@ So the package's `TestMain` puts the default transport under `sharedTransport`, 
 A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
+`internal/api`'s tests reach their GitHub and Dispatch stand-ins over the default transport (githubrest's process-wide client, and `dispatch.New` given no transport), so that package's `TestMain` puts the default transport under a struct that embeds it, whose one method is `RoundTrip`, as `sharedTransport` is.
 
 ## A test that starts jj or git names a working directory
 

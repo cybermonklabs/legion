@@ -1,14 +1,34 @@
 package api
 
 import (
+	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// apiTestParallelism is how many of this package's tests run at once when the command line names
+// no -parallel. Every test calls t.Parallel as its first statement but those that cannot run
+// beside the others, each of which says why in a `Not parallel:` comment on its first line: it
+// changes something the whole process shares (the environment, the default logger, the package's
+// contract registry, a fixture under the source tree), or it holds a wall-clock bound the parallel
+// tests' load could make it miss (docs/testing.md says which). Those run first, one at a time.
+// TestEveryTestCallsParallelOrSaysWhyNot fails a test that does neither.
+// Each parallel test clones a database of its own (testStore), whose pool holds up to four
+// connections, and go test's default of GOMAXPROCS would run as many at once as the machine has
+// cores: four on CI's runner, hundreds on a dev box, where they would open more connections than a
+// test server allows. Four is the runner's own count.
+//
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+const apiTestParallelism = 4
 
 // guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
 // LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues.
@@ -19,7 +39,15 @@ var guardKeep = []string{owedTimingEnabled}
 // test that runs a Guard of its own would answer for.
 var guardedAtStart []string
 
-// TestMain strips environment variables that could send test commands to an unintended
+// TestMain sets the package's default -parallel (apiTestParallelism), and puts
+// http.DefaultTransport under a value whose one method is RoundTrip: httptest.Server.Close closes
+// the idle connections of the default transport only when it has a CloseIdleConnections method,
+// and the GitHub and Dispatch stand-ins of these tests are reached over that transport
+// (githubrest's client, dispatch.New with no transport), so one test's server closing beside
+// another test's request would fail that request with "http: CloseIdleConnections called"
+// (docs/testing.md, "A request on `http.DefaultTransport` beside other tests' servers").
+//
+// It strips environment variables that could send test commands to an unintended
 // repository or remote, or give them a credential (fixtureenv.MustGuard).
 // It then drops the migrated template testStore clones its databases from (testpg.Main), which
 // wraps the run: the guard decides the environment the tests and the template's migration both
@@ -31,9 +59,21 @@ var guardedAtStart []string
 // else because no one case drives every door: the pairs are made by the tests of the routes
 // themselves.
 func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
+		os.Exit(1)
+	}
+	http.DefaultTransport = struct{ http.RoundTripper }{http.DefaultTransport}
 	fixtureenv.MustGuard(guardKeep...)
 	guardedAtStart = fixtureenv.Kept()
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(m.Run()) }))
+}
+
+// Every test of this package calls t.Parallel() as its first statement or says why not
+// (apiTestParallelism, testparallel.Require).
+func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
+	testparallel.Require(t, ".")
 }
 
 // withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not
@@ -53,6 +93,7 @@ func withRouteCensus(code int) int {
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
 // called with no names would silently skip the owed timing test.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
+	t.Parallel()
 	want := []string{"LEGION_OWED_TIMING"}
 	if !slices.Equal(guardedAtStart, want) {
 		t.Errorf("TestMain's guard kept %q, want %q", guardedAtStart, want)
@@ -63,6 +104,7 @@ func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
 // but drops a pod's Git and GitHub settings. Guard changes the package state read by
 // RequireGuarded, so cleanup runs the package's own Guard again.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
+	// Not parallel: t.Setenv, and fixtureenv.Guard rewrites the process's environment and the guard state RequireGuarded reads.
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
 			t.Error(err)

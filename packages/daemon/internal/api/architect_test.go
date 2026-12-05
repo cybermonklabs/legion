@@ -33,6 +33,7 @@ import (
 // an agent action into a no-op at its caller, while a 400 identifies that the API received it and
 // rejected the missing capability before it can mutate anything.
 func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for _, route := range []string{
 		"/legion/v1/gates/register",
@@ -747,6 +748,7 @@ func assertProcessedEvent(t *testing.T, h *harness, eventID string) {
 }
 
 func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
 	statuses.approvals = map[string]dispatch.Approval{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": {State: "none", LatestVersion: 7}}
@@ -827,6 +829,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 }
 
 func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -858,6 +861,7 @@ func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
 // refused, and nothing applies. The root's architect owns every issue of its tree, and a
 // sub-architect its own.
 func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
 	// sign_off reads each issue's Dispatch status before it writes retro there, and the record has
@@ -909,6 +913,7 @@ func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
 // issue, not the root or a sibling. A phase worker's grant keeps its own issue whether or not the
 // request names it.
 func TestTheArchitectsBackwardMoveNamesItsIssue(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -959,6 +964,7 @@ func TestTheArchitectsBackwardMoveNamesItsIssue(t *testing.T) {
 // notice router decides (record.OwningArchitect): the root architect the reviewer's phase-finished
 // notice reaches may accept it and retry it, and a sub-architect still may not.
 func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// sign_off reads each issue's Dispatch status before it writes retro there.
@@ -1010,6 +1016,7 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 // sign_off writes retro in Dispatch before its fact, so a refusal of the fact writes back the
 // status Dispatch showed before that write.
 func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }),
 		&intake.Refusal{Status: http.StatusConflict, Code: "PHASE_HELD", Message: "phase is held"})
@@ -1056,6 +1063,7 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 // graph (routes/issues.ts handleWaveRelease). A child already in the workflow is refused, since
 // writing todo would move an in-progress child back.
 func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208")
 	root, child := "LEGION-208", "LEGION-209"
@@ -1111,6 +1119,7 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 // reach it. A child that reaches the tree through its own project's issues alone is released, the
 // control.
 func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	root, foreign := "LEGION-1", "OTHR-6"
 	seedTree(t, h, root)
@@ -1145,6 +1154,7 @@ func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
 // is told the issue at the top of the tree it is in. The issue of another project itself is refused
 // before the walk (issueOfOwnProject), so its own project's daemon alone releases or runs it.
 func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
 	seedTree(t, h, root)
@@ -1180,6 +1190,7 @@ func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
 // written a second time. Before, the retry met ISSUE_ALREADY_RELEASED on its own earlier work and
 // no retry could ever finish the wave.
 func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209") // the first attempt's todo event recorded LEGION-209
 	root := "LEGION-208"
@@ -1211,6 +1222,7 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 // once, at its first place. Before, the child was written todo twice, each write a todo event of its
 // own, and the answer named it twice.
 func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208")
 	root := "LEGION-208"
@@ -1246,6 +1258,7 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 // is refused until its owning architect writes backlog on it, an issue of another tree is outside
 // the architect's, a lingering tree runs nothing more, and a refused write applies nothing.
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
 	setIssue(t, h, "LEGION-210", func(issue *record.Issue) {
@@ -1338,6 +1351,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 // daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
 // gate would advance the whole tree; neither reaches the workflow.
 func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	statuses.documents = map[string]string{
@@ -1380,6 +1394,7 @@ func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T
 // a duplicate of generation 1's would be answered as accepted while it changed nothing, leaving
 // the tree admitted with no gate.
 func TestGateRegistrationIsItsOwnFactInEachGeneration(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
 	seedTree(t, h, "LEGION-208")
@@ -1415,6 +1430,7 @@ func TestGateRegistrationIsItsOwnFactInEachGeneration(t *testing.T) {
 // register_gate's own read of the document sees the approval, and carries it into the fact, so the
 // workflow opens the gate at registration.
 func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{
 		"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208",
@@ -1448,6 +1464,7 @@ func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
 // Each registration reads the issue's event sequence before the approval, and the read begins at
 // that sequence alone: the latest review's time is that review's, never the read's.
 func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const changed, open, superseded = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", "7c1e3a5b-9d2f-4b6a-8e0c-1d3f5a7b9c2e"
 	statuses.documents = map[string]string{changed: "LEGION-208", open: "LEGION-208", superseded: "LEGION-208"}
@@ -1487,6 +1504,7 @@ func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T
 // waits on, so the registration mirrors it as the read found it; a request waiting on the person
 // is not the agent's.
 func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const withPerson, withAgent = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d"
 	statuses.documents = map[string]string{withPerson: "LEGION-208", withAgent: "LEGION-208"}
@@ -1517,6 +1535,7 @@ func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
 // version, and a gate recorded past the document's own latest version is one no person's review
 // can open.
 func TestGateRegistrationRefusesAVersionDispatchDoesNotShow(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	statuses.documents = map[string]string{artifact: "LEGION-208"}
@@ -1535,6 +1554,7 @@ func TestGateRegistrationRefusesAVersionDispatchDoesNotShow(t *testing.T) {
 // carries a review the first could not see, and the fact's id names the read it began at, so the
 // handlers see it. A retry of one read stays one fact.
 func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	statuses.documents = map[string]string{artifact: "LEGION-208"}
@@ -1581,6 +1601,7 @@ const rootArchitect208 = claim.Token("legion-legion-legion-208-architect")
 // root from the architect's side, since sign_off needs the production check and a backward move
 // needs a phase worker. It writes done in Dispatch before it applies the close.
 func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1669,6 +1690,7 @@ const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 // (pmdoc.FindDecisionCard). Each refusal records nothing: no fact and no outbox row, so the
 // architect's corrected close is applied.
 func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

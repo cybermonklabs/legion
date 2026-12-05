@@ -163,6 +163,7 @@ type waitingIssue struct {
 // change, no more and no fewer: a reader of the state — the controller, the plugin, `legion
 // state` — reads the same object.
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
+	t.Parallel()
 	const (
 		startedLink  = "LEGION-210"
 		startedChild = "LEGION-211"

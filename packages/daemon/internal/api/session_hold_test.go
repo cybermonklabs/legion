@@ -34,6 +34,7 @@ const sessionHeldSentence = "is recorded for another claim of this daemon; a cla
 // three refused rows and enrolled them; and a hold of live claims alone, a reported id refused only
 // while a live claim's current session is that id, admits the ended and the suspended rows.
 func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// holderIssue is the issue of the claim that records the session first: the issue the
