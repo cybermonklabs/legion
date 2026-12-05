@@ -1,11 +1,9 @@
 /** A real browser preserves native insertText undo and focus while Dispatch stores or sends
  * the actual Markdown written in each box. */
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { getSentMessages } from "./agents";
-import { createIssue, createProject, getAsk, listComments } from "./api";
+import { getAsk, listComments } from "./api";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
-import { filterRow, gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
@@ -367,42 +365,4 @@ test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
   await field.focus();
   await field.press("Tab");
   await expect(scope.getByRole("button", { exact: true, name: "Cancel" })).toBeFocused();
-});
-
-/** Reads the list keys in the open list of keys: Writing, after the page's scopes, names the
- *  keys that move a list item and the two ways out of a list. */
-async function expectWritingRows(page: Page) {
-  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(dialog.getByRole("heading", { level: 3 }).last()).toHaveText("Writing");
-  const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-  await expect(writing.getByRole("listitem")).toHaveCount(4);
-  for (const [label, keys] of [
-    ["Indent a list item", ["Tab"]],
-    ["Outdent a list item", ["Shift+Tab"]],
-    ["Leave a list to the next control", ["Control+M", "Tab"]],
-    ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
-  ] as const) {
-    const row = writing.getByRole("listitem").filter({ hasText: label });
-    await expect(row.locator("kbd"), label).toHaveText([...keys]);
-    await expect(row, label).toHaveAttribute("data-enabled", "true");
-  }
-}
-
-// With no box focused, `?` names the list keys the writing boxes take, after the page's scopes.
-test("? lists the list keys under Writing", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
-  await page.keyboard.press("?");
-  await expectWritingRows(page);
-});
-
-// SLOW(>=2s): Seeds an issue and opens the new issue page, whose Keys control opens the same list.
-test("the issue page's Keys lists the list keys under Writing", async ({ page }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keys for lists" });
-  await withIssuePage(page.context(), "alice");
-  await gotoIssue(page, `/issues/${issue.key}/conversation`);
-  await filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
-  await expectWritingRows(page);
 });

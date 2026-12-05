@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
+import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
@@ -125,24 +126,13 @@ for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] 
   });
 }
 
-interface MarkdownNode {
-  readonly type: string;
-  readonly value?: string;
-  readonly children?: readonly MarkdownNode[];
-}
-
 /** How many list items CommonMark puts around the item whose own first line reads `text`, the item
  *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
 function itemDepth(markdown: string, text: string): number {
-  const own = (item: MarkdownNode) => {
-    const first = item.children?.[0];
-    if (first?.type !== "paragraph") return "";
-    return (first.children ?? []).map((child) => child.value ?? "").join("");
-  };
   let found = 0;
   const walk = (node: MarkdownNode, depth: number) => {
     const inner = node.type === "listItem" ? depth + 1 : depth;
-    if (node.type === "listItem" && found === 0 && own(node) === text) found = inner;
+    if (node.type === "listItem" && found === 0 && itemWords(node) === text) found = inner;
     for (const child of node.children ?? []) walk(child, inner);
   };
   walk(fromMarkdown(markdown), 0);

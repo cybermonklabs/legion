@@ -233,17 +233,24 @@ function moveSelectedItems(
   return tr.scrollIntoView();
 }
 
+/** No input method is composing the key, and the editor is editable and focused. */
+function editorTakesKey(view: EditorView, event: KeyboardEvent): boolean {
+  return (
+    event.keyCode !== 229 &&
+    !event.isComposing &&
+    view.editable &&
+    !view.composing &&
+    view.hasFocus()
+  );
+}
+
 function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
   return (
     event.key === "Tab" &&
     !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
-    event.keyCode !== 229 &&
-    !event.isComposing &&
-    view.editable &&
-    !view.composing &&
-    view.hasFocus()
+    editorTakesKey(view, event)
   );
 }
 
@@ -265,14 +272,7 @@ export const listTabPlugin = $prose((ctx) => {
         },
       },
       handleKeyDown(view, event) {
-        if (
-          armsListTabExit(event) &&
-          !event.isComposing &&
-          event.keyCode !== 229 &&
-          view.editable &&
-          !view.composing &&
-          view.hasFocus()
-        ) {
+        if (armsListTabExit(event) && editorTakesKey(view, event)) {
           armListTabExit(view.dom);
           return true;
         }

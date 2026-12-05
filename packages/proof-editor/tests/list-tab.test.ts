@@ -22,16 +22,10 @@ for (const markdown of [
         view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
         view.dom.focus();
         const before = view.state.doc.toJSON();
-        const Keyboard = view.dom.ownerDocument.defaultView?.KeyboardEvent;
-        if (Keyboard === undefined) throw new Error("No editor keyboard event constructor");
-        const key = (shiftKey: boolean) => {
-          const event = new Keyboard("keydown", { cancelable: true, key: "Tab", shiftKey });
-          view.someProp("handleKeyDown", (handler) => handler(view, event));
-        };
-        key(false);
+        press("Tab");
         const nested = view.state.doc.toJSON();
         expect(nested).not.toEqual(before);
-        key(true);
+        press("Shift-Tab");
         expect(view.state.doc.toJSON()).toEqual(before);
         press("Mod-z");
         expect(view.state.doc.toJSON()).toEqual(nested);
@@ -57,10 +51,7 @@ test("Shift+Tab restarts an adopted ordered list and one undo restores the docum
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
       view.dom.focus();
       const before = view.state.doc.toJSON();
-      const Keyboard = view.dom.ownerDocument.defaultView?.KeyboardEvent;
-      if (Keyboard === undefined) throw new Error("No editor keyboard event constructor");
-      const event = new Keyboard("keydown", { cancelable: true, key: "Tab", shiftKey: true });
-      view.someProp("handleKeyDown", (handler) => handler(view, event));
+      press("Shift-Tab");
 
       const list = view.state.doc.firstChild;
       expect(list?.type.name).toBe("bullet_list");

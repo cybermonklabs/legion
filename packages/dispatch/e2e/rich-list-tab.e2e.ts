@@ -2,6 +2,7 @@
  * an issue-page row, and serves that Markdown again when each editor reopens. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 
+import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import {
   createIssue,
   createPriority,
@@ -16,6 +17,11 @@ import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { expect, type Locator, test } from "./test";
+
+/** The description Dispatch stores for the priority `id`, or "" while it stores none. */
+async function storedDescription(id: string): Promise<string> {
+  return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
+}
 
 for (const surface of ["document", "priority description", "issue-page row"] as const) {
   for (const kind of ["bullet", "numbered", "task"] as const) {
@@ -41,9 +47,7 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         });
         await page.goto(`/priorities/${priority.id}`);
         editor = page.getByRole("textbox", { exact: true, name: "Description" });
-        stored = async () =>
-          (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ??
-          "";
+        stored = () => storedDescription(priority.id);
       } else {
         await createProject({ key: "CORE", name: "Core" });
         const spec =
@@ -174,34 +178,22 @@ test("the keyboard exit leaves a new empty item's text as it was", async ({ page
   await page.keyboard.press("Control+m");
   await page.keyboard.press("Shift+Tab");
   await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-  const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
+  const stored = () => storedDescription(priority.id);
   await expect.poll(stored).toMatch(/Target\n\S/);
   expect(await stored()).toMatch(/Target\n[-*+][ \t]*\n?$/);
   await expect(editor).not.toContainText("<br");
 });
 
-interface MarkdownNode {
-  readonly type: string;
-  readonly value?: string;
-  readonly children?: readonly MarkdownNode[];
-}
-
 /** The list items CommonMark reads in `markdown`, as `listItems` reads an editor's: each item's
  *  own words, those of its first paragraph, and its parent item's. */
 function markdownItems(markdown: string): Item[] {
   const items: Item[] = [];
-  const words = (item: MarkdownNode) => {
-    const first = item.children?.[0];
-    if (first?.type !== "paragraph") return "";
-    return (first.children ?? []).map((child) => child.value ?? "").join("");
-  };
   const walk = (node: MarkdownNode, parent: string | null) => {
     for (const child of node.children ?? []) {
       if (child.type !== "listItem") walk(child, parent);
       else {
-        items.push([words(child), parent]);
-        walk(child, words(child));
+        items.push([itemWords(child), parent]);
+        walk(child, itemWords(child));
       }
     }
   };
@@ -230,8 +222,7 @@ test("a priority description reopens a nested empty item under its parent", asyn
   ];
   expect(await listItems(editor)).toEqual(nested);
   await editor.blur();
-  const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
+  const stored = () => storedDescription(priority.id);
   // Once the description has saved, its stored Markdown reads back as the same two items.
   await expect.poll(async () => markdownItems(await stored())).toEqual(nested);
   await page.reload();

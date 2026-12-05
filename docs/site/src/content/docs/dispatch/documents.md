@@ -59,7 +59,7 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Ctrl+M`, then immediately `Tab` or `Shift+Tab`.
+To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.

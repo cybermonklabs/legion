@@ -70,10 +70,7 @@ for (const markdown of ["- Parent\n", "* Parent\n", "1. Parent\n", "- [ ] Parent
         view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
         view.dom.focus();
         press("Enter");
-        const Keyboard = view.dom.ownerDocument.defaultView?.KeyboardEvent;
-        if (Keyboard === undefined) throw new Error("No editor keyboard event constructor");
-        const tab = new Keyboard("keydown", { cancelable: true, key: "Tab" });
-        view.someProp("handleKeyDown", (handler) => handler(view, tab));
+        press("Tab");
         // The live editor's writer, then the headless engine's.
         expectNestedEmptyItem(handle.getMarkdown());
         const doc = engine.schema.nodeFromJSON(view.state.doc.toJSON());

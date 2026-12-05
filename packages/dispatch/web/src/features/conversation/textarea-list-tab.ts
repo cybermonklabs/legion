@@ -122,8 +122,11 @@ function markerLine(
   };
 }
 
+/** Reads an offset of the source as the same offset of `text`, when the two are one string. */
+const sameOffset = (offset: number) => offset;
+
 /** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
-function marker(text: string, item: Item, quotes: number, original = (offset: number) => offset) {
+function marker(text: string, item: Item, quotes: number, original = sameOffset) {
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
   const offset = original(point.offset);
@@ -145,7 +148,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   if (candidate === undefined) return undefined;
   const line = text.slice(0, start).split("\n").length;
   let found = locate(fromMarkdown(text).children, line);
-  let original = (offset: number) => offset;
+  let original = sameOffset;
   if (found === undefined && candidate.empty) {
     // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
     // a setext underline. Probe its list context with content, but build the edit only from the

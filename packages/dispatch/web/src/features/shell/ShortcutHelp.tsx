@@ -104,6 +104,9 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
   },
 ];
 
+/** The heading of `WRITING_KEYS` in `?`, and the scope word the filter matches them by. */
+const WRITING_LABEL = "Writing";
+
 /**
  * Every registered shortcut, grouped by scope, then the list keys of writing boxes and editors
  * (`WRITING_KEYS`), all live-filtered. `snapshot` is the registry as it stood when `?` was
@@ -135,7 +138,8 @@ export function ShortcutHelp({
   const keyed = snapshot.filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
   const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
-  const writing = WRITING_KEYS.filter((entry) => matches(entry, "writing"));
+  const writing =
+    needle === "" ? WRITING_KEYS : WRITING_KEYS.filter((entry) => matches(entry, WRITING_LABEL));
 
   return (
     <>
@@ -180,7 +184,9 @@ export function ShortcutHelp({
                     rows={shown.filter((entry) => entry.scope === scope)}
                   />
                 ))}
-                {writing.length === 0 ? null : <ShortcutSection label="Writing" rows={writing} />}
+                {writing.length === 0 ? null : (
+                  <ShortcutSection label={WRITING_LABEL} rows={writing} />
+                )}
               </>
             )}
           </div>
