@@ -148,8 +148,8 @@ tree that its sources' tsc programs compile or bundles load, which the changes j
 worker_image and browser_image are the two filters kept by hand, each in its own file of
 `.github/ci-gates` (`EXCLUDED = excluded(...)`): their judge is the image check,
 .github/scripts/check-image-trigger-paths.sh, which proves each covers every file its image build
-reads, and the worker image's context holds packages/daemon's test files while the .dockerignore
-drops packages/envoy's. Their `!` patterns drop what the .dockerignore keeps out of the build
+reads, and the .dockerignore drops packages/daemon's test files as it drops packages/envoy's, and
+every testdata directory (.github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata). Their `!` patterns drop what the .dockerignore keeps out of the build
 context.
 
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
@@ -1017,8 +1017,8 @@ label the image at it carries. But .github/scripts/check-image-trigger-paths.sh
 reads what a build reads from its context and its Dockerfile alone, and it
 refuses a path matched by a filter that decides nothing but an image build and
 that no build reads by that reading: "browser_image matches
-.github/ci-images.yaml, which no image build reads, so a pull request touching
-only that builds an image for nothing; narrow the filter". The worker_image filter
+.github/ci-images.yaml, which no image build reads, so a pull request or a merge group
+touching only that builds an image for nothing; narrow the filter". The worker_image filter
 leaves .github/scripts/repo-paths.sh out for that same reason, though its build
 job runs that script. That refusal does not reach this filter today: the steps of
 browser-image.yaml's build job are in no BUILD_PLUMBING_STEPS entry of that check

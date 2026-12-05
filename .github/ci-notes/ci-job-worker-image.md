@@ -66,6 +66,32 @@ as it did while the job ran on pull requests: its every-job term sets the output
 event term holds the job back. Main's image is `release.yaml`'s: its call of worker-image.yaml
 builds and probes the image on each push to main whose paths reach the build.
 
+## Why the filter leaves out daemon test files and testdata
+
+The `worker_image` filter (`.github/ci-gates/worker-image.py`) carries `'!packages/daemon/**/*_test.go'` and `'!**/testdata/**'`.
+The `changes` job's paths-filter step reads them as exclusions under its `some-with-excludes`.
+So a change to only daemon Go test files, or only files under a directory named `testdata`, selects no build, and its merge group runs no worker-image job.
+The root `.dockerignore` drops the same two kinds of file from the build's context.
+Its line `packages/daemon/**/*_test.go` stands beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
+The filter then leaves out exactly what the context lacks.
+
+No build from the root context reads either kind of file.
+The worker Dockerfile's go stage builds `./cmd/legion` and Envoy's `./cmd/cipher`, its go-notices stage runs go-licenses over the same two, and no stage runs `go test` or `go vet`.
+`go build` reads no `_test.go` file and skips every directory named `testdata`, so only a `//go:embed` in a non-test file could read one.
+In the two Go modules the images build, the one non-test file that embeds a testdata path is `packages/envoy/internal/testnats/grant.go`, in a test-helper package.
+`go list -deps` names no `internal/testnats`, and no package that embeds a testdata path, for any binary of an image whose context the root `.dockerignore` shapes.
+Those binaries are the worker image's `./cmd/legion` and `./cmd/cipher`, the Envoy image's `./cmd/listener`, `./cmd/dispatch`, `./cmd/cipherd` and `./cmd/cipher`, and the merge-window image's `./cmd/merge-window`.
+The Bun builds of the worker image's plugin stage and of the Envoy image's web stage load no testdata file either.
+The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
+The merge group runs `envoy-smoke` and `merge-window-image` whenever a change selects them, and so builds both on the tree that lands.
+
+`.github/scripts/check-image-trigger-paths.sh` holds the filter to the context both ways.
+Its forward check refuses a `!` pattern for files the context keeps: with the daemon test line gone from the `.dockerignore`, the filter would leave out test files the build copies.
+Its rule 6 refuses a pattern that matches a file no build reads, for a merge group trigger that paths-filter filters select as for a pull request.
+The job runs on merge groups only, so that rule held this filter to nothing until it read merge groups.
+Without the two `!` patterns, the filter's package patterns, `'packages/daemon/**'` among them, match such files, and rule 6 refuses the filter naming one.
+`.github/scripts/check-image-trigger-paths.test.sh` holds each of these refusals on a miniature of the router's merge-group call, and `.github/scripts/ci-router-outputs.test.sh` holds the filter's verdict, false, for a daemon test file and for a testdata file.
+
 ## Why the workflow has build-only and attest-only calls
 
 `release.yaml` calls this workflow twice in one run.
