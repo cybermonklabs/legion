@@ -102,8 +102,8 @@ func TestTheAdoptionChecksOutATasksWorkingCopyWhoseCheckoutDidNotRun(t *testing.
 // recording jj that runs no real binary. A refusal before the lock answers with the branch error,
 // never mentions the lock, logs no wait for the lock, and runs no jj command.
 //
-// Its controls are adoptionDir moved after lockWorkspace in runAdoption and startsAtBranch moved
-// after lockWorkspace in runStartAtBranch (which fail all three rows).
+// Its controls are lockWorkspace taken before workspace.TaskDir in adoptionDir and startsAtBranch
+// moved after lockWorkspace in runStartAtBranch (which fail all three rows).
 func TestABranchRefusalRunsNoJJAndWaitsForNoWorkspaceLock(t *testing.T) {
 	rows := []struct {
 		name    string
@@ -223,7 +223,7 @@ func TestTheReviewersAdoptionOfATasksBranchTakesItsWorkingCopyInTheIssuesClone(t
 	pod := newTaskPod(t)
 	reviewDir := pod.withReviewClone(t)
 	warmed := &warmedDirs{}
-	p := pod.shimAt(t, reviewDir, warmed.record)
+	p, _ := pod.shimAt(t, reviewDir, warmed.record)
 
 	for _, branch := range []string{"legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
 		got := pod.adopt(t, p, branch)
@@ -256,7 +256,7 @@ func TestTheReviewersAdoptionOfATasksBranchTakesItsWorkingCopyInTheIssuesClone(t
 		t.Run("own clone for branch "+branch, func(t *testing.T) {
 			ownPod := newTaskPod(t)
 			ownReview := ownPod.withReviewClone(t)
-			rp := ownPod.shimAt(t, ownReview, nil)
+			rp, _ := ownPod.shimAt(t, ownReview, nil)
 			if got := ownPod.adopt(t, rp, branch); !got.OK {
 				t.Fatalf("the reviewer's adoption of %q answered %#v", branch, got)
 			}
@@ -371,12 +371,13 @@ func (pod *taskPod) withReviewClone(t *testing.T) string {
 // warm-up, and answers the daemon's end of its stream.
 func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
 	t.Helper()
-	return pod.shimAt(t, pod.issue, warm)
+	p, _ := pod.shimAt(t, pod.issue, warm)
+	return p
 }
 
 // shimAt runs a shim whose LEGION_WORKSPACE is dir, with warm as its CodeGraph warm-up, and
-// answers the daemon's end of its stream.
-func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
+// answers the daemon's end of its stream and the shim, whose log a caller reads.
+func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time)) (*peer, *running) {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -385,10 +386,10 @@ func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, 
 	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+dir)
 	cfg.WarmCodegraph = warm
-	run(t, cfg, newClock())
+	shim := run(t, cfg, newClock())
 	p := daemon.accept(t)
 	p.open(t)
-	return p
+	return p, shim
 }
 
 // adopt sends one adoption of branch under the fixture's App identity and answers the shim's

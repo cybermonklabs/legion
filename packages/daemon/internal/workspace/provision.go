@@ -514,9 +514,10 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 // a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
 // start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A pane's or a pod's shim provisions it at every adoption in
+// it, holding no credential of provisioning's, through ProvisionLockedTask: the fetch goes through
+// the clone's own origin and its credential helper, which the issue's provisioning wrote, and brings
+// that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as
@@ -525,7 +526,7 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 // checkout that a stop or a bound cut short is finished by the next. The issue's own branch is
 // refused: its working copy is Provision's.
 //
-// Two provisions of one working copy take turns on its own lock (lockTaskCopy), which a provision
+// Two provisions of one working copy take turns on its own lock (LockTaskCopy), which a provision
 // takes first, before any jj or git command on the working copy and before the clone's lock, and
 // holds to its return, through the checkout. A checkout holds jj's lock of the working copy for as
 // long as CheckoutTimeout, and every jj command that may snapshot a working copy takes jj's git
@@ -562,6 +563,37 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 // steps before it (CheckoutTimeout says how long one took), so the caller names a context that ends
 // with its own life, not with that bound.
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return provisionTask(ctx, checkout, run, issueWorkspace, branch, log, false)
+}
+
+// ProvisionLockedTask is ProvisionTask for a caller that holds the working copy's lock already
+// (LockTaskCopy), from before this call until its own last command on the working copy has ended,
+// and that brings a working copy that is there up to date itself: a role's adoption in the task's
+// working copy (internal/shim's adoptionDir). It takes that lock no second time, and on a whole
+// working copy that is there it runs no `jj workspace update-stale`: on a stale working copy that
+// update would leave the edits no jj command had recorded in a commit its caller could not name,
+// and on a fresh one it would snapshot the working copy. The adoption reads the working copy's
+// freshness with no snapshot after this returns, updates it only where it reads it stale, and names
+// each commit that update leaves such edits in. Every other step is ProvisionTask's, in its order:
+// the clone's lock; the reset of a marked unfinished working copy; the restore of the git worktree
+// entry of a working copy that is there, or the fetch and add of a new one; the lock of the git
+// worktree entry; and the checkout, under checkout for CheckoutTimeout. With no update before it,
+// the restore of a pruned git worktree entry writes git's HEAD where jj's view records it for the
+// working copy (restoredHead), which is where jj left it before another workspace's rewrite made
+// the working copy stale, so the adoption's update after it reads no checkout made in git.
+//
+// The one working copy that is there and that it does update is one whose checkout did not finish
+// and that carries no checkout marker, so it was not reset: it holds no sparse pattern, so no file
+// of its tree is on disk and a snapshot of it takes in nothing, and no edit can be lost to the
+// update. That update runs once the clone's lock is let go and before the checkout, so `jj sparse
+// reset` never meets a stale working copy, which it refuses as every ordinary jj command does.
+func ProvisionLockedTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return provisionTask(ctx, checkout, run, issueWorkspace, branch, log, true)
+}
+
+// provisionTask is ProvisionTask, and where held is ProvisionLockedTask: its caller holds the
+// working copy's lock and brings a working copy that is there up to date itself.
+func provisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string), held bool) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -585,11 +617,13 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
-	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
-	if err != nil {
-		return Workspace{}, err
+	if !held {
+		unlockCopy, err := LockTaskCopy(ctx, task.Dir, log)
+		if err != nil {
+			return Workspace{}, err
+		}
+		defer unlockCopy()
 	}
-	defer unlockCopy()
 	if err := clearStaleAside(task.Dir, nil); err != nil {
 		return Workspace{}, err
 	}
@@ -599,8 +633,10 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	// update-stale can wait for jj's lock of the working copy, held by a jj command of the task's
 	// role, so it runs before the clone's lock is taken, and before the restore of the git worktree
-	// entry, as Provision runs it.
-	if exists {
+	// entry, as Provision runs it. A caller that holds the working copy's lock (ProvisionLockedTask)
+	// updates a whole working copy itself, and only where it reads it stale; one whose checkout did
+	// not finish is updated below, before its checkout.
+	if exists && !held {
 		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -645,6 +681,14 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	store.unlock()
 	if marked {
 		if err := deleteResetAside(task.Dir, nil); err != nil {
+			return Workspace{}, err
+		}
+	}
+	// A held working copy that is there and whose checkout did not finish holds no sparse pattern,
+	// so the update can take no edit off the disk: it brings the working copy up to date before its
+	// checkout, which a stale working copy refuses. A whole one is left to the caller (above).
+	if held && exists && unfinished {
+		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
 	}

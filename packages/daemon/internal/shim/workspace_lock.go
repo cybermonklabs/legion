@@ -9,22 +9,51 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The two locks the shim takes in the workspace its role works in. The adoption's commands run
-// with --ignore-working-copy (runAdoption), so they take no lock of jj's: jj takes its
-// working-copy lock only to snapshot the working copy or to write it. A jj command that snapshots
-// this same workspace could then run beside the adoption, and one that loaded the repository
-// before the adoption's change and commits after it commits a sibling operation, which the next
-// load merges with the change's: @'s change is then divergent, @ is one of its commits, and the
-// working copy records the snapshot's tree.
+// The locks the shim takes in the working copies its role works in: the role's workspace
+// (LEGION_WORKSPACE: the issue's own, or a reviewer's clone) and the working copy of each task of
+// the issue, beside the issue's own (adoptionDir). The adoption's commands run with
+// --ignore-working-copy (runAdoption), so they take no lock of jj's: jj takes its working-copy lock
+// only to snapshot the working copy or to write it. A jj command that snapshots this same working
+// copy could then run beside the adoption, and one that loaded the repository before the
+// adoption's change and commits after it commits a sibling operation, which the next load merges
+// with the change's: @'s change is then divergent, @ is one of its commits, and the working copy
+// records the snapshot's tree.
 //
-// The workspace lock is the shim's own (lockWorkspace): the adoption, the workspace read and the
-// start at the branch each hold it from before their first jj command until their last one has
-// ended, so none of them starts while another runs, in this role's shim or in another role's,
-// since every role of an issue works the one workspace. That closes the daemon's own triggers: the
-// workspace read and the start at the branch snapshot, the start writes the working copy too, and
-// the daemon sends each with no order against an adoption.
+// So each working copy has one lock, which every frame of the shim's that writes or snapshots that
+// working copy holds from before its first jj or git command there until its last one there has
+// ended, so none of them starts while another runs, in this role's shim or in another role's: every
+// role of a task works that task's working copy, and every role of the issue's own branch the
+// issue's workspace.
+//
+// In the role's workspace that lock is the workspace lock, the shim's own (lockWorkspace): the
+// adoption, the workspace read and the start at the branch each hold it. That closes the daemon's
+// own triggers: the workspace read and the start at the branch snapshot, the start writes the
+// working copy too, and the daemon sends each with no order against an adoption.
+//
+// In a task's working copy it is the lock every provision of that working copy takes, the flock
+// of the file beside it (lockTaskCopy, workspace.LockTaskCopy), and no second lock: the adoption
+// there takes it before any jj or git command on that working copy, holds it across the
+// provision (workspace.ProvisionLockedTask) and its whole run, and lets it go once its last command
+// has ended. The workspace read's snapshot of that working copy
+// (workspace.SnapshotTaskWorkingCopies) only tries it, and where another holds it refuses the read
+// rather than snapshot beside the adoption's change. The start at the branch never runs there
+// (startsAtBranch).
+//
+// The locks are taken in one order, so no two frames wait on each other. The workspace read holds
+// the issue's workspace lock and only tries each task's lock, never waiting for one. An adoption
+// in a task's working copy takes that task's lock alone, and never the issue's. An adoption in the
+// issue's workspace takes the issue's workspace lock alone. The start at the branch, which runs
+// only in the issue's workspace (startsAtBranch), takes the issue's workspace lock alone. So the
+// read is the one frame that holds two of these locks at once, and its second is a try. Under a
+// task's lock the adoption's provision waits for the clone's lock (workspace.CloneLock), as every
+// provision of a task's working copy does, and nothing that holds the clone's lock waits for a
+// task's lock. A frame waits for jj's working-copy lock only while it holds its own
+// (awaitWorkingCopy), and no jj command waits for a lock of the shim's, so that wait ends once the
+// jj command that holds jj's lock has.
 //
 // jj's working-copy lock is jj's (awaitWorkingCopy): the adoption takes it as jj does and lets it
 // go at once, before its first jj command and again before the check after its change. jj holds
@@ -112,14 +141,15 @@ func remaining(ctx context.Context) time.Duration {
 	return time.Until(deadline).Round(time.Millisecond)
 }
 
-// lockWorkspace takes the workspace lock for one frame, what ("adoption", "workspace read",
-// "start at the branch"), and answers the release the frame calls once its last jj command has
-// ended. A frame that finds the lock held writes one line to the shim's log as it starts to wait.
-// The wait is bounded by the frame's budget (opened.ctx), and one that the budget ends refuses the
-// frame with a reason that names the lock and the wait, before the frame has run any jj command:
-// the daemon sends a refused adoption again at its next sweep, reads a refused workspace read as a
-// read that failed, and reads a refused start as the shim's refusal of it
-// (runtime.ErrStartAtRefused).
+// lockWorkspace takes the workspace lock of the role's workspace (opened.dir, which
+// LEGION_WORKSPACE names) for one frame, what ("adoption", "workspace read", "start at the
+// branch"), and answers the release the frame calls once its last jj command has ended. A task's
+// working copy has a lock of its own instead (lockTaskCopy). A frame that finds the lock held
+// writes one line to the shim's log as it starts to wait. The wait is bounded by the frame's budget
+// (opened.ctx), and one that the budget ends refuses the frame with a reason that names the lock and
+// the wait, before the frame has run any jj command: the daemon sends a refused adoption again at
+// its next sweep, reads a refused workspace read as a read that failed, and reads a refused start as
+// the shim's refusal of it (runtime.ErrStartAtRefused).
 func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error) {
 	path := filepath.Join(opened.dir, ".jj", workspaceLock)
 	began := time.Now()
@@ -135,6 +165,33 @@ func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error
 		return nil, fmt.Errorf("worker-shim: the shim ended while the %s waited for the workspace lock %s", what, path)
 	case err != nil:
 		return nil, fmt.Errorf("worker-shim: take the workspace lock %s for the %s: %w", path, what, err)
+	}
+	return release, nil
+}
+
+// lockTaskCopy takes the lock of the working copy of a task at dir for the adoption in it, the
+// flock of the file beside it that every provision of that working copy takes too
+// (workspace.LockTaskCopy), and answers the release the adoption calls once its last jj command has
+// ended. The workspace read's snapshot of that working copy tries the same lock, so a read sent
+// while the adoption holds it refuses rather than snapshot beside it. An adoption that finds the
+// lock held writes workspace.LockTaskCopy's line to the shim's log as it starts to wait, with how
+// long it waits at most. The wait is bounded by the adoption's budget (opened.ctx), and one that the
+// budget ends refuses the adoption with a reason that names the working copy, the lock's file and
+// the wait, before the adoption has run any jj or git command on that working copy: the daemon
+// sends a refused adoption again at its next sweep.
+func (s *shim) lockTaskCopy(opened openedWorkspace, dir string) (func(), error) {
+	began := time.Now()
+	release, err := workspace.LockTaskCopy(opened.ctx, dir, func(line string) {
+		s.log.Printf("[worker-shim] the adoption waits at most %s: %s", remaining(opened.ctx), line)
+	})
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fmt.Errorf("worker-shim: the lock of the working copy %s was still held when the adoption had waited %s for it, the end of its budget of %s: another adoption in it, provision of it or workspace read's snapshot of it held it all that time; the adoption ran no jj or git command (%w)",
+			dir, time.Since(began).Round(time.Millisecond), opened.budget, err)
+	case errors.Is(err, context.Canceled):
+		return nil, fmt.Errorf("worker-shim: the shim ended while the adoption waited for the lock of the working copy %s (%w)", dir, err)
+	case err != nil:
+		return nil, fmt.Errorf("worker-shim: take the lock of the working copy %s for the adoption: %w", dir, err)
 	}
 	return release, nil
 }

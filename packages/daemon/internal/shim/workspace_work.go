@@ -42,7 +42,11 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // at the branch do: a snapshot that ran beside the adoption's change, with no lock of jj's between
 // them, would commit an operation beside the change's and leave @'s change divergent
 // (runAdoption). A read the lock's wait outlasts its budget for is refused, naming the lock and
-// the wait.
+// the wait. The snapshot of a task's working copy takes that working copy's own lock as a try
+// (workspace.SnapshotTaskWorkingCopies), never a wait, since the read holds the workspace lock
+// meanwhile (workspace_lock.go): an adoption in that working copy holds its lock for its whole run,
+// and a read that meets one refuses, naming the working copy and its lock, rather than snapshot it
+// beside the adoption's change.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {

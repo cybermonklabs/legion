@@ -123,8 +123,9 @@ func (s *shim) drainCommands() {
 // is the workspace's, or, for an adoption, the working copy of a task beside the issue's
 // (adoptionDir, in). run runs a command within the whole budget; the adoption's `jj workspace
 // update-stale` runs within less, which leaves the reads after it a reserve of the budget
-// (updateReserve). ctx bounds the work beside those commands too (workspace.ProvisionTask of a
-// task's working copy), and the waits for the workspace's locks end with it (workspace_lock.go).
+// (updateReserve). ctx bounds the work beside those commands too (workspace.ProvisionLockedTask
+// of a task's working copy, but for its checkout), and the waits for the working copies' locks end
+// with it (workspace_lock.go).
 type openedWorkspace struct {
 	dir    string
 	jj     string
@@ -263,7 +264,8 @@ const adoptionRounds = 3
 
 // runAdoption runs the adoption under the requested identity and budget, with PATH's jj
 // (openWorkspace): the one the pane's own shell runs, since no runtime pins a jj on a pane or pod.
-// It runs in the working copy adoptionDir names for the request's branch. Every role of a task
+// It runs in the working copy adoptionDir names for the request's branch, which adoptionDir locks
+// and, for a task's working copy, provisions under that lock first. Every role of a task
 // shares its working copy, so a working copy the previous role left described (its pushed commit)
 // is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
 // its work would land in the previous role's commit, authored by the previous role's App. One read
@@ -278,10 +280,14 @@ const adoptionRounds = 3
 // fails the adoption only where its second command writes an operation, after which jj resets git's
 // HEAD state and index (the metaedit's `Failed to reset Git HEAD state`); the read writes neither.
 // And the commands take no jj working-copy lock, so a jj command that snapshots this same workspace
-// is not held back by them: the adoption takes the workspace lock for its whole run, which keeps
-// the daemon's workspace read, a start at the branch and any other adoption out (lockWorkspace),
-// and it waits for jj's working-copy lock before its first jj command and before the check after
-// its change, so a snapshot that holds that lock commits first (awaitWorkingCopy).
+// is not held back by them: the adoption holds the lock of the working copy it runs in for its
+// whole run (adoptionDir), which keeps out every other frame that writes or snapshots that working
+// copy: in the issue's own working copy the workspace lock keeps the daemon's workspace read, a
+// start at the branch and any other adoption out (lockWorkspace), and in a task's working copy that
+// working copy's own lock keeps any other adoption or provision of it out, and the workspace read's
+// snapshot of it, which only tries the lock, refuses instead (lockTaskCopy). It waits for jj's
+// working-copy lock before its first jj command and before the check after its change, so a
+// snapshot that holds that lock commits first (awaitWorkingCopy).
 //
 // A stale working copy, which jj refuses every ordinary command in, is brought up to date first:
 // the freshness check reads it with no snapshot (readFreshness), and only a working copy it reads
@@ -335,12 +341,12 @@ const adoptionRounds = 3
 // repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
 // configuration (workspace.RunCommand). Every one runs through the same run under the one budget,
 // the update to that budget less a reserve the reads after it take (updateReserve), and the waits
-// for the locks inside it too. A failure is answered in workspace.RunCommand's words, which name
-// the command and its exit or its timeout, with jj's standard error: the daemon decides what a
-// failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
-// refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace). A frame that
-// names a branch of another issue is refused before any command runs and before the workspace
-// lock is taken (adoptionDir).
+// for the locks and the provision of a task's working copy, but for its checkout, inside it too
+// (adoptionDir). A failure is answered in workspace.RunCommand's words, which name the command and
+// its exit or its timeout, with jj's standard error: the daemon decides what a failed adoption
+// means. A shim without LEGION_WORKSPACE was not started by a runtime, and refuses; a PATH without
+// jj refuses naming jj and the PATH searched (openWorkspace). A frame that names a branch of another
+// issue is refused before any command runs and before any lock is taken (adoptionDir).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (edits []string, err error) {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
@@ -349,16 +355,12 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (edits []string, e
 		return nil, err
 	}
 	defer done()
-	dir, err := s.adoptionDir(opened.ctx, budget, opened.jj, opened.dir, request.Branch)
-	if err != nil {
-		return nil, err
-	}
-	opened = opened.in(dir)
-	unlock, err := s.lockWorkspace(opened, "adoption")
+	dir, unlock, err := s.adoptionDir(opened, request.Branch)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	opened = opened.in(dir)
 	// check waits for jj's working-copy lock (when is where the wait's line says it waits) and
 	// then reads whether the working copy is fresh. A check that cannot read that (readFreshness)
 	// writes one warning line and refuses the adoption, both naming which check it is.
@@ -496,45 +498,68 @@ func (o openedWorkspace) adopted(request shimwire.AdoptWorkingCopy) (found strin
 	}
 }
 
-// adoptionDir is the working copy the adoption of branch runs in, derived from the role's
-// workspace dir (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: dir itself
-// for "" — the frame of a daemon before the branch — and for the issue's own branch (so a reviewer
-// keeps adopting its own clone for either), and the task's working copy beside the issue's own
-// workspace otherwise (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace,
-// so nothing is built on the reviewer's clone); a branch of another issue is refused. A task's
-// working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
-// PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
-// the working copy where it is not there, a workspace of the issue's clone on the task's branch as
-// origin has it, and brings one that is there up to date, so a checkout that the adoption's budget
-// or a stop of the shim cut short, which leaves a registered working copy with no file, is
-// finished by the next adoption. The wait for the clone's lock and each command before the
-// checkout hold the adoption's context and budget (ctx, budget); the checkout holds
+// adoptionDir is the working copy the adoption of branch runs in, with that working copy's lock
+// taken, and the release the adoption calls once its last command has ended. The working copy is
+// derived from the role's workspace (LEGION_WORKSPACE, opened.dir) and the branch, never from a
+// path the daemon sends: the role's workspace itself for "" — the frame of a daemon before the
+// branch — and for the issue's own branch (so a reviewer keeps adopting its own clone for either),
+// and the task's working copy beside the issue's own workspace otherwise
+// (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace, so nothing is built
+// on the reviewer's clone). A branch of another issue is refused by that derivation
+// (workspace.TaskDir), before any lock is taken and before any command runs.
+//
+// The lock is the working copy's own, one for each working copy (workspace_lock.go): the
+// workspace lock of the role's workspace (lockWorkspace), and for a task's working copy the lock
+// every provision of it takes (lockTaskCopy), which adoptionDir takes before any jj or git command
+// on that working copy, and which the adoption then holds across the provision and its whole run.
+//
+// A task's working copy goes through workspace.ProvisionLockedTask at every adoption, under that
+// lock, with the git and jj of PATH, started through the shim's guard as every child it waits for
+// is (shim.children): it makes the working copy where it is not there, a workspace of the issue's
+// clone on the task's branch as origin has it, and checks out one that is there where its checkout
+// did not finish, which leaves a registered working copy with no file, so a checkout that the
+// adoption's budget or a stop of the shim cut short is finished by the next adoption. It runs no
+// `jj workspace update-stale` on a whole working copy that is there: the adoption's freshness check
+// reads that working copy after it, and the adoption updates it only where the check reads it
+// stale, naming the commits that hold the edits no jj command had recorded (runAdoption). Only a
+// working copy whose checkout did not finish, which holds no file of its tree and so no edit, is
+// updated by the provision itself, before its checkout. The waits for the working copy's lock and
+// the clone's lock, and each command before the checkout, end with the adoption's budget
+// (opened.ctx, whose deadline is the end of the budget runAt's commands end at); the checkout holds
 // workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
 // shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
-// next command, as the daemon, which waits for the budget, has read it, and the next adoption
-// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
+// next command, as the daemon, which waits for the budget, has read it, and the next adoption finds
+// the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
 // (warmCodegraphOf).
-func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
-	if branch == "" {
-		return dir, nil
+func (s *shim) adoptionDir(opened openedWorkspace, branch string) (string, func(), error) {
+	issue := workspace.IssueWorkspace(opened.dir)
+	task := issue
+	if branch != "" {
+		var err error
+		if task, err = workspace.TaskDir(issue, branch); err != nil {
+			return "", nil, fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
+		}
 	}
-	issue := workspace.IssueWorkspace(dir)
-	target, err := workspace.TaskDir(issue, branch)
-	if err != nil {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
-	}
-	if target == issue {
-		return dir, nil
+	if task == issue {
+		unlock, err := s.lockWorkspace(opened, "adoption")
+		if err != nil {
+			return "", nil, err
+		}
+		return opened.dir, unlock, nil
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
-		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
+		return "", nil, fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
-	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	unlock, err := s.lockTaskCopy(opened, task)
 	if err != nil {
-		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
+		return "", nil, err
 	}
-	s.warmCodegraphOf(task.Dir)
-	return task.Dir, nil
+	run := workspace.NewRunner(s.children.Starter(), opened.budget, map[string]string{"git": git, "jj": opened.jj})
+	if _, err := workspace.ProvisionLockedTask(opened.ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) }); err != nil {
+		unlock()
+		return "", nil, fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
+	}
+	s.warmCodegraphOf(task)
+	return task, unlock, nil
 }

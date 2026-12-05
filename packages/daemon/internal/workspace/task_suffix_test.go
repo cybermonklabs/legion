@@ -18,7 +18,7 @@ import (
 var besideWorkingCopies = map[string]bool{
 	// Remove renames a working copy aside to its directory and this suffix (removingPath).
 	"removingSuffix": true,
-	// The file whose flock is a task's working copy's lock, beside it (lockTaskCopy).
+	// The file whose flock is a task's working copy's lock, beside it (LockTaskCopy).
 	"taskCopyLockSuffix": true,
 	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
 	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.

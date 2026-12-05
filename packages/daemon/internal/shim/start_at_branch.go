@@ -44,7 +44,9 @@ func (s *shim) startAtBranch(request shimwire.StartAtBranch) {
 // has ended (lockWorkspace), as the adoption and the read do: a snapshot that ran beside the
 // adoption's change, with no lock of jj's between them, would commit an operation beside the
 // change's and leave @'s change divergent (runAdoption). A start the lock's wait outlasts its
-// budget for is refused, naming the lock and the wait.
+// budget for is refused, naming the lock and the wait. It runs only in that workspace, never in a
+// task's working copy (startsAtBranch), so the workspace lock is the one lock it takes
+// (workspace_lock.go).
 func (s *shim) runStartAtBranch(request shimwire.StartAtBranch) (runtime.StartedAt, error) {
 	opened, done, err := s.openWorkspace("start", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {

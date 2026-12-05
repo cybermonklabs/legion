@@ -90,9 +90,9 @@ func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *t
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
 
-	unlock, err := lockTaskCopy(ctx, task.Dir, func(string) {})
+	unlock, err := LockTaskCopy(ctx, task.Dir, func(string) {})
 	if err != nil {
-		t.Fatalf("lockTaskCopy: %v", err)
+		t.Fatalf("LockTaskCopy: %v", err)
 	}
 	var taskLogCalls int
 	runIn := func(dir string, args ...string) (string, error) {

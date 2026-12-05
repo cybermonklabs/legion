@@ -534,7 +534,7 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 }
 
 // While a first provision of a task's working copy runs its checkout, a second provision of the
-// same working copy waits on the working copy's own lock (lockTaskCopy), running no git and no jj,
+// same working copy waits on the working copy's own lock (LockTaskCopy), running no git and no jj,
 // and a provision of another task's working copy of the same clone runs to its end. The first's
 // checkout holds jj's lock of the working copy as a long checkout does: its jj wrapper, at `jj
 // sparse reset`, takes that lock as jj 0.46 takes it (TestHelperProvision's "hold-working-copy"),
@@ -619,7 +619,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 
 // A provision whose update-stale waits for jj's lock of the working copy holds no clone's lock while
 // it waits. A jj command of the task's own role can hold that lock, and a provision runs
-// update-stale under the working copy's own lock (lockTaskCopy) alone, before it takes the clone's
+// update-stale under the working copy's own lock (LockTaskCopy) alone, before it takes the clone's
 // (CloneLock). The first process holds jj's lock of the working copy, as jj 0.46 takes it
 // (TestHelperProvision's "hold-working-copy"), standing in for that command, and the row proves
 // that premise: while the first holds, the test's `jj status` in the working copy has not ended
@@ -688,7 +688,7 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 }
 
 // The wait for the lock of a task's working copy ends with its caller's context: a provision of the
-// working copy while another holder keeps that lock (lockTaskCopy) is refused once its context
+// working copy while another holder keeps that lock (LockTaskCopy) is refused once its context
 // ends, naming the working copy, the lock's file and the context's reason; it runs no git and no
 // jj, which the runner records, and makes nothing. It holds no other lock after: the clone's lock is
 // free, and a provision of another task's working copy of the clone then runs to its end, while the
@@ -710,7 +710,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	letGo, err := lockTaskCopy(context.Background(), dir, req.Log)
+	letGo, err := LockTaskCopy(context.Background(), dir, req.Log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +742,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	}
 	spent, spend := context.WithCancel(context.Background())
 	spend()
-	if again, err := lockTaskCopy(spent, dir, req.Log); err == nil {
+	if again, err := LockTaskCopy(spent, dir, req.Log); err == nil {
 		again()
 		t.Errorf("the lock of the working copy %s was free after the refused wait, while its holder keeps it", dir)
 	}
