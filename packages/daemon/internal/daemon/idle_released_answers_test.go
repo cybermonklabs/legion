@@ -199,8 +199,10 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 	}))
 	t.Cleanup(listener.Close)
 
+	// The gate reads the supervisor the outbox runs against, which holdForCyberPolicy's restart
+	// replaces.
 	gate := newAnswerGate(&launchChecks{}, func(token claim.Token) (supervise.ClaimView, bool) {
-		held, ok := sup.Machine(token)
+		held, ok := runner.supervisor.Machine(token)
 		if !ok {
 			return supervise.ClaimView{}, false
 		}
@@ -627,11 +629,17 @@ func TestIdleReleasedAgentsWakeRowIsWrittenOnceAndThePauseHoldsIt(t *testing.T) 
 	}
 }
 
-// failForCyberPolicy has the released implementer woken, as a wake row resumes it
-// (supervise.RequestRuleResume), registered and ready on its session, and then failed by a turn
-// OpenAI refused for cyber policy (claim.TurnCodeCyberPolicy), which holds the claim
-// (supervise.Claim.HeldForCyberPolicy).
-func (r *releasedRig) failForCyberPolicy() {
+// holdForCyberPolicy has the released implementer woken, as a wake row resumes it
+// (supervise.RequestRuleResume), registered and ready on its session, and failed by a turn its
+// plugin reports the provider refused with a 400 that cannot clear. It then holds the claim as a
+// daemon before main's #6963 left a claim after OpenAI's cyber-policy refusal, which this daemon
+// still honours: the store takes the claim failed under supervise.CauseCyberPolicy, with that
+// daemon's sentence, on its session (heldForCyberPolicy), and the daemon's supervisor starts again
+// over the store, as the boot restores a claim (supervisor.restore), so the claim's machine and
+// the view the answer gate reads hold it (supervise.Claim.HeldForCyberPolicy). Since #6963 that
+// refusal fails no claim (supervise's classifyProviderError); supervise's own holdForCyberPolicy
+// builds the hold the same way.
+func (r *releasedRig) holdForCyberPolicy() {
 	r.t.Helper()
 	if err := r.machine.Handle(r.ctx, supervise.RequestRuleResume{Claim: r.token, Reason: "a wake for a delivery the daemon holds for the implementer"}); err != nil {
 		r.t.Fatalf("wake the implementer: %v", err)
@@ -640,14 +648,56 @@ func (r *releasedRig) failForCyberPolicy() {
 	for _, request := range []supervise.Event{
 		supervise.RequestRegister{Claim: r.token, Generation: generation, Session: releasedSession, SessionFile: r.path},
 		supervise.RequestReady{Claim: r.token, Generation: generation, Session: releasedSession},
-		supervise.RequestTurnOutcome{Claim: r.token, Generation: generation, Sequence: 1, Refused: true,
-			Message: "cyber_policy: synthetic refusal text", Unprompted: true, Code: claim.TurnCodeCyberPolicy},
+		supervise.RequestTurnOutcome{Claim: r.token, Generation: generation, Sequence: 1, Refused: true, HTTPStatus: 400,
+			Message: "400 the provider refused the reminder's turn", Unprompted: true},
 	} {
 		if err := r.machine.Handle(r.ctx, request); err != nil {
 			r.t.Fatalf("%T of the woken implementer: %v", request, err)
 		}
 	}
-	if held := r.machine.Claim(); !held.HeldForCyberPolicy() || held.Session != releasedSession {
+	old := r.runner.supervisor
+	claims, ok := old.deps.Store.(*outboxClaimStore)
+	if !ok {
+		r.t.Fatalf("the rig's claim store is %T, want the outbox's fake", old.deps.Store)
+	}
+	failed, found, err := claims.ReadClaim(r.ctx, r.token)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseProviderError ||
+		failed.Session != releasedSession {
+		r.t.Fatalf("the stored implementer is %s (%q) on %q (found %t, %v), want it failed for a provider error on its session",
+			failed.State, failed.FailureCause, failed.Session, found, err)
+	}
+	held := heldForCyberPolicy(failed)
+	held.Generation, held.Session, held.SessionFile = failed.Generation, failed.Session, failed.SessionFile
+	if err := claims.PutClaim(r.ctx, held); err != nil {
+		r.t.Fatalf("store the implementer held for cyber policy: %v", err)
+	}
+
+	// The supervisor stops and starts again: a supervisor of its own, with the same dependencies
+	// and a connection set of its own, restores the architect's and the implementer's claims as the
+	// store reads them back, and the outbox and the answer gate read it from here on.
+	var stored []supervise.Claim
+	for _, token := range []claim.Token{mustClaimToken(r.t, releasedIssue, claim.RoleArchitect), r.token} {
+		c, found, err := claims.ReadClaim(r.ctx, token)
+		if err != nil || !found {
+			r.t.Fatalf("read the stored claim %s (found %t): %v", token, found, err)
+		}
+		stored = append(stored, c)
+	}
+	deps := old.deps
+	old.stop()
+	sup := newSupervisor(context.Background(), nil, "legion", r.t.TempDir(), quietLogger())
+	deps.Conns = fake.NewConns()
+	sup.deps = deps
+	r.t.Cleanup(sup.stop)
+	if _, err := sup.restore(r.ctx, stored); err != nil {
+		r.t.Fatalf("restore the stored claims: %v", err)
+	}
+	machine, found := sup.Machine(r.token)
+	if !found {
+		r.t.Fatal("the restarted supervisor holds no implementer claim")
+	}
+	r.runner.supervisor, r.machine = sup, machine
+	if held := r.machine.View(); !held.HeldForCyberPolicy() || held.Session != releasedSession {
 		r.t.Fatalf("the implementer is %s (%q) on %q, want it held for cyber policy on its session", held.State, held.FailureCause, held.Session)
 	}
 }
@@ -688,19 +738,20 @@ func (r *releasedRig) noticesOfKind(kind record.NoticeKind) []queuedNotice {
 }
 
 // A person's answer to the released agent's ask that also asks is held on its question for the
-// agent's wake. When the claim is woken, runs, and is held for OpenAI's cyber-policy refusal
-// before the loop takes the question, no model is called and nothing wakes the agent: no start of
-// the daemon's own launches a held claim's agent. The decision is queued as the agent-decision
-// notice it would have been for an agent that was not released, routed as such a notice is (to
-// the architect that holds its role), and the question goes to the controller as an
-// agent-question notice with the reason held_for_cyber_policy. The control is
+// agent's wake. When the claim is woken, runs, and is held for cyber policy before the loop takes
+// the question — as a daemon before main's #6963 left a claim after OpenAI's cyber-policy
+// refusal, which this daemon still honours (holdForCyberPolicy) — no model is called and nothing
+// wakes the agent: no start of the daemon's own launches a held claim's agent. The decision is
+// queued as the agent-decision notice it would have been for an agent that was not released,
+// routed as such a notice is (to the architect that holds its role), and the question goes to the
+// controller as an agent-question notice with the reason held_for_cyber_policy. The control is
 // TestIdleReleasedAgentsDecisionThatAlsoAsksWakesItOnceItsAnswerIsIn: the same answer for a
 // released claim that is not held is answered and given through one wake row.
 func TestIdleReleasedAgentsDecisionReachesTheArchitectOnceItsClaimIsHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	r := newReleasedRig(t, stopByIdleRelease)
 	r.handOff(releasedAnswer("Use B. Why did you implement A?"))
-	r.failForCyberPolicy()
+	r.holdForCyberPolicy()
 	r.work()
 
 	if states := r.states(); len(r.answered) != 0 || len(states) != 1 || states[0] != string(store.QuestionPassedOn) {
@@ -735,7 +786,8 @@ func (r *releasedRig) wantDecisionToTheArchitect() {
 // A person's decision on the released agent's ask goes to the agent alone, through one
 // agent_message row, which carries it (record.AgentMessage.Decision): a decision that asks
 // nothing at once, and one that also asks once its answer is posted. When the claim fails or
-// retires before that row wakes it — held for OpenAI's cyber-policy refusal, or retired by an
+// retires before that row wakes it — held for cyber policy as a daemon before main's #6963 left a
+// claim after OpenAI's cyber-policy refusal, which this daemon still honours, or retired by an
 // operator's stop — no session of the claim takes the message any more, so the row passes the
 // decision on as the agent-decision notice of an agent that is not released, routed as such a
 // notice is (to the architect that holds its role), and ends. The control is the same row while
@@ -750,7 +802,7 @@ func TestIdleReleasedAgentsDecisionReachesTheArchitectWhenItsClaimEndsBeforeItsW
 			name string
 			end  func(*releasedRig)
 		}{
-			{"held for cyber policy", (*releasedRig).failForCyberPolicy},
+			{"held for cyber policy", (*releasedRig).holdForCyberPolicy},
 			{"retired", func(r *releasedRig) {
 				if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.SuspendedByOperator}); err != nil {
 					r.t.Fatalf("retire the implementer: %v", err)
@@ -827,14 +879,16 @@ func (r *releasedRig) parkRoot() {
 // none more for a redelivery of the hand-off, whichever pass it is: the agent_message row of a
 // decision that asks nothing, the row of one that also asks once its answer is posted, which
 // each find the tree lingering and end undelivered (agentMessage, passUndelivered), and the
-// loop's own pass of a decision held on its question when the claim is held for OpenAI's
-// cyber-policy refusal before the loop takes it (answerloop's passHeld). Asked of the relay at the
+// loop's own pass of a decision held on its question when the claim is held for cyber policy
+// before the loop takes it (answerloop's passHeld), as a daemon before main's #6963 left a claim
+// after OpenAI's cyber-policy refusal, which this daemon still honours. Asked of the relay at the
 // pass, each decision reached nobody.
 func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, text string
-		// held fails the claim for cyber policy before the loop takes the question.
+		// held holds the claim for cyber policy, as a daemon before main's #6963 left it, before
+		// the loop takes the question.
 		held bool
 	}{
 		{name: "the row of a decision that asks nothing"},
@@ -847,7 +901,7 @@ func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t 
 			decided := releasedAnswer(tc.text)
 			r.handOff(decided)
 			if tc.held {
-				r.failForCyberPolicy()
+				r.holdForCyberPolicy()
 			} else {
 				r.work()
 				if messages := r.agentMessages(); len(messages) != 1 || messages[0].Decision == nil || messages[0].Decision.Relayed {
@@ -877,18 +931,20 @@ func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t 
 }
 
 // A session whose content OpenAI refused for cyber policy stays held after the retry that ends
-// its claim's hold (supervise.Claim.CyberPolicySessions). The held phase's retry, which the
-// architect decided, starts the implementer in a new session, and the refused session's
-// conversation stays in the daemon's history under the same token. A person's message to that
-// session, and the architect's message to the role before the new session registers, which the
-// loop answers from the role's newest conversation, the refused one, call no model: each goes to
-// the controller as held_for_cyber_policy, and the refused conversation is not written. The
-// control is a message to the new session once it registered and the daemon released it: it is
-// answered from that conversation.
+// its claim's hold (supervise.Claim.CyberPolicySessions). The claim is held as a daemon before
+// main's #6963 left a claim after that refusal, which this daemon still honours
+// (holdForCyberPolicy). The held phase's retry, which the architect decided, starts the
+// implementer in a new session, and the refused session's conversation stays in the daemon's
+// history under the same token. A person's message to that session, and the architect's message
+// to the role before the new session registers, which the loop answers from the role's newest
+// conversation, the refused one, call no model: each goes to the controller as
+// held_for_cyber_policy, and the refused conversation is not written. The control is a message to
+// the new session once it registered and the daemon released it: it is answered from that
+// conversation.
 func TestACyberPolicyHeldSessionCallsNoModelAfterTheRetryThatStartsANewOne(t *testing.T) {
 	t.Parallel()
 	r := newReleasedRig(t, stopByIdleRelease)
-	r.failForCyberPolicy()
+	r.holdForCyberPolicy()
 	if err := r.machine.Handle(r.ctx, supervise.RequestRetry{Claim: r.token, Decided: true}); err != nil {
 		t.Fatalf("the held phase's retry: %v", err)
 	}
