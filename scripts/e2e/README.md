@@ -4786,7 +4786,7 @@ The model stand-in only replies to that prompt if Claude Code includes the resou
 The headless bridge does not use the terminal's resource catalogue.
 Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
 
-The `normal` profile also starts Oh My Pi with only `bash` and primes a native journal using a synthetic provider bound to `127.0.0.1`.
+The `normal` profile primes a native Oh My Pi journal with `bash` and `write` using a synthetic provider bound to `127.0.0.1`.
 A second Oh My Pi process resumes that journal with the selected release's packed Envoy plugin, a changed system section, and `read` added.
 The browser watches the session before the second prompt.
 The proof checks that the second provider request carries the changed private section and the `read` declaration.

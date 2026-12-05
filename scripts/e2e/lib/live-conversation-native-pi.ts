@@ -127,12 +127,13 @@ export async function nativePiAppendixScenario(
       if (turn === 1) {
         const tools = blocks(data.tools);
         if (
-          tools.length !== 1 ||
-          tools[0]?.name !== "bash" ||
+          tools.length !== 2 ||
+          !tools.some((tool) => tool.name === "bash") ||
+          !tools.some((tool) => tool.name === "write") ||
           !wire.includes(originalName) ||
           !wire.includes(originalWords)
         ) {
-          return new Response("Expected only bash and the original section", { status: 400 });
+          return new Response("Expected bash, write and the original section", { status: 400 });
         }
       } else {
         const additions = input.filter((item) => item.type === "additional_tools");
@@ -231,7 +232,7 @@ export async function nativePiAppendixScenario(
         "--append-system-prompt",
         original,
         "--tools",
-        "bash",
+        "bash,write",
         primePrompt,
       ],
       45_000
@@ -263,7 +264,7 @@ export async function nativePiAppendixScenario(
       "--append-system-prompt",
       changed,
       "--tools",
-      "bash,read",
+      "bash,read,write",
       "-e",
       plugin,
     ]);
