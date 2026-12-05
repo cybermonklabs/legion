@@ -24,7 +24,11 @@ import type { IssueTableActions } from "./issues-table-actions";
 import type { OwnNarrowings } from "./issues-table-chips";
 import { ROW_ACTIONS_WIDTH } from "./issues-table-columns";
 import { ALL_ROWS, ISSUE_ROW_ATTRIBUTE, PAGE_SIZES } from "./issues-table-model";
-import { IssueTableSelection, IssueTableToolbar } from "./issues-table-page";
+import {
+  type IssuePageControls,
+  IssueTableSelection,
+  IssueTableToolbar,
+} from "./issues-table-page";
 import { GroupRow, IssueRow } from "./issues-table-rows";
 import type { IssueTableState } from "./issues-table-state";
 import { OpenedLabelsContext } from "./LabelsGroup";
@@ -183,8 +187,8 @@ export function IssueTableFrame({
   actions: IssueTableActions;
   /** The closed issues are not read yet, so the Status filter does not count Done. */
   closedUnloaded: boolean;
-  /** The page's own controls in the toolbar, in the place of the columns menu. */
-  controls?: ReactNode;
+  /** The page's own controls in the toolbar (`IssuePageControls`), beside the columns menu. */
+  controls?: IssuePageControls;
   /** What the table says when it lists no row and its reader narrowed it by nothing; unset, or
    *  where the reader narrowed it, it says no issues match these filters. */
   empty?: string;

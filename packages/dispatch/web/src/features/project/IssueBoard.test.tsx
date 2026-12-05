@@ -25,6 +25,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -384,8 +385,9 @@ test("Open's Board draws the open statuses, the Icebox rail with its count and t
   expectNoFullListing(listing);
   expect(listing.mock.calls.every(([options]) => options?.open === true)).toBe(true);
 
-  // Show Icebox turns the rail into the Icebox column, with its cards.
-  await user.click(screen.getByRole("button", { name: "Show Icebox" }));
+  // Show Icebox, a check item of the bar's More, turns the rail into the Icebox column, with its
+  // cards.
+  await pressToggle(user, "Show Icebox");
   expect(cardKeys(within(region).getByRole("region", { name: "Icebox" }))).toEqual(["CORE-2"]);
   expect(within(region).queryByRole("region", { name: "Icebox (collapsed)" })).toBeNull();
 });
@@ -454,8 +456,11 @@ test("by Legion phase the Board draws the board's phases and the None rail, and 
     "2None"
   );
   expect(within(region).queryByRole("region", { name: "Done (collapsed)" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Show Icebox" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Lanes" })).toBeDefined();
+  // The bar's More holds Lanes, and no Show Icebox.
+  await userEvent.setup().click(within(bar()).getByRole("button", { name: "More" }));
+  const more = screen.getByRole("menu", { name: "More" });
+  expect(within(more).queryByRole("menuitemcheckbox", { name: "Show Icebox" })).toBeNull();
+  expect(within(more).getByRole("menuitemcheckbox", { name: "Lanes" })).toBeDefined();
   expectNoFullListing(listing);
 });
 
@@ -1294,6 +1299,23 @@ test("a move writes every listing that holds the card at once, and two moves go 
   expect(hook.result.current.error).toBeUndefined();
 });
 
+/** Flips the Board's check item `name`, which its bar keeps in More (`BarAction`'s `checked`), and
+ *  shuts More again by Escape, as a reader does: a check item leaves the menu open. */
+async function pressToggle(user: UserEvent, name: "Lanes" | "Show Icebox"): Promise<void> {
+  await user.click(within(bar()).getByRole("button", { name: "More" }));
+  await user.click(
+    within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", { name })
+  );
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+}
+
+/** The Board's control bar itself: a chip is drawn there and, while the filter panel is open,
+ *  again at the panel's top, which is portalled outside the bar. */
+function bar(): HTMLElement {
+  return controlBar("the Board");
+}
+
 // The control row above the Board: the view's search and the Filters panel, with the Labels
 // picker and the three flags, and a chip for every narrowing that differs from the view's own.
 test("every narrowing that differs from the view's own is a chip, and Clear filters takes them all off", async () => {
@@ -1315,13 +1337,14 @@ test("every narrowing that differs from the view's own is a chip, and Clear filt
     "Status: Todo",
     "Priority: P0",
   ])
-    expect(screen.getByRole("button", { name: `Remove ${chip} filter` })).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Remove Priority: P0 filter" }));
+    expect(within(bar()).getByRole("button", { name: `Remove ${chip} filter` })).toBeDefined();
+  await user.click(within(bar()).getByRole("button", { name: "Remove Priority: P0 filter" }));
   await waitFor(() => expect(routeSearch().has("f.priority")).toBe(false));
   expect(screen.getByRole("button", { name: "Filters · 4" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Clear filters" }));
   await waitFor(() => expect(routeSearch().toString()).toBe("layout=board"));
-  expect(screen.getByRole("button", { name: "Filters · 0" })).toBeDefined();
+  // In the bar's look the trigger says its count only while a narrowing is on.
+  expect(screen.getByRole("button", { name: "Filters" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
@@ -1336,12 +1359,12 @@ test("the Labels picker writes label=, shows its chip, and the cards are the vie
   );
   const region = await boardRegion();
   await waitFor(() => expect(cardKeys(region)).toEqual(["CORE-1", "CORE-2"]));
-  await user.click(screen.getByRole("button", { name: "Filters · 0" }));
+  await user.click(screen.getByRole("button", { name: "Filters" }));
   await user.click(screen.getByRole("button", { name: "Labels" }));
   await user.click(screen.getByRole("option", { name: "docs" }));
   await waitFor(() => expect(routeSearch().getAll("label")).toEqual(["docs"]));
   await waitFor(() => expect(cardKeys(region)).toEqual(["CORE-2"]));
-  expect(screen.getByRole("button", { name: "Remove Label: docs filter" })).toBeDefined();
+  expect(within(bar()).getByRole("button", { name: "Remove Label: docs filter" })).toBeDefined();
   // The view narrows the listing it read: no read names the label.
   expectNoFullListing(listing);
 });
@@ -1354,7 +1377,7 @@ test("the search box is the view's search, and a search the address brings is a 
   );
   const region = await boardRegion();
   await waitFor(() => expect(cardKeys(region)).toEqual(["CORE-1"]));
-  expect(screen.getByRole("button", { name: "Remove Search: guid filter" })).toBeDefined();
+  expect(within(bar()).getByRole("button", { name: "Remove Search: guid filter" })).toBeDefined();
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   expect(search).toHaveValue("guid");
   await user.clear(search);
@@ -1378,11 +1401,13 @@ test("a Filters panel the stored choice opens takes no focus, and only the reade
   expect(trigger).toHaveAttribute("aria-expanded", "true");
   expect(document.activeElement).toBe(document.body);
   expect(storage.writes.filter(([key]) => key === PANEL_CHOICE)).toEqual([]);
+  // The reader's own press closes it, and their next one opens it with the focus in it, on its
+  // first control: the chip of the narrowing that is on, which the panel lists at its top.
   await user.click(trigger);
   await user.click(trigger);
   expect(
     within(screen.getByRole("dialog", { name: "Filters" })).getByRole("button", {
-      name: "Labels · 1",
+      name: "Remove Label: bug filter",
     })
   ).toHaveFocus();
   await user.keyboard("{Escape}");
@@ -2820,7 +2845,7 @@ test("a lane's scroller takes tabindex -1 while it draws a card, and none while 
     "?layout=board"
   );
   await boardRegion();
-  await user.click(screen.getByRole("button", { name: "Lanes" }));
+  await pressToggle(user, "Lanes");
   const p0Lane = await screen.findByRole("region", { name: "P0 lane" });
   const p0 = within(p0Lane).getByTestId("board-lane-scroll-container");
   expect(p0.getAttribute("tabindex")).toBe("-1");
@@ -2860,7 +2885,7 @@ async function lanedBoard(issues: IssueSummary[]) {
   const user = userEvent.setup();
   const drawn = board(issues, "?layout=board");
   await boardRegion();
-  await user.click(screen.getByRole("button", { name: "Lanes" }));
+  await pressToggle(user, "Lanes");
   await screen.findByRole("region", { name: "P0 lane" });
   return { ...drawn, user };
 }
@@ -3080,7 +3105,7 @@ describe("board keymap with pointer focus on a scroll box", () => {
       "?layout=board"
     );
     await boardRegion();
-    await user.click(screen.getByRole("button", { name: "Lanes" }));
+    await pressToggle(user, "Lanes");
     const p0Lane = await screen.findByRole("region", { name: "P0 lane" });
     const scroller = within(p0Lane).getByTestId("board-lane-scroll-container");
     expect(scroller.getAttribute("tabindex")).toBe("-1");

@@ -18,6 +18,7 @@ import type {
   EvalItemRow,
   IssueSummary,
 } from "../web/src/api/types";
+import { barAction, shutMore } from "./filters";
 import {
   type FakeLegionDaemon,
   LEGION_PROJECT,
@@ -513,14 +514,16 @@ export async function columnCount(page: Page, id: string): Promise<number> {
   return Number(((await header.textContent()) ?? "").match(/(\d+)\s*$/)?.[1] ?? Number.NaN);
 }
 
-/** Saves the view the page is on under `name` from the control row's Save view. */
+/** Saves the view the page is on under `name` from the control bar's Save view: a button of its
+ *  line, or an item of its More below 640 px of the bar's width, which is shut again after. */
 export async function saveView(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { exact: true, name: "Save view" }).click();
+  await (await barAction(page, "Save view")).click();
   const panel = page.getByRole("dialog", { name: "Save view" });
   await panel.getByLabel("Name of the view").fill(name);
   await panel.getByRole("button", { exact: true, name: "Save" }).click();
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole("tab", { name: new RegExp(`^${name}(?:,|$)`) })).toBeVisible();
+  await shutMore(page);
 }
 
 /** One request a page made: its method, its address, its status and the bytes of its answer. */

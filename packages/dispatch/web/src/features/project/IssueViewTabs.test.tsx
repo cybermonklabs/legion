@@ -1,14 +1,17 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { LegionBoardHeader } from "../../api/types";
+import { BarAction } from "../../components/BarAction";
+import { ControlRow } from "../../components/ControlRow";
+import { ViewPanel } from "../../components/ViewPanel";
 import {
-  DaemonHint,
+  boardToggle,
   IssueViewTabs,
-  LayoutSwitch,
-  ToggleButton,
-  ViewControls,
+  layoutSwitch,
+  saveViewAction,
+  useDaemonHint,
 } from "./IssueViewTabs";
 import { BUILT_IN_VIEWS, checkViewName, type SavedView } from "./issues-views";
 
@@ -209,18 +212,16 @@ test("every failed read is a line of its own, in one place under the tabs", () =
   ]);
 });
 
-// Save view keeps its room in the control row: it is drawn hidden while the view is its own, so
-// its showing moves nothing, and it shows while the view is changed.
-test("Save view keeps its room while the view is its own, and checks a name before it saves", async () => {
+// Save view is an action of the control bar with a panel of its own (`BarAction`), which the
+// page hands the bar while the view is changed (`IssuesTable.test.tsx` holds when it shows).
+test("Save view opens its panel from the bar, and checks a name before it saves", async () => {
   const user = userEvent.setup();
   const onSave = mock((_name: string) => {});
   const check = (name: string) => checkViewName(name, SAVED);
-  const { rerender } = render(
-    <ViewControls changed={false} check={check} initialName="" onSave={onSave} />
-  );
-  expect(screen.queryByRole("button", { name: "Save view" })).toBeNull();
-  rerender(<ViewControls changed check={check} initialName="" onSave={onSave} />);
-  await user.click(screen.getByRole("button", { name: "Save view" }));
+  render(<BarAction {...saveViewAction({ check, initialName: "", onSave })} />);
+  const trigger = screen.getByRole("button", { name: "Save view" });
+  expect(trigger).toHaveAttribute("data-control", "view-panel");
+  await user.click(trigger);
   const box = screen.getByRole("textbox", { name: "Name of the view" });
   await user.type(box, "Open");
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -237,24 +238,30 @@ test("Save view keeps its room while the view is its own, and checks a name befo
   expect(screen.queryByRole("textbox", { name: "Name of the view" })).toBeNull();
 });
 
+// The layout switch is the bar's switch, and a Board toggle a check item of its More.
 test("the layout switch and a Board toggle say which choice is pressed", async () => {
   const user = userEvent.setup();
   const onLayout = mock((_layout: string) => {});
   const onToggle = mock((_pressed: boolean) => {});
   render(
-    <>
-      <LayoutSwitch layout="table" onLayout={onLayout} />
-      <ToggleButton onChange={onToggle} pressed={false}>
-        Show Icebox
-      </ToggleButton>
-    </>
+    <ControlRow
+      actions={[boardToggle("Show Icebox", false, onToggle)]}
+      switch={layoutSwitch("table", onLayout)}
+    />
+  );
+  expect(screen.getByRole("group", { name: "Layout" })).toHaveAttribute(
+    "data-control",
+    "segmented-control"
   );
   expect(screen.getByRole("button", { name: "Table" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "false");
   await user.click(screen.getByRole("button", { name: "Board" }));
   expect(onLayout).toHaveBeenCalledWith("board");
-  const toggle = screen.getByRole("button", { name: "Show Icebox" });
-  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await user.click(screen.getByRole("button", { name: "More" }));
+  const toggle = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", {
+    name: "Show Icebox",
+  });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
   await user.click(toggle);
   expect(onToggle).toHaveBeenCalledWith(true);
 });
@@ -291,6 +298,18 @@ const hintLines = (panel: HTMLElement) =>
     name.textContent,
     name.nextElementSibling?.textContent,
   ]);
+
+/** The (i) hint the Issues tab hands its control bar (`useDaemonHint`), as the trigger the bar's
+ *  hint slot draws: a `view-panel`. */
+function DaemonHint({
+  header,
+  reading,
+}: {
+  header: LegionBoardHeader | undefined;
+  reading: boolean;
+}): ReactNode {
+  return <ViewPanel {...useDaemonHint(header, reading)} />;
+}
 
 // R1, R2: the (i) hint gives the capacity in use of its cap, the trees and the last read, and no
 // other text: no queue length, and no word "slot".

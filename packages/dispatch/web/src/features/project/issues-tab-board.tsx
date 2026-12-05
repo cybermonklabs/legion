@@ -4,11 +4,12 @@ import type { FilterChip } from "../../components/filter-chips";
 import type { TableAddress } from "../../lib/page-address";
 import { type BoardBy, boardColumns, rankRefusal } from "./board-model";
 import { BoardControlRow, IssueBoard } from "./IssueBoard";
-import { ToggleButton } from "./IssueViewTabs";
+import { boardToggle } from "./IssueViewTabs";
 import type { IssueFiltersState } from "./issue-filters";
 import type { LegionPhaseColumn } from "./issues-legion";
 import { type OwnNarrowings, viewChips } from "./issues-table-chips";
 import type { Item, View } from "./issues-table-model";
+import type { IssuePageControls } from "./issues-table-page";
 import { type IssueTableState, picksOf } from "./issues-table-state";
 
 /** The Board's own toggles, which are the reader's picks for every view of the project. */
@@ -33,11 +34,11 @@ export interface BoardToggles {
 export function IssuesTabBoard({
   address,
   allItems,
+  controls,
   excluded,
   flags,
   hasLegion,
   header,
-  layoutSwitch,
   listsDone,
   loaded,
   name,
@@ -50,18 +51,21 @@ export function IssuesTabBoard({
   state,
   toggles,
   userState,
-  viewControls,
   viewKey,
 }: {
   address: TableAddress<View>;
   /** Every row the view has read, whose labels the Labels picker offers. */
   allItems: readonly Item[];
-  /** The trees the view leaves out (`exclude_tree`), each a chip and a line of the Filters panel. */
+  /** The view's own controls in the control bar, as the table's bar has them: the layout switch,
+   *  Save view while the view is changed, and in a project with a Legion daemon the (i) hint. The
+   *  Board adds its toggles before Save view. */
+  controls: IssuePageControls;
+  /** The trees the view leaves out (`exclude_tree`), each a chip, which the Filters panel lists
+   *  too. */
   excluded: readonly FilterChip[];
   flags: IssueFiltersState;
   hasLegion: boolean;
   header: ReactNode;
-  layoutSwitch: ReactNode;
   /** The view lists done issues, which the Done rail holds. */
   listsDone: boolean;
   loaded: boolean;
@@ -77,8 +81,6 @@ export function IssuesTabBoard({
   state: IssueTableState;
   toggles: BoardToggles;
   userState: UserState | undefined;
-  /** Save view, and in a project with a Legion daemon the (i) hint after it. */
-  viewControls: ReactNode;
   /** The view the reader picked, and whether its first draw is whole (`useTabReads`). */
   viewKey: string;
 }): ReactNode {
@@ -127,22 +129,18 @@ export function IssuesTabBoard({
           ...searched,
           ...viewChips({ columns: table.getAllLeafColumns(), flags, narrowings: excluded, own }),
         ]}
-        controls={
-          <>
-            {layoutSwitch}
-            {/* Icebox and Done are the status Board's own: by Legion phase no drop changes a
-                status, so it draws neither the Icebox rail nor the Done rail. */}
-            {by === "status" ? (
-              <ToggleButton onChange={toggles.setShowIcebox} pressed={toggles.showIcebox}>
-                Show Icebox
-              </ToggleButton>
-            ) : null}
-            <ToggleButton onChange={toggles.setLanes} pressed={toggles.lanes}>
-              Lanes
-            </ToggleButton>
-            {viewControls}
-          </>
-        }
+        controls={{
+          ...controls,
+          actions: [
+            // Icebox and Done are the status Board's own: by Legion phase no drop changes a
+            // status, so it draws neither the Icebox rail nor the Done rail.
+            ...(by === "status"
+              ? [boardToggle("Show Icebox", toggles.showIcebox, toggles.setShowIcebox)]
+              : []),
+            boardToggle("Lanes", toggles.lanes, toggles.setLanes),
+            ...(controls.actions ?? []),
+          ],
+        }}
         groupBy={
           hasLegion
             ? {
@@ -152,7 +150,6 @@ export function IssuesTabBoard({
             : undefined
         }
         labelOptions={labelOptions}
-        narrowings={excluded}
         onClear={onClear}
         onSearch={setSearch}
         search={search}

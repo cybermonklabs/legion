@@ -30,12 +30,9 @@ import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
-import { DisplayMenu } from "../../components/DisplayMenu";
-import { type FilterChip, filterChips } from "../../components/filter-chips";
+import type { FilterChip } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { Pill, StatusPill } from "../../components/Pill";
-import { SearchBox } from "../../components/SearchBox";
 import { Tooltip, useTooltip } from "../../components/Tooltip";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
@@ -99,10 +96,11 @@ import {
   planMove,
 } from "./board-model";
 import { asChanged, type OnPlaced, othersMoved, useBoardMoves } from "./board-moves";
-import { IssueFlagChips, NarrowingList, UnclaimedUnchecked } from "./IssueFlags";
+import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { formatPhaseTime, formatWorkTime, sinceMs } from "./issues-legion";
 import { type Item, MEASURE_METHODS, workerNames, workHoursOf } from "./issues-table-model";
+import type { IssuePageControls } from "./issues-table-page";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
@@ -609,11 +607,14 @@ const BoardLineView = memo(function BoardLineView({
 });
 
 /**
- * The control row above the Board: the view's search, the Filters panel with the Labels picker
- * (which writes `label=`, as the table's Labels column filter does) and the three flags, a chip
- * for each narrowing that differs from the view's own (the page's `chips`, since the Board has no
- * header to show a column's filter), Clear filters while there is one, the page's own controls
- * and, in a project with a Legion daemon, the Group by menu that picks the Board's columns.
+ * The control bar above the Board (`ControlRow`), handed each control as its props: the view's
+ * search, the page's switch, the Filters panel with the Labels picker (which writes `label=`, as
+ * the table's Labels column filter does) and the three flags, Clear filters while a narrowing
+ * differs from the view's own, a chip for each such narrowing (the page's `chips`, since the
+ * Board has no header to show a column's filter), which the panel lists at its top too, the
+ * page's actions and hint and, in a project with a Legion daemon, the Group by menu that picks
+ * the Board's columns. The bar is one line that never wraps, so nothing pressed in it moves a
+ * card.
  *
  * The saved preference `project.issue-filters` is the only owner of the panel's open state: the
  * row reads it when it mounts, when the signed-in identity resolves and when another browser tab
@@ -632,7 +633,6 @@ export function BoardControlRow({
   controls,
   groupBy,
   labelOptions,
-  narrowings,
   onClear,
   onSearch,
   search,
@@ -641,16 +641,14 @@ export function BoardControlRow({
   /** Every narrowing of the view that differs from the view's own, the chip of the issues a
    *  link names aside, which the trigger does not count. */
   chips: readonly FilterChip[];
-  /** The page's own controls: the layout switch, the Board's toggles and the view's controls. */
-  controls: ReactNode;
+  /** The page's own controls (`IssuePageControls`): the layout switch, the Board's toggles and
+   *  Save view, and the (i) hint. */
+  controls: IssuePageControls;
   /** The Board's grouping and the way to change it, in a project with a Legion daemon; unset,
    *  no Group by menu draws, since Status would be its one choice. */
   groupBy?: { readonly value: BoardBy; readonly onChange: (by: BoardBy) => void };
   /** The labels the Labels picker offers. */
   labelOptions: readonly string[];
-  /** The narrowings among `chips` that are no column and no flag (`exclude_tree`), which the
-   *  Filters panel lists too, each with its remove. */
-  narrowings: readonly FilterChip[];
   onClear: (() => void) | undefined;
   onSearch: (search: string) => void;
   /** The view's search. */
@@ -690,75 +688,69 @@ export function BoardControlRow({
   return (
     <>
       <ControlRow
-        chips={filterChips(selection === undefined ? chips : [selection, ...chips])}
+        actions={controls.actions}
+        chips={selection === undefined ? chips : [selection, ...chips]}
         className="mb-4"
+        clear={onClear}
         display={
-          groupBy === undefined ? undefined : (
-            <DisplayMenu
-              label="Group by"
-              onOpenChange={setGroupOpen}
-              open={groupOpen}
-              sections={[
-                {
-                  id: "group",
-                  label: "Group by",
-                  onChange: (value) =>
-                    groupBy.onChange(value === "legion_phase" ? "legion_phase" : "status"),
-                  options: [
-                    { label: "Status", value: "status" },
-                    { label: "Legion phase", value: "legion_phase" },
-                  ],
-                  value: groupBy.value,
-                },
-              ]}
-            />
-          )
+          groupBy === undefined
+            ? undefined
+            : {
+                label: "Group by",
+                onOpenChange: setGroupOpen,
+                open: groupOpen,
+                sections: [
+                  {
+                    id: "group",
+                    label: "Group by",
+                    onChange: (value) =>
+                      groupBy.onChange(value === "legion_phase" ? "legion_phase" : "status"),
+                    options: [
+                      { label: "Status", value: "status" },
+                      { label: "Legion phase", value: "legion_phase" },
+                    ],
+                    value: groupBy.value,
+                  },
+                ],
+              }
         }
-        onClear={onClear}
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={onSearch}
-            placeholder="Search issues: key, title, assignee, author, labels"
-            value={search}
-          />
-        }
-        trigger={
-          <PanelTrigger
-            count={count}
-            focusOnOpen={pressedOpen}
-            label="Filters"
-            onOpenChange={openFilterPanel}
-            open={filtersExpanded}
-            stacked
-          >
-            {() => (
-              <>
-                <MultiSelect
-                  {...filterPanel("labels")}
-                  emptyMessage="No labels yet."
-                  label="Labels"
-                  onChange={setLabels}
-                  options={labelOptions}
-                  searchLabel="Search labels"
-                  selected={labels}
-                />
-                <IssueFlagChips />
-                <Chip
-                  onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                  selected={filters.unclaimed}
-                >
-                  Unclaimed
-                </Chip>
-                <NarrowingList narrowings={narrowings} />
-              </>
-            )}
-          </PanelTrigger>
-        }
-      >
-        {controls}
-      </ControlRow>
+        hint={controls.hint}
+        search={{
+          label: "Search issues",
+          onChange: onSearch,
+          placeholder: "Search issues",
+          value: search,
+        }}
+        switch={controls.switch}
+        trigger={{
+          children: () => (
+            <>
+              <MultiSelect
+                {...filterPanel("labels")}
+                emptyMessage="No labels yet."
+                label="Labels"
+                onChange={setLabels}
+                options={labelOptions}
+                searchLabel="Search labels"
+                selected={labels}
+              />
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count,
+          focusOnOpen: pressedOpen,
+          label: "Filters",
+          onOpenChange: openFilterPanel,
+          open: filtersExpanded,
+          stacked: true,
+        }}
+      />
       <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
     </>
   );

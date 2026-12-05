@@ -3,9 +3,13 @@ import { type ReactNode, useId, useState } from "react";
 import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
 import { textMutedOnSurface } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 export interface ColumnsMenuProps<TData> {
+  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
+   *  draws the menu, quiet. A menu outside any bar is given none and keeps `PanelTrigger`'s own
+   *  look. */
+  readonly appearance?: PanelTriggerAppearance;
   /** The table's leaf columns, in the order the menu lists them; the ones the reader may not
    *  hide are left out. */
   readonly columns: readonly Column<TData, unknown>[];
@@ -19,12 +23,17 @@ export interface ColumnsMenuProps<TData> {
  * how its value is taken (`meta.describe`) says it here too, as a muted line under its name and
  * the description of its tick box, where a reader with no hover reads it.
  */
-export function ColumnsMenu<TData>({ columns, size }: ColumnsMenuProps<TData>): ReactNode {
+export function ColumnsMenu<TData>({
+  appearance,
+  columns,
+  size,
+}: ColumnsMenuProps<TData>): ReactNode {
   const [open, setOpen] = useState(false);
   const menuId = useId();
   return (
     <PanelTrigger
       align="right"
+      appearance={appearance}
       control={CONTROL.columnsMenu}
       label="Columns"
       onOpenChange={setOpen}

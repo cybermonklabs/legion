@@ -3,7 +3,6 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "rea
 import { apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery, userStateQuery } from "../../api/queries";
 import type { LegionBoardResponse } from "../../api/types";
-import { ColumnsMenu } from "../../components/ColumnsMenu";
 import type { FilterChip } from "../../components/filter-chips";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -21,11 +20,11 @@ import { useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
 import {
-  DaemonHint,
   IssueViewTabs,
-  LayoutSwitch,
+  layoutSwitch,
   type ReadFailure,
-  ViewControls,
+  saveViewAction,
+  useDaemonHint,
   viewTabButtonId,
 } from "./IssueViewTabs";
 import { LEGION_PHASES, type LegionPhaseColumn, legionPhasesOf } from "./issues-legion";
@@ -43,6 +42,7 @@ import { countStatuses, IssueStatusBar } from "./issues-table-bar";
 import { type OwnNarrowings, ownNarrowings } from "./issues-table-chips";
 import { IssueTableFrame, ListingNotices, ReadStates } from "./issues-table-frame";
 import { readUrl, type View, writeUrl } from "./issues-table-model";
+import type { IssuePageControls } from "./issues-table-page";
 import { useIssueTable, useIssueTableReads } from "./issues-table-state";
 import {
   type ActiveView,
@@ -420,29 +420,32 @@ function IssuesTabView({
       views={BUILT_IN_VIEWS}
     />
   );
-  // Save view, in the control row after the Columns menu: the view as the address has it, with
-  // the columns it shows and its layout, under a name the reader gives. The (i) hint follows it,
-  // in a project with a Legion daemon.
+  // Save view, an action of the control bar while the view is changed: the view as the address
+  // has it, with the columns it shows and its layout, under a name the reader gives. The (i) hint
+  // follows it, in a project with a Legion daemon; the bar leads with the layout switch.
   const active = tab.active;
-  const viewControls = (
-    <ViewControls
-      changed={tab.changed}
-      check={tab.saved.check}
-      initialName={active.kind === "saved" ? active.name : ""}
-      onSave={(saving) => {
-        const query = savedViewQuery(params, {
-          cols: table.getVisibleLeafColumns().map((column) => column.id),
-          layout: tab.layout,
-        });
-        const answer = tab.saved.save(saving, query);
-        if (answer.kind === "problem") return;
-        tab.openView(copyAddress(query), answer.name, false);
-      }}
-    >
-      {hasLegion ? <DaemonHint header={header} reading={board.isPending} /> : null}
-    </ViewControls>
-  );
-  const layoutSwitch = <LayoutSwitch layout={tab.layout} onLayout={tab.setLayout} />;
+  const daemonHint = useDaemonHint(header, board.isPending);
+  const controls: IssuePageControls = {
+    actions: tab.changed
+      ? [
+          saveViewAction({
+            check: tab.saved.check,
+            initialName: active.kind === "saved" ? active.name : "",
+            onSave: (saving) => {
+              const query = savedViewQuery(params, {
+                cols: table.getVisibleLeafColumns().map((column) => column.id),
+                layout: tab.layout,
+              });
+              const answer = tab.saved.save(saving, query);
+              if (answer.kind === "problem") return;
+              tab.openView(copyAddress(query), answer.name, false);
+            },
+          }),
+        ]
+      : [],
+    hint: hasLegion ? daemonHint : undefined,
+    switch: layoutSwitch(tab.layout, tab.setLayout),
+  };
   // What the listing reads say over the rows, in both layouts, once the rows are in. Done's page
   // read that failed on an answer the server did not sort says so in place of a failed read's
   // words, and keeps its Retry.
@@ -493,11 +496,11 @@ function IssuesTabView({
       <IssuesTabBoard
         address={address}
         allItems={reads.allItems}
+        controls={controls}
         excluded={excludedChips}
         flags={flags}
         hasLegion={hasLegion}
         header={tabs}
-        layoutSwitch={layoutSwitch}
         listsDone={done !== undefined}
         loaded={reads.loaded}
         name={NAME}
@@ -510,7 +513,6 @@ function IssuesTabView({
         state={state}
         toggles={tab.toggles}
         userState={userState.data}
-        viewControls={viewControls}
         viewKey={reads.viewKey}
       />
     );
@@ -544,13 +546,7 @@ function IssuesTabView({
     <IssueTableFrame
       actions={actions}
       closedUnloaded={!reads.doneLoaded}
-      controls={
-        <>
-          {layoutSwitch}
-          <ColumnsMenu columns={table.getAllLeafColumns()} size="toolbar" />
-          {viewControls}
-        </>
-      }
+      controls={controls}
       header={tabs}
       legionQueue
       loaded={reads.loaded}

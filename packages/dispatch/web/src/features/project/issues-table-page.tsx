@@ -2,18 +2,14 @@ import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Chip } from "../../components/Chip";
-import { ColumnsMenu } from "../../components/ColumnsMenu";
-import { ControlRow } from "../../components/ControlRow";
-import { DisplayMenu } from "../../components/DisplayMenu";
-import { type FilterChip, filterChips } from "../../components/filter-chips";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { SearchBox } from "../../components/SearchBox";
+import { ControlRow, type ControlRowProps } from "../../components/ControlRow";
+import type { FilterChip } from "../../components/filter-chips";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { issueStatusScale } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { statusLabel } from "./board-model";
-import { IssueFlagChips, NarrowingList, UnclaimedUnchecked } from "./IssueFlags";
+import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { countStatuses, statusSegments } from "./issues-table-bar";
 import { type OwnNarrowings, viewChips } from "./issues-table-chips";
@@ -164,15 +160,26 @@ export function IssueTableStatus({
  *  row of them: the filter panel behind the trigger, or the display menu at the right end. */
 type ToolbarPanel = "flags" | "view";
 
+/** A page's own controls in the List's or the Board's control bar, each as the props of its
+ *  slot (`ControlRow`): the Issues tab's Table and Board switch (`switch`), its actions - Save
+ *  view while the view is changed, and on the Board the Show Icebox and Lanes check items - and
+ *  its (i) hint (`hint`). A priority page's table gives none. */
+export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint" | "switch">;
+
 /**
- * The one row the List's controls sit in: the search box, the trigger over the three flags
- * (Needs you, Unread and Unclaimed), the chips of every narrowing that differs from the view's
- * own - the issues a link names (`only=`) first, then the chips of `viewChips`, which the Board
- * draws too - **Clear filters** where the page gives it (`onClear`), the page's own controls (the
- * columns menu where the page gives none), and the display menu, named Group by for the grouping
- * it holds. A column's filter is set on that column's header, where `ColumnFilter` draws it, and
- * its chip is drawn here as well, whether its column is shown or hidden, so a column the reader
- * hid keeps its narrowing in sight.
+ * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
+ * the search box, the page's switch where it gives one, **Filters** over the three flags (Needs
+ * you, Unread and Unclaimed), with **Clear filters** beside it where the page gives it
+ * (`onClear`), the chips of every narrowing that differs from the view's own - the issues a link
+ * names (`only=`) first, then the chips of `viewChips`, which the Board draws too - the page's
+ * actions and hint, the columns menu, and the display menu, named Group by for the grouping it
+ * holds. The trigger's panel lists those chips at its top, the narrowings that are no column
+ * (`exclude_tree`) among them, each with its remove. A column's filter is set on that column's
+ * header, where `ColumnFilter` draws it, and its chip is drawn here as well, whether its column
+ * is shown or hidden, so a column the reader hid keeps its narrowing in sight.
+ *
+ * Use the short placeholder `Search issues` so it stays legible on a phone or beside
+ * a priority's margin.
  */
 export function IssueTableToolbar({
   controls,
@@ -183,10 +190,10 @@ export function IssueTableToolbar({
   table,
   unclaimedUnchecked,
 }: {
-  /** The page's own controls, in the place of the columns menu the row draws by itself. */
-  controls?: ReactNode;
+  /** The page's own controls (`IssuePageControls`). */
+  controls?: IssuePageControls;
   /** The narrowings an address carries that are no column and no flag (`exclude_tree`): each a
-   *  chip of the row and a line of the Filters panel, with its remove. */
+   *  chip of the row, which the Filters panel lists too, with its remove. */
   narrowings: readonly FilterChip[];
   /** **Clear filters**, which the row draws while the page gives it: the page leaves it unset
    *  while nothing is narrowed. */
@@ -219,83 +226,68 @@ export function IssueTableToolbar({
     claim?.setFilterValue(next.length === 0 ? undefined : next);
   };
   const viewed = viewChips({ columns: table.getAllLeafColumns(), flags, narrowings, own });
-  const chips = filterChips(
-    [...(selection === undefined ? [] : [selection]), ...viewed],
-    "toolbar"
-  );
   return (
     <>
       <ControlRow
-        chips={chips}
-        display={
-          <DisplayMenu
-            label="Group by"
-            onOpenChange={(open) => setOpenPanel(open ? "view" : undefined)}
-            open={openPanel === "view"}
-            sections={[
-              {
-                id: "group",
-                label: "Group by",
-                onChange: (next) => {
-                  setGrouping(next ? [next] : []);
-                  setExpanded(true);
-                },
-                options: [
-                  { label: "Nothing", value: "" },
-                  // In the registry's order, whatever order the columns are drawn in.
-                  ...table
-                    .getAllLeafColumns()
-                    .filter((column) => column.getCanGroup())
-                    .map((column) => ({
-                      label: String(column.columnDef.header),
-                      place: COLUMNS.findIndex(({ id }) => id === column.id),
-                      value: column.id,
-                    }))
-                    .sort((a, b) => a.place - b.place)
-                    .map(({ label, value }) => ({ label, value })),
-                ],
-                value: grouping[0] ?? "",
+        actions={controls?.actions}
+        chips={[...(selection === undefined ? [] : [selection]), ...viewed]}
+        clear={onClear}
+        columns={{ columns: table.getAllLeafColumns() }}
+        display={{
+          label: "Group by",
+          onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
+          open: openPanel === "view",
+          sections: [
+            {
+              id: "group",
+              label: "Group by",
+              onChange: (next) => {
+                setGrouping(next ? [next] : []);
+                setExpanded(true);
               },
-            ]}
-            size="toolbar"
-          />
-        }
-        onClear={onClear}
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={(value) => setSearch(value)}
-            placeholder="Search issues: key, title, assignee, author, labels"
-            size="toolbar"
-            value={search}
-          />
-        }
-        searchLine
+              options: [
+                { label: "Nothing", value: "" },
+                // In the registry's order, whatever order the columns are drawn in.
+                ...table
+                  .getAllLeafColumns()
+                  .filter((column) => column.getCanGroup())
+                  .map((column) => ({
+                    label: String(column.columnDef.header),
+                    place: COLUMNS.findIndex(({ id }) => id === column.id),
+                    value: column.id,
+                  }))
+                  .sort((a, b) => a.place - b.place)
+                  .map(({ label, value }) => ({ label, value })),
+              ],
+              value: grouping[0] ?? "",
+            },
+          ],
+        }}
+        hint={controls?.hint}
+        search={{
+          label: "Search issues",
+          onChange: (value) => setSearch(value),
+          placeholder: "Search issues",
+          value: search,
+        }}
         size="toolbar"
-        trigger={
-          <PanelTrigger
-            count={viewed.length}
-            label="Filters"
-            onOpenChange={(open) => setOpenPanel(open ? "flags" : undefined)}
-            open={openPanel === "flags"}
-            size="toolbar"
-            stacked
-          >
-            {() => (
-              <>
-                <IssueFlagChips size="compact" />
-                <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
-                  Unclaimed
-                </Chip>
-                <NarrowingList narrowings={narrowings} />
-              </>
-            )}
-          </PanelTrigger>
-        }
-      >
-        {controls ?? <ColumnsMenu columns={table.getAllLeafColumns()} size="toolbar" />}
-      </ControlRow>
+        switch={controls?.switch}
+        trigger={{
+          children: () => (
+            <>
+              <IssueFlagChips size="compact" />
+              <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: viewed.length,
+          label: "Filters",
+          onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
+          open: openPanel === "flags",
+          stacked: true,
+        }}
+      />
       <UnclaimedUnchecked reason={unclaimedUnchecked} />
     </>
   );

@@ -160,7 +160,10 @@ export function RangeFilter<TData>({
       open={open}
       stacked
       title={`Filter ${name}`}
-      triggerClassName={triggerClass(value !== "" && value !== ALL_CLOSED)}
+      appearance={{
+        className: triggerClass(value !== "" && value !== ALL_CLOSED),
+        kind: "class",
+      }}
     >
       {(close) => (
         <RangePanel

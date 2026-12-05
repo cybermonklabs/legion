@@ -1,8 +1,18 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { CONTROL } from "../web/src/components/control-names";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
-import { listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
+import {
+  boardToggle,
+  controlRow,
+  listOf,
+  listTrigger,
+  pickFilterOption,
+  pickFromList,
+  setBoardToggle,
+  shutMore,
+} from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import {
@@ -19,7 +29,8 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { expandedState } from "./settled";
+import { expandedState, settledValue } from "./settled";
+import { expectControlSizes, readBar } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -133,17 +144,20 @@ test("the board is the kanban: whole-card drag orders Table and Board alike, Ice
     await expect.poll(() => getIssue(third.key)).toMatchObject({ status: "done" });
     expect((await getIssue(third.key)).closed_at).not.toBeNull();
 
-    // Show Icebox opens the Icebox rail into a column, and persists per login across a reload...
-    const showIcebox = page.getByRole("button", { name: "Show Icebox", exact: true });
-    await expect(showIcebox).toHaveAttribute("aria-pressed", "false");
+    // Show Icebox, a check item of the bar's More, opens the Icebox rail into a column, and
+    // persists per login across a reload...
+    const showIcebox = await boardToggle(page, "Show Icebox");
+    await expect(showIcebox).toHaveAttribute("aria-checked", "false");
     await showIcebox.click();
-    await expect(showIcebox).toHaveAttribute("aria-pressed", "true");
+    await expect(showIcebox).toHaveAttribute("aria-checked", "true");
+    await shutMore(page);
     await expect(board.getByTestId("board-column-header")).toHaveCount(8);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(1);
     const iceboxColumn = page.getByRole("region", { name: "Icebox", exact: true });
     await expect(iceboxColumn).toBeVisible();
     await page.reload();
-    await expect(showIcebox).toHaveAttribute("aria-pressed", "true");
+    await expect(await boardToggle(page, "Show Icebox")).toHaveAttribute("aria-checked", "true");
+    await shutMore(page);
     await expect(iceboxColumn).toBeVisible();
 
     // ...a view that lists done issues opens the Done rail into the Done column with their
@@ -938,8 +952,10 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page.getByRole("button", { name: "Filters · 1", exact: true })).toBeVisible();
 
-    // Removing the chip on the Board shows every card again.
-    await page.getByRole("button", { name: "Remove Label: frontend filter" }).click();
+    // Removing the chip on the Board shows every card again. The chip is the bar's own: its
+    // Filters panel, which the Board opens by itself while a narrowing is on, lists it again at
+    // its top (R8).
+    await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
     await expect(board.getByRole("article")).toHaveCount(3);
     await expect(page).not.toHaveURL(/[?&]label=/);
   } finally {
@@ -987,8 +1003,8 @@ test("a filtered drag names the visible card it lands above and the hidden card 
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Delta/, /Charlie/]);
 
     // Lifting the filter shows the hidden card interleaved among the moved ones - no alert,
-    // Alpha still first and Charlie still last.
-    await page.getByRole("button", { name: "Remove Label: keep filter" }).click();
+    // Alpha still first and Charlie still last. The chip is the bar's own, as above.
+    await controlRow(page).getByRole("button", { name: "Remove Label: keep filter" }).click();
     await expect(todo.getByRole("article")).toHaveCount(4);
     await expect(todo.getByRole("article").first()).toHaveText(/Alpha/);
     await expect(todo.getByRole("article").last()).toHaveText(/Charlie/);
@@ -1021,14 +1037,16 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board", exact: true }).click();
 
-    // Off by default: one flat Todo column holding every card.
-    const lanesToggle = page.getByRole("button", { name: "Lanes", exact: true });
-    await expect(lanesToggle).toHaveAttribute("aria-pressed", "false");
+    // Off by default: one flat Todo column holding every card. Lanes is a check item of the
+    // bar's More.
+    const lanesToggle = await boardToggle(page, "Lanes");
+    await expect(lanesToggle).toHaveAttribute("aria-checked", "false");
     const flatTodo = page.getByRole("region", { name: "Todo" });
     await expect(flatTodo.getByRole("article")).toHaveCount(3);
 
     await lanesToggle.click();
-    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(lanesToggle).toHaveAttribute("aria-checked", "true");
+    await shutMore(page);
 
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     const p3Lane = page.getByRole("region", { name: "P3 lane" });
@@ -1045,7 +1063,8 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
 
     // The choice persists per signed-in user, not the URL: a reload keeps it.
     await page.reload();
-    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(await boardToggle(page, "Lanes")).toHaveAttribute("aria-checked", "true");
+    await shutMore(page);
     await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
 
     // Dragging the no-priority card into the P0 lane's Todo column reassigns its priority -
@@ -1072,16 +1091,18 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
 
     // Turning lanes off restores the flat board - the toggle state, not the data, decides the
     // layout.
-    await lanesToggle.click();
-    await expect(lanesToggle).toHaveAttribute("aria-pressed", "false");
+    await setBoardToggle(page, "Lanes", false);
     await expect(page.getByRole("region", { name: "P0 lane" })).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-// The board's own toggles are controls a finger presses, so on a phone each holds the 44 px
-// touch target; what the toggles do is the two walks above, which assert it at any width.
+// The board's own toggles are controls a finger presses. On a phone the bar draws each control
+// of its line 36 px high with a 44×44 px touch area (R8): the Table and Board switch, in the
+// table's bar and in the Board's, and the Board's More, which holds Lanes and Show Icebox as
+// check items, each a 44 px row of its menu. What the toggles do is the two walks above, which
+// assert it at any width.
 test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
   browser,
 }) => {
@@ -1091,13 +1112,25 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    const bar = controlRow(page.getByTestId("main-content"));
+    const toggles = async (where: string, wanted: readonly string[]) => {
+      const reading = await settledValue(`${where}: the bar`, () => readBar(bar, true));
+      const drawn = reading.controls.filter((one) => wanted.includes(one.control));
+      expect(
+        drawn.map((one) => one.control),
+        `${where}: the bar draws ${wanted.join(", ")}`
+      ).toEqual(expect.arrayContaining([...wanted]));
+      expectControlSizes(drawn, `${where}: the bar's toggles`, true);
+    };
     await page.goto("/projects/CORE");
-    const boardToggle = page.getByRole("button", { name: "Board", exact: true });
-    await expect(boardToggle).toHaveCSS("min-height", "44px");
-    await boardToggle.click();
-    for (const name of ["Lanes", "Show Icebox"]) {
-      await expect(page.getByRole("button", { name, exact: true })).toHaveCSS("min-height", "44px");
+    await toggles("the table", [CONTROL.segmentedControl]);
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await toggles("the Board", [CONTROL.segmentedControl, CONTROL.moreMenu]);
+    for (const name of ["Lanes", "Show Icebox"] as const) {
+      await expect(await boardToggle(page, name)).toHaveCSS("min-height", "44px");
     }
+    await shutMore(page);
   } finally {
     await context.close();
   }
@@ -1194,9 +1227,7 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     const held = await holdIssuePatches(page, issue.key);
     await page.goto("/projects/CORE");
     await openBoard(page);
-    const lanesToggle = page.getByRole("button", { name: "Lanes", exact: true });
-    await lanesToggle.click();
-    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
+    await setBoardToggle(page, "Lanes", true);
     const card = page.getByRole("article", { name: `${issue.key} Picked card` });
     const picker = listTrigger(card, `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);

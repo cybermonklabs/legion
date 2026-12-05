@@ -27,7 +27,7 @@ import {
   listIssuesWhere,
   patchIssue,
 } from "./api";
-import { control, controlRow, listTrigger } from "./filters";
+import { boardToggle, control, controlRow, listTrigger, setBoardToggle, shutMore } from "./filters";
 import {
   ACME,
   BOARD_COLUMNS,
@@ -692,7 +692,14 @@ test("the Board of a view draws the table's rows in the view's sort, its status 
     expect(phases.at(-1)?.count, "the None rail's count").toBe(
       open.filter((issue) => !cards.has(issue.key)).length
     );
-    await expect(page.getByRole("button", { exact: true, name: "Show Icebox" })).toHaveCount(0);
+    // By Legion phase the Board's More holds Lanes and no Show Icebox.
+    await expect(await boardToggle(page, "Lanes")).toBeVisible();
+    await expect(
+      page
+        .getByRole("menu", { name: "More" })
+        .getByRole("menuitemcheckbox", { exact: true, name: "Show Icebox" })
+    ).toHaveCount(0);
+    await shutMore(page);
     expect(phases.some((column) => column.id === "done")).toBe(false);
 
     // f.legion_phase=implementing: Implementing alone.
@@ -789,7 +796,7 @@ test("by Status a key move or a drop writes the status or the rank the Board's r
     await expect(liveRegion(page)).toHaveText(`${walker} → Done, closed`);
 
     // Show Icebox turns the rail into the Icebox column.
-    await page.getByRole("button", { exact: true, name: "Show Icebox" }).click();
+    await setBoardToggle(page, "Show Icebox", true);
     await expect(page.getByRole("region", { exact: true, name: "Icebox" })).toBeVisible();
 
     // The drops: a Todo card onto Backlog, an In progress issue with a card in Implementing onto

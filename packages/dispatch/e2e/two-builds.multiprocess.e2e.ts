@@ -321,6 +321,11 @@ function visits(seed: Seeded): readonly Visit[] {
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
+      route: "/agents/workspace",
+      shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+      url: "/agents/workspace",
+    },
+    {
       // The preview is the headless renderer's: without it the bold is literal asterisks.
       loads: ["headless-markdown"],
       route: "/agents/broadcasts",

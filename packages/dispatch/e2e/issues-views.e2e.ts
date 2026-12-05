@@ -30,7 +30,7 @@ import {
   putIssueState,
 } from "./api";
 import { seedSessionGroupsFixture } from "./delivery-seed";
-import { control, controlRow, listTrigger } from "./filters";
+import { barAction, control, controlRow, listTrigger, openFilterPanel, shutMore } from "./filters";
 import {
   ACME,
   BOARD_COLUMNS,
@@ -598,16 +598,22 @@ test("Done's header and Open's first row stay where they are through a narrowing
         tabName("Open", open.length),
         tabName("Done", urgent.length, true),
       ]);
-      // The narrowing's chip takes the control row's one line of chips (INFRA-3135's R1, which
-      // the Design's views section allows to move the rows): the header moves by exactly what
-      // the row grew, and nothing else above the table moves it.
+      // The narrowing's chip stands in the control bar's one line, which never grows (R8): the
+      // bar keeps its height, and nothing above the table moves the header.
       const grown = ((await row.boundingBox())?.height ?? 0) - rowBefore;
-      expect(grown, `${where}: the chips line is more than one line`).toBeLessThanOrEqual(52);
-      expect(await topOf(head), `${where}: the narrowing moved the header`).toBeCloseTo(
-        before + grown,
-        0
-      );
-      await clear.click();
+      expect(Math.abs(grown), `${where}: the narrowing grew the bar`).toBeLessThanOrEqual(1);
+      expect(await topOf(head), `${where}: the narrowing moved the header`).toBeCloseTo(before, 0);
+      // Clear filters stands beside Filters where the bar is 640 px wide or wider; below that the
+      // bar draws none, and the narrowing's chip at the top of the Filters panel takes it off.
+      if (width >= 640) await clear.click();
+      else {
+        const panel = await openFilterPanel(page, page.getByTestId("main-content"));
+        await panel
+          .getByRole("button", { exact: true, name: "Remove Priority: P0 filter" })
+          .click();
+        await page.keyboard.press("Escape");
+        await expect(panel).toHaveCount(0);
+      }
       await expect.poll(() => rowKeys(table)).toEqual(done.map((issue) => issue.key));
       expect(await tabNames(page)).toEqual([
         tabName("Open", open.length),
@@ -615,7 +621,8 @@ test("Done's header and Open's first row stay where they are through a narrowing
       ]);
       expect(await topOf(head), `${where}: Clear filters moved the header`).toBeCloseTo(before, 0);
 
-      // Only the sort changed: the tab is marked, Save view shows and Clear filters does not.
+      // Only the sort changed: the tab is marked, Save view shows - a bar action, in More below
+      // 640 px of the bar's width - and Clear filters does not.
       await page.goto(`/projects/${ACME}/issues`);
       const firstRow = table.locator("tbody tr[data-issue-row]").first();
       await expect(firstRow).toBeVisible();
@@ -627,7 +634,8 @@ test("Done's header and Open's first row stay where they are through a narrowing
       await expect(page.getByRole("tab", { name: /^Open/ })).toHaveAccessibleName(/, changed$/);
       expect(await topOf(table.locator("tbody tr[data-issue-row]").first())).toBeCloseTo(rowTop, 0);
       await expect(clear).toHaveCount(0);
-      await expect(page.getByRole("button", { exact: true, name: "Save view" })).toBeVisible();
+      await expect(await barAction(page, "Save view")).toBeVisible();
+      await shutMore(page);
       await page.getByRole("tab", { name: /^Open/ }).click();
       await expect.poll(() => new URL(page.url()).searchParams.has("sort")).toBe(false);
       await expect(page.getByRole("tab", { name: /^Open/ })).toHaveAccessibleName(
@@ -743,11 +751,11 @@ test("ACME's Issues tab draws one control row with its one filter trigger, the c
           `${where}: controls the design does not give it`
         ).toEqual([]);
         await expect(control(controlRow(root), CONTROL.panelTrigger)).toHaveCount(1);
-        // Save view is drawn hidden while the view is its own, in the room the row keeps for it.
-        await expect(page.locator('button[aria-label="Save view"]')).toHaveAttribute(
-          "data-control",
-          CONTROL.viewPanel
-        );
+        // Save view is an action of the bar while the view differs from its own, a `view-panel`
+        // at this width, and is drawn nowhere while the view is its own (R8).
+        const saveButton = controlRow(root).locator('button[aria-label="Save view"]');
+        if (narrowing === "") await expect(saveButton).toHaveCount(0);
+        else await expect(saveButton).toHaveAttribute("data-control", CONTROL.viewPanel);
         await expect(page.locator('button[aria-label="Legion daemon"]')).toHaveAttribute(
           "data-control",
           CONTROL.viewPanel

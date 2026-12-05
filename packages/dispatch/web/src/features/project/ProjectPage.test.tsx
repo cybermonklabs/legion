@@ -8,11 +8,12 @@ import {
   waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -453,19 +454,31 @@ test("keeps the issue view preference separate for each signed-in user", async (
   }
 });
 
+/** The Board's check item `name` - Show Icebox or Lanes - which its bar keeps in More: More is
+ *  opened, once the bar draws it, and the item answered. */
+async function boardItem(user: UserEvent, name: "Lanes" | "Show Icebox"): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("button", { name: "More" }));
+  return within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", {
+    name,
+  });
+}
+
 // The header holds the title, the key, the pill and the tabs: the layout switch and the Board's
-// toggles are in the Issues tab's control row.
+// toggles are in the Issues tab's control row, the toggles in its More.
 test("the header draws no layout switch and no Board toggle", async () => {
   window.localStorage.setItem("dispatch.project.issue-view:alice", "board");
   const page = renderPage("/projects/CORE", undefined, "alice");
   try {
     const header = (await screen.findByRole("heading", { name: "Core" })).closest("header");
     if (header === null) throw new Error("The project title is in no header");
-    await screen.findByRole("button", { name: "Lanes" });
+    expect(await boardItem(userEvent.setup(), "Lanes")).toBeDefined();
     expect(within(header).queryByRole("button", { name: /^(List|Table|Board)$/ })).toBeNull();
-    expect(within(header).queryByRole("button", { name: /Icebox|lanes/i })).toBeNull();
+    expect(within(header).queryByRole("button", { name: /Icebox|lanes|More/i })).toBeNull();
     const row = screen.getByRole("button", { name: "Board" }).closest("[data-control]");
-    expect(row?.getAttribute("data-control")).toBe("control-row");
+    expect(row?.getAttribute("data-control")).toBe("segmented-control");
+    expect(row?.parentElement?.closest("[data-control]")?.getAttribute("data-control")).toBe(
+      "control-row"
+    );
   } finally {
     page.restore();
     window.localStorage.removeItem("dispatch.project.issue-view:alice");
@@ -481,19 +494,26 @@ test("the Show Icebox toggle lives in the Board layout only and persists per sig
   const first = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    // A plain toggle: its name stays, and its pressed state says whether Icebox shows.
-    const toggle = await screen.findByRole("button", { name: "Show Icebox" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    // A check item of the bar's More: its name stays, and its checked state says whether Icebox
+    // shows.
+    const toggle = await boardItem(user, "Show Icebox");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(toggle).toHaveClass("min-h-11");
     await user.click(toggle);
-    expect(screen.getByRole("button", { name: "Show Icebox" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(
+      within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", {
+        name: "Show Icebox",
+      })
+    ).toHaveAttribute("aria-checked", "true");
     expect(window.localStorage.getItem(edgesKey)).toBe("shown");
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Table" }));
-    expect(screen.queryByRole("button", { name: /Icebox/ })).not.toBeInTheDocument();
+    // The table's bar holds no Board toggle: it draws no More while it holds no action.
+    expect(
+      within(controlBar("the List", first.view.container)).queryByRole("button", { name: "More" })
+    ).toBeNull();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Icebox/ })).not.toBeInTheDocument();
   } finally {
     first.restore();
   }
@@ -502,10 +522,7 @@ test("the Show Icebox toggle lives in the Board layout only and persists per sig
   const second = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(await screen.findByRole("button", { name: "Show Icebox" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(await boardItem(user, "Show Icebox")).toHaveAttribute("aria-checked", "true");
   } finally {
     second.restore();
   }
@@ -514,10 +531,7 @@ test("the Show Icebox toggle lives in the Board layout only and persists per sig
   try {
     await screen.findByRole("heading", { name: "Core" });
     await user.click(await screen.findByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Show Icebox" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(await boardItem(user, "Show Icebox")).toHaveAttribute("aria-checked", "false");
   } finally {
     bob.restore();
     window.localStorage.removeItem(viewKey);
@@ -597,11 +611,13 @@ test("the table and the Board's control row share the URL's status, labels and s
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
     // The Board has no header to show a column's filter, so the Status pick that differs from
-    // Open's own is a chip of its control row too.
+    // Open's own is a chip of its control row too. Read in the Board's bar: its Filters panel,
+    // open while a narrowing is on, lists the same chips again at its top.
     expect(await screen.findByRole("button", { name: "Filters · 3" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove Status: Todo filter" })).toBeTruthy();
+    const bar = within(controlBar("the Board", page.view.container));
+    expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
+    expect(bar.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
+    expect(bar.getByRole("button", { name: "Remove Status: Todo filter" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Table" }));
     expect(await screen.findByRole("button", { name: "Filter Status: 1 picked" })).toBeTruthy();
@@ -644,15 +660,23 @@ test("the Lanes toggle lives in the Board layout only and persists per signed-in
   const first = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    const toggle = await screen.findByRole("button", { name: "Lanes" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    const toggle = await boardItem(user, "Lanes");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(toggle).toHaveClass("min-h-11");
     await user.click(toggle);
-    expect(screen.getByRole("button", { name: "Lanes" })).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", {
+        name: "Lanes",
+      })
+    ).toHaveAttribute("aria-checked", "true");
     expect(window.localStorage.getItem(lanesKey)).toBe("shown");
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Table" }));
-    expect(screen.queryByRole("button", { name: /lanes/i })).not.toBeInTheDocument();
+    expect(
+      within(controlBar("the List", first.view.container)).queryByRole("button", { name: "More" })
+    ).toBeNull();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /lanes/i })).not.toBeInTheDocument();
   } finally {
     first.restore();
   }
@@ -661,10 +685,7 @@ test("the Lanes toggle lives in the Board layout only and persists per signed-in
   const second = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(await screen.findByRole("button", { name: "Lanes" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(await boardItem(user, "Lanes")).toHaveAttribute("aria-checked", "true");
   } finally {
     second.restore();
   }
@@ -673,10 +694,7 @@ test("the Lanes toggle lives in the Board layout only and persists per signed-in
   try {
     await screen.findByRole("heading", { name: "Core" });
     await user.click(await screen.findByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Lanes" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(await boardItem(user, "Lanes")).toHaveAttribute("aria-checked", "false");
   } finally {
     bob.restore();
     window.localStorage.removeItem(viewKey);

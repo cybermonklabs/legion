@@ -6,10 +6,15 @@ import type {
   PaginationState,
   SortingState,
 } from "@tanstack/react-table";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
+import { layOutBar } from "../__tests__/chips-line";
+import { BarAction } from "./BarAction";
+import { Chip } from "./Chip";
 import { ColumnFilter } from "./ColumnFilter";
+import { ColumnsMenu } from "./ColumnsMenu";
+import { ControlRow } from "./ControlRow";
 import type { ControlSize } from "./control-names";
 import {
   DataTable,
@@ -18,7 +23,12 @@ import {
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { DisplayMenu } from "./DisplayMenu";
+import { MoreMenu } from "./MoreMenu";
 import { Pager } from "./Pager";
+import { PanelTrigger } from "./PanelTrigger";
+import { SearchBox } from "./SearchBox";
+import { SegmentedControl } from "./SegmentedControl";
 import { SelectionBar } from "./SelectionBar";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -213,4 +223,136 @@ test("R2: the DataTable takes its size from the page - compact and comfortable d
   expect(drawnClasses(<DataTableAt size="compact" />)).not.toEqual(
     drawnClasses(<DataTableAt size="comfortable" />)
   );
+});
+
+// Include controls that only appear for certain layouts, such as +N more.
+
+const ICON = <svg aria-hidden="true" />;
+
+function ColumnsMenuAt({ size }: { size: ControlSize }): ReactNode {
+  const model = useDeploys();
+  return <ColumnsMenu columns={model.table.getAllLeafColumns()} size={size} />;
+}
+
+/** Each control the bar draws, drawn alone at `size`. */
+const BAR_CONTROLS: readonly (readonly [string, (size: ControlSize) => ReactNode])[] = [
+  [
+    "SearchBox",
+    (size) => <SearchBox label="Search" onChange={() => undefined} size={size} value="" />,
+  ],
+  [
+    "PanelTrigger",
+    (size) => (
+      <PanelTrigger label="Filter" onOpenChange={() => undefined} open={false} size={size}>
+        {() => null}
+      </PanelTrigger>
+    ),
+  ],
+  [
+    "DisplayMenu",
+    (size) => (
+      <DisplayMenu
+        label="View"
+        onOpenChange={() => undefined}
+        open={false}
+        sections={[]}
+        size={size}
+      />
+    ),
+  ],
+  ["ColumnsMenu", (size) => <ColumnsMenuAt size={size} />],
+  [
+    "Chip",
+    (size) => (
+      <Chip onClick={() => undefined} size={size}>
+        Needs you
+      </Chip>
+    ),
+  ],
+  [
+    "SegmentedControl",
+    (size) => (
+      <SegmentedControl
+        label="Layout"
+        onChange={() => undefined}
+        parts={[
+          { label: "Table", value: "table" },
+          { label: "Board", value: "board" },
+        ]}
+        size={size}
+        value="table"
+      />
+    ),
+  ],
+  [
+    "BarAction",
+    (size) => <BarAction icon={ICON} label="Upload" onPress={() => undefined} size={size} />,
+  ],
+  [
+    "MoreMenu",
+    (size) => (
+      <MoreMenu
+        actions={[{ icon: ICON, label: "Mark all read", onPress: () => undefined }]}
+        size={size}
+      />
+    ),
+  ],
+];
+
+test.each(BAR_CONTROLS)(
+  "R8: the %s takes its size from the page - compact and comfortable draw different classes",
+  (_name, draw) => {
+    expect(drawnClasses(draw("compact"))).not.toEqual(drawnClasses(draw("comfortable")));
+  }
+);
+
+test("Clear filters, More and +N more are in the bar's height scope at either size", () => {
+  const inBar = (name: string) =>
+    expect(
+      screen.getByRole("button", { name }).closest('[data-control="control-row"]')
+    ).not.toBeNull();
+  for (const size of ["compact", "comfortable"] as const) {
+    // Wide, with something to clear and an action kept in More.
+    const wide = render(
+      <ControlRow
+        actions={[{ icon: ICON, label: "Mark all read", more: true, onPress: () => undefined }]}
+        chips={[{ label: "Needs you", remove: () => undefined }]}
+        clear={() => undefined}
+        size={size}
+        trigger={{
+          children: () => null,
+          count: 1,
+          label: "Filters",
+          onOpenChange: () => undefined,
+          open: false,
+        }}
+      />
+    );
+    try {
+      inBar("Clear filters");
+      inBar("More");
+    } finally {
+      wide.unmount();
+    }
+    // Narrow, with chips and no trigger: one `+N more` stands in the line.
+    const restoreLayout = layOutBar({ width: 390 });
+    const narrow = render(
+      <ControlRow
+        chips={[
+          { label: "Owner: alice", remove: () => undefined },
+          { label: "State: live", remove: () => undefined },
+        ]}
+        size={size}
+      />
+    );
+    try {
+      inBar("2 more filters");
+      expect(screen.getByRole("button", { name: "2 more filters" }).parentElement).toHaveClass(
+        "shrink-0"
+      );
+    } finally {
+      narrow.unmount();
+      restoreLayout();
+    }
+  }
 });
