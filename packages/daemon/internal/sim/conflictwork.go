@@ -195,8 +195,8 @@ func (r *run) hasOpenChild(iss *issueRun) bool {
 // endHeldPieces ends the piece of each issue whose end a rule held and holds no longer, which
 // a pass reads before it decides: the acceptance of an issue whose last open child has closed.
 func (r *run) endHeldPieces() {
-	for _, key := range r.keys {
-		iss := r.issues[key]
+	// An issue has an end held only while it is active.
+	for iss := range r.activeIssues() {
 		if iss.heldEnd && !r.holdsAcceptance(iss, iss.current().pieces[iss.piece]) {
 			r.endPiece(iss)
 		}
@@ -342,6 +342,7 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 		return true
 	}
 	stage.pieces = slices.Delete(stage.pieces, place+1, last)
+	r.touch(iss)
 	switch {
 	case iss.running:
 	case iss.piece < len(stage.pieces):

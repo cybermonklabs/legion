@@ -157,38 +157,48 @@ func (r *run) distributions() []Distribution {
 // line. An issue the run has not started, and one it has taken out of the workflow, stands in
 // no stand at all.
 func (r *run) record() {
-	for _, key := range r.keys {
-		iss := r.issues[key]
-		if !iss.flying && len(iss.course.States) == 0 {
-			continue
+	// An issue stands anywhere new only while it is active, and one whose course holds where
+	// it stands has nothing to add to it (runreads.go).
+	for iss := range r.activeIssues() {
+		if !iss.recorded {
+			iss.recorded = true
+			r.recordStand(iss)
 		}
-		kind := ""
-		var since time.Time
-		if iss.flying || r.due(iss) {
-			kind, since = r.waitingOn(iss)
-		}
-		r.recordWait(iss, kind, since)
-		if !iss.flying {
-			iss.course.add(r.now, Stand{})
-			continue
-		}
-		stand := Stand{
-			InFlight:   true,
-			InTurn:     iss.running,
-			Waiting:    !iss.running,
-			Holds:      iss.slot,
-			Blocked:    kind != "",
-			PastReview: pastReview(iss.standsAt()),
-			// The run models no idle release, so an issue in flight has a pod from its first
-			// start to its done (assumption 11), and the measures give the pod-hours of the
-			// issues that wait for a slot apart.
-			Pod: true,
-		}
-		if stand.Holds || waitsForSlot(stand) {
-			stand.Place = r.placeOf(iss, stand)
-		}
-		iss.course.add(r.now, stand)
+		r.settle(iss)
 	}
+}
+
+// recordStand puts where iss stands at the run's moment into its course.
+func (r *run) recordStand(iss *issueRun) {
+	if !iss.flying && len(iss.course.States) == 0 {
+		return
+	}
+	kind := ""
+	var since time.Time
+	if iss.flying || r.due(iss) {
+		kind, since = r.heldOf(iss)
+	}
+	r.recordWait(iss, kind, since)
+	if !iss.flying {
+		iss.course.add(r.now, Stand{})
+		return
+	}
+	stand := Stand{
+		InFlight:   true,
+		InTurn:     iss.running,
+		Waiting:    !iss.running,
+		Holds:      iss.slot,
+		Blocked:    kind != "",
+		PastReview: pastReview(iss.standsAt()),
+		// The run models no idle release, so an issue in flight has a pod from its first
+		// start to its done (assumption 11), and the measures give the pod-hours of the
+		// issues that wait for a slot apart.
+		Pod: true,
+	}
+	if stand.Holds || waitsForSlot(stand) {
+		stand.Place = r.placeOf(iss, stand)
+	}
+	iss.course.add(r.now, stand)
 }
 
 // placeOf is what the line's order reads of the issue at the run's moment, as a pass reads it

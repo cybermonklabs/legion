@@ -1,0 +1,413 @@
+package sim
+
+import (
+	"container/heap"
+	"iter"
+	"math/bits"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// This file keeps a run's loop from reading every issue of the window afresh at each of its
+// passes: a window of four days makes a hundred thousand passes over thousands of issues. At
+// each of them a pass, the record of R4 and the ends a rule held walk only the issues that can
+// act (run.active), and each issue the run runs work of keeps the run's last reading of what
+// holds it (run.waitingOn) and of it as a rule reads it (run.stateOf), and whether its course
+// holds where it stands, until a fact that reading rests on changes: the run's own work on an
+// issue it read (run.touch), or a moment of the window or of the run's work at which a
+// reading of that issue turns (run.cross). A reading a change took back is read again, so
+// every reading is the one a reading taken afresh at the run's moment would give.
+
+// issueSet is a set of issues of a run by their place in the run's order (run.keys).
+type issueSet []uint64
+
+// newIssueSet is an empty set of the issues of a run of size issues.
+func newIssueSet(size int) issueSet { return make(issueSet, (size+63)/64) }
+
+// add puts the issue at place in the set and drop takes it out.
+func (s issueSet) add(place int)  { s[place>>6] |= 1 << (place & 63) }
+func (s issueSet) drop(place int) { s[place>>6] &^= 1 << (place & 63) }
+
+// readingTurn is one moment at which a reading of the issue turns.
+type readingTurn struct {
+	at  time.Time
+	iss *issueRun
+}
+
+// wakeQueue is a heap of the moments of the run's own work at which a reading turns, the
+// earliest first.
+type wakeQueue []readingTurn
+
+func (q wakeQueue) Len() int           { return len(q) }
+func (q wakeQueue) Less(i, j int) bool { return q[i].at.Before(q[j].at) }
+func (q wakeQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+
+func (q *wakeQueue) Push(x any) { *q = append(*q, x.(readingTurn)) }
+
+func (q *wakeQueue) Pop() any {
+	old := *q
+	last := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return last
+}
+
+// readReaders sets up what the run's readings rest on, once the work of each issue is read:
+// the order the run walks its issues in, the height of the chain of waiters below each issue
+// (readHeights), the readers of each issue that keeps its readings (readsOf), every moment of
+// the window at which a reading of an issue that has readers turns, in time order, the moments
+// of each issue's own work at which one does, and the ends of the window's down spans
+// (downNow). An issue keeps its readings where the run runs work of it, which a pass and the
+// record read, and where it waits on another issue, which the state of that issue reads in its
+// chain of waiters (stateIn). Every issue the run runs work of starts active, with no reading
+// taken.
+func (r *run) readReaders() {
+	r.order = make([]*issueRun, len(r.keys))
+	for place, key := range r.keys {
+		iss := r.issues[key]
+		iss.place = place
+		r.order[place] = iss
+	}
+	r.readHeights()
+	r.active = newIssueSet(len(r.order))
+	walk := newReadsWalk(len(r.order))
+	for _, reader := range r.order {
+		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 {
+			continue
+		}
+		reader.kept = true
+		runs, records := walk.readsOf(r, reader)
+		for _, iss := range runs {
+			iss.runReaders = append(iss.runReaders, reader)
+		}
+		for _, iss := range records {
+			iss.recordReaders = append(iss.recordReaders, reader)
+		}
+		if len(reader.stages) > 0 {
+			r.active.add(reader.place)
+			r.wake(reader)
+		}
+	}
+	for _, iss := range r.order {
+		if len(iss.runReaders) == 0 && len(iss.recordReaders) == 0 {
+			continue
+		}
+		for _, at := range r.turnsOf(iss) {
+			if !at.IsZero() {
+				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
+			}
+		}
+	}
+	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
+	for _, span := range r.w.DownSpans {
+		r.downEdges = append(r.downEdges, span.From, span.To)
+	}
+	slices.SortFunc(r.downEdges, time.Time.Compare)
+}
+
+// endless is the height of a chain of waiters that comes back on itself, which no chain
+// stateIn walks is shorter than.
+const endless = raw.AncestorLevels + 1
+
+// readHeights reads the height of each issue's chain of waiters under every blocked_by link of
+// the window, whenever it stands: how many links down its longest path runs, and endless for
+// a chain that comes back on itself. A waiter whose chain stateIn walks whole from where it
+// stands reads the same there as at the top of a chain of its own (run.stateIn).
+func (r *run) readHeights() {
+	const (
+		unread = iota
+		reading
+		read
+	)
+	marks := make([]int, len(r.order))
+	var height func(iss *issueRun) int
+	height = func(iss *issueRun) int {
+		switch marks[iss.place] {
+		case reading:
+			return endless
+		case read:
+			return iss.height
+		}
+		marks[iss.place] = reading
+		tallest := 0
+		for _, link := range r.blocking[iss.key] {
+			if waiter := r.issues[link.waiter]; waiter != nil {
+				tallest = max(tallest, min(height(waiter)+1, endless))
+			}
+		}
+		marks[iss.place] = read
+		iss.height = tallest
+		return tallest
+	}
+	for _, iss := range r.order {
+		height(iss)
+	}
+}
+
+// turnsOf is every moment of the window's record of iss that a reading of it compares the
+// run's moment with: the moments its priorities, its board ranks and its statuses change, each
+// end of its parent and blocked_by links, of its holds and of its asks, and each fact of its
+// design gate.
+func (r *run) turnsOf(iss *issueRun) []time.Time {
+	in := iss.in
+	var out []time.Time
+	for _, each := range in.Priority {
+		out = append(out, each.At)
+	}
+	for _, each := range in.ResolvedPriority {
+		out = append(out, each.At)
+	}
+	for _, each := range in.Rank {
+		out = append(out, each.At)
+	}
+	for _, each := range in.Status {
+		out = append(out, each.At)
+	}
+	for _, link := range in.Parents {
+		out = append(out, link.From, link.To)
+	}
+	for _, link := range in.BlockedBy {
+		out = append(out, link.From, link.To)
+	}
+	for _, hold := range in.Holds {
+		out = append(out, hold.Start, hold.End)
+	}
+	for _, gate := range in.Gates {
+		out = append(out, gate.At)
+	}
+	for place, ask := range in.Asks {
+		out = append(out, ask.Opened, r.answeredAt(iss.key, place, ask))
+	}
+	return out
+}
+
+// readsWalk is the scratch readsOf walks with: a mark of each issue it has named in either list
+// and of each it has walked the waiters of, by the reader it named them for.
+type readsWalk struct {
+	reader              int
+	runs, records       []int
+	walked              []int
+	runList, recordList []*issueRun
+}
+
+func newReadsWalk(size int) *readsWalk {
+	return &readsWalk{runs: make([]int, size), records: make([]int, size), walked: make([]int, size)}
+}
+
+// readsOf is every issue the readings of x read, each named once: in runs, the issues whose
+// work and record they read — x, the issues waiting on it down the chain stateIn walks, and the
+// blockers and the children of each of those — and in records the issues whose record alone
+// they read, the ancestors of each issue of that chain under any parent link of the window.
+// Every link of the window is followed, whenever it stands, so the lists hold every issue a
+// reading at any moment reads.
+func (w *readsWalk) readsOf(r *run, x *issueRun) (runs, records []*issueRun) {
+	w.reader++
+	w.runList, w.recordList = w.runList[:0], w.recordList[:0]
+	level := []*issueRun{x}
+	w.walked[x.place] = w.reader
+	for depth := 0; len(level) > 0; depth++ {
+		var next []*issueRun
+		for _, each := range level {
+			w.run(each)
+			for _, link := range each.in.BlockedBy {
+				w.run(r.issues[link.Blocker])
+			}
+			for _, link := range r.children[each.key] {
+				w.run(r.issues[link.child])
+			}
+			w.ancestors(r, each)
+			if depth >= raw.AncestorLevels {
+				continue
+			}
+			for _, link := range r.blocking[each.key] {
+				waiter := r.issues[link.waiter]
+				if waiter != nil && w.walked[waiter.place] != w.reader {
+					w.walked[waiter.place] = w.reader
+					next = append(next, waiter)
+				}
+			}
+		}
+		level = next
+	}
+	for _, iss := range w.recordList {
+		if w.runs[iss.place] != w.reader {
+			records = append(records, iss)
+		}
+	}
+	return slices.Clone(w.runList), records
+}
+
+// run names iss among the issues whose work a reading reads.
+func (w *readsWalk) run(iss *issueRun) {
+	if iss != nil && w.runs[iss.place] != w.reader {
+		w.runs[iss.place] = w.reader
+		w.runList = append(w.runList, iss)
+	}
+}
+
+// ancestors names every issue the parent links of the window ever stand above iss, as far up
+// as the chain Dispatch walks (raw.AncestorLevels), among the issues whose record a reading
+// reads.
+func (w *readsWalk) ancestors(r *run, iss *issueRun) {
+	level := []*issueRun{iss}
+	for range raw.AncestorLevels {
+		var next []*issueRun
+		for _, each := range level {
+			for _, link := range each.in.Parents {
+				parent := r.issues[link.Parent]
+				if parent == nil || w.records[parent.place] == w.reader {
+					continue
+				}
+				w.records[parent.place] = w.reader
+				w.recordList = append(w.recordList, parent)
+				next = append(next, parent)
+			}
+		}
+		level = next
+	}
+}
+
+// touch takes back every reading that read the work of iss, which the run has just changed,
+// and puts the moments of that work at which a reading of it turns on the wakes.
+func (r *run) touch(iss *issueRun) {
+	if r.watchers > 0 {
+		r.wakeWatching(iss)
+	}
+	r.changed(iss.runReaders)
+	r.wake(iss)
+}
+
+// wake puts on the wakes each moment of the work of iss still to come that a reading of it
+// compares the run's moment with: the arrival of its first stage, which says it exists, and
+// the arrival of the stage it stands in and the moment its next start falls due, which say
+// whether that start is due.
+func (r *run) wake(iss *issueRun) {
+	if len(iss.stages) > 0 {
+		r.wakeAt(iss.stages[0].arrive, iss)
+	}
+	if stage := iss.current(); stage != nil {
+		r.wakeAt(stage.arrive, iss)
+	}
+	r.wakeAt(iss.dueAt, iss)
+}
+
+// wakeAt puts at on the wakes where it is still to come.
+func (r *run) wakeAt(at time.Time, iss *issueRun) {
+	if at.After(r.now) {
+		heap.Push(&r.wakes, readingTurn{at: at, iss: iss})
+	}
+}
+
+// cross takes back each reading that a moment up to the run's own turned: a moment of the
+// record of an issue it read, and a moment of the run's own work on one.
+func (r *run) cross() {
+	for r.crossed < len(r.facts) && !r.facts[r.crossed].at.After(r.now) {
+		iss := r.facts[r.crossed].iss
+		r.changed(iss.runReaders)
+		r.changed(iss.recordReaders)
+		r.crossed++
+	}
+	for len(r.wakes) > 0 && !r.wakes[0].at.After(r.now) {
+		r.changed(heap.Pop(&r.wakes).(readingTurn).iss.runReaders)
+	}
+}
+
+// changed takes back the readings of each reader, which a change of an issue they read has
+// left behind, and makes each reader the run runs work of active, so that the next pass and
+// the next record read it again. Any reading taken back takes back the line the last pass read
+// (run.linesRead), and a holder's the holders (run.holdersRead).
+func (r *run) changed(readers []*issueRun) {
+	for _, each := range readers {
+		each.heldRead, each.stateRead, each.recorded = false, false, false
+		r.linesRead = false
+		if len(each.stages) > 0 {
+			r.active.add(each.place)
+		}
+		if each.slot {
+			r.holdersRead = false
+		}
+	}
+}
+
+// settle takes iss out of the active issues where nothing of it can act: it holds no slot,
+// runs no work, is not in flight, has no end held, has no start due, and its course holds where
+// it stands.
+func (r *run) settle(iss *issueRun) {
+	if iss.recorded && !iss.slot && !iss.running && !iss.flying && !iss.heldEnd && !r.due(iss) {
+		r.active.drop(iss.place)
+	}
+}
+
+// activeIssues is each active issue in the run's order, the set read as it stands at each step,
+// so that an issue the walk's own work makes active further on is walked too.
+func (r *run) activeIssues() iter.Seq[*issueRun] {
+	return func(yield func(*issueRun) bool) {
+		for place := 0; place < len(r.order); {
+			word := r.active[place>>6] >> (place & 63)
+			if word == 0 {
+				place = (place | 63) + 1
+				continue
+			}
+			place += bits.TrailingZeros64(word)
+			if !yield(r.order[place]) {
+				return
+			}
+			place++
+		}
+	}
+}
+
+// heldOf is waitingOn of an issue the run runs work of, read again only where a change took
+// the last reading back.
+func (r *run) heldOf(iss *issueRun) (string, time.Time) {
+	if !iss.heldRead {
+		iss.held, iss.heldFrom = r.waitingOn(iss)
+		iss.heldRead = true
+	}
+	return iss.held, iss.heldFrom
+}
+
+// keptState is stateOf of an issue the run runs work of, waiting being heldOf's reading of it,
+// read again only where a change took the last reading back.
+func (r *run) keptState(iss *issueRun, waiting string) IssueState {
+	if !iss.stateRead {
+		iss.state = r.stateOf(iss, waiting)
+		iss.stateRead = true
+	}
+	return iss.state
+}
+
+// watch keeps the pull requests of the queue a step of the merge rule waits on the work of
+// (MergeStep.Watch), by the issues whose work they are.
+func (r *run) watch(queue *queueRun, numbers []int) {
+	if len(queue.watching) > 0 {
+		r.watchers--
+	}
+	queue.watching = nil
+	for _, number := range numbers {
+		if pull := r.pullOf(queue.repo, number); pull != nil && pull.Issue != "" {
+			if queue.watching == nil {
+				queue.watching = map[string]bool{}
+			}
+			queue.watching[pull.Issue] = true
+		}
+	}
+	if len(queue.watching) > 0 {
+		r.watchers++
+	}
+}
+
+// wakeWatching asks the merge rule of each queue that waits on the work of iss to move to read
+// its queue again at the run's moment, which the work has just moved at: a fact of the record
+// that work stood short of comes from then on with the clock.
+func (r *run) wakeWatching(iss *issueRun) {
+	for _, name := range r.repos {
+		queue := r.queues[name]
+		if !queue.watching[iss.key] || queue.woken.Equal(r.now) {
+			continue
+		}
+		queue.woken = r.now
+		r.schedule(event{at: r.now, kind: PassMerge, repo: name})
+	}
+}

@@ -151,6 +151,26 @@ type issueRun struct {
 	// open is the round of a send-back loop the issue stands in, by the phase the move that
 	// opened it left, as the place of that round in course.Loops.
 	open map[phase.Phase]int
+	// place is the issue's place in the run's order (run.keys), and runReaders and
+	// recordReaders the issues whose readings a change of it takes back (run.changed): those
+	// that read its work and its record, and those that read its record alone. kept says the
+	// run keeps its readings (run.readReaders), and height is how many blocked_by links down
+	// the longest chain of waiters below it runs (run.readHeights).
+	place         int
+	runReaders    []*issueRun
+	recordReaders []*issueRun
+	kept          bool
+	height        int
+	// held and heldFrom are the run's last reading of what holds the issue (run.waitingOn),
+	// standing while heldRead says so; state is its last reading of the issue as a rule reads
+	// it (run.stateOf), standing while stateRead says so; and recorded says the issue's course
+	// holds where it stands, so the record has nothing to add to it (run.record).
+	heldRead  bool
+	held      string
+	heldFrom  time.Time
+	stateRead bool
+	state     IssueState
+	recorded  bool
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each
@@ -360,6 +380,32 @@ func workAt(iss *issueRun, at time.Time) time.Time {
 		until = stage.pieces[iss.piece].recStart
 	}
 	return ranOn(stage.pieces[iss.piece-1].recEnd, iss.ended, at, until)
+}
+
+// workRuns is how the issue's simulated work moves on from where workAt puts it: whether it
+// stands still, and the moment of the record it runs on to with the run's clock and no further,
+// the zero time for work that runs on without a bound (QueuePull.WorkStill and WorkStops). Work
+// a wait stopped and a stage that has run nothing stand still until they start again; a piece
+// under way runs on to its own end, and the time between two pieces to the start of the next.
+// An issue the run runs no work of has no moment of its own, so its facts come with the clock.
+func workRuns(iss *issueRun) (still bool, stops time.Time) {
+	if iss == nil || len(iss.stages) == 0 {
+		return false, time.Time{}
+	}
+	stage := iss.current()
+	switch {
+	case stage == nil:
+		return iss.ended.IsZero(), time.Time{}
+	case iss.running:
+		return iss.since.IsZero(), stage.pieces[iss.piece].recEnd
+	case iss.ran > 0, iss.piece == 0:
+		return true, time.Time{}
+	}
+	until := time.Time{}
+	if iss.piece < len(stage.pieces) {
+		until = stage.pieces[iss.piece].recStart
+	}
+	return iss.ended.IsZero(), until
 }
 
 // ranOn is the moment of the record work that stood at from at the run's moment was has run to

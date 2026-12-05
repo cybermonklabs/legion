@@ -578,12 +578,13 @@ func choleskySolve(l []float64, k int, g, z []float64) {
 // reach around it, which another release may have run.
 func WindowStretches(w window.Window) []ConflictStretch {
 	var out []ConflictStretch
+	bases := &baseIndexes{w: w}
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		iss := w.Issues[key]
 		if iss.Project != w.Project {
 			continue
 		}
-		out = append(out, issueStretches(w, iss)...)
+		out = append(out, issueStretches(w, bases, iss)...)
 	}
 	return out
 }
@@ -654,7 +655,7 @@ func recordedLoop(w window.Window, segments []window.WorkSegment, in phase.Phase
 // merge state builds one read at: the phase the stretch stood in, what its base branch did
 // while it stood, and whether it ended in a conflict. A stretch the window's own span does not
 // hold whole is left out, as the fit reads that span alone.
-func issueStretches(w window.Window, iss *window.Issue) []ConflictStretch {
+func issueStretches(w window.Window, bases *baseIndexes, iss *window.Issue) []ConflictStretch {
 	var out []ConflictStretch
 	for _, end := range raw.StretchEnds(iss) {
 		if end.Opened.Before(w.From) || !end.Move.At.Before(w.To) {
@@ -665,7 +666,7 @@ func issueStretches(w window.Window, iss *window.Issue) []ConflictStretch {
 		if pull != nil {
 			head = pull.HeadAt(end.Move.At)
 		}
-		merges, shares, boot := conflictFeatures(w, iss.Repo, pull, head, end.Opened, end.Move.At)
+		merges, shares, boot := conflictFeatures(w, bases.index(iss.Repo), pull, head, end.Opened, end.Move.At)
 		out = append(out, ConflictStretch{
 			Phase: phase.Phase(end.Phase), Merges: merges, Shares: shares, Boot: boot,
 			Conflict: end.Conflict,
@@ -675,10 +676,11 @@ func issueStretches(w window.Window, iss *window.Issue) []ConflictStretch {
 }
 
 // conflictFeatures is what the model reads of a stretch of the pull request pull, standing on
-// head, from from to to: the merges the base branch took while it stood, the pull request's own
-// among them left out; whether any of those merges changes a path the head changes; and whether
-// the daemon came up inside it. A merge counts at the moment GitHub merged it.
-func conflictFeatures(w window.Window, name string, pull *window.PullRequest, head string, from, to time.Time) (merges int, shares, boot bool) {
+// head, from from to to: the merges the base branch, whose chain bases holds, took while it
+// stood, the pull request's own among them left out; whether any of those merges changes a
+// path the head changes; and whether the daemon came up inside it. A merge counts at the moment
+// GitHub merged it.
+func conflictFeatures(w window.Window, bases *baseIndex, pull *window.PullRequest, head string, from, to time.Time) (merges int, shares, boot bool) {
 	paths := -1
 	if read := headRead(pull, head); read != nil {
 		paths = read.PathSet
@@ -687,16 +689,13 @@ func conflictFeatures(w window.Window, name string, pull *window.PullRequest, he
 	if pull != nil {
 		own, number = pull.MergeCommit, pull.Number
 	}
-	if repo := w.Repositories[name]; repo != nil {
-		for _, commit := range repo.BaseCommits {
-			switch {
-			case commit.At.IsZero() || !commit.At.After(from) || !commit.At.Before(to):
-			case commit.SHA == own || (number > 0 && commit.PR == number):
-			default:
-				merges++
-				shares = shares || w.PathSetSharesPath(commit.PathSet, paths)
-			}
+	for _, place := range bases.between(from, to) {
+		commit := &bases.repo.BaseCommits[place]
+		if commit.SHA == own || (number > 0 && commit.PR == number) {
+			continue
 		}
+		merges++
+		shares = shares || w.PathSetSharesPath(commit.PathSet, paths)
 	}
 	for _, up := range w.Boots {
 		boot = boot || up.At.After(from) && !up.At.After(to)
@@ -908,14 +907,15 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	if head == "" && pull != nil {
 		head = pull.HeadAt(read.At)
 	}
-	base := repo.BaseAt(r.now)
+	bases := r.bases.index(name)
+	base := bases.at(r.now)
 	decision := ConflictDecision{
 		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name, Built: read.Built,
 		PullRequest: read.PullRequest, Head: head, Base: repo.BaseSHA(base), Phase: iss.standsAt(),
 	}
-	recordedBase := cmp.Or(read.BaseSHA, repo.BaseSHA(repo.BaseAt(read.At)))
+	recordedBase := cmp.Or(read.BaseSHA, repo.BaseSHA(bases.at(read.At)))
 	recorded, known := recordedOutcome(*read)
-	switch conflict, reason := gitVerdict(r.w, repo, pull, head, base); {
+	switch conflict, reason := gitVerdict(r.w, bases, pull, head, base); {
 	case r.lengths != nil:
 		// A run that draws every outcome takes this answer from the model whatever git holds,
 		// and names what git's verdicts lack all the same: that want is a fact of the window
@@ -940,7 +940,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
 // work the issue stands in.
 func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, pull *window.PullRequest) {
-	merges, shares, boot := conflictFeatures(r.w, decision.Repo, pull, decision.Head, iss.stretchFrom(r.now), r.now)
+	merges, shares, boot := conflictFeatures(r.w, r.bases.index(decision.Repo), pull, decision.Head, iss.stretchFrom(r.now), r.now)
 	decision.Source = FromModel
 	decision.Conflict = r.conflicts.drawn(decision.Phase, merges, shares, boot)
 }
@@ -972,7 +972,8 @@ func recordedOutcome(read window.MergeStateRead) (conflict, known bool) {
 }
 
 // gitVerdict is git's verdict of merging head with the base branch as it stands at base, from
-// the verdicts the window holds, and the reason it holds none ("" for a verdict).
+// the verdicts the window holds, and the reason it holds none ("" for a verdict). bases holds
+// the chain of the base branch.
 //
 // The verdict that answers is the one at T, the last commit of the head's chain at or before
 // the base in force that changes a path the head changes: git's merge of the head with the
@@ -986,18 +987,17 @@ func recordedOutcome(read window.MergeStateRead) (conflict, known bool) {
 // leaves the question unanswered, and the verdict at an earlier touching base is the merge
 // with a base the read does not stand at. The verdicts the window holds elsewhere are no
 // answer to it, and none is given.
-func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullRequest, head string, last int) (bool, string) {
-	if repo == nil || pull == nil {
+func gitVerdict(w window.Window, bases *baseIndex, pull *window.PullRequest, head string, last int) (bool, string) {
+	if bases == nil || pull == nil {
 		return false, reasonNeverRan
 	}
+	repo := bases.repo
 	read := headRead(pull, head)
 	if head == "" || read == nil || read.Tip == "" || read.MergeBase == "" || len(repo.BaseCommits) == 0 {
 		return false, reasonMissing
 	}
-	from := slices.IndexFunc(repo.BaseCommits, func(commit window.BaseCommit) bool { return commit.SHA == read.MergeBase })
-	own := slices.IndexFunc(repo.BaseCommits, func(commit window.BaseCommit) bool {
-		return pull.MergeCommit != "" && commit.SHA == pull.MergeCommit || pull.Number > 0 && commit.PR == pull.Number
-	})
+	from := bases.placeOf(read.MergeBase)
+	own := bases.ownPlace(pull)
 	touching := -1
 	for at := from + 1; at <= last; at++ {
 		commit := repo.BaseCommits[at]

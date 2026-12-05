@@ -83,7 +83,8 @@ func (w *WindowRule) index(record *window.Repository) *recordIndex {
 // Step holds back each waiting pull request the window's order holds, and answers what the
 // queue behind it does with the rest. While the window holds one back, it asks to be read again
 // at the next moment a fact of the record it reads comes to it, since nothing of the queue
-// itself would bring that fact to it.
+// itself would bring that fact to it, and names the pull requests whose work stands where no
+// moment brings their next fact, which comes once that work moves.
 func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	var held *reading
 	if len(q.Waiting) > 0 {
@@ -91,9 +92,11 @@ func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	}
 	step := w.queue.Step(q, at)
 	if held != nil {
-		if moment := w.index(q.Record).nextFact(held.pulls, at); !moment.IsZero() && (step.Next.IsZero() || moment.Before(step.Next)) {
+		moment, watch := w.index(q.Record).nextFact(held.pulls, at)
+		if !moment.IsZero() && (step.Next.IsZero() || moment.Before(step.Next)) {
 			step.Next = moment
 		}
+		step.Watch = watch
 	}
 	return step
 }
@@ -270,12 +273,14 @@ func came(moment, at time.Time) bool {
 // head, a review, a check ending, a merge or a close of one of the pull requests given, at the
 // run's moment at which that pull request's own work reaches it. A window holding a pull
 // request back asks to be read again then, since no change of the queue would bring that fact
-// to it.
-func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) time.Time {
+// to it. Work that stands still, or stops short of its next fact, reaches that fact at no
+// moment of the clock: it is watched instead, each pull request of it named once.
+func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) (time.Time, []int) {
 	if x == nil {
-		return time.Time{}
+		return time.Time{}, nil
 	}
 	next := time.Time{}
+	var watch []int
 	for _, pull := range pulls {
 		reached := cmp.Or(pull.WorkAt, at)
 		moments := x.moments[pull.Number]
@@ -283,12 +288,18 @@ func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) time.Time {
 		if place == len(moments) {
 			continue
 		}
+		if pull.WorkStill || (!pull.WorkStops.IsZero() && moments[place].After(pull.WorkStops)) {
+			if !slices.Contains(watch, pull.Number) {
+				watch = append(watch, pull.Number)
+			}
+			continue
+		}
 		comes := at.Add(moments[place].Sub(reached))
 		if next.IsZero() || comes.Before(next) {
 			next = comes
 		}
 	}
-	return next
+	return next, watch
 }
 
 func init() {

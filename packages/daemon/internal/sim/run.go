@@ -2,7 +2,6 @@ package sim
 
 import (
 	"cmp"
-	"container/heap"
 	"fmt"
 	"maps"
 	"slices"
@@ -121,8 +120,9 @@ type event struct {
 	enter *queueEntry
 	read  *window.MergeStateRead
 	// seq is the order the run made the fact in: the last tie between two facts of one instant
-	// and kind.
-	seq uint64
+	// and kind. place is the place of its kind in the loop's order (kindOrder).
+	seq   uint64
+	place int
 }
 
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
@@ -137,12 +137,12 @@ var kindOrder = func() map[PassKind]int {
 
 // before says whether a falls before b: by moment, then by the fixed order of the kinds, then
 // by issue and by repository, and last by the order the run made them in.
-func (a event) before(b event) bool {
+func (a *event) before(b *event) bool {
 	switch {
 	case !a.at.Equal(b.at):
 		return a.at.Before(b.at)
-	case a.kind != b.kind:
-		return kindOrder[a.kind] < kindOrder[b.kind]
+	case a.place != b.place:
+		return a.place < b.place
 	case a.issue != b.issue:
 		return a.issue < b.issue
 	case a.repo != b.repo:
@@ -151,20 +151,47 @@ func (a event) before(b event) bool {
 	return a.seq < b.seq
 }
 
-// eventQueue is a run's heap of events, the earliest first.
+// eventQueue is a run's heap of events, the earliest first. No two events of a run tie
+// (event.seq), so the heap gives them in one order.
 type eventQueue []event
 
-func (q eventQueue) Len() int           { return len(q) }
-func (q eventQueue) Less(i, j int) bool { return q[i].before(q[j]) }
-func (q eventQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+// push puts ev on the heap.
+func (q *eventQueue) push(ev event) {
+	*q = append(*q, ev)
+	h := *q
+	for at := len(h) - 1; at > 0; {
+		parent := (at - 1) / 2
+		if !h[at].before(&h[parent]) {
+			break
+		}
+		h[at], h[parent] = h[parent], h[at]
+		at = parent
+	}
+}
 
-func (q *eventQueue) Push(x any) { *q = append(*q, x.(event)) }
-
-func (q *eventQueue) Pop() any {
-	old := *q
-	last := old[len(old)-1]
-	*q = old[:len(old)-1]
-	return last
+// pop takes the earliest event off the heap, which holds one at least.
+func (q *eventQueue) pop() event {
+	h := *q
+	first, last := h[0], len(h)-1
+	h[0] = h[last]
+	h[last] = event{}
+	h = h[:last]
+	for at := 0; ; {
+		child := 2*at + 1
+		if child >= len(h) {
+			break
+		}
+		if right := child + 1; right < len(h) && h[right].before(&h[child]) {
+			child = right
+		}
+		if !h[child].before(&h[at]) {
+			break
+		}
+		h[at], h[child] = h[child], h[at]
+		at = child
+	}
+	*q = h
+	return first
 }
 
 // queueEntry is one stay of a pull request in a repository's merge queue as a run runs it: the
@@ -222,6 +249,11 @@ type queueRun struct {
 	// stays is each stay of a pull request in the queue as the run ran it, in the order they
 	// entered: what the measures of R4 read the queue's waits and its removals from.
 	stays []Stay
+	// watching is the issues whose work the merge rule's last step waits on to move
+	// (MergeStep.Watch), and woken the moment the run last asked the rule again for such a
+	// move, so that it asks once in an instant.
+	watching map[string]bool
+	woken    time.Time
 }
 
 // holds says whether the queue already has that pull request, standing in it or waiting to
@@ -322,6 +354,36 @@ type run struct {
 	// answers is the moment each ask of an issue was answered, by the issue's key, where the
 	// models give the time a person takes rather than the record.
 	answers map[string][]time.Time
+	// order is each issue in the order of keys, and active the issues a pass, the record and
+	// the end of held work can act on at the run's moment: those that hold a slot, run work,
+	// have a start due, are in flight or have an end held, and those a change has left a
+	// reading to take again (runreads.go). facts is each moment of the window's record at
+	// which a reading of an issue turns, in time order, crossed how many of them the run's
+	// moment has reached, and wakes the moments of the run's own work at which one does.
+	order   []*issueRun
+	active  issueSet
+	facts   []readingTurn
+	crossed int
+	wakes   wakeQueue
+	// bases is the index of each repository's chain of base commits, which the conflict
+	// questions of R2 read. holding is the holders the last pass handed its rule
+	// (Pass.Holding), which stand while holdersRead says no holder and no holder's reading has
+	// changed since, and line the line it read before the priority rule ordered it, which
+	// stands while linesRead says no reading of any issue has changed since.
+	bases       baseIndexes
+	holding     []IssueState
+	holdersRead bool
+	line        []IssueState
+	linesRead   bool
+	// downEdges is each end of each down span of the window, in time order, downCrossed how
+	// many of them the run's moment has reached, and down whether the daemon is down there,
+	// read while downRead says no edge has been crossed since (run.downNow).
+	downEdges   []time.Time
+	downCrossed int
+	down        bool
+	downRead    bool
+	// watchers is how many queues wait on some issue's work to move (queueRun.watching).
+	watchers int
 }
 
 // newRun reads w into the state a run runs over, under the rules and the options given.
@@ -341,6 +403,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		blocking: map[string][]blockLink{},
 		scenario: opts.Scenario,
 		slowdown: slowdownOf(opts),
+		bases:    baseIndexes{w: w},
 	}
 	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
@@ -394,6 +457,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	// orders again carries them with it (moveRetro).
 	r.shapeWork()
 	r.scheduleFacts()
+	r.readReaders()
 	return r
 }
 
@@ -567,21 +631,22 @@ func (r *run) schedule(ev event) {
 		ev.at = r.now
 	}
 	r.seq++
-	ev.seq = r.seq
-	heap.Push(&r.events, ev)
+	ev.seq, ev.place = r.seq, kindOrder[ev.kind]
+	r.events.push(ev)
 }
 
 // loop runs the window: it takes each event in turn, moves the clock to it, applies it, runs
 // an admission pass of its kind in the same instant, and records where each issue stands from
 // that instant on, which the measures of R4 read (run.record).
 func (r *run) loop() {
-	for r.events.Len() > 0 {
-		ev := heap.Pop(&r.events).(event)
+	for len(r.events) > 0 {
+		ev := r.events.pop()
 		if !ev.at.Before(r.end) {
 			return
 		}
 		if ev.at.After(r.now) {
 			r.now = ev.at
+			r.cross()
 		}
 		if !r.apply(ev) {
 			continue
@@ -618,6 +683,7 @@ func (r *run) apply(ev event) bool {
 			return false
 		}
 		iss.ready = true
+		r.touch(iss)
 	case PassMergeState:
 		iss := r.issues[ev.issue]
 		if iss == nil || !r.placed(ev) {
@@ -672,7 +738,7 @@ func (r *run) placed(ev event) bool {
 // where it stands.
 func (r *run) pass(kind PassKind) {
 	r.endHeldPieces()
-	if r.downAt(r.now) {
+	if r.downNow() {
 		return
 	}
 	p := Pass{
@@ -683,21 +749,39 @@ func (r *run) pass(kind PassKind) {
 		Draw:    r.draws.of(DrawAdmission),
 		Signals: Signals{run: r, at: r.now},
 	}
-	for _, key := range r.keys {
-		iss := r.issues[key]
-		due := r.due(iss)
-		working := iss.running && !iss.slot && iss.forWait
-		if !iss.slot && !due && !working {
-			continue
+	// An issue holds a slot, has a start due or works on with none only while it is active.
+	// The holders and the line stand as the last pass read them where no reading of an issue
+	// has changed since (linesRead), and the holders where neither they nor any reading of
+	// them has (holdersRead): a rule changes nothing of the holders (Pass.Holding), and the
+	// line it is handed is a copy of its own.
+	if !r.linesRead {
+		rebuild := !r.holdersRead
+		if rebuild {
+			r.holding = r.holding[:0]
 		}
-		waiting, _ := r.waitingOn(iss)
-		state := r.stateOf(iss, waiting)
-		if iss.slot {
-			p.Holding = append(p.Holding, state)
+		r.line = r.line[:0]
+		for iss := range r.activeIssues() {
+			due := r.due(iss)
+			working := iss.running && !iss.slot && iss.forWait
+			holds := iss.slot && rebuild
+			if !holds && !due && !working {
+				continue
+			}
+			waiting, _ := r.heldOf(iss)
+			if holds {
+				r.holding = append(r.holding, r.keptState(iss, waiting))
+			}
+			if (due || working) && waiting == "" {
+				r.line = append(r.line, r.keptState(iss, waiting))
+			}
 		}
-		if (due || working) && waiting == "" {
-			p.Line = append(p.Line, state)
-		}
+		r.holdersRead, r.linesRead = true, true
+	}
+	if len(r.holding) > 0 {
+		p.Holding = r.holding
+	}
+	if len(r.line) > 0 {
+		p.Line = slices.Clone(r.line)
 	}
 	p.Line = r.priority.Order(p.Line)
 
@@ -781,7 +865,13 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		if !waiter.exists(r.now) || r.finished(link.waiter) {
 			continue
 		}
-		waiterWait, _ := r.waitingOn(waiter)
+		// Every waiter keeps its readings (run.readReaders), and one whose whole chain this
+		// walk reaches reads here as it reads at the top of a chain of its own, which it keeps.
+		waiterWait, _ := r.heldOf(waiter)
+		if depth+1+waiter.height <= raw.AncestorLevels {
+			state.Blocking = append(state.Blocking, r.keptState(waiter, waiterWait))
+			continue
+		}
 		if seen == nil {
 			seen = map[string]bool{iss.key: true}
 		}
@@ -998,6 +1088,7 @@ func (r *run) startPiece(iss *issueRun) {
 	first := iss.piece == 0 && iss.ran == 0
 	r.placeMarks(iss, current.recStart.Add(iss.ran), current.recEnd, r.now, iss.gen, first)
 	r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
+	r.touch(iss)
 }
 
 // endPiece ends the piece the issue was running: the facts of its work that fall after it and
@@ -1010,6 +1101,8 @@ func (r *run) startPiece(iss *issueRun) {
 // the end of an acceptance under a rule that says so (holdsAcceptance), which leaves the piece
 // running until the last child closes.
 func (r *run) endPiece(iss *issueRun) {
+	// Whichever way the piece ends or is held, the readings of the issue are taken again.
+	defer r.touch(iss)
 	stage := iss.current()
 	if r.holdsAcceptance(iss, stage.pieces[iss.piece]) {
 		iss.heldEnd = true
@@ -1054,6 +1147,7 @@ func (r *run) nextPiece(iss *issueRun) {
 		iss.dueAt = r.now
 	}
 	r.schedule(event{at: iss.dueAt, kind: PassDue, issue: iss.key})
+	r.touch(iss)
 }
 
 // stopWork stops the work of each issue that waits on something the rule stops the phase for:
@@ -1063,12 +1157,12 @@ func (r *run) nextPiece(iss *issueRun) {
 // goes on. A hold and a design gate hold a start alone, whatever the rule says, so neither
 // stops work under way.
 func (r *run) stopWork() {
-	for _, key := range r.keys {
-		iss := r.issues[key]
+	// An issue runs work only while it is active.
+	for iss := range r.activeIssues() {
 		if !iss.running {
 			continue
 		}
-		switch kind, _ := r.waitingOn(iss); kind {
+		switch kind, _ := r.heldOf(iss); kind {
 		case WaitLink, WaitChildren, WaitPerson:
 			if r.admission.WaitStopsPhase(kind) {
 				r.cutPiece(iss)
@@ -1092,6 +1186,7 @@ func (r *run) cutPiece(iss *issueRun) {
 	iss.running, iss.ended = false, r.now
 	iss.dueAt = r.now
 	iss.gen++
+	r.touch(iss)
 }
 
 // placeMarks puts the facts of an issue's work that the record shows between two of its moments
@@ -1153,6 +1248,7 @@ func (r *run) fileChild(key string, at time.Time) {
 	if child.stage == 0 {
 		child.dueAt = at
 	}
+	r.touch(child)
 }
 
 // offerEntry puts a pull request's stay before the merge rule: it waits until a step of the
@@ -1190,6 +1286,7 @@ func (r *run) stepQueue(queue *queueRun) {
 			queue.wake = next
 			r.schedule(event{at: next, kind: PassMerge, repo: queue.repo})
 		}
+		r.watch(queue, step.Watch)
 		if !moved {
 			return
 		}
@@ -1299,12 +1396,18 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 		if !ranked {
 			place = len(ranks)
 		}
+		still, stops := false, time.Time{}
+		if !pull.OtherProject {
+			still, stops = workRuns(r.issues[pull.Issue])
+		}
 		out = append(out, QueuePull{
 			Number:       pull.Number,
 			Issue:        pull.Issue,
 			OtherProject: pull.OtherProject,
 			Head:         r.workHead(pull, r.now),
 			WorkAt:       r.workMoment(pull, r.now),
+			WorkStill:    still,
+			WorkStops:    stops,
 			Rank:         place,
 			Merged:       queue.merged[pull.Number],
 			Predecessors: r.predecessors(pull.Issue, ofIssue),
@@ -1410,12 +1513,15 @@ func (r *run) leaveIfOver(iss *issueRun) {
 		iss.dueAt = next.arrive
 		iss.left = next.pieces[0].length
 	}
+	r.touch(iss)
 }
 
 // takeSlot gives the issue one of the cap's slots: the wait it stood in for one is over.
 func (r *run) takeSlot(iss *issueRun) {
 	iss.slot, iss.slotSince, iss.forWait = true, r.now, false
 	iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
+	r.holdersRead = false
+	r.touch(iss)
 }
 
 // releaseSlot gives back the slot an issue holds. forWait says a wait on another issue stood
@@ -1431,11 +1537,23 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
 		iss.slots[last].Given = r.now
 	}
+	r.holdersRead = false
+	r.touch(iss)
 }
 
-// downAt says whether the daemon was down at at.
-func (r *run) downAt(at time.Time) bool {
-	return inSpans(r.w.DownSpans, at, func(span window.Span) (time.Time, time.Time) { return span.From, span.To })
+// downNow says whether the daemon is down at the run's moment: whether a down span of the
+// window holds it, read again only where the run's moment has crossed an end of a span since
+// the last reading.
+func (r *run) downNow() bool {
+	for r.downCrossed < len(r.downEdges) && !r.downEdges[r.downCrossed].After(r.now) {
+		r.downCrossed++
+		r.downRead = false
+	}
+	if !r.downRead {
+		r.down = inSpans(r.w.DownSpans, r.now, func(span window.Span) (time.Time, time.Time) { return span.From, span.To })
+		r.downRead = true
+	}
+	return r.down
 }
 
 // capAt is the admission cap in force at at: the window's first cap where every change of it

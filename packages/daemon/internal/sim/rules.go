@@ -137,6 +137,9 @@ type Pass struct {
 	Kind    PassKind
 	Cap     int
 	P0Bound int
+	// Holding is every issue that holds one of the cap's slots. The slice is the loop's own,
+	// which it hands the next pass again where none of its holders has changed: a rule reads it
+	// and changes nothing of it, and one that keeps any of it past its answer keeps a copy.
 	Holding []IssueState
 	// Line is every issue that waits for one of the cap's slots: each whose next start is due,
 	// and each whose work goes on while it holds none, which the daemon's own line holds too
@@ -215,6 +218,13 @@ type QueuePull struct {
 	// them with it. It is the zero time for a pull request of another project and for one
 	// whose issue the run runs no work of, whose facts stand at the run's own moment.
 	WorkAt time.Time
+	// WorkStill says the pull request's own work stands still at WorkAt at the run's moment,
+	// and WorkStops is the moment of the record that work runs on to with the run's clock and
+	// no further, the zero time for work that runs on without a bound: a fact of the record
+	// beyond where the work can run comes only once the work moves again, which no moment of
+	// the clock says (MergeStep.Watch).
+	WorkStill bool
+	WorkStops time.Time
 	// Rank is its place in the run's delivery order, the lowest number ranking highest: the
 	// place the run's priority rule gives the issue whose work it is. Two pull requests of one
 	// issue share a place, and one with no issue of the window ranks last.
@@ -286,6 +296,11 @@ type MergeStep struct {
 	// group's run ending, a merge falling due, or a fact of the record that moves a verdict. It
 	// is the zero time for a rule that waits for the queue itself to change.
 	Next time.Time
+	// Watch is the pull requests whose own work the rule waits on to move: a fact of the
+	// record it reads comes to work that stands still only once that work moves, so the run
+	// reads the rule again at the moment the work of any of them moves. The last step's Watch
+	// stands until the next step.
+	Watch []int
 }
 
 // MergeRule decides what enters a merge queue, the groups it builds and the order it merges in.

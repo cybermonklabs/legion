@@ -297,3 +297,62 @@ func TestPullRequestsThatShareAHeadEnterUnderOneCheck(t *testing.T) {
 		1: "10:10:23.5", 2: "10:10:23.5", 3: "10:00:00",
 	})
 }
+
+// The window asks to be read again at the moment a fact of the record comes to it, which is
+// the moment a pull request's own work reaches that fact. Work that stands still reaches no
+// fact by the clock alone: the window asks for no moment then, and names the pull request whose
+// work it waits on, so that the run asks it again when that work moves. #1 is ready and holds
+// #2 back, and its record pushes a new head at 10:30, half an hour past where its work stands.
+func TestTheWindowWaitsForWorkThatStandsStillToMove(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		still     bool
+		stops     string
+		wantNext  string
+		wantWatch []int
+	}{
+		{name: "work that runs on with the clock", wantNext: "10:30:00"},
+		{name: "work that stands still", still: true, wantWatch: []int{1}},
+		{name: "work that stops before the fact", stops: "10:20", wantWatch: []int{1}},
+		{name: "work that stops at the fact", stops: "10:30", wantNext: "10:30:00"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			record := windowRecord(t, []pull{
+				{number: 1, rank: 0, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2"},
+			})
+			record.PullRequests[0].Heads = append(record.PullRequests[0].Heads,
+				window.PRHead{SHA: "a2", At: at(t, "10:30"), PathSet: -1})
+			first := sim.QueuePull{Number: 1, Issue: "ACME-1", Head: "a1", Rank: 0, WorkAt: at(t, "10:00"), WorkStill: row.still}
+			if row.stops != "" {
+				first.WorkStops = at(t, row.stops)
+			}
+			rule, err := newGitHub(sim.Params{})
+			if err != nil {
+				t.Fatalf("newGitHub: %v", err)
+			}
+			step := (&WindowRule{queue: rule}).Step(sim.Queue{
+				Repo:    "acme/repo-1",
+				Waiting: []sim.QueueEntry{{PullRequest: 2, Issue: "ACME-2"}},
+				Record:  record,
+				Pulls: func() []sim.QueuePull {
+					return []sim.QueuePull{first, {Number: 2, Issue: "ACME-2", Head: "b2", Rank: 1}}
+				},
+				Conflicts: conflicts{{2, 1}: true},
+			}, at(t, "10:00"))
+			if len(step.Enters) != 0 {
+				t.Errorf("the window let %v in; want #2 held behind #1", step.Enters)
+			}
+			gotNext := ""
+			if !step.Next.IsZero() {
+				gotNext = step.Next.Format("15:04:05")
+			}
+			if gotNext != row.wantNext || !slices.Equal(step.Watch, row.wantWatch) {
+				t.Errorf("the window asks to be read at %q, waiting on the work of %v; want %q and %v",
+					gotNext, step.Watch, row.wantNext, row.wantWatch)
+			}
+		})
+	}
+}
