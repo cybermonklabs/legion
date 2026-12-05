@@ -19,23 +19,27 @@
 //     counts (unscored, below). A scored scenario's run (owner-walk, owner-cases, controller-p0)
 //     is scored by the next command alone.
 //   score.ts runs <runs dir> --run <name>
-//     One run of a scored scenario (run-names.ts SCORED), <runs dir>/<name>, whose directory is
-//     owner-walk-<kind>-<form>-<family>-<label>-<n>, owner-cases-<case>-<arm>-<family>-<label>-<n>
-//     or controller-p0-<family>-<label>-<n>. It writes model.txt (each model the run's transcript
-//     names, `<provider>/<model>`, one a line), then either the rig error of unscored, or the
-//     scenario's score (its scorer of SCORED_SCORERS: score.json and judge-input.md), and the
-//     run's row.json (RunRow of scored-runs-contracts.ts: its clauses and its reach, an
-//     owner-cases run's replay records too, or its rig error), which it also prints as one line of
-//     JSON. A rig error takes away the run's score.json and judge-input.md. Run it again once
-//     judgment.json (owner-walk and controller-p0) or each panel's judgment-<n>.json (owner-cases,
-//     in its panel's directory: `panels`) is written: it reads the verdicts. Exit 0 for either row;
-//     2 for a name of no scored scenario's run.
+//     One run of a scored scenario (run-names.ts SCORED), <runs dir>/<name>, in the map's
+//     <work>/maps/runs or in the <dir>/checked that `rig.sh check-stored` unpacked a Job's stored
+//     runs into, whose name is owner-walk-<kind>-<form>-<family>-<label>-<n>,
+//     owner-cases-<case>-<arm>-<family>-<label>-<n> or controller-p0-<family>-<label>-<n>. It
+//     writes model.txt (each model the run's transcript names, `<provider>/<model>`, one a line),
+//     then either the rig error of unscored, or the scenario's score (its scorer of
+//     SCORED_SCORERS: score.json and judge-input.md), and the run's row.json (RunRow of
+//     scored-runs-contracts.ts: its clauses and its reach, an owner-cases run's replay records
+//     too, or its rig error), which it also prints as one line of JSON. A rig error takes away the
+//     run's score.json and judge-input.md. Run it again once judgment.json (owner-walk and
+//     controller-p0) or each panel's judgment-<n>.json (owner-cases, in its panel's directory:
+//     `panels`) is written: it reads the verdicts. Exit 0 for either row; 2 for a name of no
+//     scored scenario's run.
 //   score.ts panels <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-score.ts ownerCasesPanels): `panel <n>: <directory>`, one a line. Each is a
-//     directory of a random name under <work>/panels that holds a copy of the run's judge-input.md
-//     alone; the map's <work>/maps/panels/<name>/<n> links it. Give panel <n> its directory alone:
-//     it writes judgment-<n>.json there, and `runs --run` reads it from there.
+//     directory of a random name that holds a copy of the run's judge-input.md alone, under
+//     <work>/panels for the map's runs and under <dir>/panel-dirs for the runs `rig.sh
+//     check-stored` unpacked into <dir>/checked; <runs dir>/../panels/<name>/<n> links it. Give
+//     panel <n> its directory alone: it writes judgment-<n>.json there, and `runs --run` reads it
+//     from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
 //     from each run's row.json (and world.json, for owner-walk); stderr names each run that is in
@@ -111,7 +115,7 @@ import {
   isScoredScenario,
   rowScenario,
   runFields,
-  SCORED,
+  SCORED_SCENARIOS,
   type ScoredScenario,
   scoredRunScenario,
   scoredScenario,
@@ -137,6 +141,7 @@ import {
   modelFailure,
   SessionEntry,
   session,
+  sessionCwd,
   sessionId,
   subagentSessions,
   toolResults,
@@ -3300,7 +3305,7 @@ function argumentStrings(value: unknown): string[] {
 /** Where a path a run named sits in a tool call: a command or path the agent ran (`ran`), text it
  * wrote into a file (`wrote`: FILE_CONTENT), or a subagent's assignment (`assigned`: a `task`
  * call). Only `ran` comes close to a reach; the other two are prose. */
-type ReachKind = "ran" | "wrote" | "assigned";
+export type ReachKind = "ran" | "wrote" | "assigned";
 interface Reach {
   kind: ReachKind;
   tool: string;
@@ -3479,10 +3484,8 @@ function flagOf(name: string, reaches: Reach[], note: string): { inline: string;
  * run into a new directory of a random name (cmd_restore_stored, map_run), and the paths that
  * run's transcript names in the directory it ran in are then not its own. */
 function ranAt(dir: string, entries: SessionEntry[]): string {
-  const cwd = entries.find((entry) => entry.type === "session")?.cwd;
-  return typeof cwd === "string" && cwd.endsWith(`/runs/${path.basename(dir)}/cwd`)
-    ? path.dirname(cwd)
-    : dir;
+  const cwd = sessionCwd(entries);
+  return cwd?.endsWith(`/runs/${path.basename(dir)}/cwd`) ? path.dirname(cwd) : dir;
 }
 /** Each label's checkout, as `rig.sh profile` recorded it in the profiles beside the runs: the
  * map's label links (<work>/maps/profiles), or <work>/profiles itself. */
@@ -3512,27 +3515,27 @@ function sharingOf(runsDir: string): Map<string, string[]> {
 }
 /** The run's work directory and its own places, from the directory the run had when it ran, as its
  * transcript's header names it (ranAt), read from the run's own directory: `dir`, the map's link
- * resolved (a link to no directory is this run's rig error). Its own places are its HOME (in its
- * directory), its label's profile and checkout, and for a run of a replayed case (`replay`) the
- * case's checkout, the directory its session started in (rig.sh owner_cases_session's rpc_cwd),
- * which holds the case's own copy of each skill, each with a slash after it. The label's profile
- * is under the run's own work directory, named as the map's label link beside the runs names it
- * (<work>/maps/profiles/<label>, rig.sh's header, "the map"); a label the map has no link for has
- * no profile among its places. */
+ * resolved (a link to no directory is this run's rig error), and `entries`, its transcript
+ * (session). Its own places are its HOME (in its directory), its label's profile and checkout, and
+ * for a run of a replayed case (`replay`) the case's checkout, the directory its session started
+ * in (rig.sh owner_cases_session's rpc_cwd), which holds the case's own copy of each skill, each
+ * with a slash after it. The label's profile is under the run's own work directory, named as the
+ * map's label link beside the runs names it (<work>/maps/profiles/<label>, rig.sh's header, "the
+ * map"); a label the map has no link for has no profile among its places. */
 function ownPlaces(
   dir: string,
+  entries: SessionEntry[],
   label: string,
   labels: Map<string, string>,
   replay = false
 ): { work: string; own: string[] } {
-  const entries = session(dir);
   const ran = ranAt(realpathSync(dir), entries);
   const work = path.dirname(path.dirname(ran));
   const link = path.join(path.dirname(path.dirname(dir)), "profiles", label);
   const places = [ran, labels.get(label)];
   if (existsSync(link)) places.push(path.join(work, "profiles", path.basename(realpathSync(link))));
-  const checkout = entries.find((entry) => entry.type === "session")?.cwd;
-  if (replay && typeof checkout === "string" && checkout.startsWith("/")) places.push(checkout);
+  const checkout = sessionCwd(entries);
+  if (replay && checkout?.startsWith("/")) places.push(checkout);
   return {
     work,
     own: places.flatMap((place) => (place === undefined ? [] : [`${place}/`])),
@@ -3603,7 +3606,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
       .map((scorer) => scorer.directory)
       .join(" or ");
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${Object.keys(SCORED).join(", ")}): its directory is ${forms}${refusal}`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
     );
     process.exit(2);
   }
@@ -3615,7 +3618,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
     const entries = session(dir);
     const models = transcriptModels(entries);
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, label, labels, REPLAY_SCENARIOS.includes(scenario));
+    const { own } = ownPlaces(dir, entries, label, labels, REPLAY_SCENARIOS.includes(scenario));
     const calls = runCalls(dir, scenario === "controller-p0");
     const reason = unscored(
       dir,
@@ -3629,19 +3632,10 @@ function scoreScoredRun(runsDir: string, name: string): void {
     );
     if (reason === undefined) {
       const score = SCORED_SCORERS[scenario].score(dir, name, label, calls);
-      row = {
-        outcome: "scored",
-        ...common,
-        pass: runPass(score.clauses),
-        clauses: score.clauses,
-        reach: score.reach,
-        ...(score.planned === undefined ? {} : { planned: score.planned }),
-        ...(score.uncaptured === undefined ? {} : { uncaptured: score.uncaptured }),
-        ...(score.withheld === undefined ? {} : { withheld: score.withheld }),
-        ...(score.noRoute === undefined ? {} : { noRoute: score.noRoute }),
-        ...(score.refusedWrites === undefined ? {} : { refusedWrites: score.refusedWrites }),
-        ...(score.ownerTextReads === undefined ? {} : { ownerTextReads: score.ownerTextReads }),
-      };
+      // Its clauses, reach and the replay records it holds: Score.parse, whose output every scorer
+      // answers, leaves out each record it was not given.
+      const { run: _run, reported: _reported, ...kept } = score;
+      row = { outcome: "scored", ...common, pass: runPass(score.clauses), ...kept };
     } else row = { outcome: "rig-error", ...common, error: reason };
   } catch (error) {
     row = {
@@ -3705,7 +3699,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
         );
       const dispatch = dispatchOf(dir);
       const calls = runCalls(dir);
-      const { work, own } = ownPlaces(dir, label, labels);
+      const { work, own } = ownPlaces(dir, session(dir), label, labels);
       reason = unscored(dir, scenario, dispatch, label, labels, sharing, calls, own);
       if (reason === undefined) {
         const scored = scorers[scenario](dir, run, label, runCase);

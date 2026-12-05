@@ -461,6 +461,8 @@ const FollowedIssue = z.looseObject({
     .nullish(),
 });
 type FollowedIssue = z.infer<typeof FollowedIssue>;
+/** The `parent` of a captured issue read (capturedReads). */
+const IssueParent = FollowedIssue.pick({ parent: true });
 
 /** The events of a captured events page, as far as `eventTextsWhole` reads them. */
 const EventsPage = z.array(
@@ -591,10 +593,7 @@ export function capturedReads(staged: StagedCase): CapturedRead[] {
     const route = cliRoute(["api", "v1", "issues", key]);
     const read = staged.dispatch.find((each) => each.path === route);
     if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
-    return (
-      FollowedIssue.pick({ parent: true }).safeParse(parsedJson(read.body)).data?.parent ??
-      undefined
-    );
+    return IssueParent.safeParse(parsedJson(read.body)).data?.parent ?? undefined;
   };
   const keys = new Set([
     ...(staged.world.plans ?? [staged.issue.key]),

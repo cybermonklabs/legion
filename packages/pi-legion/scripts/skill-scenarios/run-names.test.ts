@@ -4,7 +4,6 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   rowScenario,
   runFields,
-  SCORED,
   SCORED_SCENARIOS,
   scoredRunScenario,
   scoredScenario,
@@ -146,7 +145,6 @@ test("one helper names a scored run's scenario and refuses any other name, and o
   expect(() => scoredScenario("owner-planning")).toThrow(
     "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, controller-p0"
   );
-  expect(Object.keys(SCORED)).toEqual([...SCORED_SCENARIOS]);
 
   expect(cli("scored")).toEqual({
     code: 0,
@@ -155,11 +153,11 @@ test("one helper names a scored run's scenario and refuses any other name, and o
   });
   expect(cli("scored", "owner-cases")).toEqual({
     code: 0,
-    stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts owner_cases_cell yes yes\n",
+    stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts owner_cases_cell yes\n",
     stderr: "",
   });
   expect(cli("scored", "controller-p0").stdout).toBe(
-    "SKILL_SCENARIOS_FAMILY controller-p0.ts controller_p0_cell no no\n"
+    "SKILL_SCENARIOS_FAMILY controller-p0.ts controller_p0_cell no\n"
   );
   expect(cli("scenario", "owner-cases-infra5690-h-claude-head-2")).toEqual({
     code: 0,

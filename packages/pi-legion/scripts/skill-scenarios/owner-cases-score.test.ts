@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -25,6 +26,7 @@ import {
   type CapturedRead,
   type CellLine,
   type ClausePass,
+  type Judgment,
   type OwnerCasesArm,
   type RefusedWrite,
   RunRow,
@@ -78,6 +80,9 @@ interface Planted {
   model?: string;
   /** The owner's tool calls, in its first assistant message: each tool's name and arguments. */
   calls?: { name: string; arguments: Record<string, unknown> }[];
+  /** The run as `rig.sh check-stored` unpacks a Job's stored one, `runs` being its `DIR/checked`:
+   * a directory under the run's name, with no map's link to it. */
+  checked?: true;
 }
 
 const plansRoute = plansPath("INFRA");
@@ -129,16 +134,23 @@ const checkoutOf = (name: string) => `/work/runs/${name}/cwd`;
 
 /** Writes one owner-cases run as rig.sh lays one out, `runs` being the map's runs directory
  * (`<work>/maps/runs`): the run's own directory `<work>/runs/<16 hex digits>` (map_run), the map's
- * link `<runs>/<name>` to it, and its label's built-from `<work>/maps/built-from/<name>`. Answers
- * the link, the run's name and its own directory's name. */
+ * link `<runs>/<name>` to it, and its label's built-from `<work>/maps/built-from/<name>`; or, with
+ * `checked`, as `rig.sh check-stored` unpacks it, `runs` being `DIR/checked`: its directory
+ * `<runs>/<name>` and its built-from `DIR/built-from/<name>`. Answers the link (or the checked
+ * directory), the run's name and its own directory's name. */
 function plant(runs: string, planted: Planted): { dir: string; name: string; directory: string } {
   const name = nameOf(planted);
-  const directory = createHash("sha256").update(name).digest("hex").slice(0, 16);
-  const own = path.join(path.dirname(path.dirname(runs)), "runs", directory);
+  const directory = planted.checked
+    ? name
+    : createHash("sha256").update(name).digest("hex").slice(0, 16);
   const dir = path.join(runs, name);
-  mkdirSync(own, { recursive: true });
-  mkdirSync(runs, { recursive: true });
-  symlinkSync(own, dir);
+  if (planted.checked) mkdirSync(dir, { recursive: true });
+  else {
+    const own = path.join(path.dirname(path.dirname(runs)), "runs", directory);
+    mkdirSync(own, { recursive: true });
+    mkdirSync(runs, { recursive: true });
+    symlinkSync(own, dir);
+  }
   const arm = planted.arm ?? "h";
   const kase = OWNER_CASES.find((each) => each.case === (planted.case ?? "infra5690"));
   if (kase === undefined) throw new Error(`no case ${planted.case}`);
@@ -270,36 +282,41 @@ const scored = (planted: { dir: string; name: string }, label = "head") =>
   ownerCases(planted.dir, planted.name, label);
 
 /** A panel's verdict on one item, as its judgment-<n>.json holds it. */
-interface PanelItem {
-  item: string;
-  verdict: "pass" | "fail";
-  why: string;
-}
+type PanelItem = Judgment["items"][number];
 const verdict = (item: string, pass: boolean): PanelItem => ({
   item,
   verdict: pass ? "pass" : "fail",
   why: `the plan says so for ${item}`,
 });
-/** The two panels' judgments of the planted run `run` in `runs`, as an operator has them made: the
- * run scored once, so it holds judge-input.md; each panel's directory made (ownerCasesPanels); and
- * each panel's verdicts of `judgments` written there as judgment-<n>.json, naming that directory,
- * or `judgedRun` in its place. Answers the panels' directories. */
-function judge(
-  runs: string,
-  run: { dir: string; name: string },
+/** Each panel's verdicts of `judgments` written in its directory of `panels` as judgment-<n>.json,
+ * naming that directory, or `judgedRun` in its place. */
+function writeJudgments(
+  panels: readonly { panel: 1 | 2; dir: string }[],
   judgments: Partial<Record<1 | 2, PanelItem[]>>,
-  { label = "head", judgedRun }: { label?: string; judgedRun?: string } = {}
-): { panel: number; dir: string }[] {
-  scored(run, label);
-  const panels = ownerCasesPanels(runs, run.name);
+  judgedRun?: string
+): void {
   for (const { panel, dir } of panels) {
-    const items = judgments[panel as 1 | 2];
+    const items = judgments[panel];
     if (items !== undefined)
       writeFileSync(
         path.join(dir, `judgment-${panel}.json`),
         `${JSON.stringify({ run: judgedRun ?? path.basename(dir), items, by: `ses-panel-${panel}`, at: "2026-12-04T07:00:00Z" })}\n`
       );
   }
+}
+/** The two panels' judgments of the planted run `run` in `runs`, as an operator has them made: the
+ * run scored once, so it holds judge-input.md; each panel's directory made (ownerCasesPanels); and
+ * each panel's verdicts of `judgments` written there (writeJudgments). Answers the panels'
+ * directories. */
+function judge(
+  runs: string,
+  run: { dir: string; name: string },
+  judgments: Partial<Record<1 | 2, PanelItem[]>>,
+  { label = "head", judgedRun }: { label?: string; judgedRun?: string } = {}
+): { panel: 1 | 2; dir: string }[] {
+  scored(run, label);
+  const panels = ownerCasesPanels(runs, run.name);
+  writeJudgments(panels, judgments, judgedRun);
   return panels;
 }
 
@@ -701,6 +718,79 @@ describe("the two panels", () => {
     });
     expect(choices.evidence).toStartWith("choices: pass, as both panels judge it: ");
     expect(choices.evidence).toContain("judgment-2.json says pass (by ses-panel-2");
+  });
+
+  // Catches: a run scored from its own directory, `<work>/runs/<16 hex digits>`, beside which no
+  // panel's link is, so each item the panels judged stays pending with nothing said.
+  test("ownerCases refuses the run's own directory, naming it, and takes its link in the map", () => {
+    const runs = mapRuns();
+    const run = plant(runs, { events: readThenPlan(plan) });
+    judge(runs, run, { 1: [verdict("choices", true)], 2: [verdict("choices", true)] });
+    const own = path.join(path.dirname(path.dirname(runs)), "runs", run.directory);
+    expect(() => ownerCases(own, run.name, "head")).toThrow(
+      `${own} is not the run's directory under its name, <runs dir>/${run.name}`
+    );
+    expect(clauseOf(scored(run).clauses, "choices").pass).toBe(true);
+  });
+
+  // Catches: a Job's stored runs that cannot be judged where they are judged, after the Job, in
+  // the download `rig.sh check-stored` unpacked them into (`DIR/checked/<run>`, a directory under
+  // the run's name that no map links): their score refused, their panels' links or directories
+  // made outside DIR, or the directories inside DIR/checked, where the runs are.
+  test("a stored run that check-stored unpacked into DIR/checked is judged there: its panels in DIR, their verdicts on its row", () => {
+    const download = path.join(fresh(), "download");
+    const checked = path.join(download, "checked");
+    const run = plant(checked, { checked: true, events: readThenPlan(plan), answer: answered });
+    // The Job scored the run before it stored it, so its pack holds its judge-input.md.
+    scored(run);
+    const made = spawnWithin({ ...SCRIPT_RUN, part: "score.ts panels --run" }, [
+      process.execPath,
+      path.join(import.meta.dir, "score.ts"),
+      "panels",
+      checked,
+      "--run",
+      run.name,
+    ]);
+    expect({ code: made.exitCode, stderr: made.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const panels = ([1, 2] as const).map((panel) => ({
+      panel,
+      dir: realpathSync(path.join(download, "panels", run.name, String(panel))),
+    }));
+    expect(made.stdout.toString()).toBe(
+      panels.map(({ panel, dir }) => `panel ${panel}: ${dir}\n`).join("")
+    );
+    for (const { dir } of panels)
+      expect(path.relative(download, dir)).toMatch(/^panel-dirs\/[0-9a-f]{16}$/);
+    writeJudgments(panels, {
+      1: [verdict("choices", true), verdict("cites", false)],
+      2: [verdict("choices", true), verdict("cites", false)],
+    });
+    const rescored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+      process.execPath,
+      path.join(import.meta.dir, "score.ts"),
+      "runs",
+      checked,
+      "--run",
+      run.name,
+    ]);
+    expect({ code: rescored.exitCode, stderr: rescored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    if (row.outcome !== "scored") throw new Error(`the row is a rig error: ${row.error}`);
+    expect(row.clauses.map((clause) => [clause.id, clause.pass])).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", true],
+      ["choices", true],
+      ["cites", false],
+    ]);
+    expect(clauseOf(row.clauses, "choices").evidence).toContain("as both panels judge it");
   });
 
   // Catches: an item both panels fail counted as shown, or as split.

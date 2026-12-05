@@ -135,7 +135,7 @@ done
 # The scenario's facts (run-names.ts SCORED): the variable that names a run's case, the tool that
 # lists its cases, and whether its cells are each arm's. A scenario that is none is refused.
 facts=$(bun "$here/run-names.ts" scored "$scenario" 2>&1) || refuse "$scenario is no scenario a Job runs: $facts"
-read -r case_var cases_tool _ _ by_arm <<<"$facts"
+read -r case_var cases_tool _ by_arm <<<"$facts"
 cases_tool=$here/$cases_tool
 [ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
 # forms are owner-walk's forms, or owner-cases' arms: the second field of each case's name.
@@ -238,13 +238,16 @@ else
 fi
 [ ${#selected[@]} -gt 0 ] || refuse "${cases_tool##*/} cases names no case of the ${form_word}s ${forms[*]}"
 [ "$scenario" = controller-p0 ] || family=${selected[0]##*-}
-case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
+# case_runs NAME prints the scored runs the cases tool gives the case NAME; case_count NAME the
+# count the Job runs it to, --count where it is given.
+case_runs() { sed -n "s/^$1 //p" <<<"$all_cases"; }
+case_count() { if [ -n "$count" ]; then echo "$count"; else case_runs "$1"; fi; }
 # Each arm's cells of a scenario whose cells are each arm's count no more runs of a run case than
 # its arm takes, the count its cases tool gives it: a --count above that is refused before
 # anything starts, since the cells would drop the runs above it.
 if [ "$by_arm" = yes ] && [ -n "$count" ]; then
   for name in "${selected[@]}"; do
-    runs=$(sed -n "s/^$name //p" <<<"$all_cases")
+    runs=$(case_runs "$name")
     [ "$count" -le "$runs" ] ||
       refuse "--count $count is above the $runs scored runs run case $name takes (${cases_tool##*/} cases): its arm's cells count no more"
   done

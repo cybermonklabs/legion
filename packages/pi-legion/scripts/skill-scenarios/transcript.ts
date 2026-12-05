@@ -48,6 +48,13 @@ export function sessionId(entries: SessionEntry[]): string | undefined {
   return typeof id === "string" ? id : undefined;
 }
 
+/** The directory the session started in, as the transcript's header names it, or undefined when it
+ * has no header or its header names none. */
+export function sessionCwd(entries: SessionEntry[]): string | undefined {
+  const cwd = entries.find((entry) => entry.type === "session")?.cwd;
+  return typeof cwd === "string" ? cwd : undefined;
+}
+
 /** The file of the run's own session transcript, or undefined when it never got a model turn. */
 function sessionFile(runDir: string): string | undefined {
   const dir = path.join(runDir, "sessions");

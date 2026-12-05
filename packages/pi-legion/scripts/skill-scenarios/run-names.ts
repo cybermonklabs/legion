@@ -13,7 +13,7 @@
 //     for a name of no scored run: rig.sh's run_scenario.
 //   bun run-names.ts scored [<scenario>]
 //     with no scenario, prints each scored scenario, one a line; with one, its row of SCORED,
-//     `<case variable> <cases tool> <cell command> <form> <by arm>`, the last two `yes` or `no`,
+//     `<case variable> <cases tool> <cell command> <by arm>`, the last `yes` or `no`,
 //     or exits 1, naming the scored scenarios, for a scenario that is none: rig.sh's
 //     scored_scenario and scored-job.sh read it.
 import { readFileSync } from "node:fs";
@@ -217,9 +217,8 @@ if (import.meta.main) {
       try {
         if (command === "scenario") console.log(scoredRunScenario(name));
         else {
-          const { caseVariable, casesTool, cell, form, byArm } = SCORED[scoredScenario(name)];
-          const yes = (fact: boolean) => (fact ? "yes" : "no");
-          console.log([caseVariable, casesTool, cell, yes(form), yes(byArm)].join(" "));
+          const { caseVariable, casesTool, cell, byArm } = SCORED[scoredScenario(name)];
+          console.log([caseVariable, casesTool, cell, byArm ? "yes" : "no"].join(" "));
         }
       } catch (error) {
         console.error(`run-names.ts: ${error instanceof Error ? error.message : String(error)}`);

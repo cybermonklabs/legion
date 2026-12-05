@@ -793,6 +793,19 @@ const writeLine = {
   path: absolutePath,
   body: z.string(),
 };
+/** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine). */
+const AnsweredReplayWrite = z.strictObject({
+  ...writeLine,
+  answered: z.literal(true),
+  status: httpStatus,
+});
+/** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
+const RefusedReplayWrite = z.strictObject({
+  ...writeLine,
+  answered: z.literal(false),
+  status: z.literal(403),
+  reason: nonEmpty,
+});
 /** A line of a replay stand-in's `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one write,
  * recorded and never sent. `path` holds the query, and `body` is the request's body as text. A
  * case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
@@ -802,18 +815,13 @@ const writeLine = {
  * one it refused. Any other case's rows carry none of the three, each write answered 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
-  z.strictObject({ ...writeLine, answered: z.literal(true), status: httpStatus }),
-  z.strictObject({
-    ...writeLine,
-    answered: z.literal(false),
-    status: z.literal(403),
-    reason: nonEmpty,
-  }),
+  AnsweredReplayWrite,
+  RefusedReplayWrite,
 ]);
 export type ReplayWriteLine = z.infer<typeof ReplayWriteLine>;
 /** A ReplayWriteLine of a case whose writes are answered, the one kind an owner-cases run keeps:
  * the launcher runs no case whose writes are not answered (owner-cases-run.ts). */
-export const AnsweredWriteLine = z.union([ReplayWriteLine.options[1], ReplayWriteLine.options[2]]);
+export const AnsweredWriteLine = z.union([AnsweredReplayWrite, RefusedReplayWrite]);
 export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
 
 /** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL

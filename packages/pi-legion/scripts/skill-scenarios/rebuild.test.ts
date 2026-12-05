@@ -23,7 +23,7 @@ import {
 import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
-import { dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
 import {
   captureDispatch,
   type Environment,
@@ -105,12 +105,9 @@ function fixture(task = "Decide the next action.") {
       },
       async dispatch(_: unknown, paths: readonly string[]) {
         return {
-          answers: paths.map((route) => ({
-            path: route,
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify(route === issuePath ? issue : [before]),
-          })),
+          answers: paths.map((route) =>
+            capturedAnswer(route, route === issuePath ? issue : [before])
+          ),
           uncaptured: [],
         };
       },
@@ -1326,12 +1323,7 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
         async dispatch(_env, paths) {
           const answers = paths.map((route) =>
             route === issuePath
-              ? {
-                  path: route,
-                  status: 200,
-                  contentType: "application/json",
-                  body: JSON.stringify(issue),
-                }
+              ? capturedAnswer(route, issue)
               : {
                   path: route,
                   status: 200,

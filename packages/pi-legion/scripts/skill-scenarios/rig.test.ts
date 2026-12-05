@@ -4625,6 +4625,20 @@ esac
     }
     return `${lines.join("\n")}\n`;
   }
+  /** `rig.sh check-stored BUCKET LOG` in WORK, LOG written to hold TEXT: its exit code and output. */
+  function checkStored(work: string, bucket: string, log: string, text: string) {
+    writeFileSync(log, text);
+    const result = childSpawn(
+      { ...RIG_STEP, part: "rig.sh check-stored" },
+      ["bash", path.join(scenarios, "rig.sh"), "check-stored", bucket, log],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
   /** The stand-ins scored_attempt runs from $here: rig.sh's `run`, which makes the run's directory
    * as a run leaves it, under a random name in <work>/runs with the map's link to it under the
    * run's name and its label's built-from in the map (map_run, cmd_run; a world.json naming its
@@ -6022,9 +6036,8 @@ controller_session "$3" "$R/fixed"
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
           // The launcher is a planted rig.sh beside no run-names.ts: controller-p0's row of the
-          // scenarios' table (run-names.ts SCORED), and the scenario its run's name names.
+          // scenarios' table (run-names.ts SCORED).
           "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY by_arm=no; }",
-          "run_scenario() { echo controller-p0; }",
           'scored_attempt controller-p0 head claude "$3"',
         ].join("\n"),
         [work, launcher, String(n + 1)],
@@ -6354,29 +6367,26 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       "scored-job controller-p0 pair gpt, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict pass\n";
     const base = head.replace("label head:", "label base-step3:");
     const other = head.replace("controller-p0 pair", "owner-walk head");
-    const check = (lines: string) => {
-      writeFileSync(log, stored + lines);
-      return childSpawn(
-        { ...RIG_STEP, part: "rig.sh check-stored" },
-        ["bash", path.join(scenarios, "rig.sh"), "check-stored", store.bucket, log],
-        { SKILL_SCENARIOS_WORK: work }
-      );
-    };
-    const checked = check(head + base + other.replace("count 1", "count 5"));
+    const checked = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + head + base + other.replace("count 1", "count 5")
+    );
     expect({
-      code: checked.exitCode,
-      stderr: checked.stderr.toString(),
-      failure: checked.exitCode === 0 ? "" : checked.stdout.toString(),
+      code: checked.code,
+      stderr: checked.stderr,
+      failure: checked.code === 0 ? "" : checked.stdout,
     }).toEqual({ code: 0, stderr: "", failure: "" });
-    const lines = checked.stdout.toString().trim().split("\n");
+    const lines = checked.stdout.trim().split("\n");
     expect(lines.filter((line) => line.startsWith("checked "))).toHaveLength(2);
     expect(lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line))).toEqual([
       expect.objectContaining({ label: "base-step3", count: 1, verdict: "pass" }),
       expect.objectContaining({ label: "head", count: 1, verdict: "pass" }),
     ]);
-    const missing = check(base + other);
-    expect(missing.exitCode).toBe(1);
-    expect(missing.stdout.toString()).toContain("the Job's logs name no count for head gpt");
+    const missing = checkStored(work, store.bucket, log, stored + base + other);
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toContain("the Job's logs name no count for head gpt");
   });
 
   // Catches: a store of an owner-cases Job that ran some cases or one family checked against
@@ -6393,20 +6403,12 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
     const log = path.join(work, "head.log");
     const cellLine = (kase: string, count: number) =>
       `scored-job owner-cases head ${kase}, label head: 1 launches, 0 of them ended on a gateway 429; 1 scored, 0 rig errors, count ${count}; verdict counted\n`;
-    const check = (lines: string) => {
-      writeFileSync(log, stored + lines);
-      const result = childSpawn(
-        { ...RIG_STEP, part: "rig.sh check-stored" },
-        ["bash", path.join(scenarios, "rig.sh"), "check-stored", store.bucket, log],
-        { SKILL_SCENARIOS_WORK: work }
-      );
-      return {
-        code: result.exitCode,
-        stdout: result.stdout.toString(),
-        stderr: result.stderr.toString(),
-      };
-    };
-    const checked = check(cellLine("infra5690-n-claude", 1) + cellLine("infra4570-h-claude", 1));
+    const checked = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + cellLine("infra5690-n-claude", 1) + cellLine("infra4570-h-claude", 1)
+    );
     expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
     const cells = checked.stdout
       .split("\n")
@@ -6422,7 +6424,12 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       ["item:n/read", 1, "pass"],
       ["item:n/choices", 1, "pass"],
     ]);
-    const above = check(cellLine("infra5690-n-claude", 2) + cellLine("infra4570-h-claude", 1));
+    const above = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + cellLine("infra5690-n-claude", 2) + cellLine("infra4570-h-claude", 1)
+    );
     expect(above.code).toBe(1);
     expect(above.stderr).toContain(
       "score.ts: the counts run infra5690-n-claude to 2 runs, above the 1 arm n takes of a case of twelve"

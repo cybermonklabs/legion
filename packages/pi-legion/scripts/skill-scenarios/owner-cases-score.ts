@@ -57,6 +57,7 @@ import {
   unstoredPlansSay,
 } from "./owner-cases";
 import { OWNER_CASES } from "./run-names";
+import type { ReachKind } from "./score";
 import {
   answerAfter,
   boundClause,
@@ -86,7 +87,7 @@ import {
   type ScoreClause,
   type ScoredRow,
 } from "./scored-runs-contracts";
-import { session } from "./transcript";
+import { session, sessionCwd } from "./transcript";
 
 /** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
@@ -100,22 +101,30 @@ interface PanelVerdict {
   why: string;
 }
 
-/** The map's link to panel `panel`'s directory of the run `run`, `<maps>/panels/<run>/<panel>`, for
- * the run's directory `dir`, `<maps>/runs/<run>` (rig.sh's header, "the map"). */
+/** The link to panel `panel`'s directory of the run `run`, `<runs dir>/../panels/<run>/<panel>`,
+ * for the run's directory under its name `dir`, `<runs dir>/<run>`: for the map's runs (rig.sh's
+ * header, "the map"), `<maps>/panels/<run>/<panel>`; for the runs `rig.sh check-stored` unpacked
+ * into `DIR/checked`, `DIR/panels/<run>/<panel>`. */
 const panelLink = (dir: string, run: string, panel: number) =>
   path.join(path.dirname(path.dirname(path.resolve(dir))), "panels", run, String(panel));
 
 /**
- * Each panel's directory of the owner-cases run `run` in `runsDir` (`<maps>/runs`), made where it
- * has none: a directory of 16 random hex digits under `<work>/panels`, beside `<work>/runs`, that
- * holds a copy of the run's judge-input.md and nothing else, so its name and its files tell
- * nothing of the run; the map's link to it, `<maps>/panels/<run>/<panel>` (panelLink), is the one
- * record of whose it is, and no panel reads the map. A panel works in its directory alone and
- * writes its judgment-<panel>.json there, which ownerCases reads. A run that holds no
- * judge-input.md (it is not scored yet, it wrote no plan, or its arm judges no item) is refused. A
- * directory already made is kept, and its judge-input.md must be the run's.
+ * Each panel's directory of the owner-cases run `run` in `runsDir`, made where it has none.
+ * `runsDir` is the map's `<maps>/runs`, or the `DIR/checked` that `rig.sh check-stored` unpacked a
+ * Job's stored runs into, where they are judged after the Job. Each is a directory of 16 random
+ * hex digits where no run's directory or name is, `<work>/panels` for the map's runs (beside their
+ * own directories in `<work>/runs`) and DIR's own `DIR/panel-dirs` for a download's (never inside
+ * DIR/checked), that holds a copy of the run's judge-input.md and nothing else, so its name and
+ * its files tell nothing of the run; the link to it, `<runs dir>/../panels/<run>/<panel>`
+ * (panelLink), is the one record of whose it is, and no panel reads it. A panel works in its
+ * directory alone and writes its judgment-<panel>.json there, which ownerCases reads. A run that
+ * holds no judge-input.md (it is not scored yet, it wrote no plan, or its arm judges no item) is
+ * refused. A directory already made is kept, and its judge-input.md must be the run's.
  */
-export function ownerCasesPanels(runsDir: string, run: string): { panel: number; dir: string }[] {
+export function ownerCasesPanels(
+  runsDir: string,
+  run: string
+): { panel: (typeof PANELS)[number]; dir: string }[] {
   if (ownerCasesRun(run) === undefined)
     throw new Error(
       `${run} is no owner-cases run's name: owner-cases-<case>-<arm>-<family>-<label>-<n>`
@@ -125,18 +134,23 @@ export function ownerCasesPanels(runsDir: string, run: string): { panel: number;
     throw new Error(
       `${run} holds no judge-input.md: score it first (score.ts runs --run), or it wrote no plan, or its arm judges no item`
     );
-  const work = path.dirname(path.dirname(path.resolve(runsDir)));
+  const judgeInput = readFileSync(input);
+  const parent = path.dirname(path.resolve(runsDir));
+  const home =
+    path.basename(parent) === "maps"
+      ? path.join(path.dirname(parent), "panels")
+      : path.join(parent, "panel-dirs");
   return PANELS.map((panel) => {
     const link = panelLink(path.join(runsDir, run), run, panel);
     if (!existsSync(link)) {
-      const dir = path.join(work, "panels", randomBytes(8).toString("hex"));
+      const dir = path.join(home, randomBytes(8).toString("hex"));
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       copyFileSync(input, path.join(dir, "judge-input.md"));
       mkdirSync(path.dirname(link), { recursive: true });
       symlinkSync(path.relative(path.dirname(link), dir), link);
     }
     const dir = realpathSync(link);
-    if (!readFileSync(path.join(dir, "judge-input.md")).equals(readFileSync(input)))
+    if (!readFileSync(path.join(dir, "judge-input.md")).equals(judgeInput))
       throw new Error(`panel ${panel}'s judge-input.md, in ${dir}, is not the run's`);
     return { panel, dir };
   });
@@ -319,7 +333,7 @@ function ownerCasesJudgeInput(input: {
 /** What a tool call ran, as score.ts reads each call of a run's transcripts: its texts by where
  * they sit, `ran` the commands and paths it ran (score.ts runCalls). */
 export interface RanCall {
-  texts: readonly (readonly [string, string])[];
+  texts: readonly (readonly [ReachKind, string])[];
 }
 /** The characters that end a path in what a call ran: space, quotes, and the shell's and a
  * `git show <rev>:<path>`'s separators. */
@@ -370,7 +384,11 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * paths of the arm's texts in the case's checkout that `calls` named (`ownerTextReads`). Writes
  * score.json and judge-input.md, and answers the score. A record missing or malformed, a write the
  * replay did not answer among them, is thrown, which score.ts makes the run's rig error. `dir` is
- * the run's link in the map, or its own directory; what it reads there:
+ * the run's directory under its name, `<runs dir>/<run>`: the map's link `<maps>/runs/<run>`, or
+ * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its panels' links are
+ * beside the runs directory (panelLink). A `dir` of another name, the run's own directory
+ * `<work>/runs/<16 hex digits>` among them, is refused, as its panels' verdicts would be lost with
+ * nothing said. What it reads there:
  *   case.json                 the run's case, arm and family (OwnerCasesRun), held to its name
  *   case/dispatch-reads.jsonl, case/dispatch-writes.jsonl
  *                             the replay stand-in's reads and writes (dispatch-replay.ts)
@@ -391,6 +409,10 @@ export function ownerCases(
   if (named === undefined)
     throw new Error(
       `${run} is no owner-cases run's directory: owner-cases-<case>-<arm>-<family>-<label>-<n>`
+    );
+  if (path.basename(path.resolve(dir)) !== run)
+    throw new Error(
+      `${dir} is not the run's directory under its name, <runs dir>/${run}, beside which its panels' links are (<runs dir>/../panels/${run}/<n>)`
     );
   if (named.label !== label)
     throw new Error(`the directory ${run} names the label ${named.label}, not ${label}`);
@@ -469,7 +491,6 @@ export function ownerCases(
   });
   if (bound) clauses.push(boundClause(dir, false));
   const noRouteLog = path.join(dir, "case", "no-route.log");
-  const checkout = entries.find((entry) => entry.type === "session")?.cwd;
   const score = Score.parse({
     run,
     clauses,
@@ -488,7 +509,7 @@ export function ownerCases(
     refusedWrites: writes.flatMap((write) =>
       write.answered ? [] : [{ method: write.method, path: write.path, reason: write.reason }]
     ),
-    ownerTextReads: ownerTextReads(calls, typeof checkout === "string" ? checkout : undefined),
+    ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
   const inputFile = path.join(dir, "judge-input.md");
@@ -537,19 +558,12 @@ function ownerCasesRows(runsDir: string): OwnerCasesRow[] {
   });
 }
 
-/** Each run case of `arm` its cells count, with the runs it counts of it. With `counts`, the counts
- * a Job ran its run cases to (keyed `<label>\t<run case>`, its cell lines), each run case of the
- * arm they name, at its count: a Job that ran some cases or one family has cells of those alone.
- * Without them, every run case of the arm, at the runs ARMS gives it. A count above the runs ARMS
- * gives a run case is refused, as is a key of no owner-cases run case under its arm's label: a
- * cell takes no more runs of a case than its arm does, and none it would drop with nothing said. */
-function armRunCases(
-  arm: OwnerCasesArm,
-  counts: Readonly<Record<string, number>> | undefined
-): { runCase: OwnerCasesCase; runs: number }[] {
-  const all = OWNER_CASES.flatMap(runCasesOf).filter(({ runCase }) => runCase.arm === arm);
-  if (counts === undefined) return all;
-  for (const [key, count] of Object.entries(counts)) {
+/** Refuses a count of `counts`, the counts a Job ran its run cases to (keyed `<label>\t<run case>`,
+ * its cell lines), that is above the runs ARMS gives its run case, and a key of no owner-cases run
+ * case under its arm's label: a cell takes no more runs of a case than its arm does, and none it
+ * would drop with nothing said. */
+function checkCounts(counts: Readonly<Record<string, number>> | undefined): void {
+  for (const [key, count] of Object.entries(counts ?? {})) {
     const [label = "", name = ""] = key.split("\t");
     const runCase = parseOwnerCasesCase(name);
     const runs = ARMS[runCase.arm].runs[runCase.case.set];
@@ -562,10 +576,36 @@ function armRunCases(
         `the counts run ${name} to ${count} runs, above the ${runs} arm ${runCase.arm} takes of a case of ${runCase.case.set} (owner-cases.ts ARMS): its cells would drop the rest`
       );
   }
+}
+
+/** Each run case of `arm` its cells count, with the runs it counts of it. With `counts` (checked
+ * by checkCounts), the counts a Job ran its run cases to (keyed `<label>\t<run case>`, its cell
+ * lines), each run case of the arm they name, at its count: a Job that ran some cases or one family
+ * has cells of those alone. Without them, every run case of the arm, at the runs ARMS gives it. */
+function armRunCases(
+  arm: OwnerCasesArm,
+  counts: Readonly<Record<string, number>> | undefined
+): { runCase: OwnerCasesCase; runs: number }[] {
+  const all = OWNER_CASES.flatMap(runCasesOf).filter(({ runCase }) => runCase.arm === arm);
+  if (counts === undefined) return all;
   return all.flatMap(({ runCase }) => {
     const count = counts[`${ARMS[arm].label}\t${ownerCasesCaseName(runCase)}`];
     return count === undefined ? [] : [{ runCase, runs: count }];
   });
+}
+
+/** `rows` by their run case's name (ownerCasesCaseName), each run case's in the order a cell takes
+ * its first runs in (byNumber). */
+function rowsByRunCase(rows: OwnerCasesRow[]): Map<string, OwnerCasesRow[]> {
+  const groups = new Map<string, OwnerCasesRow[]>();
+  for (const row of rows) {
+    const name = ownerCasesCaseName(row.runCase);
+    const group = groups.get(name);
+    if (group === undefined) groups.set(name, [row]);
+    else group.push(row);
+  }
+  for (const group of groups.values()) group.sort(byNumber);
+  return groups;
 }
 
 /** One cell of an arm: an item the arm holds, whether it is a control of the arm, the runs it
@@ -580,7 +620,7 @@ interface ArmCell {
   counted: ScoredRow[];
 }
 function armCells(
-  rows: OwnerCasesRow[],
+  groups: Map<string, OwnerCasesRow[]>,
   arm: OwnerCasesArm,
   runCases: { runCase: OwnerCasesCase; runs: number }[]
 ): ArmCell[] {
@@ -589,9 +629,7 @@ function armCells(
     const mine = runCases.filter(({ runCase }) => item.sets.includes(runCase.case.set));
     if (mine.length === 0) return [];
     const counted = mine.flatMap(({ runCase, runs }) =>
-      rows
-        .filter((each) => ownerCasesCaseName(each.runCase) === ownerCasesCaseName(runCase))
-        .sort(byNumber)
+      (groups.get(ownerCasesCaseName(runCase)) ?? [])
         .flatMap(({ row }) =>
           row.outcome === "scored" && !(control && heldToBound(row)) ? [row] : []
         )
@@ -670,8 +708,10 @@ export function ownerCasesCells(
   counts?: Readonly<Record<string, number>>
 ): CellLine[] {
   const rows = ownerCasesRows(runsDir);
+  checkCounts(counts);
+  const groups = rowsByRunCase(rows);
   return OWNER_CASES_ARMS.flatMap((arm) =>
-    armCells(rows, arm, armRunCases(arm, counts)).map((cell) => armCellLine(cell, armTally(cell)))
+    armCells(groups, arm, armRunCases(arm, counts)).map((cell) => armCellLine(cell, armTally(cell)))
   );
 }
 
@@ -705,6 +745,8 @@ export function ownerCasesArmLines(
   counts?: Readonly<Record<string, number>>
 ): string[] {
   const rows = ownerCasesRows(runsDir);
+  checkCounts(counts);
+  const groups = rowsByRunCase(rows);
   /** How many of `counted` meet `records`, and each record once, after ": ". */
   const met = (counted: ScoredRow[], records: (row: ScoredRow) => readonly string[]) => {
     const meeting = counted.filter((row) => records(row).length > 0);
@@ -716,14 +758,14 @@ export function ownerCasesArmLines(
     if (runCases.length === 0) return [];
     const names = new Set(runCases.map(({ runCase }) => ownerCasesCaseName(runCase)));
     const mine = rows.filter((each) => names.has(ownerCasesCaseName(each.runCase)));
-    const cells = armCells(rows, arm, runCases);
+    const cells = armCells(groups, arm, runCases);
     const counted = [
       ...new Map(cells.flatMap((cell) => cell.counted).map((row) => [row.run, row])).values(),
     ];
     const each = cells.map((cell) => {
       const tally = armTally(cell);
       const line = armCellLine(cell, tally);
-      const counts = [
+      const tallies = [
         `${tally.passes} pass`,
         `${tally.fails} fail`,
         ...(cell.item.rule === undefined ? [`${tally.splits} split`] : []),
@@ -744,7 +786,7 @@ export function ownerCasesArmLines(
         note = cell.control
           ? `, and would hold if ${splits} were counted as not shown`
           : `, and would clear the bar if ${splits} were counted as shown`;
-      return `${cell.control ? "control " : ""}${cell.item.id} ${counts} of ${line.scored} scored, ${rule}, verdict ${line.verdict}${note}`;
+      return `${cell.control ? "control " : ""}${cell.item.id} ${tallies} of ${line.scored} scored, ${rule}, verdict ${line.verdict}${note}`;
     });
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const records = [

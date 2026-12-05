@@ -224,3 +224,9 @@ An item they judge takes the verdict both panels give it, and stays `pending` on
 Where the two panels give it two verdicts, the item is `split` in `score.json` and `row.json`, and no third panel decides it.
 A split counts against the side the arm proves: as not shown in an item of `h` or `n`, and as shown in a control of `e` (`choices`, and `earlier` on the cases of B2).
 Where an arm's splits decide its verdict, the verdict stays the rule's, and its line says so: an item that misses its bar would clear it if its splits were counted as shown, or a control that does not hold would hold if they were counted as not shown.
+
+A Job's runs are judged after the Job, from its store.
+`rig.sh check-stored <dir> <job log>...` checks a download of the store and unpacks each run into `<dir>/checked/<name>`, with the `judge-input.md` the Job wrote, and its built-from into `<dir>/built-from/<name>`.
+`score.ts panels <dir>/checked --run <name>` makes the panels' directories in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>`, and never inside `<dir>/checked`.
+Once both panels have written their files, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
+`rig.sh check-stored` unpacks the runs again, with the rows the Job stored, each time it runs, and keeps `<dir>/panels` and `<dir>/panel-dirs`: score each run again after it to take the panels' verdicts.
