@@ -10,8 +10,9 @@ body: |-
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
   50 ms among the buckets; the load test's report reads them from the server's own `/metrics`,
   and its commit-order lock probe, whose lock no build takes any more, is gone.
-  The owner lock takes one statement for each owner kind, documents, then issues, then projects,
-  so an Inbox mark and a write over one issue and one document no longer deadlock in one build.
+  A call that waits for owner locks takes one statement for each owner kind, documents, then
+  issues, then projects, so an Inbox mark and a write over one issue and one document no longer
+  deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
   A deadlock of a write of this build and a write of the build before stays possible during a
   roll, as the spec's decision accepts.
   A create reads a scoped caller's project visibility again under the project's owner lock, and
