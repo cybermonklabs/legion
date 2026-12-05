@@ -682,7 +682,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 // calling it would prove nothing. The population steps, which are the settings' own, must stay
 // idle in the same pass.
 func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 5)
 
@@ -715,7 +715,7 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		t.Fatalf("store the unread head: %v", err)
 	}
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed()).runOnce(ctx)
 
 	head := readHead(t, ctx, pool, "acme/widgets", 55)
 	if head.HeadSHA != headNow {
@@ -760,7 +760,7 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 // which is the defect this issue exists to fix (its own witness, example-org/deployment#2131
 // for INFRA-1219, merged at 2026-11-05T01:09:12Z with head 0018f0a1af2f, is such a row).
 func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 60)
 	own := seedGadgetsIssue(t, ctx, pool, 60)
@@ -795,7 +795,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 	// older rule left is written and then stamped with that rule's number.
 	stampLegacyAttributionRule(t, ctx, pool, "acme/gadgets", 60)
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed()).runOnce(ctx)
 
 	head := readHead(t, ctx, pool, "acme/gadgets", 60)
 	if head.IssueKey == nil || *head.IssueKey != own {
@@ -822,7 +822,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 // and not the arm's `issue_key is null`: a row this pass credited would leave the arm on its
 // issue alone, while this row stays in every way the arm reads but the rule it is stamped with.
 func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
 	// acme/gadgets is the default of a project of its own, as in the test above: what makes the
@@ -863,7 +863,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	}
 	stampLegacyAttributionRule(t, ctx, pool, "acme/gadgets", 61)
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed())
 	reconcile.runOnce(ctx)
 	head := readHead(t, ctx, pool, "acme/gadgets", 61)
 	if head.IssueKey != nil {
@@ -1112,7 +1112,7 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 // and a pull request of a deleted repository is an answer the pass takes as data, marking it
 // unfetchable: each records succeeded.
 func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	answer := func(status int, message string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -1338,7 +1338,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				handlers = row.arrange(t, ctx, pool, fake)
 			}
 			answerGitHub(t, fake, handlers)
-			var options []githubapp.Option
+			options := []githubapp.Option{movedPageRetries(t)}
 			if row.graphQLLimited {
 				limits := ratelimit.New(pool)
 				if err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour); err != nil {

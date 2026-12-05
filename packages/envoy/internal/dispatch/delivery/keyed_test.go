@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -123,4 +124,54 @@ func TestAStoppedKeyedRunnerHandsBackWhatWaits(t *testing.T) {
 	if events, want := recorder.recorded("a"), []string{"start a1", "end a1"}; !slices.Equal(events, want) {
 		t.Fatalf("events = %q, want %q: only the item in its handler runs after stop", events, want)
 	}
+}
+
+// An item in its handler when stop is called keeps wait from returning until it ends, and an item
+// offered after stop is refused, whether its key's drain still runs or the key has none. The
+// runner does no I/O, so the row runs in a synctest bubble: synctest.Wait returns only once every
+// goroutine of the bubble is blocked, so a wait that has not returned then is held by the item.
+func TestAKeyedRunnersWaitHoldsForTheItemRunningAtItsStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		recorder := &keyedRecorder{gates: map[int]chan struct{}{1: gate}, start: make(chan keyedItem, 8)}
+		runner := newKeyedRunner(recorder.handle)
+		if !runner.run("a", keyedItem{"a", 1}) {
+			t.Fatal("a runner not stopped refused a1")
+		}
+		synctest.Wait()
+		if waiting := runner.stop(); len(waiting) != 0 {
+			t.Fatalf("stop handed back %+v, want nothing: a1 is in its handler and nothing waits behind it", waiting)
+		}
+		if runner.run("a", keyedItem{"a", 2}) {
+			t.Fatal("a stopped runner queued a2 behind a1, which still runs")
+		}
+		if runner.run("b", keyedItem{"b", 3}) {
+			t.Fatal("a stopped runner started a drain for b3")
+		}
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			runner.wait()
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("wait returned while a1 was still in its handler")
+		default:
+		}
+		close(gate)
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("wait had not returned once a1 ended")
+		}
+		if events, want := recorder.recorded("a"), []string{"start a1", "end a1"}; !slices.Equal(events, want) {
+			t.Fatalf("key a's events = %q, want %q: only the item in its handler at the stop runs", events, want)
+		}
+		if events := recorder.recorded("b"); len(events) != 0 {
+			t.Fatalf("key b's events = %q, want none: b3 came after the stop", events)
+		}
+	})
 }

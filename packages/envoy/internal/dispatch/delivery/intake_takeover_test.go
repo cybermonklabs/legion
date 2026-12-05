@@ -213,7 +213,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 	waitFor(t, 30*time.Second, func() bool {
 		subscribed.keys.mu.Lock()
 		defer subscribed.keys.mu.Unlock()
-		return subscribed.keys.stopped
+		return subscribed.keys.drains.Stopped()
 	}, func() string {
 		return fmt.Sprintf("the take-over whose create never landed kept its subscription: creates=%d; %s; logs %v",
 			attempts.Load(), consumerState(publisher), logs())

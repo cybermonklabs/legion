@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +24,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		started, release := make(chan struct{}), make(chan struct{})
-		served.detached.goDetached(func() {
+		served.detached.Go(func() {
 			close(started)
 			<-release
 		})
@@ -126,33 +125,18 @@ func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *se
 }
 
 // backgroundWaitBlockedIn starts served's background wait on a goroutine of its own and answers the
-// channel its return closes, once that goroutine is parked in sync.WaitGroup.Wait inside in: the
-// wait waitBackground makes for the part of the server that still runs, (*liveSocketSet).wait for
-// the live sockets' handlers, (*deliveryHub).wait and (*eventStreamRelay).wait for the hub's and
-// the relay's goroutines. Parked there, the background wait returns only once that WaitGroup's
-// count falls to zero, which only the end of every goroutine it counts brings, so the goroutine's
-// state is the proof that the wait holds, read rather than waited out over a span (awaitParked, by
-// the waiting goroutine's own id, so another test's background wait is never taken for this one).
-// A background wait that does not wait there returns without parking, and the row fails at once,
-// saying what still ran (still).
+// channel its return closes, once that goroutine is parked in duty.(*Work).Wait (workWaitState)
+// inside in: the wait waitBackground makes for the part of the server that still runs,
+// (*liveSocketSet).wait for the live sockets' handlers, (*deliveryHub).wait and
+// (*eventStreamRelay).wait for the hub's and the relay's goroutines. Parked there, the background
+// wait returns only once that counter's count falls to zero, which only the end of every goroutine
+// it counts brings, so the goroutine's state is the proof that the wait holds, read rather than
+// waited out over a span (waitParkedIn, by the waiting goroutine's own id, so another test's
+// background wait is never taken for this one). A background wait that does not wait there returns
+// without parking, and the row fails at once, saying what still ran (still).
 func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-chan struct{} {
 	t.Helper()
-	ids, waited := make(chan uint64, 1), make(chan struct{})
-	go func() {
-		defer close(waited)
-		ids <- goroutinetest.ID()
-		served.waitBackground()
-	}()
-	id := testwait.Receive(t, "the background wait's goroutine to start", ids)
-	awaitParked(t, "the background wait", id, "sync.WaitGroup.Wait", in, func() string {
-		select {
-		case <-waited:
-			return "the background wait returned while " + still
-		default:
-			return ""
-		}
-	})
-	return waited
+	return waitParkedIn(t, "the background wait", served.waitBackground, in, still)
 }
 
 // A server with no lifetime is refused where it is built, not left running the hub, the relay and

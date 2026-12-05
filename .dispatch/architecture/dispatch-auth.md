@@ -15,6 +15,8 @@ The close token stays out of the ordinary read-token cache.
 
 A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on a `githubrate.Counter` (`packages/envoy/githubrate`, outside `internal/` so the daemon reads the same package): its requests go through the counter's transport, and each installation token it mints is registered with its installation, so the calls made with that token count under that installation and the caller kind their context carries. Dispatch's two clients that call with installation tokens count on one Counter, which the rate reading in `cmd/dispatch` reports: the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no installation, and counts on none.
 
+A `githubapp` client's page reads wait on a clock of its own between tries of a page GitHub timed out on: `WithRetryClock` sets it, beside `WithRateLimitClock`, and `Client.RetryClock` answers it, the real clock when unset. The delivery package's paged readers (`askGitHubPage`) wait 1 s, then 2 s, on it (`retry.Backoff`), so a test moves those waits on a fake clock.
+
 Every `githubapp` client's requests also go through the request observer's transport, outside the counter's.
 A context that carries an observer (`WithRequestObserver`) is told of each HTTP attempt sent under it, redirects and retries included, by method, path template, installation and status, `0` for an attempt with no answer.
 The merge window's reconcile counts its requests this way (`dispatch-delivery`).

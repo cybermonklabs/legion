@@ -37,7 +37,7 @@ func waitForPushWorkers(t *testing.T, importer *Importer) {
 	t.Helper()
 	idle := make(chan struct{})
 	go func() {
-		importer.running.wait()
+		importer.running.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "every push worker and flight to return", idle)
@@ -178,8 +178,9 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 // with a context that is already cancelled, so a read of the sources would fail and Pushed would
 // answer that error: the nil answer shows that Pushed checked Close before it read. The lookups
 // alone cannot show that check, because the count that refuses a worker once Close has begun
-// (syncCount.begin) keeps every worker out without it. The push is not dropped silently: Pushed
-// logs one WARN line naming its repository and branch, and no project, since it read no source.
+// (Importer.running, whose Begin Close's stop refuses) keeps every worker out without it. The
+// push is not dropped silently: Pushed logs one WARN line naming its repository and branch, and
+// no project, since it read no source.
 func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// capturePushLogs).

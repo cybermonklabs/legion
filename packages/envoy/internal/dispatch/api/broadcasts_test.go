@@ -872,7 +872,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	// returned, the worker has done all it will, a send of an attempt it wrongly opened included.
 	idle := make(chan struct{})
 	go func() {
-		served.detached.wait()
+		served.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the broadcast's worker to finish", idle)

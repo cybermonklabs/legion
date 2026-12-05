@@ -311,7 +311,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 
 // A room whose settlement is still rendering when Shutdown's own drain budget (drainCtx) ends
 // does not make Shutdown return the settlements-unconfirmed error: Shutdown's wait for its
-// per-room workers (waitGroup(ctx, &workers)) runs under the whole outer deadline, not the drain
+// per-room workers (workers.WaitContext(ctx)) runs under the whole outer deadline, not the drain
 // budget alone, because a render or commit already under way when the budget ends does not stop
 // for it. A commit the expired budget then refuses leaves the document to resume from its
 // pending-settlement row, which is a documented, non-error outcome (LEGION-501).

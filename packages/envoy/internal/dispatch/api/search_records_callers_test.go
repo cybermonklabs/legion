@@ -99,7 +99,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
 	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}

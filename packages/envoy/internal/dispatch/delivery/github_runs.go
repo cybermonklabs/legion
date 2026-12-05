@@ -561,7 +561,7 @@ func ReadArtifactFile(ctx context.Context, client *githubapp.Client, owner, repo
 	if err != nil {
 		return nil, fmt.Errorf("mint installation token for %s: %w", what, err)
 	}
-	zipped, status, header, err := askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+	zipped, status, header, err := askGitHubPage(ctx, client.RetryClock(), func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ArtifactZip(asked, token, owner, repo, artifact.ID, limit)
 	})
 	var tooLarge *githubapp.ResponseTooLargeError

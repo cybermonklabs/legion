@@ -931,8 +931,10 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}
 
 	// A keyed handler still in flight when shutdown begins its wait.
-	srv.detached.start()
-	handlerDone := sync.OnceFunc(srv.detached.done)
+	if !srv.detached.Begin(1) {
+		t.Fatal("the server's background work refused the keyed handler; nothing stops it")
+	}
+	handlerDone := sync.OnceFunc(srv.detached.Done)
 	t.Cleanup(handlerDone)
 	waited := make(chan any, 1)
 	go func() {
@@ -950,11 +952,12 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}
 	handlerDone()
 	// The shutdown wait returns only once the background work it counts falls to nothing
-	// (backgroundWork.wait): with the keyed handler done, the record's retry is the one piece of
-	// that work left while the lock holds it, so the wait cannot have returned and cannot return
-	// before the retry ends. A retry counted anywhere else leaves nothing here, and the wait free.
-	if running := detachedRunning(srv); running != 1 {
-		t.Fatalf("background work the shutdown wait counts once the keyed handler ended = %d, want 1: the record's retry, still held by the lock", running)
+	// (duty.Work.Wait): with the keyed handler done, the record's retry is the one piece of that
+	// work left while the lock holds it, so the wait cannot have returned and cannot return before
+	// the retry ends. A retry counted anywhere else leaves nothing here, and the wait free. The
+	// wait's return once the lock alone is released below shows that nothing else was counted.
+	if !detachedWorkRuns(srv) {
+		t.Fatal("the shutdown wait counts no background work once the keyed handler ended; want the record's retry, still held by the lock")
 	}
 	select {
 	case recovered := <-waited:
