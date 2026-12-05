@@ -279,7 +279,7 @@ func TestWhatWaitsInEachMode(t *testing.T) {
 		}
 	})
 
-	t.Run("the decisions of the person, a setting and a change delivered to a session wait in Auto-review", func(t *testing.T) {
+	t.Run("the decisions and answers of the person, a setting and a change delivered to a session wait in Auto-review", func(t *testing.T) {
 		fixtures := newGoingRowFixtures(t, rig.goingWritesRig)
 		cases := goingRowCases(fixtures)
 		routed, claimed := rig.issue(t, "Routed to a session"), rig.issue(t, "Claimed by a session")
@@ -292,6 +292,10 @@ func TestWhatWaitsInEachMode(t *testing.T) {
 		}{
 			{goingChange("dispatch_plan_approve", cases["dispatch_plan_approve POST /api/v1/artifacts/{id}/plan-reviews"].arguments), string(goingClassReview)},
 			{goingChange("dispatch_resolve_ask", cases["dispatch_resolve_ask POST /api/v1/asks/{id}/resolve"].arguments), string(goingClassAskAnswer)},
+			// An answer records the person's own answer to an ask, so it waits in both modes as a
+			// resolve does.
+			{goingChange("dispatch_answer", map[string]any{"ask": fixtures.editAsk, "edited_at": "null", "text": "Yes, on Friday."}),
+				string(goingClassAskAnswer)},
 			{goingChange("dispatch_keep_decision", map[string]any{
 				"document": fixtures.notesID, "block": "b1", "text_sha256": strings.Repeat("0", 64),
 			}), string(goingClassDecision)},
