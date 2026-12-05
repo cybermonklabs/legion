@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
@@ -12,7 +12,9 @@ import {
 } from "../../theme/classes";
 import { linkHoverText, linkText, pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { ReferenceStyleContext } from "../refs/reference-style";
 import type { AskPalette, TextMarks } from "./ask-text";
 
 /** The colours of the anchor's document link and of its quote by the palette the ask body's
@@ -85,6 +87,7 @@ export function AskAnchorHeader({
   quoteSpacing?: "compact" | "roomy";
   tone: "success" | "surface";
 }): ReactNode {
+  const fullReferences = useContext(ReferenceStyleContext) === "full";
   const { anchor, anchor_artifact: artifact } = ask;
   // A read that carries no `anchor` key at all - an approval read at a revision - is the same
   // as one anchored to nothing.
@@ -111,7 +114,7 @@ export function AskAnchorHeader({
         {...marks?.authorText}
       >
         {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
-        {anchor.quote}
+        {fullReferences ? <MarkdownBody markdown={anchor.quote} /> : anchor.quote}
       </blockquote>
     </>
   );

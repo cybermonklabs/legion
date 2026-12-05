@@ -1,9 +1,6 @@
-import { useQueries } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../../api/client";
-import { GITHUB } from "../../../api/queries";
 import type { Artifact } from "../../../api/types";
 import { StatusGlyph } from "../../../components/StatusGlyph";
 import { issueProject } from "../../../lib/issue-key";
@@ -26,6 +23,11 @@ import {
 } from "../../refs/markdown-engine";
 import { useReferenceNames } from "../../refs/plain-text";
 import { keyMayNameIssue, useProjectKeys } from "../../refs/project-keys";
+import {
+  type PullRequestReading,
+  PullRequestUnit,
+  usePullRequestReferences,
+} from "../../refs/pull-request-reference";
 import { questionReferences, useQuestionMap } from "../../refs/reference-target";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { issueOfRoute, shortForm } from "../../refs/routes";
@@ -51,8 +53,6 @@ const NO_ADDRESSES: readonly string[] = [];
 /** The mark occupies one em, but is painted by the shared StatusGlyph, never by a font. */
 const MARK = "\ufffc";
 const JOIN = "\u00a0";
-const GITHUB_REFERENCE =
-  /(?:https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)|([\w.-]+)\/([\w.-]+)#(\d+))/gu;
 
 /** Only U5's long tokens can break inside themselves. Short words keep normal word wrapping. */
 function WrappingWords({ text }: { readonly text: string }): ReactNode {
@@ -120,34 +120,17 @@ function FirstLine({
     return [...own];
   }, [projected?.addresses, references]);
   const { names, reads } = useReferenceNames(addresses, issueKey);
-  const github = useMemo(
-    () =>
-      [...raw.matchAll(GITHUB_REFERENCE)].map((match) => {
-        const key = `${match[1] ?? match[4]}/${match[2] ?? match[5]}#${match[3] ?? match[6]}`;
-        return {
-          end: (match.index ?? 0) + match[0].length,
-          href: `https://github.com/${key.replace("#", "/pull/")}`,
-          key,
-          start: match.index ?? 0,
-        };
-      }),
-    [raw]
-  );
-  const pulls = useQueries({
-    queries: github.map((reference) => ({
-      ...GITHUB,
-      queryKey: ["github-link", reference.href],
-      queryFn: async (): Promise<{ state: string; merged?: boolean }> => {
-        const [repository, number] = reference.key.split("#");
-        return (await api.githubRest(`repos/${repository}/pulls/${number}`)).json();
-      },
-      retry: false,
-    })),
-  });
-  const marks: string[] = [];
+  const github = usePullRequestReferences(raw);
+  const marks: { readonly status: string; readonly pull?: PullRequestReading }[] = [];
   let whole = "";
   let at = 0;
-  const replacements = [
+  const replacements: {
+    readonly start: number;
+    readonly end: number;
+    readonly value: string;
+    readonly status: string | undefined;
+    readonly pull?: PullRequestReading;
+  }[] = [
     ...references.map((reference) => {
       const route = reference.route;
       const answer = reference.reference === undefined ? undefined : names.get(reference.reference);
@@ -164,16 +147,9 @@ function FirstLine({
       const value = isIssue ? key : named.startsWith(`${key} · `) ? named : `${key} · ${named}`;
       return { ...reference, status, value: value.replace(`${key} · `, `${key}${JOIN}·${JOIN}`) };
     }),
-    ...github.map((reference, index) => ({
+    ...github.map((reference) => ({
       ...reference,
-      status:
-        pulls[index]?.data === undefined
-          ? undefined
-          : pulls[index]?.data?.merged
-            ? "done"
-            : pulls[index]?.data?.state === "closed"
-              ? "cancelled"
-              : "in_progress",
+      pull: reference,
       value: reference.key,
     })),
   ].sort((one, two) => one.start - two.start);
@@ -181,7 +157,7 @@ function FirstLine({
     if (replacement.start < at) continue;
     whole += raw.slice(at, replacement.start);
     if (replacement.status !== undefined) {
-      marks.push(replacement.status);
+      marks.push({ pull: replacement.pull, status: replacement.status });
       whole += `${MARK}${JOIN}`;
     }
     whole += replacement.value;
@@ -203,11 +179,16 @@ function FirstLine({
   for (const match of drawn.matchAll(/\ufffc\u00a0[^\s]+(?:\u00a0·\u00a0)?/gu)) {
     const start = match.index ?? 0;
     painted.push(<WrappingWords key={`words-${from}`} text={drawn.slice(from, start)} />);
+    const reading = marks[mark];
     painted.push(
-      <span className="whitespace-nowrap" key={start}>
-        <StatusGlyph status={marks[mark] ?? ""} />
-        {match[0].slice(1)}
-      </span>
+      reading?.pull === undefined ? (
+        <span className="whitespace-nowrap" key={start}>
+          <StatusGlyph status={reading?.status ?? ""} />
+          {match[0].slice(1)}
+        </span>
+      ) : (
+        <PullRequestUnit form="row" key={start} reference={reading.pull} />
+      )
     );
     mark += 1;
     from = start + match[0].length;

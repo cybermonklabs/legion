@@ -431,7 +431,7 @@ describe("live updates (R14)", () => {
       watch = watchRows();
       await user.click(within(foot()).getByRole("textbox"));
       await user.paste("My own reply.");
-      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.send }));
+      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.reply }));
       await waitFor(() => expect(entry(OWN_REPLY), "the open record draws no reply").toBeDefined());
       await waitFor(() =>
         expect(markOf(TEXT.comment.id), "the reader's own write is counted").toBeUndefined()

@@ -39,6 +39,12 @@ import {
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
 import {
+  collectPullRequestAnchors,
+  linkifyPullRequests,
+  type PullRequestAnchor,
+  ReadPullRequest,
+} from "./pull-request-reference";
+import {
   collectReferenceAnchors,
   linkifyDispatchRefs,
   type ReferenceAnchor,
@@ -52,6 +58,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { ReferenceStyleContext } from "./reference-style";
 import { buildDispatchReference } from "./routes";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
@@ -61,6 +68,8 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+/** Full-reference mode's PR outlets, absent on every default host. */
+const NO_PULL_REQUESTS: readonly PullRequestAnchor[] = [];
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -276,6 +285,7 @@ export type RenderedMarkdownOptions = {
 interface PortalAnchors {
   readonly pictures: readonly PictureAnchor[];
   readonly references: readonly ReferenceAnchor[];
+  readonly pullRequests: readonly PullRequestAnchor[];
 }
 
 /**
@@ -330,17 +340,21 @@ function portalAnchors(
   decorate: DecorateMarkdown | undefined,
   references: ReferenceLinking,
   host: ReferenceHost,
-  sideBySide: boolean
+  sideBySide: boolean,
+  fullReferences: boolean
 ): PortalAnchors {
   linkifyDispatchRefs(element, references);
+  if (fullReferences) linkifyPullRequests(element);
   const found = collectReferenceAnchors(element);
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
   if (sideBySide) layOutPictureRuns(element);
   const placeholders = collectPictureAnchors(element);
+  const pullRequests = fullReferences ? collectPullRequestAnchors(element) : NO_PULL_REQUESTS;
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
     references: live.length === 0 ? NO_ANCHORS : live,
+    pullRequests,
   };
 }
 
@@ -353,6 +367,7 @@ function paintOutlets({
   references,
   pictures,
   asks,
+  pullRequests,
 }: PreparedPaint): Map<HTMLElement, PaintOutlet> {
   const outlets = new Map<HTMLElement, PaintOutlet>();
   for (const { anchor, host, route, text, marked, reads, address } of references) {
@@ -366,6 +381,9 @@ function paintOutlets({
     if (anchor !== host) outlets.set(host, { opaque: true });
   }
   for (const { anchor } of pictures) outlets.set(anchor, { opaque: true });
+  for (const { anchor, reference, written } of pullRequests) {
+    outlets.set(anchor, { opaque: true, reference: { address: reference.href, words: written } });
+  }
   for (const { header, footer } of asks) {
     outlets.set(header, { opaque: true });
     outlets.set(footer, { opaque: true });
@@ -415,6 +433,10 @@ function bindPaint(
         paint.pictures.length === 0
           ? NO_PICTURES
           : paint.pictures.map((entry) => ({ ...entry, anchor: bound(entry.anchor) })),
+      pullRequests:
+        paint.pullRequests.length === 0
+          ? NO_PULL_REQUESTS
+          : paint.pullRequests.map((entry) => ({ ...entry, anchor: bound(entry.anchor) })),
       asks:
         paint.asks.length === 0
           ? NO_ASK_HOSTS
@@ -638,9 +660,12 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const fullReferences = useContext(ReferenceStyleContext) === "full";
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  const [pullRequestAnchors, setPullRequestAnchors] =
+    useState<readonly PullRequestAnchor[]>(NO_PULL_REQUESTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   /** The last complete formatted source in the element. */
@@ -712,12 +737,13 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
+      setPullRequestAnchors(anchors.pullRequests);
     }
 
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host, sideBySide));
+      setAnchors(portalAnchors(element, decorate, references, host, sideBySide, fullReferences));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -768,7 +794,9 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host, sideBySide));
+        setAnchors(
+          prepared ?? portalAnchors(element, decorate, references, host, sideBySide, fullReferences)
+        );
         drawing.current = drawMermaidDiagrams(
           element,
           parsed,
@@ -837,7 +865,7 @@ export function useRenderedMarkdown(
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, references, host, sideBySide),
+          ...portalAnchors(draft, decorate, references, host, sideBySide, fullReferences),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -920,6 +948,7 @@ export function useRenderedMarkdown(
     Card,
     buildInSlices,
     decorate,
+    fullReferences,
     host,
     markdown,
     paint,
@@ -964,6 +993,13 @@ export function useRenderedMarkdown(
             host,
             preserving ? `ref-${portalKey(host)}` : key
           )
+      ),
+      ...pullRequestAnchors.map(({ anchor, reference, key }) =>
+        createPortal(
+          <ReadPullRequest reference={reference} />,
+          anchor,
+          preserving ? `pull-${portalKey(anchor)}` : `pull-${key}`
+        )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(

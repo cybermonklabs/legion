@@ -225,3 +225,35 @@ test("ROW-7 and ROW-8: the document gives way first and the author keeps at leas
     name: "First…",
   });
 });
+
+test("route strings use the shared urgency fallback, known closed-state words and nullable approval selections", () => {
+  const open = record("4b7efdcf");
+  if (open.kind !== "ask" || approval.kind !== "ask" || approval.root.answer === null)
+    throw new Error("The captured asks are missing.");
+  expect(threadRow({ ...open, root: { ...open.root, urgency: "new-level" } }, names).urgency).toBe(
+    "Medium"
+  );
+  const withoutSelection = {
+    ...approval,
+    root: { ...approval.root, answer: { ...approval.root.answer, selected: null } },
+  };
+  expect(threadRow(withoutSelection, names).state).toBe("Approved");
+  expect(
+    threadRow(
+      {
+        ...open,
+        root: {
+          ...open.root,
+          state: "resolved",
+          resolution: {
+            actor: open.root.author,
+            at: open.root.created_at,
+            kind: "new-resolution",
+            reason: "",
+          },
+        },
+      },
+      names
+    ).state
+  ).toBe("Resolved");
+});

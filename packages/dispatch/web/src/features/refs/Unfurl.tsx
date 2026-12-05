@@ -1,7 +1,7 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
@@ -16,7 +16,9 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
+import { pullRequestQuery, pullRequestReferences } from "./pull-request-reference";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceStyleContext } from "./reference-style";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
 import {
@@ -129,9 +131,8 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-/** The one reader this change does not fold: a GitHub issue or pull-request URL, matched here
- *  and read from GitHub's own API. Why it is drawn this way is the reading list's
- *  `github-reference-card` (`DISPATCH_READING_SURFACES`). */
+/** GitHub's own card. In full-reference mode a PR shares its inline unit's query; default hosts
+ * keep their existing issue endpoint and cache entry (`github-reference-card`). */
 function githubReference(value: string): string | undefined {
   try {
     const url = new URL(value);
@@ -146,11 +147,17 @@ function githubReference(value: string): string | undefined {
 }
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
-  const issue = useQuery({
-    ...GITHUB,
-    queryKey: ["github", path],
-    queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
-  });
+  const full = useContext(ReferenceStyleContext) === "full";
+  const reference = full ? pullRequestReferences(href)[0] : undefined;
+  const issue = useQuery<GitHubIssue>(
+    reference === undefined
+      ? {
+          ...GITHUB,
+          queryKey: ["github", path],
+          queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
+        }
+      : pullRequestQuery(reference)
+  );
   return (
     <ReferenceHostIs host="control">
       <a

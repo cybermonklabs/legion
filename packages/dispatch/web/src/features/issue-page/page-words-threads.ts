@@ -176,6 +176,36 @@ export const THREADS_WORDS = freeze({
   chooser_filter: "Filter agents",
   /** New thread's box, which writes a message to the chosen agent (R10). */
   message_box: "Message",
+  /** Opened records share the card's frame and reply words (REC, BOX, U2 to U5). */
+  unread: "Unread",
+  newest_reply: "Go to the newest reply",
+  in_reply_to: "in reply to",
+  in_thread: "In this thread:",
+  source_to: "to",
+  whole_quote: "Show the whole quote",
+  fewer_quote: "Show less",
+  original_text: "View original text",
+  open_document: "Open in document",
+  open_live: "Open live conversation",
+  more: "More",
+  copy_reference: "Copy reference",
+  resolve: "Resolve",
+  reopen: "Reopen",
+  resolved_by: "Resolved by",
+  dismiss: "Dismiss",
+  restore_inbox: "Move to Inbox",
+  inbox_loading: "Loading the thread's Inbox state…",
+  box: {
+    key_sends: "Ctrl/⌘+Enter sends",
+    replying: "Replying…",
+    to: "To",
+  },
+  agent_states: {
+    running: "Running",
+    "not-running": "Not running",
+    unresponsive: "Unresponsive",
+    unknown: "State not known",
+  },
 } as const);
 
 /** What Threads says in answer to a search of the reader's (content ST-13): "No thread of this
@@ -195,6 +225,12 @@ const ANSWERS: readonly unknown[] = [THREADS_ANSWERS];
 export default {
   add: {
     ANSWER_LINES: {
+      /** A failed read of an opened thread's Inbox state, beside Retry. */
+      threads_inbox_unreadable: "Could not read the thread's Inbox state.",
+      /** The shared comment-action queue's default refusal. */
+      threads_action_failed: "Could not save this action.",
+      /** The address of a reply in an opened untargeted note (content NOTE-3). */
+      threads_no_agent: "A reply here is sent to no agent.",
       /** A page of the list that failed, beside its Retry (content ST-7): the comments', the
        *  messages' or the questions' page. */
       threads_unreadable: "Could not load the threads.",
@@ -224,7 +260,7 @@ export default {
       threads_not_found: "This issue holds no thread at this address.",
       /** What a box that writes a reply to a message says beside its Retry where its send failed
        *  and Dispatch gave no words of its own, as for a lost connection (R9). */
-      threads_reply_not_sent: "Could not send the reply.",
+      threads_reply_not_sent: "Could not post your reply.",
       /** What New thread's box, which writes a new thread's first message, says there (R10). */
       threads_message_not_sent: "Could not send the message.",
       /** What a box that writes a message says before its send, where the live session its

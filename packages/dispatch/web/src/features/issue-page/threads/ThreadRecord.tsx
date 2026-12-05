@@ -1,79 +1,99 @@
 import { useQuery } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { whoAmIQuery } from "../../../api/queries";
-import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import type { Actor, CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { ChevronDownIcon, dsGhostControl } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../../theme/classes";
+import { pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
+import { AskAvatar } from "../../ask-body/ask-agent";
 import { deliveryMode } from "../../conversation/delivery";
+import { useAgents } from "../../conversation/useAgents";
 import { placeInView } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
+import { useAgentRegistry } from "../../refs/agent-registry";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { buildReferencePath } from "../../refs/routes";
+import { Timestamp } from "../../refs/Timestamp";
+import { WorkspaceLink } from "../../refs/WorkspaceLink";
 import { takesText } from "../../shell/keymap";
+import { EarlierReplies } from "../../threads/EarlierReplies";
+import { ThreadHead } from "../../threads/ThreadHead";
+import { threadLayout } from "../../threads/thread-layout";
+import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import { ROW_LINK } from "../row-references";
 import { issueAskThreadsQuery } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { MessageRecipient, RecordAuthor, recipientActor } from "./message-recipient";
+import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
+import { RecordHead } from "./RecordHead";
 import { useRowNames } from "./ThreadList";
-import { KindWords } from "./ThreadRow";
+import { recordDocument, ThreadQuote } from "./ThreadQuote";
 import { nodeLink, type ThreadRecord } from "./thread-records";
-import { nameOf, threadRow } from "./thread-row";
+import { threadRow } from "./thread-row";
 
-/** A comment or a message of a record. */
 type Post = CommentWithTrees | MessageWithTrees;
-
-/** One entry of a record where the record draws it: its post, and its depth under the root. */
 interface Placed {
   readonly post: Post;
   readonly depth: number;
+  readonly parent?: Actor;
 }
 
-/**
- * The entries of `record` in the order an opened record draws them (R9): each reply under the
- * entry it answers, after that entry's earlier replies, at one depth more, to every depth the
- * record holds. A reply that answers an entry the record does not hold - a record a reply with a
- * quote begins, whose root answers its post - stands under the root.
- *
- * A question's record places none: it is the ask card, whose own thread draws every reply (the
- * design's 9.1), so no reply is drawn twice.
- */
-function placedEntries(record: ThreadRecord): readonly Placed[] {
+/** Visible parents precede their children. A folded parent is named on its reply, which starts
+ * at the thread's first reply depth. Siblings follow the shared preference in either order. */
+function placedEntries(
+  record: ThreadRecord,
+  replies: readonly Post[],
+  order: ThreadOrder
+): readonly Placed[] {
   if (record.kind === "ask") return [];
-  const rootId = record.root.id;
-  const ids = new Set([rootId, ...record.replies.map((post) => post.id)]);
-  const children = new Map<string, Post[]>();
-  for (const post of record.replies) {
-    // A message answers its `in_reply_to`, and a comment its `answers`, which the server keeps
-    // beside the thread's head in `reply_to`.
-    const parent = "in_reply_to" in post ? post.in_reply_to : post.answers;
-    const under = parent !== null && parent !== undefined && ids.has(parent) ? parent : rootId;
-    children.set(under, [...(children.get(under) ?? []), post]);
+  const shown = new Set(replies.map((post) => post.id));
+  const all = new Map([record.root, ...record.replies].map((post) => [post.id, post]));
+  const children = new Map<string, Placed[]>();
+  for (const post of replies) {
+    const parentId = "in_reply_to" in post ? post.in_reply_to : post.answers;
+    const parentShown = parentId === record.root.id || (parentId != null && shown.has(parentId));
+    const under = parentShown && parentId != null ? parentId : record.root.id;
+    const sibling = children.get(under) ?? [];
+    sibling.push({
+      depth: 0,
+      parent: parentShown || parentId == null ? undefined : all.get(parentId)?.author,
+      post,
+    });
+    children.set(under, sibling);
   }
   const placed: Placed[] = [];
-  const walk = (id: string, depth: number): void => {
-    for (const post of children.get(id) ?? []) {
-      placed.push({ depth, post });
-      walk(post.id, depth + 1);
+  const walk = (id: string, depth: number) => {
+    const siblings = children.get(id) ?? [];
+    siblings.sort(
+      (one, two) =>
+        (order === "oldest" ? 1 : -1) * compareTimestamps(one.post.created_at, two.post.created_at)
+    );
+    for (const entry of siblings) {
+      placed.push({ ...entry, depth });
+      walk(entry.post.id, depth + 1);
     }
   };
-  placed.push({ depth: 0, post: record.root });
-  walk(rootId, 1);
+  walk(record.root.id, 1);
   return placed;
 }
 
-/** Where a message thread's replies go (R9, `conversation/send-request.ts`): the target of the
- *  thread's root, in the mode of the thread's newest delivery attempt, as Dashboard's thread item
- *  and the Inbox address one. A thread whose root names no target sends neither. */
 function messageThread(
   record: ThreadRecord & { readonly kind: "message" },
   thread: readonly ThreadRecord[]
@@ -82,27 +102,12 @@ function messageThread(
     one.kind === "message" ? [one.root, ...one.replies] : []
   );
   const root = messages.find((message) => message.id === record.thread) ?? record.root;
-  const target = root.target;
-  if (target === null) return undefined;
+  if (root.target === null) return undefined;
   const last = newestAttempt(messages.length === 0 ? [record.root, ...record.replies] : messages);
-  return { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target };
+  return { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target: root.target };
 }
 
-/** The box a reader opened in the record: a reply under an entry, or the reader's own comment
- *  open to edit. One stands open at a time (R9). */
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
-
-/**
- * Escape with the caret in a box takes the caret out of it, and the record and the box's words
- * stay (R12): the page's Escape that closes the record waits for the next press, with no caret
- * in a box (`ThreadsView`).
- *
- * A `MentionComposer` box takes Escape on its own form and marks it handled, so the page's keys
- * never hear it: the record takes the caret out here, and marks the press handled so the page's
- * Escape does not close the record on it as well. A field holds the caret where it takes typed
- * text as the page's keys read it (`takesText`), so Escape on a checkbox or a button is
- * the page's.
- */
 function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
   if (event.key !== "Escape" || inputMethodKey(event)) return;
   if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
@@ -110,46 +115,51 @@ function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
   event.target.blur();
 }
 
-/**
- * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column.
- *
- * A question's record is the one ask card (`inbox/AskCard.tsx`, the design's 9.1 and 17.7) and
- * nothing else: its head holds the kind, the urgency, the issue's priority, Snooze and the "⋯"
- * menu, with no issue line, since the page is that issue; its body the question, what it is
- * about and its options; its thread "N replies", the order control, the fold and the replies;
- * then whose turn it is, Reaches and the answer controls. The card is handed the ask and its
- * thread from the page's one read of the issue's asks (`issue-page/AskRowCard.tsx`'s
- * `useRowAsk`), the read the new page's other hosts of the card draw from, so the record reads
- * nothing of its own and draws no reply twice.
- *
- * Every other record is its kind as its row names it, the words a record on text quotes above
- * its root and the link to its node where a view draws that node (R8, `nodeLink`), then each
- * entry whole in R9's order (`placedEntries`), siblings at their depths, then the box at its
- * foot.
- *
- * The box at the foot writes a reply to the record's root. A reply control opens a box under its
- * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
- * Edit opens the reader's own comment in an editor in its words' place. One such box is open at a
- * time, so opening one closes the other, and the draft of the one that goes is kept under its send
- * name as the box keeps it (`CommentBox`, `MessageBox`). A question takes its replies and its
- * answer in the card's own boxes, which write by the routes every other card writes by.
- *
- * The read mark: once the record's newest entry has stood on screen for a second, the page marks
- * the thread read through that entry's time (`useMarkThreadRead`, with the issue as owner and the
- * server's thread id), and for a question once the foot under its card has. Nothing else in
- * Threads writes a mark, and a row drawn writes none. A row the reader pressed far down the list
- * leaves the page scrolled past the top of the main column, where the record stands, so the
- * record is brought into view as it opens: its entries stand on screen, and the newest of them
- * can dwell (R9).
- *
- * A box that goes on Escape, one under an entry, goes as it does
- * (`escapeTakesTheCaret` says what Escape in a box does).
- *
- * `thread` is every record the view holds of the record's thread on the server, which a record a
- * reply with a quote begins reads its thread's target from. `focus` is the entry the address the
- * record opened at focuses, a message `/messages/<id>` named (R12), which the record focuses as it
- * opens.
- */
+/** Participants are one group after the source line: five avatar/name pairs, then +N.
+ * A phone keeps their avatars. Authors already named by the source are not repeated. */
+function Participants({
+  actors,
+  project,
+}: {
+  readonly actors: readonly Actor[];
+  readonly project: string;
+}): ReactNode {
+  const [all, setAll] = useState(false);
+  if (actors.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      <span className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        {THREADS_WORDS.in_thread}
+      </span>
+      {(all ? actors : actors.slice(0, 5)).map((actor) => (
+        <span
+          className="inline-flex min-w-0 items-center gap-2 text-sm"
+          key={`${actor.kind}:${actor.id}`}
+        >
+          <AskAvatar actor={actor} tone="page" />
+          <span className="max-md:hidden">
+            <RecordAuthor actor={actor} project={project} />
+          </span>
+        </span>
+      ))}
+      {all || actors.length <= 5 ? null : (
+        <button
+          aria-expanded={all}
+          className={dsGhostControl}
+          onClick={() => setAll(true)}
+          type="button"
+          {...authorText}
+        >
+          +{actors.length - 5}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One frame per record. AskCard owns every ask state, its thread and its box. Other kinds
+ * share a source, quote, whole root, shared reply head and fold, and one composer beside the
+ * newest reply. The surrounding ThreadsView alone draws Back/Previous/Next. */
 export function OpenedRecord({
   focus,
   issue,
@@ -162,52 +172,127 @@ export function OpenedRecord({
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
   const names = useRowNames(issue.project);
+  const named = threadRow(record, names);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
+  const [expanded, setExpanded] = useState(focus !== undefined);
+  const [order, setOrder] = useThreadOrder();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // Once, as the record opens: the view keys a record by its id, so another record mounts anew.
   useLayoutEffect(() => {
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;
-  // The record's newest write, which the read mark reads through (R9): an entry, or an ask's
-  // answer or resolution, which the ask's own entry draws.
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
     record.writes[0] ?? { at: record.lastActivity, author: record.root.author, id: record.root.id }
   );
-  const { ref: markRef } = useMarkThreadRead({
-    enabled: true,
+  const previousNewest = useRef(newest.id);
+  const [jumpToNewest, setJumpToNewest] = useState(false);
+  useLayoutEffect(() => {
+    if (previousNewest.current === newest.id) return;
+    previousNewest.current = newest.id;
+    const entry = article.current?.querySelector<HTMLElement>(`[data-thread-entry="${newest.id}"]`);
+    setJumpToNewest(
+      entry !== undefined &&
+        entry !== null &&
+        entry.getBoundingClientRect().bottom > window.innerHeight
+    );
+  }, [newest.id]);
+  const writes = useMemo(
+    () =>
+      record.writes
+        .filter((write) => !isViewer(write.author, viewer))
+        .map((write) => ({ created_at: write.at, id: write.id })),
+    [record.writes, viewer]
+  );
+  const { ref: markRef, unread } = useMarkThreadRead({
+    enabled: record.kind !== "ask",
     freshness: EVENT_FRESH,
     newestShownAt: newest.at,
     owner: { issue: issue.key },
     threadId: record.thread,
+    writes,
   });
-  const leave = () => setOpen(undefined);
-  // The ask a question's record is drawn as the card from, with its thread: the one read of the
-  // issue's asks with their threads that every host of the card on this page shares
-  // (`issue-page/AskRowCard.tsx` reads it under the same key), so the card reads no thread of
-  // its own, and a record of any other kind reads nothing here.
   const askRead = useQuery({ ...issueAskThreadsQuery(issue.key), enabled: record.kind === "ask" });
   const cardAsk =
     record.kind === "ask" ? askRead.data?.find((row) => row.id === record.root.id) : undefined;
-  const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
+  const { agents } = useAgents(false);
+  const registry = useAgentRegistry(false);
+  const target = record.kind === "message" ? messageThread(record, thread) : undefined;
+  const recipient = target === undefined ? undefined : recipientActor(agents, target.target);
   const link = nodeLink(record, issue.key);
-
-  /** The box a reply control opens under `post`, at one depth more than it. */
+  const leave = () => setOpen(undefined);
+  const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
+  const visible = expanded ? [...layout.folded, ...layout.shown] : layout.shown;
+  const placed = placedEntries(record, visible, order);
+  const source =
+    target === undefined ? undefined : (
+      <>
+        <span {...pageChrome}> {THREADS_WORDS.source_to} </span>
+        <MessageRecipient target={target.target} />
+        {recipient === undefined ? null : (
+          <span {...pageChrome}>
+            {" · "}
+            {THREADS_WORDS.agent_states[registry.state(recipient.id)]}
+          </span>
+        )}
+      </>
+    );
+  const drawEntry = ({ depth, parent, post }: Placed): ReactNode => {
+    const own =
+      record.kind !== "message" &&
+      !closed &&
+      postDeletion(post) === null &&
+      isViewer(post.author, viewer);
+    const editing = open?.kind === "edit" && open.id === post.id;
+    return (
+      <RecordEntry
+        beforeWords={
+          depth === 0 ? (
+            <div className="mt-3 space-y-3">
+              <Participants actors={people} project={issue.project} />
+              <ThreadQuote conversation={link} issue={issue} record={record} />
+            </div>
+          ) : undefined
+        }
+        depth={depth}
+        edit={
+          !editing ? undefined : (
+            <CommentEditBox
+              body={post.body}
+              id={post.id}
+              inAsk={"ask_id" in post && post.ask_id !== null}
+              issueKey={issue.key}
+              onLeave={leave}
+            />
+          )
+        }
+        focusRef={focus === post.id ? focused : undefined}
+        key={post.id}
+        kind={record.kind === "message" ? "message" : "comment"}
+        markRef={newest.id === post.id ? markRef : undefined}
+        onEdit={own ? () => setOpen({ id: post.id, kind: "edit" }) : undefined}
+        onReply={() => setOpen({ id: post.id, kind: "reply" })}
+        parent={parent}
+        post={post}
+        project={issue.project}
+        source={depth === 0 ? source : undefined}
+        unread={unread.has(post.id)}
+      />
+    );
+  };
   const replyBox = (post: Post, depth: number): ReactNode => (
     <li
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
       style={depthStyle(depth + 1)}
-      {...(record.kind === "message" ? {} : authorText)}
     >
       {record.kind === "message" ? (
         <MessageBox
-          address={{ inReplyTo: post.id, thread: messageTarget }}
+          address={{ inReplyTo: post.id, thread: target }}
           autoFocus
           issueKey={issue.key}
           label={CONTROL_LABELS.reply}
@@ -227,72 +312,13 @@ export function OpenedRecord({
       )}
     </li>
   );
-
-  const entries = placedEntries(record).flatMap(({ depth, post }) => {
-    const own =
-      record.kind !== "message" &&
-      !closed &&
-      postDeletion(post) === null &&
-      isViewer(post.author, viewer);
-    const editing = open?.kind === "edit" && open.id === post.id;
-    const drawn = (
-      <RecordEntry
-        author={nameOf(post.author, names)}
-        depth={depth}
-        {...(editing
-          ? {
-              edit: (
-                <div {...authorText}>
-                  <CommentEditBox
-                    body={post.body}
-                    id={post.id}
-                    inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
-                    issueKey={issue.key}
-                    onLeave={leave}
-                  />
-                </div>
-              ),
-            }
-          : {})}
-        {...(focus === post.id ? { focusRef: focused } : {})}
-        key={post.id}
-        kind={record.kind === "message" ? "message" : "comment"}
-        {...(newest.id === post.id ? { markRef } : {})}
-        {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
-        onReply={() => setOpen({ id: post.id, kind: "reply" })}
-        post={post}
-      />
+  const drawEntries = (entries: readonly Placed[]) =>
+    entries.flatMap((entry) =>
+      open?.kind === "reply" && open.id === entry.post.id
+        ? [drawEntry(entry), replyBox(entry.post, entry.depth)]
+        : [drawEntry(entry)]
     );
-    return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
-  });
-
-  const foot: ReactNode =
-    record.kind === "message" ? (
-      <MessageBox
-        address={{ inReplyTo: record.root.id, thread: messageTarget }}
-        issueKey={issue.key}
-        label={CONTROL_LABELS.reply}
-        sendKey={["threads-message", record.id, "foot"]}
-      />
-    ) : record.kind === "ask" ? null : (
-      <div {...authorText}>
-        <CommentBox
-          closed={closed}
-          issueKey={issue.key}
-          parent={record.root}
-          parentKind={record.kind}
-          sendKey={["threads-reply", record.id, "foot"]}
-        />
-      </div>
-    );
-
-  // A question's record is the one ask card and nothing above it (the design's 9.1 and 17.7):
-  // the card's head names the kind the record's own head said, its body draws the quote of an
-  // anchored question, and its thread the replies. The card stands at the record's top, which
-  // is where the head of the card in Threads is measured from, against the head of the same
-  // card in the Inbox (c-fixes row 1, ruling 3). The 1 px foot under it is what the record's
-  // read mark watches (`ReadMarkFoot`), as the newest entry's foot is in every other record.
-  if (record.kind === "ask") {
+  if (record.kind === "ask")
     return (
       <article
         className="min-w-0"
@@ -301,20 +327,11 @@ export function OpenedRecord({
         ref={article}
       >
         {cardAsk === undefined ? null : (
-          // Snooze is the Inbox's write, which the head draws for a host that provides it
-          // (`AskSnoozeWritesProvider`, as `issue-page/AskRowCard.tsx` does): Threads lists one
-          // card per ask and folds no row away, so nothing holds a snoozed row here.
           <AskSnoozeWritesProvider>
             <AskCard
               ask={cardAsk}
-              // The head the Inbox's reading pane draws, without the issue line, since the page
-              // is that issue (the design's 9.1): the kind, the urgency, the issue's priority,
-              // Snooze and the "⋯" menu. The asks read carries no priority, so the page's issue
-              // hands the head its own (`AskCardHead.priority`).
               head={{
                 issueLine: false,
-                // The record is the one question on this address, so its "⋯" is named "More"
-                // and not after the question (`AskCardHead.oneQuestion`).
                 oneQuestion: true,
                 priority: {
                   priority: issue.priority,
@@ -325,53 +342,131 @@ export function OpenedRecord({
               }}
               initialThread={{ ask: cardAsk, ...cardAsk.thread }}
               initialThreadUpdatedAt={askRead.dataUpdatedAt}
+              markRead
+              pictureRuns="side-by-side"
+              referenceStyle="full"
               variant="full"
             />
           </AskSnoozeWritesProvider>
         )}
-        <ReadMarkFoot markRef={markRef} />
       </article>
     );
-  }
-
+  const foot =
+    open !== undefined ? null : (
+      <div className="mt-4" data-thread-box="foot">
+        {record.kind === "message" ? (
+          <MessageBox
+            address={{ inReplyTo: record.root.id, thread: target }}
+            issueKey={issue.key}
+            label={CONTROL_LABELS.reply}
+            sendKey={["threads-message", record.id, "foot"]}
+          />
+        ) : (
+          <CommentBox
+            closed={closed}
+            issueKey={issue.key}
+            parent={record.root}
+            parentKind="comment"
+            sendKey={["threads-reply", record.id, "foot"]}
+          />
+        )}
+      </div>
+    );
+  const root = { depth: 0, post: record.root };
+  const rootReplying = open?.kind === "reply" && open.id === record.root.id;
+  const known = new Set([
+    `${record.root.author.kind}:${record.root.author.id}`,
+    ...(recipient === undefined ? [] : [`${recipient.kind}:${recipient.id}`]),
+  ]);
+  const people = named.actors.filter((actor) => !known.has(`${actor.kind}:${actor.id}`));
+  const expandedFold = expanded && layout.folded.length > 0;
+  const fold = (
+    <EarlierReplies
+      count={layout.folded.length}
+      onToggle={() => setExpanded((value) => !value)}
+      open={expanded}
+      replies={(id) => (
+        <>
+          <ol className="min-w-0 space-y-4" id={id}>
+            {drawEntries(placed)}
+          </ol>
+          {resolved}
+        </>
+      )}
+      repliesBeforeControl={layout.composerFirst}
+      unread={layout.foldedUnread}
+    />
+  );
+  const resolved =
+    record.kind !== "comment" ||
+    !record.root.resolved ||
+    record.root.resolved_by === null ||
+    record.root.resolved_at === null ? null : (
+      <p className={`mt-4 text-xs ${pageQuietText}`}>
+        <span {...pageChrome}>{THREADS_WORDS.resolved_by} </span>
+        <RecordAuthor actor={record.root.resolved_by} project={issue.project} />
+        <span {...pageChrome}>{" · "}</span>
+        <Timestamp at={record.root.resolved_at} />
+      </p>
+    );
   return (
-    // 8 px between the record's parts, its head among them, where main put 12: the owner found
-    // the thread view's head too tall (dispatch://INFRA-6758 R2), so a comment's words stand
-    // nearer the record's top than on main.
     <article
-      className="min-w-0 space-y-2"
+      className={`relative min-w-0 w-full rounded-lg border ${dsCardFrame}`}
       data-thread-record={record.id}
       onKeyDown={escapeTakesTheCaret}
       ref={article}
     >
-      <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
-        <KindWords text={threadRow(record, names)} />
-      </h2>
-      {record.onText && record.quote !== undefined ? (
-        <blockquote
-          className={`border-l-2 pl-2 text-sm ${pageQuietText}`}
-          data-thread-quote=""
-          {...authorText}
-        >
-          {/* The words quoted are the document's or the post's own, drawn as they stand. */}
-          {/* anchor-quote */}
-          {record.quote}
-        </blockquote>
-      ) : null}
-      {link === undefined ? null : (
-        <p>
-          <Link
-            className={`text-sm ${ROW_LINK} ${pageMutedText}`}
-            data-thread-node-link=""
-            to={link}
-            {...pageChrome}
+      <RecordHead
+        conversation={link}
+        document={recordDocument(record, issue).current}
+        issueKey={issue.key}
+        live={
+          recipient === undefined ? undefined : (
+            <WorkspaceLink
+              className={dsGhostControl}
+              to={buildReferencePath({ kind: "agent-session", session: recipient.id })}
+              {...pageChrome}
+            >
+              {THREADS_WORDS.open_live}
+            </WorkspaceLink>
+          )
+        }
+        record={record}
+        text={named}
+        viewer={viewer}
+      />
+      <div className="min-w-0 space-y-3 px-4 pt-3 pb-4 max-md:px-3">
+        <ol className="min-w-0 space-y-3">{drawEntry(root)}</ol>
+        {rootReplying ? <ol>{replyBox(record.root, 0)}</ol> : null}
+      </div>
+      <section
+        className={`min-w-0 space-y-3 border-t px-4 pt-3 pb-4 max-md:px-3 ${pageHairBorder}`}
+      >
+        <ThreadHead count={record.replies.length} onOrderChange={setOrder} order={order} />
+        {layout.composerFirst ? foot : fold}
+        {expandedFold ? null : <ol className="min-w-0 space-y-4">{drawEntries(placed)}</ol>}
+        {expandedFold ? null : resolved}
+        {layout.composerFirst ? fold : foot}
+      </section>
+      {!jumpToNewest ? null : (
+        <div className="pointer-events-none sticky bottom-4 flex justify-end px-4 pb-4">
+          <button
+            aria-label={THREADS_WORDS.newest_reply}
+            className={`pointer-events-auto border shadow-sm ${dsGhostControl} ${pagePaperBg} ${pageHairBorder}`}
+            data-thread-jump=""
+            onClick={() => {
+              const entry = article.current?.querySelector<HTMLElement>(
+                `[data-thread-entry="${newest.id}"]`
+              );
+              if (entry !== undefined && entry !== null) placeInView(entry, { block: "nearest" });
+              setJumpToNewest(false);
+            }}
+            type="button"
           >
-            {THREADS_WORDS.open_in_conversation}
-          </Link>
-        </p>
+            <ChevronDownIcon />
+          </button>
+        </div>
       )}
-      <ol className="min-w-0 space-y-3">{entries}</ol>
-      {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>
   );
 }

@@ -1,12 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useContext, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PictureRuns } from "./DispatchPicture";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { type ReferenceStyle, ReferenceStyleContext } from "./reference-style";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
@@ -225,6 +226,8 @@ interface MarkdownBodyProps {
    *  each under the last, or `side-by-side`, in rows, which Threads' records pass
    *  (dispatch://INFRA-6935, content REC-19 and O3). */
   pictureRuns?: PictureRuns;
+  /** Full references are opt-in. With no option this body inherits its card or row's style. */
+  referenceStyle?: ReferenceStyle;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
@@ -323,7 +326,12 @@ interface MarkdownBodyProps {
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
-  return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+  const inherited = useContext(ReferenceStyleContext);
+  return (
+    <ReferenceStyleContext.Provider value={props.referenceStyle ?? inherited}>
+      {hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown}
+    </ReferenceStyleContext.Provider>
+  );
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the

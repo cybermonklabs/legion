@@ -145,7 +145,13 @@ test(`${HOST} · the box at the foot and a reply box keep their own drafts · ty
     await press(user, REMARK_ID, CONTROL_LABELS.reply);
     expect(field(REMARK_ID).value, "the root's reply box took the foot's draft").toBe("");
     await write(user, field(REMARK_ID), "Another draft");
+    expect(boxOf("foot"), "a second box stayed mounted").toBeUndefined();
+    await user.click(
+      within(boxOf(REMARK_ID) as HTMLElement).getByRole("button", { name: "Cancel reply" })
+    );
     expect(field("foot").value).toBe(BODY);
+    await press(user, REMARK_ID, CONTROL_LABELS.reply);
+    expect(field(REMARK_ID).value).toBe("Another draft");
   } finally {
     drawn.done();
     window.restore();

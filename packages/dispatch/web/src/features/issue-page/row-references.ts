@@ -7,6 +7,7 @@ import { isPartyRoute } from "../refs/party-references";
 import { citedPostName, citesPost } from "../refs/post-citation";
 import { editedName } from "../refs/post-marks";
 import type { KnownReferences } from "../refs/reference-names";
+import { fullReferenceParts, type ReferenceStyle } from "../refs/reference-style";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -316,11 +317,19 @@ export function rowReferenceNames(
   { cited, deleted, lines }: Pick<KnownReferences, "cited" | "deleted" | "lines">,
   named: (reference: string) => string | undefined,
   issue: string | undefined,
-  label: AgentText["author"]
+  label: AgentText["author"],
+  style: ReferenceStyle = "compact"
 ): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
   const text = { author: label, label };
   for (const one of found) {
+    if (style === "full") {
+      const full = named(one.reference);
+      if (full !== undefined) {
+        names.set(one.reference, full);
+        continue;
+      }
+    }
     const deletion = deleted.get(one.reference);
     const post = cited.get(one.reference);
     const name = citesPost(one.route)
@@ -441,8 +450,37 @@ function nameReference(
   element: HTMLElement,
   one: Pick<RowReference, "reference" | "route" | "written">,
   naming: Pick<RowReferenceNaming, "edited" | "names" | "statuses">,
-  issue: string | undefined
+  issue: string | undefined,
+  style: ReferenceStyle
 ): void {
+  if (style === "full") {
+    const parts = fullReferenceParts(one.route, naming.names.get(one.reference));
+    const status =
+      naming.statuses.get(one.reference) ??
+      (parts === undefined ? undefined : naming.statuses.get(`dispatch://${parts.key}`));
+    if (parts !== undefined && status !== undefined) {
+      const label = `${parts.key}${parts.join}${parts.name}`;
+      if (
+        element.getAttribute("data-reference-style") === style &&
+        element.getAttribute("aria-label") === label
+      )
+        return;
+      const prefix = document.createElement("span");
+      prefix.className = "whitespace-nowrap";
+      prefix.append(
+        statusGlyphElement(document, status),
+        " ",
+        parts.key,
+        parts.join.replaceAll(" ", "\u00a0")
+      );
+      element.replaceChildren(prefix, parts.name);
+      element.classList.add(ROW_LINK);
+      element.setAttribute("aria-label", label);
+      element.setAttribute("data-reference-style", style);
+      return;
+    }
+  }
+  element.removeAttribute("data-reference-style");
   const drawn = rowReferenceWords(one, naming, issue);
   const marked = element.querySelector("svg[data-status-glyph]") !== null;
   if (drawn.key === undefined) {
@@ -475,7 +513,8 @@ function nameReference(
 export function linkRowReferences(
   root: HTMLElement,
   naming: RowReferenceNaming,
-  issue: string | undefined
+  issue: string | undefined,
+  style: ReferenceStyle = "compact"
 ): void {
   const { ambiguous = NO_AMBIGUOUS, issues } = naming;
   for (const element of root.querySelectorAll<HTMLElement>(`[${ROW_REFERENCE}]`)) {
@@ -487,7 +526,7 @@ export function linkRowReferences(
     }
     const route = parseNodeReference(reference);
     if (route !== undefined) {
-      nameReference(element, { reference, route, written }, naming, issue);
+      nameReference(element, { reference, route, written }, naming, issue, style);
     }
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -515,7 +554,7 @@ export function linkRowReferences(
       }
       element.setAttribute(ROW_REFERENCE, one.reference);
       element.setAttribute(ROW_WRITTEN, one.written);
-      nameReference(element, one, naming, issue);
+      nameReference(element, one, naming, issue, style);
       pieces.push(element);
       at = one.end;
     }

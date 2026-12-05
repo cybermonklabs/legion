@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskRead,
+  CommentThreadPage,
+  CommentThreadRow,
+  MessageRead,
+  MessageThreadPage,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -12,7 +19,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
-import { answerThreadReads } from "../../../__tests__/send-answers";
+import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -24,16 +31,33 @@ import {
   pageMutedText,
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
+import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
+import approvalBody from "./fixtures/asks-approval.json";
+import decisionsBody from "./fixtures/asks-decision-block.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import changedBody from "./fixtures/comments-orphaned-changed.json";
+import deletedBody from "./fixtures/comments-orphaned-deleted.json";
+import resolvedBody from "./fixtures/comments-resolved.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import noteBody from "./fixtures/messages-note.json";
+import repliesBody from "./fixtures/replies-limit-200.json";
+import { drawOpenedRecord } from "./record-test-fixture";
 import { commentThreadsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import {
+  answerThreads,
+  drawThreads,
+  ISSUE,
+  KEY,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
  * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers
@@ -124,6 +148,8 @@ describe("the read mark (R9)", () => {
     try {
       const foot = await watchedFoot(control);
       jest.useFakeTimers();
+      await dwellOn(control, foot, { height: 100, visible: 74 });
+      expect(mark, "less than three quarters starts no dwell").not.toHaveBeenCalled();
       act(() => control.show(foot));
       act(() => {
         jest.advanceTimersByTime(999);
@@ -146,6 +172,7 @@ describe("the read mark (R9)", () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
     const mark = answerThreadReads().mockResolvedValue(undefined);
+    const stateReads = spyOn(api, "listMyReplies");
     answerThreads();
     const drawn = drawThreads(threadsAt());
     try {
@@ -157,10 +184,17 @@ describe("the read mark (R9)", () => {
       await jump(2_000);
       expect(mark).not.toHaveBeenCalled();
       expect(control.observed(), "a row drawn is watched for a read mark").toEqual([]);
+      expect(stateReads).toHaveBeenCalled();
+      expect(
+        stateReads.mock.calls.filter(
+          ([params]) => params.state === "inbox" || params.state === "dismissed"
+        )
+      ).toEqual([]);
     } finally {
       restoreClock();
       drawn.done();
       mark.mockRestore();
+      stateReads.mockRestore();
       control.restore();
       window.restore();
     }
@@ -213,7 +247,7 @@ describe("the read mark (R9)", () => {
     try {
       await waitFor(() => expect(opened()).toHaveAttribute("data-thread-record", SETTLED?.id));
       await waitFor(() => expect(sent.limited).toBe(1));
-      const foot = opened()?.querySelector("[data-thread-read]");
+      const foot = opened()?.querySelector("[data-reply]") ?? opened();
       expect(foot).toBeTruthy();
       expect(control.observed()).not.toContain(foot as Element);
       jest.useFakeTimers();
@@ -387,7 +421,7 @@ describe("the boxes and the send (R9, R11)", () => {
       await user.type(field, "Under the root.");
       await user.click(
         within(box(root?.id ?? "") as HTMLElement).getByRole("button", {
-          name: CONTROL_LABELS.send,
+          name: CONTROL_LABELS.reply,
         })
       );
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
@@ -403,7 +437,7 @@ describe("the boxes and the send (R9, R11)", () => {
       ]);
       await waitFor(() => expect(replyField(root?.id ?? "")).toBeDisabled());
       expect(
-        within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
+        within(box(root?.id ?? "") as HTMLElement).getByText(THREADS_WORDS.box.replying)
       ).toBeTruthy();
       expect(replyField(root?.id ?? "").value).toBe("Under the root.");
       await act(async () => answered.resolve(messageCreatedBody as unknown as Message));
@@ -427,10 +461,17 @@ describe("the boxes and the send (R9, R11)", () => {
       await waitFor(() => expect(box("foot")).toBeDefined());
       await user.type(replyField("foot"), "At the foot.");
       await user.click(
-        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
       );
-      await within(box("foot") as HTMLElement).findByText(REFUSAL.message);
+      await within(box("foot") as HTMLElement).findByText(ANSWER_LINES.threads_reply_not_sent);
       expect(replyField("foot").value, "the refusal took the reader's words").toBe("At the foot.");
+      expect(
+        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      ).toHaveAttribute("aria-disabled", "true");
+      await user.click(
+        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      );
+      expect(create).toHaveBeenCalledTimes(1);
       await user.click(
         within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.retry })
       );
@@ -591,11 +632,21 @@ describe("the renderer of an entry (R9)", () => {
       }),
     });
     const drawn = drawThreads(threadsAt(REMARK.comment.id), {
-      published: publishedNames(new Map([[cited, name]])),
+      published: {
+        ...publishedNames(
+          new Map([
+            [cited, name],
+            ["dispatch://CORE-2", "The referenced issue"],
+          ])
+        ),
+        statuses: new Map([["dispatch://CORE-2", "in_progress"]]),
+      },
     });
     try {
       const words = () => entry(planner?.id ?? "")?.querySelector(".dispatch-markdown");
-      await waitFor(() => expect(words()?.textContent).toBe(`Read ${name} first.`));
+      await waitFor(() =>
+        expect(words()?.textContent?.replace(/\s+/gu, " ")).toBe(`Read CORE-2 · ${name} first.`)
+      );
       expect(words()?.querySelector("strong")?.textContent).toBe("first");
       expect(entry(planner?.id ?? "")?.textContent).not.toContain("dispatch://");
     } finally {
@@ -612,6 +663,10 @@ describe("the renderer of an entry (R9)", () => {
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(entry(root?.id ?? "")).toBeDefined());
+      const fold = within(opened() as HTMLElement).queryByRole("button", {
+        name: /^Show [0-9]+ earlier/,
+      });
+      if (fold !== null) await userEvent.setup().click(fold);
       const drawnEntries = [...document.querySelectorAll<HTMLElement>("[data-thread-entry]")];
       const depthOf = new Map(
         drawnEntries.map((element) => [
@@ -815,4 +870,521 @@ describe("the link of a record on text to its node (R8)", () => {
       window.restore();
     }
   });
+});
+
+/** Every case below starts with a captured thread, then changes only the state it exercises. */
+function capturedRecord(source: ThreadSource): ThreadRecord {
+  const first = threadRecords(source)[0];
+  if (first === undefined) throw new Error("The captured thread gives no record.");
+  return first;
+}
+
+describe("the approved record frame (REC, BOX, U2 to U5)", () => {
+  test("a note folds after two replies, reverses beside its one box, and keeps that order when opened again", async () => {
+    const captured = noteBody as MessageRead;
+    const record = capturedRecord({
+      ...captured,
+      message: { ...captured.message, body: "The root note." },
+      replies: captured.replies?.map((post, index) => ({ ...post, body: `Reply ${index + 1}.` })),
+    });
+    const user = userEvent.setup();
+    let view = drawOpenedRecord(record);
+    try {
+      expect(view.container.querySelector("[data-thread-kind]")?.textContent).toBe("Note");
+      expect(view.getAllByRole("textbox")).toHaveLength(1);
+      expect(view.getByText(ANSWER_LINES.threads_no_agent)).toBeTruthy();
+      expect(view.container.querySelectorAll("[data-thread-entry]")).toHaveLength(3);
+      const fold = view.getByRole("button", { name: "Show 3 earlier replies" });
+      await user.click(fold);
+      const ids = () =>
+        [...view.container.querySelectorAll("[data-thread-entry]")].map((entry) =>
+          entry.getAttribute("data-thread-entry")
+        );
+      expect(ids()).toEqual([record.root.id, ...record.replies.map((post) => post.id)]);
+      expect(fold).toHaveAccessibleName("Show fewer replies");
+      const field = view.getByRole("textbox", { name: CONTROL_LABELS.reply });
+      expect(field).toHaveAttribute("rows", "2");
+      expect(field).toHaveClass("h-24");
+      const last = entry(record.replies.at(-1)?.id ?? "");
+      expect(last?.compareDocumentPosition(box("foot") as Node) ?? 0).toBe(4);
+      await user.click(view.getByRole("button", { name: "Thread order: Oldest first" }));
+      expect(ids()).toEqual([
+        record.root.id,
+        ...[...record.replies].reverse().map((post) => post.id),
+      ]);
+      expect(
+        (box("foot") as HTMLElement).compareDocumentPosition(
+          entry(record.replies.at(-1)?.id ?? "") as Node
+        )
+      ).toBe(4);
+      expect(view.getAllByRole("textbox")).toHaveLength(1);
+      view.unmount();
+      view = drawOpenedRecord(record);
+      expect(view.getByRole("button", { name: "Thread order: Newest first" })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("an entry puts its unread dot between the card avatar and byline, with controls on the byline and words on the named indent", async () => {
+    answerThreads();
+    const view = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() =>
+        expect(
+          entry(REMARK.replies?.[0]?.id ?? "")?.querySelector('[role="img"][aria-label="Unread"]')
+        ).not.toBeNull()
+      );
+      const root = entry(REMARK.comment.id) as HTMLElement;
+      expect(root.querySelector('[aria-label="Unread"]')).toBeNull();
+      const reply = entry(REMARK.replies?.[0]?.id ?? "") as HTMLElement;
+      const avatar = reply.querySelector("[data-ask-avatar]") as HTMLElement;
+      const dot = within(reply).getByRole("img", { name: THREADS_WORDS.unread });
+      const byline = reply.querySelector("[data-thread-byline]") as HTMLElement;
+      expect(avatar.compareDocumentPosition(dot)).toBe(4);
+      expect(dot.compareDocumentPosition(byline)).toBe(4);
+      expect(
+        byline.contains(within(reply).getByRole("button", { name: CONTROL_LABELS.reply }))
+      ).toBe(true);
+      expect(reply.querySelector("[data-thread-words]")).toHaveClass("ml-7");
+      expect(reply).toHaveClass("ml-[calc(var(--row-depth)*28px)]");
+    } finally {
+      view.done();
+    }
+  });
+
+  for (const [name, capture, deleted] of [
+    ["changed", changedBody.thread, false],
+    ["deleted", deletedBody.thread, true],
+  ] as const) {
+    test(`a comment on ${name} text keeps its quote and document, with only the valid document links`, async () => {
+      const thread = capture as CommentThreadRow;
+      const artifact = ISSUE.artifacts?.[0];
+      if (artifact === undefined || thread.comment.anchor === null)
+        throw new Error("The fixtures hold no document anchor.");
+      const record = capturedRecord({
+        ...thread,
+        comment: {
+          ...thread.comment,
+          body: "The comment.",
+          anchor: { ...thread.comment.anchor, artifact_id: artifact.id, block_deleted: deleted },
+        },
+        replies: thread.replies?.map((post) => ({ ...post, body: "A reply." })),
+      });
+      const view = drawOpenedRecord(record);
+      const user = userEvent.setup();
+      try {
+        expect(view.getByText(thread.comment.anchor.quote)).toBeTruthy();
+        expect(view.getByText(artifact.name).parentElement?.textContent).toContain(
+          `in ${artifact.name}`
+        );
+        expect(view.container.querySelector("[data-thread-state]")?.textContent).toBe(
+          deleted ? THREADS_WORDS.row_states.deleted : THREADS_WORDS.row_states.changed
+        );
+        const original = view.queryByRole("link", { name: THREADS_WORDS.original_text });
+        if (deleted) expect(original).toBeNull();
+        else expect(original?.getAttribute("href")).toContain(`v=${thread.comment.anchor.version}`);
+        await user.click(view.getByRole("button", { name: THREADS_WORDS.more }));
+        expect(view.queryByRole("link", { name: THREADS_WORDS.open_document }) === null).toBe(
+          deleted
+        );
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+
+  test("a long quote expands from its six-line clamp and can fold again", async () => {
+    const source = changedBody.thread as CommentThreadRow;
+    if (source.comment.anchor === null) throw new Error("The captured comment has no anchor.");
+    const words = Array.from({ length: 10 }, (_, index) => `Quoted line ${index + 1}.`).join("\n");
+    const record = capturedRecord({
+      ...source,
+      comment: {
+        ...source.comment,
+        body: "The comment.",
+        anchor: { ...source.comment.anchor, quote: words, block_deleted: false },
+      },
+      replies: [],
+    });
+    const view = drawOpenedRecord(record);
+    try {
+      const quote = view.container.querySelector("[data-thread-quote]") as HTMLElement;
+      Object.defineProperty(quote, "clientHeight", {
+        configurable: true,
+        get: () => (quote.classList.contains("line-clamp-6") ? 120 : 200),
+      });
+      Object.defineProperty(quote, "scrollHeight", { configurable: true, value: 200 });
+      act(() => window.dispatchEvent(new Event("resize")));
+      expect(quote).toHaveClass("line-clamp-6");
+      const user = userEvent.setup();
+      await user.click(view.getByRole("button", { name: THREADS_WORDS.whole_quote }));
+      expect(quote).not.toHaveClass("line-clamp-6");
+      expect(quote.textContent).toContain("Quoted line 10.");
+      await user.click(view.getByRole("button", { name: THREADS_WORDS.fewer_quote }));
+      expect(quote).toHaveClass("line-clamp-6");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a resolved captured comment names its resolver under the replies, and More offers Reopen", async () => {
+    const captured = resolvedBody[0] as CommentThreadRow;
+    const record = capturedRecord({
+      ...captured,
+      comment: { ...captured.comment, body: "Resolved comment." },
+      replies: captured.replies?.map((post) => ({ ...post, body: "The reply." })),
+    });
+    const view = drawOpenedRecord(record);
+    try {
+      expect(view.container.querySelector("[data-thread-state]")?.textContent).toBe("Resolved");
+      expect(view.getByText(THREADS_WORDS.resolved_by)).toBeTruthy();
+      await userEvent.setup().click(view.getByRole("button", { name: THREADS_WORDS.more }));
+      expect(view.getByRole("button", { name: THREADS_WORDS.reopen })).toBeTruthy();
+      expect(view.getAllByRole("textbox")).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a deleted entry keeps its deleted line but has no Reply or Edit", async () => {
+    const captured = ((commentsInBeforeBody as CommentThreadPage).threads ?? []).find((row) =>
+      row.comment.id.startsWith("c36ac28f")
+    );
+    if (captured === undefined) throw new Error("The captured pages hold no deleted reply.");
+    const record = capturedRecord(captured);
+    const view = drawOpenedRecord(record);
+    try {
+      const deleted = record.replies.find((post) => post.deleted_at !== null);
+      if (deleted === undefined) throw new Error("The captured record has no deleted entry.");
+      const drawn = entry(deleted.id) as HTMLElement;
+      expect(drawn.textContent).toMatch(/deleted/i);
+      expect(within(drawn).queryByRole("button", { name: CONTROL_LABELS.reply })).toBeNull();
+      expect(within(drawn).queryByRole("button", { name: CONTROL_LABELS.edit })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Threads turns the card's picture runs on for a settled question and its replies", async () => {
+    if (SETTLED === undefined) throw new Error("The captured pages hold no settled question.");
+    const run = ["one", "two"]
+      .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
+      .join("  \n");
+    const read = {
+      ask: { ...SETTLED, question: run, question_tree: undefined },
+      ...SETTLED.thread,
+      replies: SETTLED.thread.replies.map((reply) => ({
+        ...reply,
+        body: run,
+        body_tree: undefined,
+      })),
+    } as AskRead;
+    const summary = spyOn(api, "getIssueSummary").mockImplementation(() => new Promise(() => {}));
+    const references = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+    answerThreads();
+    const view = drawOpenedRecord(capturedRecord(read), { ask: read });
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelectorAll("[data-picture-run]").length).toBeGreaterThan(1)
+      );
+      const card = view.container.querySelector("[data-ask-card]") as HTMLElement;
+      expect(card).toHaveAttribute("data-ask-card", SETTLED.id);
+      expect(view.container.querySelectorAll("[data-thread-record-head]")).toHaveLength(0);
+      expect(card.querySelector("[data-reply] [data-picture-run]")).not.toBeNull();
+      expect(card.querySelector("[data-testid] [data-picture-run]")).not.toBeNull();
+      expect(within(card).getAllByRole("textbox")).toHaveLength(1);
+    } finally {
+      view.unmount();
+      summary.mockRestore();
+      references.mockRestore();
+    }
+  });
+
+  test("the captured approval and block question retain the card's own kind and one box", async () => {
+    const approval = approvalBody as AskRead;
+    const decision = decisionsBody[0];
+    if (decision === undefined) throw new Error("No captured block question exists.");
+    for (const [read, kind] of [
+      [approval, "Approval request"],
+      [{ ask: decision, ...decision.thread } as AskRead, "Decision"],
+    ] as const) {
+      const clean = {
+        ...read,
+        ask: {
+          ...read.ask,
+          question: "The question.",
+          referenced_by_count: 0,
+          answer: read.ask.answer === null ? null : { ...read.ask.answer, text: null },
+        },
+        replies: read.replies?.map((reply) => ({ ...reply, body: "The reply." })),
+      } as AskRead;
+      answerThreads();
+      const references = spyOn(api, "getReferences").mockImplementation(
+        () => new Promise(() => {})
+      );
+      const summary = spyOn(api, "getIssueSummary").mockImplementation(() => new Promise(() => {}));
+      const view = drawOpenedRecord(capturedRecord(clean), { ask: clean });
+      try {
+        await waitFor(() =>
+          expect(
+            view.container.querySelector("[data-ask-kind]")?.getAttribute("data-ask-kind")
+          ).toBe(kind === "Decision" ? "decision" : "approval")
+        );
+        expect(view.container.querySelector("[data-ask-kind]")?.textContent).toContain(kind);
+        expect(view.getAllByRole("textbox")).toHaveLength(1);
+        expect(view.container.querySelectorAll("[data-thread-record-head]")).toHaveLength(0);
+      } finally {
+        view.unmount();
+        references.mockRestore();
+        summary.mockRestore();
+      }
+    }
+  });
+
+  test("Dismiss uses the displayed row version, then Move to Inbox restores the same thread", async () => {
+    const row = (repliesBody as MyRepliesResponse).rows?.find(
+      (row) => row.thread_id === REMARK.comment.id
+    );
+    if (row === undefined) throw new Error("The captured unread set has no remark.");
+    let dismissed = false;
+    const reads = spyOn(api, "listMyReplies").mockImplementation(async (params) => ({
+      ...repliesBody,
+      rows: params?.state === (dismissed ? "dismissed" : "inbox") ? [row] : [],
+      total: 1,
+    }));
+    const write = answerInboxDismisses().mockImplementation(async (body) => {
+      dismissed = body.restore !== true;
+      return { dismissed: 1 };
+    });
+    const record = capturedRecord(REMARK);
+    const view = drawOpenedRecord(record, { seedInbox: false });
+    const user = userEvent.setup();
+    try {
+      await user.click(await view.findByRole("button", { name: THREADS_WORDS.dismiss }));
+      await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+      expect(write.mock.calls[0]?.[0]).toEqual({
+        threads: [`reply:${record.thread}`],
+        seen_replies: { [`reply:${record.thread}`]: { version: row.version } },
+      });
+      await user.click(view.getByRole("button", { name: THREADS_WORDS.restore_inbox }));
+      await view.findByRole("button", { name: THREADS_WORDS.dismiss });
+      expect(write.mock.calls[1]?.[0]).toEqual({
+        threads: [`reply:${record.thread}`],
+        restore: true,
+      });
+      expect(reads.mock.calls.every(([params]) => params?.issue === ISSUE.key)).toBe(true);
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  test("a dismissed record on page two restores through the write store and reuses issue pages across record openings", async () => {
+    const captured = repliesBody as MyRepliesResponse;
+    const target = captured.rows?.find((row) => row.thread_id === REMARK.comment.id);
+    const other = captured.rows?.find((row) => row.thread_id === TEXT.comment.id);
+    if (target === undefined || other === undefined)
+      throw new Error("The captured Inbox rows are missing.");
+    const next = "dismissed-page-two";
+    let inInbox = false;
+    const reads = spyOn(api, "listMyReplies").mockImplementation(async (params) => {
+      if (params.state === "inbox")
+        return {
+          ...captured,
+          rows: inInbox ? [target] : [],
+          total: inInbox ? 1 : 0,
+          next_cursor: undefined,
+        };
+      if (params.state === "dismissed") {
+        if (params.cursor === undefined)
+          return {
+            ...captured,
+            rows: [other],
+            total: 1,
+            next_cursor: inInbox ? undefined : next,
+          };
+        if (params.cursor === next)
+          return {
+            ...captured,
+            rows: inInbox ? [] : [target],
+            total: inInbox ? 0 : 1,
+            next_cursor: inInbox ? undefined : "unneeded-page-three",
+          };
+        throw new Error("The test received an unexpected dismissed cursor.");
+      }
+      return { ...captured, rows: [], total: 0, next_cursor: undefined };
+    });
+    const write = answerInboxDismisses().mockImplementation(async (body) => {
+      inInbox = body.restore === true;
+      return { dismissed: 1 };
+    });
+    const targetRecord = capturedRecord(REMARK);
+    let view = drawOpenedRecord(targetRecord, { seedInbox: false });
+    const user = userEvent.setup();
+    try {
+      await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+      expect(
+        reads.mock.calls
+          .filter(([params]) => params.state === "dismissed")
+          .map(([params]) => params.cursor)
+      ).toEqual([undefined, next]);
+      expect(reads.mock.calls.every(([params]) => params.issue === ISSUE.key)).toBe(true);
+      const cachedReads = reads.mock.calls.length;
+      view.unmount();
+      view = drawOpenedRecord(capturedRecord(TEXT), { client: view.client, seedInbox: false });
+      await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+      expect(reads.mock.calls).toHaveLength(cachedReads);
+      view.unmount();
+      view = drawOpenedRecord(targetRecord, { client: view.client, seedInbox: false });
+      await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+      expect(reads.mock.calls).toHaveLength(cachedReads);
+      await user.click(view.getByRole("button", { name: THREADS_WORDS.restore_inbox }));
+      await view.findByRole("button", { name: THREADS_WORDS.dismiss });
+      expect(write.mock.calls[0]?.[0]).toEqual({
+        restore: true,
+        threads: [`reply:${targetRecord.thread}`],
+      });
+      expect(write.mock.calls[0]?.[1]).toEqual(keyedAttempt);
+      await user.click(view.getByRole("button", { name: THREADS_WORDS.dismiss }));
+      await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+      expect(write.mock.calls[1]?.[0]).toEqual({
+        threads: [`reply:${targetRecord.thread}`],
+        seen_replies: { [`reply:${targetRecord.thread}`]: { version: target.version } },
+      });
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  test("a repeated dismissed cursor stops paging and reports an unreadable Inbox state", async () => {
+    const captured = repliesBody as MyRepliesResponse;
+    const other = captured.rows?.find((row) => row.thread_id === TEXT.comment.id);
+    if (other === undefined) throw new Error("The captured Inbox row is missing.");
+    const reads = spyOn(api, "listMyReplies").mockImplementation(async (params) => ({
+      ...captured,
+      rows: params.state === "dismissed" ? [other] : [],
+      total: params.state === "dismissed" ? 1 : 0,
+      next_cursor: params.state === "dismissed" ? "repeated-cursor" : undefined,
+    }));
+    const view = drawOpenedRecord(capturedRecord(REMARK), { seedInbox: false });
+    try {
+      await view.findByText(ANSWER_LINES.threads_inbox_unreadable);
+      expect(
+        reads.mock.calls
+          .filter(([params]) => params.state === "dismissed")
+          .map(([params]) => params.cursor)
+      ).toEqual([undefined, "repeated-cursor"]);
+      expect(view.queryByRole("button", { name: THREADS_WORDS.dismiss })).toBeNull();
+      expect(view.queryByRole("button", { name: THREADS_WORDS.restore_inbox })).toBeNull();
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+    }
+  });
+
+  test("a failed Inbox-state read is shown without guessing Dismiss or Move to Inbox", async () => {
+    const reads = spyOn(api, "listMyReplies").mockRejectedValue(new Error("The read failed."));
+    const view = drawOpenedRecord(capturedRecord(REMARK), { seedInbox: false });
+    try {
+      await view.findByText(ANSWER_LINES.threads_inbox_unreadable);
+      expect(view.queryByRole("button", { name: THREADS_WORDS.dismiss })).toBeNull();
+      expect(view.queryByRole("button", { name: THREADS_WORDS.restore_inbox })).toBeNull();
+      expect(view.getByRole("button", { name: CONTROL_LABELS.retry })).toBeTruthy();
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+    }
+  });
+});
+
+test("a reply that lands below the screen offers a jump, without moving the reader before the press", async () => {
+  answerThreads();
+  const rectangle = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-thread-entry") === "reply-offscreen"
+      ? new DOMRect(0, 2000, 600, 100)
+      : rectangle.call(this);
+  });
+  const scroll = spyOn(readersPlace, "placeInView").mockImplementation(() => {});
+  const view = drawThreads(threadsAt(REMARK.comment.id));
+  try {
+    await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+    scroll.mockClear();
+    const post = REMARK.replies?.[0];
+    if (post === undefined) throw new Error("No captured reply exists.");
+    act(() =>
+      view.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+        data === undefined
+          ? data
+          : {
+              ...data,
+              pages: data.pages.map((page) => ({
+                ...page,
+                threads: page.threads?.map((row) =>
+                  row.comment.id !== REMARK.comment.id
+                    ? row
+                    : {
+                        ...row,
+                        replies: [
+                          ...(row.replies ?? []),
+                          {
+                            ...post,
+                            id: "reply-offscreen",
+                            body: "A new reply.",
+                            created_at: "2026-12-01T00:00:00Z",
+                          },
+                        ],
+                      }
+                ),
+              })),
+            }
+      )
+    );
+    const jump = await screen.findByRole("button", { name: THREADS_WORDS.newest_reply });
+    expect(scroll).not.toHaveBeenCalled();
+    await userEvent.setup().click(jump);
+    expect(scroll).toHaveBeenCalledWith(entry("reply-offscreen"), { block: "nearest" });
+    expect(screen.queryByRole("button", { name: THREADS_WORDS.newest_reply })).toBeNull();
+  } finally {
+    view.done();
+    scroll.mockRestore();
+    rect.mockRestore();
+  }
+});
+
+test("the record entry renderer lays a run of pictures side by side without replacing the shared picture renderer", async () => {
+  const run = ["one", "two"]
+    .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
+    .join("  \n");
+  const record = capturedRecord({
+    ...REMARK,
+    comment: { ...REMARK.comment, body: run, body_tree: undefined },
+    replies: [],
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(() => new Promise(() => {}));
+  const view = drawOpenedRecord(record);
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelectorAll("[data-thread-words] [data-dispatch-picture]")
+      ).toHaveLength(2)
+    );
+    expect(view.container.querySelectorAll("[data-thread-words] [data-picture-run]")).toHaveLength(
+      1
+    );
+    expect(
+      [...view.container.querySelectorAll("[data-picture-caption]")].map((picture) =>
+        picture.getAttribute("data-picture-caption")
+      )
+    ).toEqual(["one.png", "two.png"]);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
 });

@@ -20,6 +20,7 @@ export function EarlierReplies({
   onToggle,
   open,
   replies,
+  repliesBeforeControl = false,
   unread = 0,
 }: {
   /** How many replies the fold holds. */
@@ -29,6 +30,9 @@ export function EarlierReplies({
   /** The folded replies, drawn only while the fold is open, in the element the host lists them
    *  in: it carries `id`, which the button points at. */
   replies: (id: string) => ReactNode;
+  /** A tree shown whole keeps its parent/child order. Newest-first Threads puts that complete
+   *  tree before its fold control. Other hosts keep their existing control-then-replies order. */
+  repliesBeforeControl?: boolean;
   /** How many of the folded replies the reader has not read (`ThreadLayout.foldedUnread`). */
   unread?: number;
 }): ReactNode {
@@ -38,6 +42,7 @@ export function EarlierReplies({
   }
   return (
     <>
+      {open && repliesBeforeControl ? replies(foldId) : null}
       <button
         aria-controls={foldId}
         aria-expanded={open}
@@ -49,7 +54,7 @@ export function EarlierReplies({
       >
         {open ? "Show fewer replies" : earlierRepliesLabel(count, unread)}
       </button>
-      {open ? replies(foldId) : null}
+      {open && !repliesBeforeControl ? replies(foldId) : null}
     </>
   );
 }

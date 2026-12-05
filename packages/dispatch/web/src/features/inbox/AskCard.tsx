@@ -19,6 +19,7 @@ import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
 import type { PictureRuns } from "../refs/DispatchPicture";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
+import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -118,6 +119,8 @@ export interface AskCardProps {
    *  record alone hands (dispatch://INFRA-6935, content REC-19 and O2). The inline thread takes
    *  it; the collapsed one draws its replies as ever. */
   pictureRuns?: PictureRuns;
+  /** Threads' full references. The default preserves every other host's compact references. */
+  referenceStyle?: ReferenceStyle;
 }
 
 /**
@@ -145,7 +148,15 @@ export interface AskCardProps {
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread.
  */
-export function AskCard({
+export function AskCard(props: AskCardProps): ReactNode {
+  return (
+    <ReferenceStyleContext.Provider value={props.referenceStyle ?? "compact"}>
+      <AskCardContent {...props} />
+    </ReferenceStyleContext.Provider>
+  );
+}
+
+function AskCardContent({
   artifactSlug,
   ask,
   owner,

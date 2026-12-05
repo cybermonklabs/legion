@@ -3,7 +3,7 @@
 import type { Actor, Artifact } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
 import { isDecisionAsk } from "../../inbox/ask-decision";
-import { URGENCY_LABELS } from "../../inbox/ask-urgency";
+import { askUrgency, URGENCY_LABELS } from "../../inbox/ask-urgency";
 import { ASK_RESOLUTION_WORDS } from "../../refs/actor";
 import { partyOfAddress } from "../../refs/party-mention";
 import { THREADS_WORDS } from "../page-words";
@@ -76,11 +76,15 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
       glyph = { approval: "✓", decision: "◆", question: "?" }[type];
       if (record.root.state === "open") {
         state = waiting ? words.row_states.waiting : words.row_states.open;
-        urgency = URGENCY_LABELS[record.root.urgency];
+        urgency = URGENCY_LABELS[askUrgency(record.root.urgency)];
       } else if (record.root.state === "resolved") {
-        state = ASK_RESOLUTION_WORDS[record.root.resolution?.kind ?? "resolved"];
+        const resolution = record.root.resolution?.kind;
+        state =
+          resolution === "declined" || resolution === "retracted" || resolution === "withdrawn"
+            ? ASK_RESOLUTION_WORDS[resolution]
+            : ASK_RESOLUTION_WORDS.resolved;
       } else if (type === "approval") {
-        state = record.root.answer?.selected.includes("Request changes")
+        state = record.root.answer?.selected?.includes("Request changes")
           ? words.row_states.changes
           : words.row_states.approved;
       } else {

@@ -3,10 +3,20 @@ import { type ReactNode, useMemo } from "react";
 
 import { myRepliesKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
+import { ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 import { saveCommentEdit } from "../../conversation/send-request";
 import { useReachedAgents } from "../../dashboard/ThreadItem";
+import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+
+const CARD_REPLY = {
+  empty: ASK_FORM_WORDS.refused.empty,
+  keySends: THREADS_WORDS.box.key_sends,
+  refused: ANSWER_LINES.threads_reply_not_sent,
+  send: CONTROL_LABELS.reply,
+  sending: THREADS_WORDS.box.replying,
+};
 
 /** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
 const noClose = (): void => {};
@@ -67,6 +77,7 @@ export function CommentBox({
         agentNames="cache"
         agents={agents}
         box="threads-reply"
+        cardReply={CARD_REPLY}
         closed={closed}
         inline
         mutationKey={sendKey}

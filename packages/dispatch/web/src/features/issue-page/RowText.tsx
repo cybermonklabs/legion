@@ -22,6 +22,7 @@ import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
+import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
@@ -102,6 +103,7 @@ export function RowText({
   markdown,
   onRedrawn,
   pictureRuns,
+  referenceStyle,
   source,
   tabStops = false,
   tree,
@@ -119,6 +121,8 @@ export function RowText({
   /** How a run of pictures in the words stands (`MarkdownBody`'s `pictureRuns`): each under the
    *  last by default, or in rows, which Threads' records pass (dispatch://INFRA-6935, O3). */
   pictureRuns?: PictureRuns;
+  /** Full references in Threads alone. With no option the host's style is inherited. */
+  referenceStyle?: ReferenceStyle;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -127,25 +131,32 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
-  return tree === undefined ? (
-    <ParsedText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      pictureRuns={pictureRuns}
-      source={source}
-      tabStops={tabStops}
-    />
-  ) : (
-    <DrawnText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      pictureRuns={pictureRuns}
-      source={source}
-      tabStops={tabStops}
-      tree={tree}
-    />
+  const inherited = useContext(ReferenceStyleContext);
+  const content =
+    tree === undefined ? (
+      <ParsedText
+        focused={focused}
+        markdown={markdown}
+        onRedrawn={onRedrawn}
+        pictureRuns={pictureRuns}
+        source={source}
+        tabStops={tabStops}
+      />
+    ) : (
+      <DrawnText
+        focused={focused}
+        markdown={markdown}
+        onRedrawn={onRedrawn}
+        pictureRuns={pictureRuns}
+        source={source}
+        tabStops={tabStops}
+        tree={tree}
+      />
+    );
+  return (
+    <ReferenceStyleContext.Provider value={referenceStyle ?? inherited}>
+      {content}
+    </ReferenceStyleContext.Provider>
   );
 }
 
@@ -221,6 +232,7 @@ interface RowNames extends RowReferenceNaming {
  * (`rowReferenceWords`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
+  const full = useContext(ReferenceStyleContext) === "full";
   const {
     ambiguous,
     cited,
@@ -237,11 +249,15 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () => [
       ...new Set(
         found
-          .filter((one) => documentWord(one.route, issue) === undefined)
-          .map((one) => one.reference)
+          .filter((one) => full || documentWord(one.route, issue) === undefined)
+          .flatMap((one) =>
+            full && "key" in one.route
+              ? [one.reference, `dispatch://${one.route.key}`]
+              : [one.reference]
+          )
       ),
     ],
-    [found, issue]
+    [found, full, issue]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
   // A post is named by its citation, its author and, where the page read it as deleted, the
@@ -254,9 +270,10 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
         { cited, deleted: deletions, lines },
         (reference) => named.get(reference)?.name,
         issue,
-        author
+        author,
+        full ? "full" : "compact"
       ),
-    [author, cited, deletions, found, issue, lines, named]
+    [author, cited, deletions, found, full, issue, lines, named]
   );
   // Each issue's status, as the same names answer it beside the name (`ReferenceName.status`).
   const statuses = useMemo(() => {
@@ -576,6 +593,7 @@ function DrawnText({
   tree: DisplayTree;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
+  const referenceStyle = useContext(ReferenceStyleContext);
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -590,7 +608,7 @@ function DrawnText({
     dropDirectiveLines(element);
     // A link whose words carry a mark is drawn as one anchor (decision 407).
     joinSplitLinks(element);
-    linkRowReferences(element, rowNames, issue);
+    linkRowReferences(element, rowNames, issue, referenceStyle);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
@@ -607,7 +625,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, referenceStyle, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
