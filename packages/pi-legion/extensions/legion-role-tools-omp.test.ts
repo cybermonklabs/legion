@@ -19,7 +19,7 @@ import {
 // operation-log rule refused — and every result reaches the model as a success, the last one
 // jj's own usage text. Only the real binary shows that its own tools (bash, write, read, the
 // hashline edit) run unrefused under the extension.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
+// LEGION_TEST_OMP names the binary: the fork pin in the omp row of .github/ci-tools.yaml, which CI's
 // pi-legion job installs (.github/actions/install-omp) before its `bun test` runs this file; on
 // the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server each pane
 // runs against: a session's only inbound is the consumer the listener builds for it, relayed on

@@ -7,7 +7,7 @@
     "name with that text, and the refusal is a failed job. Both lists together must name every",
     "scripts/e2e/*.sh of the tree, and e2e.yaml's select job fails when one is missing or extra.",
     "`apt` is what the job installs for that script alone, `bun` whether it needs bun and this",
-    "repository's node_modules, `omp` whether it needs the Oh My Pi .omp-pin names, which",
+    "repository's node_modules, `omp` whether it needs the Oh My Pi the omp row of .github/ci-tools.yaml names, which",
     ".github/actions/install-omp installs and the job names to the script as LEGION_OMP_PATH,",
     "`evidence_variable` the environment variable the script reads for its evidence directory",
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",

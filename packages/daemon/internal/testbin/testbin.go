@@ -31,7 +31,7 @@ func Claude(t *testing.T) string {
 }
 
 // UV is the uv the worker image ships, which LEGION_TEST_UV names (.github/actions/install-uv,
-// from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256).
+// from the uv row of .github/ci-tools.yaml, which the image's build takes its uv from too).
 func UV(t *testing.T) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_UV", "uv")

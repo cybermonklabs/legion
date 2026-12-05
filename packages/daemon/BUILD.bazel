@@ -16,19 +16,25 @@ filegroup(
 # .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The job keeps its
 # step for the push: the same workflow pushes release.yaml's images, and that step's provenance,
 # metadata and cache settings guard what a release pins. This target runs the same build (the
-# context, the Dockerfile, the platform, the four build arguments) with no output, so it proves
-# the build; after the push, on the job's builder (--test_env=HOME), it reads that build's cache.
-# The unit passes the build arguments with --test_env, as the step computes them: the built
+# context, the Dockerfile, the platform, the build arguments) with no output, so it proves the
+# build; after the push, on the job's builder (--test_env=HOME), it reads that build's cache.
+# The unit passes four build arguments with --test_env, as the step computes them: the built
 # commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
-# an input no file holds) and the two plugin versions.
+# an input no file holds) and the two plugin versions. The rest are the pins the image shares with
+# CI, which the Dockerfile declares with no default: bazel-pins prints them from the checkout's
+# .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version, as the push step's pins
+# step does, and the command hands its `--build-arg NAME=value` words to docker after the
+# arguments above (each value is one word of no shell meaning, which bazel-pins holds it to).
 # keep
 step_test(
     name = "worker_image",
     timeout = "eternal",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "bash",
+        "-c",
+        "set -eu; pins=$$(\"$$TEST_SRCDIR/_main/$(rootpath //tools/bazelci/cmd/bazel-pins)\" build-args); " +
+        "exec docker buildx build \"$$@\" $$pins .",
+        "worker_image",
         "--file",
         "packages/daemon/docker/worker.Dockerfile",
         "--platform",
@@ -42,14 +48,16 @@ step_test(
         "PI_LEGION_VERSION",
         "--build-arg",
         "PI_ENVOY_VERSION",
-        ".",
     ],
     data = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":tree",
         "//:.dockerignore",
-        "//:.omp-pin",
+        # The pin sources bazel-pins reads, and bazel-pins itself.
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel.lock",
+        "//tools/bazelci/cmd/bazel-pins",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies, scripts/package.json among them.
         "//:bun_frozen_install_inputs",
@@ -125,8 +133,10 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs, whose install-jj and tool-fallback steps read the Dockerfile's pins.
+# Files the tests of other packages read, each named in the data of that test (tools/bazelci/pins's
+# inventory reads the ARG lines, to fail on a default that holds a pin a row names), and the step
+# targets of //.github/ci/jobs: check-ci-images.sh reads the Dockerfile's FROM lines, and
+# worker-image's steps build it.
 # keep
 exports_files(
     [
@@ -134,12 +144,10 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
-        "//packages/pi-legion:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )
 
@@ -190,7 +198,8 @@ filegroup(
 )
 
 # The Claude Code install the image pins, which the capability and sandbox tests hold the image
-# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
+# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go), and which
+# tools/bazelci/pins's test holds to the claude-code row it is written from.
 # keep
 filegroup(
     name = "files_docker_claude_code_all",
@@ -198,6 +207,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )
 

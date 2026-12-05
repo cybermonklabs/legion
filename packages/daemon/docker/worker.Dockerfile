@@ -16,7 +16,7 @@
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
 # ENTRYPOINT name, with the `agent-secrets` client and the `gh` that runs `legion gh` beside it; the
-# pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
+# pinned OMP fork build, the linux-x64 archive of the release the omp row names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
 # packages/pi-legion at /opt/legion/pi-envoy and /opt/legion/pi-legion, the two roots a pod names as
@@ -112,118 +112,82 @@
 # pod baseline (packages/daemon/internal/podsafety: the worker shim, and `legion probe-image`, each
 # with --pod-safety), which names no model, provider or route.
 
-# Pins not derived from daemon code. The OMP fork pin is deliberately NOT an ARG: it is the one line of
-# the repository's .omp-pin, its only home, which the tools stage copies; ARG OMP_SHA256 below is the
-# digest of that release's archive, and it moves with the pin.
-ARG BUN_VERSION=1.4.4
-ARG MISE_VERSION=v2026.8.12
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only; `install-jj`'s
-# mise step reads this pair from here too). Take the hash from the output of
-# `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a forged line added
-# outside its signed block does not stop `gpg --verify` from reporting a good signature, but
-# `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash only once that
-# command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
-# (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
-ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# A fork of jj, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
-# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
-# sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
-# chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
-# budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
-# sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
-# (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
-# many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
-# (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
-# sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
-# new file once, with its mode, and read and write files across the process's available CPUs with
-# a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
-# symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
-# preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
-# half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
-# disk.
-# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
-# tree's checkout takes two to five times as long again.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
-ARG GH_TOOL=gh@2.98.0
-# github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
-# pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
-# The image installs it at /opt/legion/gh-extensions/gh-stack, and the shim links it into gh's
-# extension directory under each role's data home (podsafety.EnsureGhExtensions), where gh reads
-# extensions and nowhere else; ARG GH_STACK_SHA256 below holds its binary's digest.
-ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-# The SHA-256 of the release archive the tools stage fetches for each of its three tools, which it
+# THE PINS THIS IMAGE SHARES WITH CI. Each tool the image and a CI job both use has its version,
+# its address and its digest in one place (R17 of dispatch://INFRA-7803/spec): its row of
+# .github/ci-tools.yaml, go.work's `go` line with MODULE.bazel.lock's Go SDK, or .bun-version.
+# Each ARG below with no default is one of those pins. Every build of this image passes them:
+# .github/workflows/worker-image.yaml (which release.yaml calls) and //packages/daemon:worker_image
+# hand docker the `--build-arg NAME=value` lines `bazel-pins build-args`
+# (tools/bazelci/cmd/bazel-pins) prints from those places, so a pin moves in its place alone and
+# the rows' comments say how each value was read. A build that passes none of them fails at the
+# first stage that checks one. An ARG here that keeps a default is a pin of this image alone, which
+# no CI job installs, and its default is its one place; tools/bazelci/pins's
+# TestNoWorkerArgHoldsAPinOfARow fails on a default here that holds a pin a row or MODULE.bazel
+# names.
+# Bun: the version .bun-version pins.
+ARG BUN_VERSION
+# mise: the mise row's version as the release tag names it (v<version>), and its digest, the
+# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only), which
+# .github/actions/install-jj's mise step checks too.
+ARG MISE_VERSION
+ARG MISE_SHA256
+# jj, gh, gh-stack and Oh My Pi, as the tools stage reads them: `github:<owner>/<repo>@<version>`
+# of the jj, gh-stack and omp rows, and `gh@<version>` of the gh row. The jj row's comment says
+# which fork changes a jj pin must carry.
+# github/gh-stack is the `gh stack` extension (GitHub's stacked pull requests). The image installs
+# it at /opt/legion/gh-extensions/gh-stack, and the shim links it into gh's extension directory
+# under each role's data home (podsafety.EnsureGhExtensions), where gh reads extensions and
+# nowhere else.
+ARG JJ_TOOL
+ARG GH_TOOL
+ARG GH_STACK_TOOL
+ARG OMP_TOOL
+# The SHA-256 of the release asset the tools stage fetches for each of those four tools, which it
 # checks before it unpacks anything, as the toolchain stage does its downloads: the linux-x64
-# archive of the Oh My Pi release .omp-pin names (omp-v<version>-linux-x64.tar.gz), the x86_64
-# musl archive of the jj release ARG JJ_TOOL names (jj-v<version>-x86_64-unknown-linux-musl.tar.gz,
-# whose jj binary is the one the `jj` row of .github/ci-tools.yaml pins), and the linux amd64
-# archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
-# and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
-# digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261204-164134 pin, jj's at its
-# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
-# the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
-# each equals the sha256 of the archive downloaded from the address the tools stage reads.
-# gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
-# <archive> --repo cli/cli` verified that archive against cli/cli's
-# deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
-# sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
-# cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
-# bump repeats those reads.
-ARG OMP_SHA256=ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa
-ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
-ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
-# The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
-# ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
-# gives that release asset, equal to the sha256 of the binary downloaded from the address the tools
-# stage reads, and `gh attestation verify linux-amd64 --repo github/gh-stack` verified that binary
-# against github/gh-stack's release.yml workflow at refs/tags/v0.3.0. A bump repeats those reads
-# and moves this digest in the same commit, or the tools stage's check fails the build.
-ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
+# archive of Oh My Pi (omp-v<version>-linux-x64.tar.gz, the omp row's digest), the x86_64 musl
+# archive of jj (jj-v<version>-x86_64-unknown-linux-musl.tar.gz, the jj row's primary_digest; its
+# digest is the jj binary's), the linux amd64 archive of gh (gh_<version>_linux_amd64.tar.gz of
+# cli/cli, the gh row's digest) and the linux-amd64 binary of gh-stack (the gh-stack row's digest).
+ARG OMP_SHA256
+ARG JJ_SHA256
+ARG GH_SHA256
+ARG GH_STACK_SHA256
 # bazelisk, on PATH as `bazel` and `bazelisk`, and the Bazel it runs for the version .bazelversion
-# pins, from /opt/bazelisk with no download (the bazel stage). They are the `bazelisk` and `bazel`
-# rows of .github/ci-tools.yaml, which .github/actions/setup-bazel installs on a runner:
-# .github/scripts/check-ci-tools.sh holds each row's version and digest equal to the ARG of the
-# same tool here, and the bazel row's version to .bazelversion, so a bump moves the four together.
-# Each digest is the SHA-256 of the release binary whole, as the rows' are.
-ARG BAZELISK_VERSION=1.31.0
-ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
-ARG BAZEL_VERSION=8.9.0
-ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
-# The pin of the shared public leak check: the tag of the repository a deployment names in its
-# leak check setting (legion.yaml's leak_check, or LEGION_LEAK_CHECK_REPOSITORY), whose leak-check
-# directory holds it. The image carries the pin alone. The pod's launcher names this tag to the
-# daemon, which, under that setting, reads the check at it and pushes it to the launcher, and the
-# launcher installs it under the issue's scratch before any role's agent starts
-# (packages/daemon/internal/leakguard's
-# Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
-# `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed: this is the
-# newest, read with
-# `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v` at
-# 2026-11-22T16:38:25Z, and a bump reads that list again. The runtime stage exports it as
-# LEGION_LEAK_CHECK_TAG, which
-# is where the launcher and each role's shim read it. Go holds the same tag once more:
-# ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
-# of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
-# so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v33
-# go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
-# fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
-# (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
-# go${GO_VERSION}.linux-amd64.tar.gz (its ?mode=json&include=all listing), which a version bump reads
-# from there again.
-ARG GO_VERSION=1.27.3
-ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+# pins, from /opt/bazelisk with no download (the bazel stage): the bazelisk and bazel rows, which
+# .github/actions/setup-bazel installs on a runner. Each digest is the SHA-256 of the release
+# binary whole, as the rows' are.
+ARG BAZELISK_VERSION
+ARG BAZELISK_SHA256
+ARG BAZEL_VERSION
+ARG BAZEL_SHA256
+# The pin of the shared public leak check, the leak-check row's version: the tag of the repository
+# a deployment names in its leak check setting (legion.yaml's leak_check, or
+# LEGION_LEAK_CHECK_REPOSITORY), whose leak-check directory holds it. The image carries the pin
+# alone. The pod's launcher names this tag to the daemon, which, under that setting, reads the
+# check at it and pushes it to the launcher, and the launcher installs it under the issue's scratch
+# before any role's agent starts (packages/daemon/internal/leakguard's Source and InstallServed).
+# The runtime stage exports it as LEGION_LEAK_CHECK_TAG, which is where the launcher and each
+# role's shim read it.
+ARG LEAK_CHECK_TAG
+# go.work's `go` line: the Go stage builds in workspace mode, and the golang image's
+# GOTOOLCHAIN=local fails the build if go.work moves past this. The toolchain stage ships the same
+# release to the workers (/opt/go), checked against GO_SHA256: the SHA-256 of
+# go${GO_VERSION}.linux-amd64.tar.gz that MODULE.bazel.lock records for Bazel's Go SDK, which is
+# the one https://go.dev/dl/ publishes.
+ARG GO_VERSION
+ARG GO_SHA256
 ARG GOPLS_VERSION=0.23.0
-ARG UV_VERSION=0.13.5
-ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
-# Node 24 LTS.
-ARG NODE_VERSION=24.22.1
-ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
+# uv: the uv row's version and primary_digest, its archive's SHA-256.
+ARG UV_VERSION
+ARG UV_SHA256
+# Node 24 LTS: the node row.
+ARG NODE_VERSION
+ARG NODE_SHA256
 # Chromium for Testing is pinned separately from Debian's chromium package because it carries the
 # Chrome Root Store revision that distrusts the compromised emSign root. Its SHA-256 is for
-# chrome-linux64.zip from Chrome for Testing's public release archive.
+# chrome-linux64.zip from Chrome for Testing's public release archive. It is a pin of this image
+# alone: the Chromium CI's Playwright runs is the Chrome for Testing build its pinned
+# @playwright/test names, another release than this one.
 ARG CHROMIUM_VERSION=158.0.8117.2
 ARG CHROMIUM_SHA256=80d11972d4c483716685fed17ca95cf69eb9c849b1146c0da55c07a58617f627
 ARG AWS_CLI_VERSION=2.38.4
@@ -299,23 +263,21 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # next point release. What is pinned is the repository's signing key: the runtime-base RUN fetches its
 # armored export from https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
 # B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and checks
-# it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
-# fails the build and gets read by a person instead of being trusted.
-ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+# it against this SHA-256, the pgdg-key row's digest, before apt reads one index signed by it, so a
+# rotated or re-exported key fails the build and gets read by a person instead of being trusted.
+ARG PGDG_KEY_SHA256
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
-# of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches both from Launchpad's +sourcefiles address, which serves every version Ubuntu
-# published, a superseded one too, where the archive's pool drops it, and checks each against its
-# SHA-256 here before anything reads it. The three lines move together, in one commit, pasting
-# the three that scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed
-# Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
-# holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
-# script=tar-pin` prints them at any time. A commit that moves one line without the others fails
+# of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz:
+# the tar row's version, digest and debian_digest. The stage fetches both from Launchpad's
+# +sourcefiles address, which serves every version Ubuntu published, a superseded one too, where
+# the archive's pool drops it, and checks each against its SHA-256 before anything reads it. The
+# row moves whole, in one commit, pasting the lines scripts/e2e/tar-pin.sh prints (the row says
+# how to make it print them); a commit that moves one of the three values without the others fails
 # the tar stage's `sha256sum --check --strict`.
-ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
-ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
-ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+ARG TAR_VERSION
+ARG TAR_ORIG_SHA256
+ARG TAR_DEBIAN_SHA256
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
@@ -490,8 +452,8 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # `scripts/build.ts --out` writes /out/claude-envoy from the source instead: the plugin's own files
 # with its skills symlinks resolved, since the image carries no repository root for them to point
 # into, and a fresh dist/ and legion/. It refuses any Bun but the one .bun-version pins, which the
-# bun stage's image carries (ARG BUN_VERSION; .github/scripts/check-bun-version.sh holds the ARG,
-# the pin and that base's row in .github/ci-images.yaml equal).
+# bun stage's image carries (.github/scripts/check-bun-version.sh holds that base's row in
+# .github/ci-images.yaml to the pin).
 # The copy drops group and other write, which a checkout's umask may have left, since the runtime
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
@@ -529,7 +491,6 @@ RUN set -eu; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
     mise --version; \
     rm -rf "$t"
-COPY .omp-pin /omp-pin
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
 # binary of its release, fetched from the address GitHub serves a release asset at,
 # https://github.com/<owner>/<repo>/releases/download/<tag>/<name>, and checked against its ARG
@@ -540,25 +501,25 @@ COPY .omp-pin /omp-pin
 # 17:24:15Z (mise: `github rate limit: 0/15000 (core)`), mise skipped the install it could not
 # resolve, and `mise x <pin> -- omp --version` failed every pull request's build in that hour with
 # `"omp" couldn't exec process: No such file or directory` (runs 44928923080, 44929049036 and
-# 44929265240). The pins are `github:<owner>/<repo>@<version>` (.omp-pin, ARG JJ_TOOL, ARG
-# GH_STACK_TOOL) and `gh@<version>` (ARG GH_TOOL), each release's tag is `v` and that version, as the notices stage
-# reads them too. Each part of a pin — owner, repository, version — is one or more of
-# [A-Za-z0-9._-] and holds no `..`, so no part can be a path of its own or climb out of the one
+# 44929265240). The pins are `github:<owner>/<repo>@<version>` (ARG OMP_TOOL, ARG JJ_TOOL, ARG
+# GH_STACK_TOOL) and `gh@<version>` (ARG GH_TOOL), each release's tag is `v` and that version, as
+# the notices stage reads them too. Each part of a pin — owner, repository, version — is one or
+# more of [A-Za-z0-9._-] and holds no `..`, so no part can be a path of its own or climb out of the one
 # it stands in; a pin of any other shape fails here by its name rather than fetch an address it
 # does not name. /opt/omp is the Oh My Pi archive with its one top-level directory stripped, as mise strips
 # it: bin/omp. Each fetch refuses by the tool's name and the address it read: a digest ARG that is
 # no 64-hex sha256, a download curl did not complete (a 404, a truncated body), or an archive
 # whose sha256 is not the pinned one, so the log says which of the four failed and why, though
-# BuildKit marks every line of this RUN. The four digests are declared here, after the layers
-# above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh lays out an
-# extension it installs, a directory gh-stack holding the executable gh-stack, and must print the
-# version its pin names.
+# BuildKit marks every line of this RUN. The Oh My Pi pin and the four digests are declared here,
+# after the layers above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh
+# lays out an extension it installs, a directory gh-stack holding the executable gh-stack, and must
+# print the version its pin names.
+ARG OMP_TOOL
 ARG OMP_SHA256
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
 RUN set -eu; \
-    omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
       rest=${2#github:}; owner=${rest%%/*}; after=${rest#*/}; repo=${after%@*}; version=${after##*@}; \
@@ -566,11 +527,11 @@ RUN set -eu; \
         part "$owner" && part "$repo" && part "$version" || \
         { echo "tools: $1 is '$2', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..'" >&2; exit 1; }; \
     }; \
-    pinned .omp-pin "$omp_pin"; \
+    pinned "ARG OMP_TOOL" "$OMP_TOOL"; \
     pinned "ARG JJ_TOOL" "$JJ_TOOL"; \
     pinned "ARG GH_STACK_TOOL" "$GH_STACK_TOOL"; \
     part "${GH_TOOL#gh@}" && [ "${GH_TOOL#gh@}" != "$GH_TOOL" ] || { echo "tools: ARG GH_TOOL is '$GH_TOOL', which is no gh@<version> pin of [A-Za-z0-9._-] without '..'" >&2; exit 1; }; \
-    omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; omp_tag="v${omp_pin##*@}"; \
+    omp_repo="${OMP_TOOL#github:}"; omp_repo="${omp_repo%@*}"; omp_tag="v${OMP_TOOL##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
     gh_version="${GH_TOOL#gh@}"; \
     stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_version="${GH_STACK_TOOL##*@}"; \
@@ -1422,6 +1383,7 @@ ARG MISE_VERSION
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
+ARG OMP_TOOL
 ARG UV_VERSION
 ARG AWS_CLI_VERSION
 ARG KUBECTL_VERSION
@@ -1439,8 +1401,7 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
 # secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
 RUN set -eu; \
-    omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
-    omp_tag="v${omp_pin##*@}"; \
+    omp_repo="${OMP_TOOL#github:}"; omp_repo="${omp_repo%@*}"; omp_tag="v${OMP_TOOL##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
     gh_tag="v${GH_TOOL#gh@}"; \
     stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_tag="v${GH_STACK_TOOL##*@}"; \
@@ -1688,7 +1649,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
 # (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
 # repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
-# (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
+# (its pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
 # files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the notices, then the
 # plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
 # and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer

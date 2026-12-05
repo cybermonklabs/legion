@@ -73,6 +73,11 @@ const withoutDocker = skipWithout("docker");
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+/** The text of a .github/ci-tools.yaml whose omp row pins REPOSITORY's release VERSION at DIGEST. */
+const ompRow = (repository: string, version: string, digest: string) => {
+  const asset = `https://github.com/${repository}/releases/download/v${version}/omp-v${version}-linux-x64.tar.gz`;
+  return `tools:\n  - name: omp\n    version: ${version}\n    digest: ${digest}\n    primary: ${asset}\n`;
+};
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -395,7 +400,7 @@ describe("install_model_route", () => {
 // (install-key-file-model-route.sh: the caller removes --key-dir on every exit that keeps no
 // profile). A setup that stops after the route is installed leaves no profile to use it.
 describe("a setup that fails after install_model_route", () => {
-  /** The sha256 the checkout's worker image pins the archive of its .omp-pin to. */
+  /** The sha256 of the archive the omp row of the checkout pins. */
   const pinDigest = "5".repeat(64);
   /** A checkout whose plugin installer and home maker do nothing, with the real key-file route. */
   function checkout(): string {
@@ -403,13 +408,17 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
-    writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
-    // The digest as the worker image holds it: set once, and named again with no value in the
-    // stage that checks the archive.
-    mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
+    // The pin as .github/ci-tools.yaml holds it: the omp row, which the rig reads with the reader
+    // of the repository it runs from (omp_row), here this checkout, whose root judge_profiles is
+    // given.
+    mkdirSync(path.join(co, ".github/scripts"), { recursive: true });
     writeFileSync(
-      path.join(co, "packages/daemon/docker/worker.Dockerfile"),
-      `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+      path.join(co, ".github/ci-tools.yaml"),
+      ompRow("example/oh-my-pi", "1.2.3-4", pinDigest)
+    );
+    cpSync(
+      path.join(root, ".github/scripts/ci-tools.sh"),
+      path.join(co, ".github/scripts/ci-tools.sh")
     );
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
     // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
@@ -442,11 +451,12 @@ describe("a setup that fails after install_model_route", () => {
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
+        "omp_row",
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
       "install_superpowers() { fail 'the superpowers probe failed'; }",
-      'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      `root=${JSON.stringify(root)} work=$1 maps=$1/maps; cmd_profile probe "$2"`,
     ].join("\n");
     const failed = bash(script, [work, checkout()], {
       ...routeEnv(),
@@ -482,7 +492,7 @@ describe("a setup that fails after install_model_route", () => {
    * puts an install_model_route definition before it. */
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "drop_unready_keys", "judge_profiles"].map(fn),
+    ...["fail", "on_exit", "drop_unready_keys", "omp_row", "judge_profiles"].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
@@ -1861,7 +1871,8 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
     for (const file of ["rig.sh", "rig-world.json", "rpc.sh"])
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
-      ".omp-pin",
+      ".github/ci-tools.yaml",
+      ".github/scripts/ci-tools.sh",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
     ]) {
@@ -2937,8 +2948,8 @@ const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 /** The sha256 of a file's bytes, in hex. */
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
- * takes, `archive` the file of its linux-x64 archive, `pin` the .omp-pin that names it, `digest`
- * the archive's sha256 (the ARG OMP_SHA256 that pins it), and `omp` the bin/omp it was packed
+ * takes, `archive` the file of its linux-x64 archive, `pin` the github:<owner>/<repo>@<version> its
+ * omp row names, `digest` the archive's sha256 (that row's digest), and `omp` the bin/omp it was packed
  * from, an install of its build. */
 interface FakeRelease {
   base: string;
@@ -3025,8 +3036,7 @@ function labelRepo() {
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
-  put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
-  put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
+  put(".github/ci-tools.yaml", ompRow("example/oh-my-pi", "1.2.3-4", "5".repeat(64)));
   put("skills/demo/SKILL.md", "# demo\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
@@ -3172,7 +3182,7 @@ describe("label_tree", () => {
     );
     // The tree's profile copies the record's manifest lines into built-from.
     const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
+      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "omp_row", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nroot=${JSON.stringify(root)} work=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
       [work, tree],
       { SKILL_SCENARIOS_MODEL: "standin" }
     );
@@ -4093,7 +4103,7 @@ describe("rig_omp", () => {
     expect({
       code: refusedArchive.code,
       named: refusedArchive.stderr.includes(
-        `has sha256 ${release.digest}, and the label's ARG OMP_SHA256 pins ${wrong}`
+        `has sha256 ${release.digest}, and the omp row of the label's checkout pins ${wrong}`
       ),
     }).toEqual({ code: 1, named: true });
     expect(readdirSync(kept)).toEqual([release.digest]);
@@ -4106,15 +4116,17 @@ describe("rig_omp", () => {
     const refused = pick(older);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
-      `SKILL_SCENARIOS_OMP ${older} has sha256 ${sha256(older)}, and the build the label's .omp-pin names, ${release.pin}, is bin/omp of the archive with sha256 ${release.digest}, whose sha256 is ${sha256(release.omp)}`
+      `SKILL_SCENARIOS_OMP ${older} has sha256 ${sha256(older)}, and the build the omp row of the label's checkout names, ${release.pin}, is bin/omp of the archive with sha256 ${release.digest}, whose sha256 is ${sha256(release.omp)}`
     );
     // A kept answer is no answer for a pin or a digest of another shape.
     const climbing = pick(release.omp, release.digest, "github:example/..@1.2.3-7");
     expect(climbing.code).toBe(1);
-    expect(climbing.stderr).toContain("holds 'github:example/..@1.2.3-7', which is no github:");
+    expect(climbing.stderr).toContain("names 'github:example/..@1.2.3-7', which is no github:");
     const upper = pick(release.omp, release.digest.toUpperCase());
     expect(upper.code).toBe(1);
-    expect(upper.stderr).toContain(`holds '${release.digest.toUpperCase()}' as ARG OMP_SHA256`);
+    expect(upper.stderr).toContain(
+      `holds '${release.digest.toUpperCase()}' as the digest of its omp row`
+    );
   });
 
   // Catches: a superpowers probe that asks mise for the pin's Oh My Pi where SKILL_SCENARIOS_OMP

@@ -305,7 +305,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
     (ci-images), mise and jj (pi-shared) and elan (airlock-lean) are;
-  * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
+  * the pinned Oh My Pi build, which the omp row of .github/ci-tools.yaml names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
   * a browser: dispatch-browser and dispatch-browser-pr (the container of
@@ -1679,9 +1679,10 @@ binary a third party installed seeds mise's install directory from that staged p
 rather than downloading one inside the fault.
 That is what keeps ci-ok green during the very outage this job proves survivable: this job
 is in ci-ok's `needs:`, and its steps target (`//.github/ci/jobs:tool-fallback_steps`) holds
-.bun-version, the worker image's Dockerfile, the manifest and the helper beside it, and every
-file under .github/actions, while a change to ci.yaml runs every job, so
-a step of it that waited on a release host would turn every pull request touching one of
+.bun-version, the manifest and the helper beside it, and every file under .github/actions, and
+not the worker image's Dockerfile, whose builds read the pins they share with these installs
+from the manifest; a change to ci.yaml runs every job, so a step of it that waited on a release
+host would turn every pull request touching one of
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
 the test job runs its ladder-report verb as well, over logs of its own.

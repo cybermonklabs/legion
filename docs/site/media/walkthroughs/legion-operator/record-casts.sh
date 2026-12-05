@@ -110,7 +110,9 @@ make_omp_home "$omp_home"
 operator=$omp_home/shop
 mkdir -p "$operator"
 export XDG_STATE_HOME=$work/xdg TMUX_TMPDIR=$work/tmux
-pin=$(<"$root/.omp-pin")
+# shellcheck source=.github/scripts/ci-tools.sh
+. "$root/.github/scripts/ci-tools.sh"
+pin=$(ci_tools_github_pin omp)
 mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 # The pinned Oh My Pi as the run's own `omp` (LEGION_OMP_PATH), so what `legion controller start`
 # prints of its invocation names the run's directory and nothing of the machine's tool layout.

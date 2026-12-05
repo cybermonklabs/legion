@@ -112,10 +112,14 @@
 #
 # THE PUBLIC FUNCTIONS.
 #
-#   ci_tools_field <row> <field>          one field of that row of the manifest, and the
-#                                         manifest's own `registry` under that name. A field
-#                                         the manifest leaves null reads as an empty string.
+#   ci_tools_field <row> <field>          one field of that row of the manifest, a row of
+#                                         `tools:` or of `pins:`, and the manifest's own
+#                                         `registry` under that name. A field the manifest
+#                                         leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_github_pin <row>             that row's tool as github:<owner>/<repo>@<version>,
+#                                         the pin mise's github backend and the worker image's
+#                                         build name it by.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
 #                                         tab-separated; nonzero with a diagnostic on a read error.
@@ -330,7 +334,10 @@ try:
 except OSError as error:
     sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
     raise SystemExit(1)
-rows = {row.get("name"): row for row in document.get("tools") or []}
+# A row of `pins:` is read here too, so ci_tools_field answers a field of it. Such a row pins a
+# tool no install fetches through this helper and carries no source, so a fetch of one is refused
+# by the first field it lacks.
+rows = {row.get("name"): row for row in (document.get("tools") or []) + (document.get("pins") or [])}
 row = rows.get(want)
 if row is None:
     held = ", ".join(sorted(name for name in rows if name)) or "no row at all"
@@ -378,6 +385,33 @@ ci_tools_field() {
   local value
   ci_tools__read value "$1" "$2" || return 1
   printf '%s\n' "$value"
+}
+
+# ci_tools_github_pin <row>: that row's tool as mise's github backend and the worker image's build
+# name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
+# `mirror_from` and `url` that is a GitHub release-asset address, at the row's version (the
+# release tag is `v` and that version). tools/bazelci/pins reads JJ_TOOL, GH_STACK_TOOL and
+# OMP_TOOL from the rows the same way, so a row that moves to another fork moves every reader.
+ci_tools_github_pin() {
+  if [ "$#" -ne 1 ]; then
+    ci_tools__error "ci_tools_github_pin takes a row, and this call gave $#"
+    return 1
+  fi
+  local row=$1 key value repository='' version
+  ci_tools__row "$row" || return 1
+  while IFS=$'\t' read -r key value; do
+    case $key in primary | mirror_from | url) ;; *) continue ;; esac
+    if [[ $value =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/ ]]; then
+      repository=${BASH_REMATCH[1]}
+      break
+    fi
+  done <<<"$ci_tools__row_fields"
+  if [ -z "$repository" ]; then
+    ci_tools__error "$row: this row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin"
+    return 1
+  fi
+  ci_tools__read version "$row" version || return 1
+  printf 'github:%s@%s\n' "$repository" "$version"
 }
 
 ci_tools_check_quint_pairing() {

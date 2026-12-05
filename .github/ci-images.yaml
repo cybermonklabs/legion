@@ -48,16 +48,17 @@
 #
 # To move an image to a new version, push two commits. The first adds the new version's row and
 # leaves every consumer on the row it has, so the ci-images job of that run copies the new
-# digest while nothing pulls it yet. The second moves the pin (.bun-version, or
-# worker.Dockerfile's ARG GO_VERSION) and every FROM onto that row, and deletes the row they
-# left; a consumer job of that run pulls a digest the package already holds. One commit holding
+# digest while nothing pulls it yet. The second moves the pin (.bun-version, or go.work's go
+# line, which the worker image's builds pass as its GO_VERSION) and every FROM onto that row,
+# and deletes the row they left; a consumer job of that run pulls a digest the package already
+# holds. One commit holding
 # both would race its own copy: a consumer job waits on the `changes` job alone, so it can pull
 # the new digest while the ci-images job of the same run is still copying it.
 # .github/scripts/check-ci-images.sh admits the extra row for that reason. It asks for one row
 # at each pin, and refuses no row beside it.
 #
 # Bun moves the same way: the new `oven/bun` rows go first and alone, and the second commit
-# moves .bun-version, worker.Dockerfile's ARG BUN_VERSION, every FROM and the three bun rows of
+# moves .bun-version, every FROM and the three bun rows of
 # .github/ci-tools.yaml together. Any other tool of .github/ci-tools.yaml moves in one commit,
 # its rows and its pin together, as that file's header says.
 #
@@ -170,15 +171,15 @@ images:
 
   # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
   # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
-  # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
-  # a file where no row carries that version.
+  # Its upstream tag carries go.work's go version, the worker image's GO_VERSION, and
+  # check-ci-images.sh refuses a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
     tag: golang-1.27.3-alpine-d200d2dd
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The worker image's tar stage (packages/daemon/docker/worker.Dockerfile) builds static GNU tar
   # on musl. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c in this
-  # image. Rule 7 of check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it
+  # image. Rule 7 of check-ci-images.sh ties the golang row to go.work's go line, so sharing it
   # would move tar's toolchain and change the binary's bytes with every Go bump. This row pins
   # the multi-platform index digest. The build uses linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf

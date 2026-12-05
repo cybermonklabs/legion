@@ -170,11 +170,12 @@
 #       bytes are a member inside it.
 #
 #   seed-mise-jj <file>
-#       Writes that file as the jj binary inside mise's own install directory for the tool
-#       packages/daemon/docker/worker.Dockerfile pins, which is where
+#       Writes that file as the jj binary inside mise's own install directory for the tool the
+#       `jj` row of .github/ci-tools.yaml pins, which is where
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
-#       file's sha256. That directory is derived from the `ARG JJ_TOOL` spec rather than
-#       written here, so an ARG that moves to another fork moves the seed with it.
+#       file's sha256. That directory is derived from the row, github:<owner>/<repo>@<version>
+#       of the repository its mirror_from names, as that action derives the spec it installs,
+#       rather than written here, so a row that moves to another fork moves the seed with it.
 #       Measured in this issue's pod: with
 #       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
 #       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
@@ -1450,8 +1451,7 @@ payload_path() {
 }
 
 # seed_mise_jj <file>: that file as the jj binary inside mise's own install directory for the
-# tool packages/daemon/docker/worker.Dockerfile pins, which is where .github/actions/install-jj
-# reads an installed jj from.
+# tool the `jj` row pins, which is where .github/actions/install-jj reads an installed jj from.
 # Measured in this issue's pod: with that one file in place as mode 0755 and nothing else in the
 # directory, `mise install github:sjawhar/jj@<version>` exits 0 having downloaded nothing —
 # "installed but not activated" is its whole output — and
@@ -1467,15 +1467,14 @@ payload_path() {
 # where it was.
 seed_mise_jj() {
   [ "$#" -eq 1 ] || die "seed-mise-jj takes the file to seed mise's install with, and this call gave $#"
-  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool spec version dir
+  local file=$1 jj_tool spec version dir
   [ -f "$file" ] || die "seed-mise-jj: there is no file at '$file' to seed mise's install with"
-  jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
-  [ -n "$jj_tool" ] || die "seed-mise-jj: $dockerfile names no ARG JJ_TOOL"
+  # The tool spec .github/actions/install-jj installs, read from the row the same way.
+  jj_tool=$(ci_tools_github_pin jj) ||
+    die "seed-mise-jj: the jj row names no github:<owner>/<repo>@<version>, so this rig cannot name mise's install directory for it"
   version=${jj_tool##*@}
-  [ "$version" != "$jj_tool" ] ||
-    die "seed-mise-jj: the ARG JJ_TOOL '$jj_tool' names no version after an @, so this rig cannot name mise's install directory for it"
   # mise's own directory for a tool is that tool's spec with its `:` and its `/` written as `-`,
-  # and it is derived here rather than written out: an ARG that moved to another fork would
+  # and it is derived here rather than written out: a row that moved to another fork would
   # otherwise leave this rig seeding a directory mise never reads, and the case would download
   # the real jj and fail as "did not refuse", naming the wrong cause.
   spec=${jj_tool%@*}

@@ -199,10 +199,11 @@ ARG BASE
 FROM ${BASE} AS base
 YAML
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
-ARG GO_VERSION=1.25.0
+ARG GO_VERSION
 FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
+  printf 'go 1.25.0\n\nuse ./tools\n' > "$root/go.work"
   local go_file
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
@@ -285,7 +286,7 @@ run_check() {
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
-# beside the one ARG GO_VERSION pins.
+# beside the one go.work's go line pins.
 golang_next_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - upstream: docker.io/library/golang:1.26.3-alpine
@@ -673,12 +674,17 @@ check "and the row it wants" "$(contains "$out" 'no row copies oven/bun:1.3.14')
 check "and the order of a bump" "$(contains "$out" 'Raising Bun is two commits')"
 
 root=$(fixture golang-drift)
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+sed -i 's|^go 1.25.0$|go 1.26.3|' "$root/go.work"
 run_check tree "$root"
 check "a tree whose golang row is not the pinned release fails" "$(is "$status" 1)"
-check "names the pin" "$(contains "$out" 'pins ARG GO_VERSION=1.26.3')"
+check "names the pin" "$(contains "$out" 'the version go.work pins, go 1.26.3')"
 check "and what to write" "$(contains "$out" 'golang:1.26.3-alpine')"
+
+root=$(fixture golang-no-go-line)
+printf 'use ./tools\n' > "$root/go.work"
+run_check tree "$root"
+check "a go.work with no go line fails" "$(is "$status" 1)"
+check "names the line it lacks" "$(contains "$out" 'go.work declares no `go <version>` line')"
 
 # The first commit of a bump: the next version's row lands, and is copied, while the pin and
 # every FROM still name the version before it. An extra row is admitted for that reason.
@@ -754,27 +760,26 @@ check "a container on a digest outside the file fails" "$(is "$status" 1)"
 check "names the container it read" \
   "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
 
-echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
+echo "case: rule 7 — a reference on a golang row at another version than go.work's go line"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
-# FROM moved onto that row before the ARG would build its stage with a Go the worker's toolchain
-# stage never downloads, so every reference is read against the ARG.
-root=$(fixture golang-from-off-the-arg)
+# FROM moved onto that row before the go line would build its stage with a Go no module builds
+# with, so every reference is read against that line.
+root=$(fixture golang-from-off-the-go-line)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
 run_check tree "$root"
 check "a FROM on the other golang row fails" "$(is "$status" 1)"
 check "names the row and the Go it copies" \
   "$(contains "$out" 'the row for docker.io/library/golang:1.26.3-alpine on line .*, which copies Go 1.26.3-alpine')"
-check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
+check "and the go line it disagrees with" "$(contains "$out" 'go.work pins go 1.25.0')"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
 
-root=$(fixture golang-from-moved-with-the-arg)
+root=$(fixture golang-from-moved-with-the-go-line)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+sed -i 's|^go 1.25.0$|go 1.26.3|' "$root/go.work"
 run_check tree "$root"
-check "the ARG and the FROM moved together passes" "$(is "$status" 0)"
+check "the go line and the FROM moved together passes" "$(is "$status" 0)"
 
 # The same rows, with Docker Hub's implicit `library/` left out of the golang upstreams:
 # docker.io/golang:1.25.0-alpine and docker.io/library/golang:1.25.0-alpine are one image. Rule

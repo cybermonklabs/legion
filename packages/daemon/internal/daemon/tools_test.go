@@ -61,8 +61,9 @@ func fakeJJ(t *testing.T, dir, version string) string {
 // or a VB1 subtest, as jj 0.45.1-sami and the cherry-pick of jj-vcs/jj#10100 alone do, and a fork
 // release without the fork's later snapshot fixes passes it; the fork's own tests hold those. It
 // runs the jj .github/ci-tools.yaml pins for this machine (fixturegit.PinnedJJ), the binary whose
-// sha256 is that row's digest, which on CI is the one the install-jj action installs at ARG
-// JJ_TOOL of packages/daemon/docker/worker.Dockerfile; a machine without it fails the test by name.
+// sha256 is that row's digest, which on CI is the one the install-jj action installs from the jj
+// row, the release the worker image's build takes as its JJ_TOOL; a machine without it fails the
+// test by name.
 func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 	t.Parallel()
 	jj := fixturegit.PinnedJJ(t)

@@ -651,6 +651,27 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
         "leaves out the .git it reads.",
     ),
+    # The files bazel-pins reads and the code that turns them into the build's arguments.
+    *(
+        (
+            ".github/workflows/worker-image.yaml",
+            "build",
+            path,
+            "that job's pins step runs `bazel-pins build-args` and hands each NAME=value line it "
+            "prints to the build as a build argument: the pins the image shares with CI, which "
+            "worker.Dockerfile declares with no default (R17 of dispatch://INFRA-7803/spec). "
+            f"{what} So this file's bytes decide the tools the image ships as surely as a COPY "
+            "of it would, while the Docker build itself never reads it.",
+        )
+        for path, what in (
+            (".github/ci-tools.yaml", "This file holds the rows each pin's version, address and digest are read from."),
+            ("go.work", "This file's go line is the image's GO_VERSION."),
+            ("MODULE.bazel.lock", "This file's Go SDK entry holds the digest of that release's linux/amd64 archive, the image's GO_SHA256."),
+            ("tools/bazelci/cmd/bazel-pins/main.go", "This file is the command the step runs."),
+            ("tools/bazelci/pins/rows.go", "This file reads the rows."),
+            ("tools/bazelci/pins/buildargs.go", "This file says which value each argument takes."),
+        )
+    ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
 
@@ -1996,6 +2017,21 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         "packages/daemon/internal/api/version.go, which the build's context holds, "
         "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
         "COMPUTED_BUILD_INPUTS holds the trigger to",
+    ),
+    (
+        ".github/workflows/worker-image.yaml", "build", "pins",
+        (
+            'args=$(GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)',
+            '{',
+            "echo 'args<<PINS'",
+            'echo "${args//--build-arg /}"',
+            "echo 'PINS'",
+            '} >> "$GITHUB_OUTPUT"',
+        ),
+        "runs bazel-pins, which prints the pins the image shares with CI from the files they live "
+        "in, and writes them to $GITHUB_OUTPUT for the build's arguments, as NAME=value lines; "
+        "the files it reads and the code it runs are what COMPUTED_BUILD_INPUTS holds the "
+        "trigger to",
     ),
 ]
 

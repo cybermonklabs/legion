@@ -40,7 +40,7 @@ name: CI job plugin-pack
 # Everything the plugin-pack job holds is what those tests need:
 #   * Bun and a frozen install. `bun pm pack` is the pack test's first act. Each prepack builds
 #     its bundle from the installed workspace, and fails rather than skips without it.
-#   * Oh My Pi at the pin .omp-pin names, which the tests install their plugins on
+#   * Oh My Pi at the pin the omp row of .github/ci-tools.yaml names, which the tests install their plugins on
 #     (internal/testbin's OMP refuses on GitHub Actions without LEGION_TEST_OMP). It is installed
 #     by .github/actions/install-omp from the release archive, checked against its pinned sha256.
 #   * setup-go and the go-daemon cache restore. The step compiles internal/daemon's test binary,
@@ -130,8 +130,8 @@ jobs:
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
       # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
-      # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
-      # it (.github/actions/install-omp).
+      # one (internal/testbin's OMP). The pin is read from the omp row of .github/ci-tools.yaml
+      # (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
       - name: Set up Bazel
@@ -168,7 +168,7 @@ jobs:
   # proof of this repository does.
   #
   # What this job holds that the pack job does not:
-  #   * Claude Code at the pin .claude-code-pin names, which the tester panes run.
+  #   * Claude Code at the pin the claude-code row of .github/ci-tools.yaml names, which the tester panes run.
   #   * jj, which the workspace seed runs.
   #   * The NATS test container image of the package's own broker.
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the

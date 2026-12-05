@@ -116,8 +116,9 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 	}
 }
 
-// subagent-turn.jsonl is captured, not made: the stdout of Claude Code 2.1.311, the release
-// .claude-code-pin pins, in one print-mode session against a stand-in endpoint. Its init lines name
+// subagent-turn.jsonl is captured, not made: the stdout of Claude Code 2.1.311, the release the
+// claude-code row of .github/ci-tools.yaml pins, in one print-mode session against a stand-in
+// endpoint. Its init lines name
 // the set model, claude-model. The endpoint served claude-served-model for every response, so the
 // set model never answered. Its list of what it served is
 // scripts/e2e/lib/testdata/step-models/capture-differ-served.json. It names four responses of the

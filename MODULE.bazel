@@ -70,3 +70,14 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# The golden rows //bazel/bun:tool_row_test holds repositories.bzl's _tool_row to: the fixture
+# tools/bazelci/pins's TestRowsGolden reads, as a .bzl file a test can load
+# (bazel/bun/tool_row_fixture.bzl).
+tool_row_fixture = use_repo_rule("//bazel/bun:tool_row_fixture.bzl", "tool_row_fixture")
+
+tool_row_fixture(
+    name = "tool_row_fixture",
+    golden = "//tools/bazelci/pins:testdata/rows.golden.json",
+    rows = "//tools/bazelci/pins:testdata/rows.yaml",
+)

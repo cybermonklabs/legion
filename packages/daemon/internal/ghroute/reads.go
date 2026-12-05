@@ -8,12 +8,13 @@ import (
 
 // ReadsProvenCheckTag and ReadsProvenCheckSHA256 are the shared check the read rule
 // (writesNothing, which Target.WritesNothing answers) was proven against: its tag, which is the
-// tag the worker image pins (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile,
-// which TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that
-// tag's leak-check/public_leak_check.py. A caller's guard lets the shared check alone read a call
-// that writes nothing only where the public_leak_check.py beside the check it resolved hashes to
-// this (leakguard.GhRequest.ProvenCheck), so a pod under another pin, a tmux pane's check of
-// another version, and a check edited under the same tag get the whole guard. A bump of the pin
+// tag the worker image pins (the leak-check row of .github/ci-tools.yaml, which the image's
+// build passes as LEAK_CHECK_TAG and TestGhReadsAreProvenAgainstThePinnedCheck holds to this
+// one), and the sha256 of that tag's leak-check/public_leak_check.py. A caller's guard lets the
+// shared check alone read a call that writes nothing only where the public_leak_check.py beside
+// the check it resolved hashes to this (leakguard.GhRequest.ProvenCheck), so a pod under another
+// pin, a tmux pane's check of another version, and a check edited under the same tag get the
+// whole guard. A bump of the pin
 // fails that test until the tag, the sha256 and the tests' port of the check all move: read the
 // new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
 // they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;

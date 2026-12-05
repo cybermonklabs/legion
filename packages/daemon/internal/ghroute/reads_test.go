@@ -67,24 +67,25 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 }
 
 // The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
-// names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
-// public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
-// `legion gh` hands the guard for every call, whatever checker a role is told. A bump of the pin
-// fails here until the tag, the sha256 and that port all move.
+// names is the version of the leak-check row of .github/ci-tools.yaml, which the image's build
+// passes as LEAK_CHECK_TAG, ReadsProvenCheckSHA256 is the sha256 of a public_leak_check.py, and
+// it is the sha256 of the public_leak_check.py the tests' port of the check was written against
+// (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate `legion gh` hands the guard for
+// every call, whatever checker a role is told. A bump of the pin fails here until the tag, the
+// sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
 	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=(\S+)$`).FindSubmatch(dockerfile)
-	if pinned == nil {
-		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=<tag> line")
+	pinned := leakCheckRowVersion(string(manifest))
+	if pinned == "" {
+		t.Fatal(".github/ci-tools.yaml holds no leak-check row with a version")
 	}
-	if string(pinned[1]) != ReadsProvenCheckTag {
-		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
+	if pinned != ReadsProvenCheckTag {
+		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned, ReadsProvenCheckTag, pinned, prove)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ReadsProvenCheckSHA256) {
 		t.Errorf("ReadsProvenCheckSHA256 is %q, want 64 lowercase hex digits", ReadsProvenCheckSHA256)
@@ -92,6 +93,32 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
 		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
 	}
+}
+
+// leakCheckRowVersion is the version of the leak-check row of the manifest's text, read as
+// bazel/bun/repositories.bzl's _tool_row reads a row: its `  - name: leak-check` line, then the
+// four-space `key: value` lines up to the next row or the next line that starts no deeper.
+func leakCheckRowVersion(manifest string) string {
+	in := false
+	for _, line := range strings.Split(manifest, "\n") {
+		if strings.HasPrefix(line, "  - name: ") {
+			if in {
+				return ""
+			}
+			in = strings.TrimSpace(strings.TrimPrefix(line, "  - name: ")) == "leak-check"
+			continue
+		}
+		if !in {
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, " ") {
+			return ""
+		}
+		if value, ok := strings.CutPrefix(line, "    version:"); ok {
+			return strings.Trim(strings.TrimSpace(value), `"`)
+		}
+	}
+	return ""
 }
 
 // ghroutetest.ReadLeafCalls holds a call of every leaf readLeaves lists and of no other, each call

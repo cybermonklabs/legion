@@ -19,10 +19,12 @@ _BUN_ARCH = {
 }
 
 def _tool_row(text, name):
-    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
+    """The fields of the row `name` in .github/ci-tools.yaml, under tools: or pins:, as strings.
 
     The rows are flat `key: value` lines under `  - name: <name>`, which a line reader reads;
     Starlark has no YAML reader, and a row of another shape fails the fetch below by name.
+    tools/bazelci/pins's ParseRows reads the rows the same way, and //bazel/bun:tool_row_test and
+    that package's TestRowsGolden hold the two readers to one golden.
     """
     fields = None
     for line in text.splitlines():
@@ -42,6 +44,9 @@ def _tool_row(text, name):
         key, _, value = stripped.partition(":")
         fields[key.strip()] = value.strip().strip("\"")
     return fields
+
+# The reader, for its golden test (tool_row_test.bzl).
+tool_row = _tool_row
 
 def _bun_toolchain_impl(rctx):
     version = rctx.read(rctx.attr.version_file).strip()

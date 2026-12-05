@@ -177,9 +177,9 @@ filegroup(
     srcs = [
         # tests/envoy-channel-server.test.ts imports both marketplace manifests.
         ".agents/plugins/marketplace.json",
-        # The Claude Code release tests/answers-claude.test.ts runs.
-        ".claude-code-pin",
         ".claude-plugin/marketplace.json",
+        # The Claude Code release tests/answers-claude.test.ts runs: the claude-code row.
+        ".github/ci-tools.yaml",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
@@ -219,8 +219,8 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
-        # A row of scripts/skill-scenarios/rig.test.ts copies the Oh My Pi pin.
-        ".omp-pin",
+        # scripts/skill-scenarios/rig.test.ts copies the omp row of the Oh My Pi pin.
+        ".github/ci-tools.yaml",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -249,8 +249,10 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
-        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
-        ".omp-pin",
+        # install-plugin-profile.sh runs the Oh My Pi build the omp row names when no --omp is
+        # given, nats-callout-omp-pin.test.ts reads that row, and tar-pin-verdict.test.ts the tar
+        # row.
+        ".github/ci-tools.yaml",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -460,13 +462,11 @@ exports_files(
 )
 
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
-# target), the image targets' context files (.dockerignore, which shapes the root context, and
-# .omp-pin, which the worker image copies), and actionlint's configuration
-# (//.github/scripts:actionlint).
+# target), the image targets' context files (.dockerignore, which shapes the root context), and
+# actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
-        ".claude-code-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
@@ -475,7 +475,6 @@ exports_files(
         ".github/workflows/ci-job-envoy-smoke.yaml",
         ".github/workflows/ci-job-tool-fallback.yaml",
         ".github/workflows/private-names.yaml",
-        ".omp-pin",
         "docs/plans/2026-10-14-dispatch-gcp-plan.md",
         "docs/plans/2026-10-14-envoy-infra-plan.md",
         "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
@@ -1108,6 +1107,8 @@ filegroup(
         "//skills:all_files",
         "//tests/models:all_files",
         "//tools:all_files",
+        "//tools/bazelci/cmd/bazel-pins:all_files",
+        "//tools/bazelci/pins:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",
@@ -1162,15 +1163,39 @@ exports_files(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, the
+# pins the worker image's build passes (//packages/daemon:worker_image, through bazel-pins, and
+# the tests of tools/bazelci), and the leak-check row ghroute's test holds its proven tag to.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tools/bazelci/cmd/bazel-pins:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+    ],
+)
+
+# The module file and its lock: bazel-pins reads the Go SDK's archive digest out of the lock for
+# the worker image's GO_SHA256 (//packages/daemon:worker_image, and worker-image.yaml's pins step,
+# whose step target holds it), and tools/bazelci/pins's inventory reads which tools MODULE.bazel
+# fetches.
+# keep
+exports_files(
+    [
+        "MODULE.bazel",
+        "MODULE.bazel.lock",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//tools/bazelci/cmd/bazel-pins:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )

@@ -101,7 +101,7 @@ filegroup(
 filegroup(
     name = "action_install_claude_code",
     srcs = [
-        "//:.claude-code-pin",
+        ":ci_tools",
         "//.github/actions/install-claude-code:all_files",
     ],
 )
@@ -151,7 +151,6 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-jj:all_files",
-        "//packages/daemon:docker/worker.Dockerfile",
     ],
 )
 
@@ -166,9 +165,8 @@ filegroup(
 filegroup(
     name = "action_install_omp",
     srcs = [
-        "//:.omp-pin",
+        ":ci_tools",
         "//.github/actions/install-omp:all_files",
-        "//packages/daemon:docker/worker.Dockerfile",
     ],
 )
 
@@ -265,6 +263,7 @@ filegroup(
         "//:docs/plans/2026-10-14-envoy-infra-plan.md",
         "//:docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
         "//:docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
+        "//:go.work",
         "//.github/actions/pull-test-images:all_files",
         "//.github/scripts:check-ci-images.sh",
         "//.github/scripts:ci_images.py",
@@ -316,7 +315,6 @@ filegroup(
         "//.github/scripts:ci-fault-proxy.py",
         "//.github/scripts:ci-tools-proof.sh",
         "//.github/scripts:mirror-ci-tools.sh",
-        "//packages/daemon:docker/worker.Dockerfile",
     ],
 )
 
@@ -526,6 +524,7 @@ job_steps_test(
         ":action_install_uv",
         ":action_pull_test_images",
         ":action_setup_bazel",
+        ":ci_tools",
         ":pg_connection_ceiling",
         "//bazel/go:contract-order-status.sh",
         "//packages/daemon:docker/legion-testpg",
@@ -1168,17 +1167,24 @@ job_steps_test(
     ],
 )
 
-# worker-image: .github/workflows/worker-image.yaml.
+# worker-image: .github/workflows/worker-image.yaml. Its pins step runs bazel-pins (the tools
+# module alone), which reads .github/ci-tools.yaml, go.work and MODULE.bazel.lock.
 job_steps_test(
     name = "worker-image_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel.lock",
+        "//:go.work",
         "//.github/scripts:repo-paths.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/api:version.go",
         "//scripts:daemon-contract-order.sh",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/bazel-pins:all_files",
+        "//tools/bazelci/pins:all_files",
     ],
 )
 

@@ -15,7 +15,7 @@ import { CAPABILITY_PROBE_OUT } from "../test/capability-host-probe";
 // only inside the binary's bundle, so the unit tests fake them and the typecheck reads only
 // `omp-host.d.ts`: neither sees what the host's functions really answer. Each case runs the reader
 // inside the binary (test/capability-host-probe.ts) and reads what it found.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
+// LEGION_TEST_OMP names the binary: the fork pin in the omp row of .github/ci-tools.yaml, which CI's
 // pi-legion job installs (.github/actions/install-omp). The probe needs no NATS server, so a run
 // without the binary skips, except on GitHub Actions, where a skip would hide the only run of the
 // check on the host that ships it.

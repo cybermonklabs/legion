@@ -67,7 +67,7 @@ jobs:
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
-      # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
+      # Actions without one. The pin is read from the omp row of .github/ci-tools.yaml
       # (.github/actions/install-omp, which needs no mise and no token).
       - uses: ./.github/actions/install-omp
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,

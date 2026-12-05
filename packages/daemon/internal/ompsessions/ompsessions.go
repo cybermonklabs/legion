@@ -2,7 +2,7 @@
 // runtime.kubernetes.session_store the daemon reads it under (store.go: the union, the file name
 // DSNFileVariable points at, libpq's own name for a unix socket, and the two URL spellings of one
 // unix-socket endpoint). The table is Oh My Pi's own (sql-session-storage.ts at
-// the release .omp-pin names): it creates and migrates omp_session_files and
+// the release the omp row of .github/ci-tools.yaml names): it creates and migrates omp_session_files and
 // omp_session_files_parts, the lease table omp_session_leases, and the blob and reference tables
 // omp_session_files_blobs and omp_session_files_refs, when it starts, keys a session by the path
 // its file would have had (the

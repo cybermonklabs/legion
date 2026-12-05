@@ -1,3 +1,5 @@
+load(":tool_row_test.bzl", "tool_row_test")
+
 exports_files(
     ["runner.sh"],
     visibility = ["//visibility:public"],
@@ -15,4 +17,11 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Job test: repositories.bzl's _tool_row over the golden rows tools/bazelci/pins's TestRowsGolden
+# holds that package's reader to (tool_row_test.bzl says how the test reads them), so the
+# repository rules and bazel-pins read one row of .github/ci-tools.yaml the same way.
+tool_row_test(
+    name = "tool_row_test",
 )

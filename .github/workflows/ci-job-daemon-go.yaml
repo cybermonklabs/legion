@@ -208,13 +208,13 @@ jobs:
 
       # internal/podsafety's baseline test and the pod agent's argv test run the Oh My Pi the worker
       # image ships, and refuse on GitHub Actions without one. The pin is read from
-      # .omp-pin, the repository's one copy of it (.github/actions/install-omp).
+      # the omp row of .github/ci-tools.yaml (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
       # internal/runtime/sandbox's uv link-mode test installs a wheel with the uv the worker image
       # ships, and refuses on GitHub Actions without one (.github/actions/install-uv). The action
-      # takes that uv from the `uv` row of .github/ci-tools.yaml, which check-ci-tools.sh holds to
-      # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
+      # takes that uv from the `uv` row of .github/ci-tools.yaml, the row the image's build takes
+      # its UV_VERSION and UV_SHA256 from; main's #3280 moved the address and the checksum there.
       - uses: ./.github/actions/install-uv
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,
@@ -532,16 +532,16 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 5
         run: |
-          dockerfile=packages/daemon/docker/worker.Dockerfile
-          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
-          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
-            exit 1
-          fi
+          # The key's address and digest are the pgdg-key row's, which the worker image's
+          # runtime-base stage holds its copy of the key to as well.
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          url=$(ci_tools_field pgdg-key url)
+          sha256=$(ci_tools_field pgdg-key digest)
           sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc "$url"
           if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
-            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            echo "::error file=.github/ci-tools.yaml::apt.postgresql.org's signing key from $url is not the one the pgdg-key row of .github/ci-tools.yaml pins, so apt reads nothing it signs" >&2
             exit 1
           fi
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
