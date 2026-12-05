@@ -1,0 +1,6 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -76,3 +76,2 @@
+     else if (a.priority > b.priority) 1
+-    else if (a.project != b.project) 0
+     else if (BOARD.get(a.boardRank) < BOARD.get(b.boardRank)) -1

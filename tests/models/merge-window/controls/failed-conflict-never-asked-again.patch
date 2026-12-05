@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -729,3 +729,3 @@
+     val asked = HEADS.map(h => state.posted.get(h).facts.unreadConflicts).flatten()
+-    val markers = state.recorded.unreadConflicts.exclude(asked)
++    val markers = state.recorded.unreadConflicts
+     val f = { ...state.recorded, unreadConflicts: markers }

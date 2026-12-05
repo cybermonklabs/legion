@@ -13,4 +13,21 @@ module race_bounds {
   action depthOne = boundedStep(1)
   action depthTwo = boundedStep(2)
   action depthThree = boundedStep(3)
+
+  // Model-local aliases for the shared runner (README, "Every original check and where it runs"). Each equals the
+  // definition of `merge_window` it names, declared here so that a manifest property, whose name is unique across
+  // the model, can check it from `boundedInit` with `depthOne`, `depthTwo` or `depthThree`. None changes a property.
+  val noRaceInDepthOne = noRace
+  val noRaceInDepthTwo = noRace
+  val entryRespectsCurrentInDepthThree = entryRespectsCurrent
+  val holdersReadyInDepthThree = holdersReady
+  val holdersHigherInDepthThree = holdersHigher
+  val holdersConflictInDepthThree = holdersConflict
+  val highestNeverHeldInDepthThree = highestNeverHeld
+  val windowNeverDequeuesInDepthThree = windowNeverDequeues
+  val stackNeverHoldsItselfInDepthThree = stackNeverHoldsItself
+  val queuedConflictNeverFreeInDepthThree = queuedConflictNeverFree
+  val orderEntrySafeInDepthThree = orderEntrySafe
+  val orderConflictAcyclicInDepthThree = orderConflictAcyclic
+  val queuedWorkPreservedInDepthThree = queuedWorkPreserved
 }

@@ -386,4 +386,90 @@ module merge_window_deep {
     }
     all { holdersSound(s, t), W::state' = s, transitions' = t }
   }
+
+  // Model-local aliases for the shared runner (README, "Every original check and where it runs"). Each equals the
+  // definition it names, so that a manifest property, whose name is unique across the model, can check that
+  // definition again under the init, step and backend of an original check of this module. None changes a property.
+  // The full environment with `init` and `step`, which the `ci` depth checks here beside its fixtures.
+  val entryRespectsCurrentDeep = entryRespectsCurrent
+  val holdersReadyDeep = holdersReady
+  val holdersHigherDeep = holdersHigher
+  val holdersConflictDeep = holdersConflict
+  val highestNeverHeldDeep = highestNeverHeld
+  val windowNeverDequeuesDeep = windowNeverDequeues
+  val noRaceInOneTransitionDeep = noRaceInOneTransition
+  val stackNeverHoldsItselfDeep = stackNeverHoldsItself
+  val queuedConflictNeverFreeDeep = queuedConflictNeverFree
+  val orderEntrySafeDeep = orderEntrySafe
+  val orderConflictAcyclicDeep = orderConflictAcyclic
+  val queuedWorkPreservedDeep = queuedWorkPreserved
+  temporal staleBecomesCurrentDeep = staleBecomesCurrent
+  temporal holderEventuallyReleasedDeep = holderEventuallyReleased
+  temporal readyReachesQueueDeep = readyReachesQueue
+  temporal topReachesQueueDeep = topReachesQueue
+  temporal orderHolderEventuallyReleasedDeep = orderHolderEventuallyReleased
+  temporal staleWithoutEvaluatorDeep = staleWithoutEvaluator
+  temporal staleWithoutReconcileDeep = staleWithoutReconcile
+  temporal holderWithoutEvaluatorDeep = holderWithoutEvaluator
+  temporal readyWithoutMergerDeep = readyWithoutMerger
+  temporal topWithoutMergerDeep = topWithoutMerger
+  val noRaceDeep = noRace
+  val noRaceInTwoTransitionsDeep = noRaceInTwoTransitions
+  val someEnteredDeep = someEntered
+  val someHeldDeep = someHeld
+  val someFreedDeep = someFreed
+  val someLandedDeep = someLanded
+  // `stepWithin1` to `stepWithin4`: the temporal properties with at most K environment events per behavior.
+  temporal staleBecomesCurrentWithinOne = staleBecomesCurrent
+  temporal holderEventuallyReleasedWithinOne = holderEventuallyReleased
+  temporal readyReachesQueueWithinOne = readyReachesQueue
+  temporal topReachesQueueWithinOne = topReachesQueue
+  temporal orderHolderEventuallyReleasedWithinOne = orderHolderEventuallyReleased
+  temporal staleBecomesCurrentWithinTwo = staleBecomesCurrent
+  temporal holderEventuallyReleasedWithinTwo = holderEventuallyReleased
+  temporal readyReachesQueueWithinTwo = readyReachesQueue
+  temporal topReachesQueueWithinTwo = topReachesQueue
+  temporal orderHolderEventuallyReleasedWithinTwo = orderHolderEventuallyReleased
+  temporal topReachesQueueWithinThree = topReachesQueue
+  temporal topReachesQueueWithinFour = topReachesQueue
+  // Apalache, `inductiveInvariant`: its start, its implication of the properties from `inductiveInit`, its step
+  // and each of the step's six parts, and the start control that `inductiveInit` admits a state.
+  val inductiveInvariantAtInit = inductiveInvariant
+  val inductiveInvariantStep = inductiveInvariant
+  val inductiveInvariantStepEnvironment = inductiveInvariant
+  val inductiveInvariantStepEvaluate = inductiveInvariant
+  val inductiveInvariantStepReconcile = inductiveInvariant
+  val inductiveInvariantStepEnter = inductiveInvariant
+  val inductiveInvariantStepQueue = inductiveInvariant
+  val inductiveInvariantStepStutter = inductiveInvariant
+  val entryRespectsCurrentFromInductiveStart = entryRespectsCurrent
+  val holdersReadyFromInductiveStart = holdersReady
+  val holdersHigherFromInductiveStart = holdersHigher
+  val holdersConflictFromInductiveStart = holdersConflict
+  val highestNeverHeldFromInductiveStart = highestNeverHeld
+  val windowNeverDequeuesFromInductiveStart = windowNeverDequeues
+  val stackNeverHoldsItselfFromInductiveStart = stackNeverHoldsItself
+  val queuedConflictNeverFreeFromInductiveStart = queuedConflictNeverFree
+  val orderEntrySafeFromInductiveStart = orderEntrySafe
+  val orderConflictAcyclicFromInductiveStart = orderConflictAcyclic
+  val queuedWorkPreservedFromInductiveStart = queuedWorkPreserved
+  val noRaceFromInductiveStart = noRace
+  // Apalache, `holdersInvariant`: its start, its implication of the properties from `holdersInit`, and each of
+  // the step's six parts.
+  val holdersInvariantAtInit = holdersInvariant
+  val holdersInvariantStepEnvironment = holdersInvariant
+  val holdersInvariantStepEvaluate = holdersInvariant
+  val holdersInvariantStepReconcile = holdersInvariant
+  val holdersInvariantStepEnter = holdersInvariant
+  val holdersInvariantStepQueue = holdersInvariant
+  val holdersInvariantStepStutter = holdersInvariant
+  val holdersReadyFromHoldersStart = holdersReady
+  val holdersHigherFromHoldersStart = holdersHigher
+  val holdersConflictFromHoldersStart = holdersConflict
+  val highestNeverHeldFromHoldersStart = highestNeverHeld
+  val windowNeverDequeuesFromHoldersStart = windowNeverDequeues
+  val queuedConflictNeverFreeFromHoldersStart = queuedConflictNeverFree
+  // The start control of `holdersInit`: every state violates this predicate, so a zero-step check from
+  // `holdersInit` finds a counterexample exactly when that start admits a state, and an empty start fails it.
+  val holdersStartIsEmpty = false
 }
