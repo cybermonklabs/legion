@@ -196,7 +196,12 @@ func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
 					{Token: implB, Role: claim.RoleImplementer, State: supervise.StateIdle},
 				},
 			}
-			live := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+			var live []record.IssueClaim
+			for _, c := range view.Claims {
+				if c.Live() {
+					live = append(live, record.IssueClaim{Token: c.Token, Role: c.Role})
+				}
+			}
 			got := checkClaim(view, live)
 			if got.Token != implB {
 				t.Fatalf("checkClaim = %+v, want task b's agent %s", got, implB)
