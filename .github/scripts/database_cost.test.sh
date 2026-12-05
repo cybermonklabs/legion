@@ -604,6 +604,80 @@ def set_head(args):
     run_fields(Path(args[0]), head_sha=args[1])
 
 
+def kept_cases(args):
+    """kept-cases <into> <repo> <checkout log> [variant]: two attempts per side with generated URL
+    UUIDs, loopback ports and credential-request hashes, the truncated and extra-length UUIDs that
+    TestAnIssuesHandoffBodiesRead names (planned.ID[:8], planned.ID + "0"), stable IDs in the same
+    families, and repeated raw names. Only the variant's named case or outcome changes."""
+    into, repo, log = Path(args[0]), args[1], args[2]
+    variant = args[3] if len(args) > 3 else ""
+    stable_uuid = "00000000-0000-4000-8000-000000000001"
+    refused = "TestAnIssuesHandoffBodiesRead/an_id_that_is_not_a_UUID_is_refused"
+    # Each handoff family: how the test builds the id from a generated UUID, and a stable id of its form.
+    handoff = {"prefix": (lambda uuid: uuid[:8], "cafef00d"),
+               "long": (lambda uuid: uuid + "0", "00000000-0000-4000-8000-0000000000010")}
+    for side_n, side in enumerate(("before", "after")):
+        for attempt in (1, 2):
+            after = side == "after"
+            number = 1000 + side_n * 100 + attempt * 10
+            port = 31000 + side_n * 100 + attempt
+            url = f"TestURLs/http://127.0.0.1:{port}/issues/"
+            uuids = [f"{number + n:08x}-0000-4000-8000-{number + n:012x}" for n in range(2)]
+            if variant == "lost-generated" and after and attempt == 2:
+                uuids.pop()
+            if variant == "lost-static-uuid" and after:
+                uuids.append(f"{number + 2:08x}-0000-4000-8000-{number + 2:012x}")
+            else:
+                uuids.append(stable_uuid)
+            names = ["TestURLs", "TestCredential", "TestKept"]
+            names += [url + uuid for uuid in uuids]
+            stable_hash = "b" * 64 if variant == "replace-static-hash" and after else "a" * 64
+            names += [f"TestCredential/request_{number:064x}", f"TestCredential/request_{stable_hash}"]
+            names += ["TestAnIssuesHandoffBodiesRead", refused, f"{refused}/not-a-uuid"]
+            generated = {}
+            for family, (made, stable_id) in handoff.items():
+                uuids = [f"{0xabc00000 + number + n:08x}-0000-4000-8000-{number + n:012x}" for n in (20, 21, 22)]
+                ids = [made(uuid) for uuid in uuids[:2]]
+                if variant == f"lost-{family}" and after and attempt == 2:
+                    ids.pop()
+                generated[family] = f"{refused}/{ids[0]}"
+                ids.append(made(uuids[2]) if variant == f"lost-static-{family}" and after else stable_id)
+                names += [f"{refused}/{id_}" for id_ in ids]
+            if not (variant == "lost-one" and after and attempt == 2):
+                names.append("TestKept/required")
+            if variant == "extra-pass" and after:
+                names.append("TestNewPassing")
+            tests = [{"name": name, "elapsed": 0.01} for name in names]
+            for test in tests:
+                if after and attempt == 2:
+                    for family, result in (("prefix", "fail"), ("long", "skip")):
+                        if variant == f"{result}-{family}" and test["name"] == generated[family]:
+                            test["result"] = result
+                if test["name"] != "TestKept/required":
+                    continue
+                if variant in ("skip-one", "fail-one") and after and attempt == 2:
+                    test["result"] = variant.split("-")[0]
+                if variant == "swapped-outcomes" and ((not after and attempt == 2) or (after and attempt == 1)):
+                    test["result"] = "fail"
+            count = 1 if variant == "lost-raw-repeat" and after and attempt == 2 else 2
+            tests += [{"name": "TestRepeated/required", "at": 2 + n, "elapsed": 0.01} for n in range(count)]
+            head = ("b" if after else "a") * 40
+            if variant == "mixed-heads" and after and attempt == 2:
+                head = "c" * 40
+            spec = {"run": 9000000100 + side_n,
+                    "attempt": 1 if variant == "same-attempt" and after else attempt, "head": head,
+                    "jobs": [{"id": 91, "name": "envoy-go-race-api / envoy-go-race-api (leg 1)",
+                              "start": "2026-12-05T10:00:00Z", "seconds": 20,
+                              "binaries": [{"package": "packages/envoy/internal/dispatch/api", "at": 1, "wall": 10,
+                                            "tests": tests}]}]}
+            directory = into / side / f"run-{attempt}"
+            spec_file = into / f"{side}-{attempt}.json"
+            into.mkdir(parents=True, exist_ok=True)
+            spec_file.write_text(json.dumps(spec))
+            synth([str(directory), str(spec_file), repo])
+            changes([str(directory), "90", log])
+
+
 def section(args):
     """section <doc> <heading>: the lines of the document from the `## <heading>` line to the next
     `## ` line."""
@@ -623,7 +697,7 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
             "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "changes": changes, "rerun": rerun,
-            "set-head": set_head, "section": section}
+            "set-head": set_head, "kept-cases": kept_cases, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -1820,6 +1894,86 @@ refuses_naming "an after run merged on another main tip exits 2, naming each run
 reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 refuses_naming "the merge group's coherent run, whose one log shows no merge commit, exits 2 naming that log" \
   "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent/job-$skips.log holds no .Merge <head> into <base>. line"
+
+echo "M5l: generated IDs vary only with same-head repeat evidence; occurrences and each attempt's outcomes stay separate"
+# generated_kept <name> [variant]: build the small two-attempt fixtures and run the real kept command.
+generated_kept() {
+  tools kept-cases "$work/$1" "$repo" "$tip_a" "${2:-}"
+  reader kept --before "$work/$1/before" --after "$work/$1/after" \
+    --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+}
+generated_kept m5l-generated
+check "UUID URL cases, loopback ports and 64-hex request IDs varying in repeated same-head attempts retain coverage" "$(is "$code" 0)"
+generated_kept m5l-extra extra-pass
+check "new passing tests remain allowed beside generated cases" "$(is "$code" 0)"
+generated_kept m5l-generated-lost lost-generated
+fails_naming "losing one of two generated URL occurrences in only the after re-run fails" \
+  'ran before and not after: TestURLs/.*<uuid> \(2 occurrences before, 1 after\)' \
+  "comparing before .* with after $work/m5l-generated-lost/after/run-2"
+generated_kept m5l-static-uuid lost-static-uuid
+fails_naming "replacing a stable UUID case by a third varying UUID does not hide the lost static case" \
+  'ran before and not after: TestURLs/.*00000000-0000-4000-8000-000000000001'
+generated_kept m5l-static-hash replace-static-hash
+fails_naming "replacing the stable 64-hex case on both after attempts fails despite its generated-looking name" \
+  "ran before and not after: TestCredential/request_$(printf 'a%.0s' {1..64})"
+reader kept --before "$work/m5l-generated/before/run-1" --after "$work/m5l-generated/after/run-1" \
+  --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+fails_naming "one before/after pair alone cannot establish that different UUID or hash names are generated" \
+  'ran before and not after: TestURLs/' 'ran before and not after: TestCredential/request_'
+generated_kept m5l-raw-repeat lost-raw-repeat
+fails_naming "losing a repeated raw name also preserves occurrence multiplicity" \
+  'ran before and not after: TestRepeated/required \(2 occurrences before, 1 after\)'
+generated_kept m5l-one-lost lost-one
+fails_naming "a static case absent only in the after re-run is not unioned with the passing attempt" \
+  '^kept: ran before and not after: TestKept/required$' \
+  "comparing before .* with after $work/m5l-one-lost/after/run-2"
+generated_kept m5l-one-skip skip-one
+fails_naming "a skip only in the after re-run is not hidden by the passing attempt" \
+  '^kept: a new skip: TestKept/required$' \
+  "comparing before .* with after $work/m5l-one-skip/after/run-2"
+generated_kept m5l-one-fail fail-one
+fails_naming "a failure only in the after re-run is not hidden by the passing attempt" \
+  '^kept: its result changed: TestKept/required: pass before, fail after$'
+generated_kept m5l-swapped swapped-outcomes
+fails_naming "the same union of pass and fail on both sides does not hide individual attempt changes" \
+  '^kept: its result changed: TestKept/required: pass before, fail after$' \
+  '^kept: its result changed: TestKept/required: fail before, pass after$'
+generated_kept m5l-mixed-heads mixed-heads
+fails_naming "two after attempts at different heads cannot establish generated-name variation" \
+  'ran before and not after: TestURLs/'
+generated_kept m5l-same-attempt same-attempt
+fails_naming "duplicate attempt identities cannot establish generated-name variation" \
+  'ran before and not after: TestURLs/'
+refused="TestAnIssuesHandoffBodiesRead/an_id_that_is_not_a_UUID_is_refused"
+generated_kept m5l-handoff
+check "truncated and extra-length UUIDs varying in repeated same-head attempts retain coverage" "$(is "$code" 0)"
+generated_kept m5l-prefix-lost lost-prefix
+fails_naming "losing one of two generated truncated UUIDs in only the after re-run fails" \
+  "^kept: ran before and not after: $refused/<uuid_prefix> \(2 occurrences before, 1 after\)\$" \
+  "comparing before .* with after $work/m5l-prefix-lost/after/run-2"
+generated_kept m5l-long-lost lost-long
+fails_naming "losing one of two generated extra-length UUIDs in only the after re-run fails" \
+  "^kept: ran before and not after: $refused/<uuid_long> \(2 occurrences before, 1 after\)\$" \
+  "comparing before .* with after $work/m5l-long-lost/after/run-2"
+generated_kept m5l-prefix-static lost-static-prefix
+fails_naming "a stable 8-hex case replaced by a third varying truncated UUID stays literal and is lost" \
+  "^kept: ran before and not after: $refused/cafef00d\$"
+generated_kept m5l-long-static lost-static-long
+fails_naming "a stable extra-length UUID case replaced by a third varying one stays literal and is lost" \
+  "^kept: ran before and not after: $refused/00000000-0000-4000-8000-0000000000010\$"
+generated_kept m5l-prefix-fail fail-prefix
+fails_naming "a failure of one generated truncated UUID only in the after re-run is not hidden" \
+  "^kept: its result changed: $refused/<uuid_prefix>: pass x2 before, fail, pass after\$" \
+  "comparing before .* with after $work/m5l-prefix-fail/after/run-2"
+generated_kept m5l-long-skip skip-long
+fails_naming "a skip of one generated extra-length UUID only in the after re-run is not hidden" \
+  "^kept: a new skip: $refused/<uuid_long>\$" \
+  "comparing before .* with after $work/m5l-long-skip/after/run-2"
+reader kept --before "$work/m5l-handoff/before/run-1" --after "$work/m5l-handoff/after/run-1" \
+  --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+fails_naming "one before/after pair alone cannot establish that different truncated or extra-length UUIDs are generated" \
+  "^kept: ran before and not after: $refused/abc00406\$" \
+  "^kept: ran before and not after: $refused/abc00406-0000-4000-8000-0000000004060\$"
 
 echo "M5ab: test_assertions.go's harness"
 set +e

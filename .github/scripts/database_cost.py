@@ -221,11 +221,18 @@ only then), names a package the case's controls hold no execution of. Each named
 document names that the artifacts lack fails as a row the artifacts do not give.
 
 `kept` reads one package (an import path or a directory) in one job (a jobs API name or a
-suite) at two collected runs: each executed top-level test and subtest and its result. It reads
-the main tip of each run of both sides as a cut's runs are read, fails as a cut does when they do
-not name one tip, and prints that tip. It prints each test that ran before and not after, each
-new skip and each result that changed, and exits 1 on any, 0 on none; 2 when either side holds no
-execution of the package in that job.
+suite), each occurrence of each test and subtest and its result, in every run on both sides. It
+reads the main tip as a cut does and refuses runs that do not name one tip. UUIDs and loopback
+ports use go_cpu_record's generated-name patterns. A UUID's first group standing alone (8 hex
+digits), a UUID whose last group runs past 12 hex digits, and 64-hex IDs are candidates too, as
+tests name invalid ids built from a generated UUID (TestAnIssuesHandoffBodiesRead's
+planned.ID[:8] and planned.ID + "0"); none is ignored merely for looking generated. Every
+other form stays literal. Only fields that vary between distinct attempts at the same head
+on one side are normalized there; values stable across those attempts on either side stay
+literal. One before/after pair establishes no generated identity. Occurrence counts and outcomes
+are compared separately for every before/after attempt pair, never unioned across attempts.
+New passing occurrences are allowed. A lost occurrence, a new skip or failure, or a changed
+result exits 1, naming the attempts; none exits 0. No execution of the package in a run exits 2.
 
 Exit 2 is a usage error, an unreadable input (runs of a cut, or of kept, that do not name one main
 tip among them) or a gh call that failed outright, with the reason on stderr. Standard library
@@ -243,7 +250,7 @@ import shlex
 import sys
 import time
 import xml.etree.ElementTree as ElementTree
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 # No __pycache__ beside the scripts this one loads: it writes nothing but collect's files.
@@ -2983,6 +2990,140 @@ def named_job_note(table: Table, key: tuple, model: Model) -> str:
     return f" (the artifacts hold no job {cell})" if cell and not cell.startswith("not read") and cell not in names else ""
 
 
+# Candidate fields use the CPU reader's UUID and loopback-port convention, plus the invalid ids a
+# test builds from a generated UUID: its first group alone (a token of exactly 8 hex digits, with
+# no letter, digit, `_` or `-` beside it) and the UUID with hex digits added to its last group.
+# Unlike that reader, kept first requires same-head repeat evidence before replacing any field.
+KEPT_ID = re.compile(
+    f"(?P<uuid>{go_cpu_record.GENERATED_UUID.pattern})|"
+    r"(?P<uuid_long>(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{13,}(?![0-9a-fA-F]))|"
+    f"(?P<port>{go_cpu_record.GENERATED_PORT.pattern})|"
+    r"(?P<hash>(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F]))|"
+    r"(?P<uuid_prefix>(?<![0-9A-Za-z_-])[0-9a-fA-F]{8}(?![0-9A-Za-z_-]))")
+
+
+def kept_attempt(directory: Path, repo: Repo, package: str, job_name: str) -> dict:
+    """Raw occurrence outcomes, kept apart by job and attempt. Count run/terminal events as
+    go_cpu_record.test_executions does, without its unconditional name replacement: stable IDs
+    must remain literal, and repeated names must not overwrite earlier occurrences."""
+    _, jobs, _, run_id, attempt = read_attempt(directory, repo)
+    tests: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    heads, found = {}, False
+    for job in jobs:
+        if job_name not in (job.name, job.suite):
+            continue
+        heads[job.name] = job.head_sha
+        for path in sorted((directory / f"go-test-events-{job.id}").glob("*.jsonl")):
+            active = set()
+            try:
+                for event in go_cpu_record.json_events(path):
+                    if event.get("Package") != package:
+                        continue
+                    name, action = event.get("Test"), event.get("Action")
+                    if action == "start" and not name:
+                        found = True
+                    if not name or action not in ("run", "pass", "fail", "skip"):
+                        continue
+                    outcomes = tests[job.name, name]
+                    if action == "run":
+                        outcomes["unfinished"] += 1
+                        active.add(name)
+                    else:
+                        if name in active:
+                            outcomes["unfinished"] -= 1
+                            active.remove(name)
+                        outcomes[action] += 1
+            except OSError as error:
+                raise Failure(f"{path} cannot be read: {error}") from error
+    if not found:
+        raise Failure(f"{directory} holds no execution of {package} in {job_name}")
+    return {"directory": directory, "id": (run_id, attempt), "heads": heads, "tests": tests}
+
+
+def kept_names(sides: list[list[dict]]) -> None:
+    """Learn variable fields only within a side's distinct attempts at one head. A token present
+    in every repeat of either head stays literal everywhere, even beside other, variable tokens
+    of the same shape. Counts and outcomes survive replacement of variable tokens."""
+    names = {}
+    for attempts in sides:
+        for sample in attempts:
+            sample["variable"] = set()
+            sample["fields"] = defaultdict(set)
+            for job, name in sample["tests"]:
+                if name not in names:
+                    matches = tuple(KEPT_ID.finditer(name))
+                    shape = KEPT_ID.sub(lambda m: f"<{m.lastgroup}>", name)
+                    names[name] = (shape, matches)
+                shape, matches = names[name]
+                for index, match in enumerate(matches):
+                    sample["fields"][job, shape, index].add(match[0])
+    stable: dict[tuple, set[str]] = defaultdict(set)
+    for attempts in sides:
+        groups = defaultdict(dict)
+        for sample in attempts:
+            if None in sample["id"]:
+                continue
+            for job, head in sample["heads"].items():
+                if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head):
+                    groups[job, head][sample["id"]] = sample
+        for (job, _), repeated in groups.items():
+            if len(repeated) < 2:
+                continue
+            samples = list(repeated.values())
+            common = set.intersection(*(set(sample["fields"]) for sample in samples))
+            for field in common:
+                if field[0] != job:
+                    continue
+                values = [sample["fields"][field] for sample in samples]
+                stable[field].update(set.intersection(*values))
+                if any(value != values[0] for value in values[1:]):
+                    for sample in samples:
+                        sample["variable"].add(field)
+    for attempts in sides:
+        for sample in attempts:
+            normalized: dict[tuple[str, str, tuple], Counter] = defaultdict(Counter)
+            for (job, name), outcomes in sample["tests"].items():
+                shape, matches = names[name]
+                if not matches:
+                    normalized[job, name, ()].update(outcomes)
+                    continue
+                parts, masked, end = [], [], 0
+                for index, match in enumerate(matches):
+                    field = (job, shape, index)
+                    variable = field in sample["variable"] and match[0] not in stable[field]
+                    if variable:
+                        masked.append(index)
+                    value = f"<{match.lastgroup}>" if variable else match[0]
+                    parts.extend((name[end:match.start()], value))
+                    end = match.end()
+                parts.append(name[end:])
+                # Literal "<uuid>" text is not the identity of a replaced UUID field.
+                normalized[job, "".join(parts), tuple(masked)].update(outcomes)
+            sample["tests"] = normalized
+
+
+def kept_differences(before: dict, after: dict) -> list[str]:
+    """Each before occurrence must retain its outcome; only extra passing occurrences are free."""
+    def outcomes(counts):
+        return ", ".join(result if count == 1 else f"{result} x{count}"
+                         for result, count in sorted(counts.items()) if count) or "not run"
+
+    lines = []
+    for key in sorted(before.keys() | after.keys()):
+        _, name, _ = key
+        a, b = before.get(key, Counter()), after.get(key, Counter())
+        count_a, count_b = sum(a.values()), sum(b.values())
+        if count_b < count_a:
+            counts = f" ({count_a} occurrences before, {count_b} after)" if count_a > 1 and count_b else ""
+            lines.append(f"ran before and not after: {name}{counts}")
+        extra, missing = b - a, a - b
+        if extra["skip"]:
+            lines.append(f"a new skip: {name}")
+        elif any(result != "pass" for result in extra) or (count_b >= count_a and missing):
+            lines.append(f"its result changed: {name}: {outcomes(a)} before, {outcomes(b)} after")
+    return lines
+
+
 def kept_command(args: argparse.Namespace) -> int:
     repo = Repo(args.repo)
     target = args.package.strip("/")
@@ -2990,40 +3131,23 @@ def kept_command(args: argparse.Namespace) -> int:
     runs = {"before": run_dirs(args.before), "after": run_dirs(args.after)}
     tip = main_tip(f"{args.package} in {args.job}", runs["before"] + runs["after"])
     print(f"kept: every run of both sides merged its head into main tip {tip}")
-    sides = []
-    for side, path in (("before", args.before), ("after", args.after)):
-        results: dict[str, set[str]] = defaultdict(set)
-        found = False
-        for directory in runs[side]:
-            run = Run(str(directory), repo, None)
-            for ex in run.executions:
-                if ex.package != package or ex.case is not None or args.job not in (ex.job.name, ex.job.suite):
-                    continue
-                found = True
-                for test, entry in ex.tests.items():
-                    if entry["result"]:
-                        results[test].add(entry["result"])
-        if not found:
-            raise Failure(f"{side} side {path} holds no execution of {args.package} in {args.job}")
-        sides.append(results)
-    before, after = sides
-    lines = []
-    for test in sorted(before):
-        if test not in after:
-            lines.append(f"ran before and not after: {test}")
-        elif "skip" in after[test] and "skip" not in before[test]:
-            lines.append(f"a new skip: {test}")
-        elif before[test] != after[test]:
-            lines.append(f"its result changed: {test}: {', '.join(sorted(before[test]))} before, "
-                         f"{', '.join(sorted(after[test]))} after")
-    for test in sorted(after):
-        if test not in before and "skip" in after[test]:
-            lines.append(f"a new skip: {test}")
-    for line in lines:
-        print(f"kept: {line}")
-    if lines:
+    sides = [[kept_attempt(directory, repo, package, args.job) for directory in runs[side]]
+             for side in ("before", "after")]
+    kept_names(sides)
+    failed = False
+    for before in sides[0]:
+        for after in sides[1]:
+            lines = kept_differences(before["tests"], after["tests"])
+            if lines:
+                failed = True
+                print(f"kept: comparing before {before['directory']} with after {after['directory']}")
+                for line in lines:
+                    print(f"kept: {line}")
+    if failed:
         return 1
-    print(f"kept: {len(before)} tests and subtests of {args.package} in {args.job} ran with the same results at both runs")
+    count = max(sum(sum(outcomes.values()) for outcomes in sample["tests"].values()) for sample in sides[0])
+    print(f"kept: {count} test and subtest occurrences of {args.package} in {args.job} retained their results "
+          f"in every before/after attempt comparison")
     return 0
 
 
