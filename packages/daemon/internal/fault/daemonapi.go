@@ -24,7 +24,7 @@ func DaemonAPI(op Op, status int, message string) Class {
 	if r := matchRule(op, daemonAPIRows[:], input); r != nil {
 		return r.class
 	}
-	return matchRule(DaemonSuccess, daemonAPIRows[:], input).class
+	return Transient
 }
 
 type daemonAPIInput struct {

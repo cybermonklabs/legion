@@ -46,7 +46,7 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 	if r := matchRule(op, githubRows[:], answer); r != nil {
 		return r.class
 	}
-	return matchRule(GitHubREST, githubRows[:], answer).class
+	return Transient
 }
 
 type githubAnswer struct {

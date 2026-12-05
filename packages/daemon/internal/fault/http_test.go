@@ -174,6 +174,27 @@ func TestDispatchHandlesNilAndTransportErrors(t *testing.T) {
 	checkFault(t, fault.Dispatch(fault.DispatchTransport, outage), fault.DispatchBoundary, fault.DispatchTransport, fault.Transient, fault.UnknownCode, outage)
 }
 
+func TestHTTPPoliciesLeaveUnlistedOperationsTransient(t *testing.T) {
+	t.Parallel()
+	const op fault.Op = "unlisted_op"
+	const status = http.StatusBadRequest
+	for _, row := range []struct {
+		boundary fault.Boundary
+		got      fault.Class
+	}{
+		{fault.BrokerBoundary, fault.Broker(op, status, "", "")},
+		{fault.BucketBoundary, fault.Bucket(op, status)},
+		{fault.DaemonAPIBoundary, fault.DaemonAPI(op, status, "")},
+		{fault.GitHubBoundary, fault.GitHub(op, status, nil, "")},
+	} {
+		if row.got != fault.Transient {
+			t.Errorf("%s/%s: %s, want %s", row.boundary, op, row.got, fault.Transient)
+		}
+	}
+	answer := &dispatch.Error{Status: status, Code: "BAD_REQUEST"}
+	checkFault(t, fault.Dispatch(op, answer), fault.DispatchBoundary, op, fault.Transient, fault.UnknownCode, answer)
+}
+
 func TestDispatchRecordsTheCodeOfTheOperationThatMatched(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
