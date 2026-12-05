@@ -474,7 +474,7 @@ function nameReference(
         parts.join.replaceAll(" ", "\u00a0")
       );
       element.replaceChildren(prefix, parts.name);
-      element.classList.add(ROW_LINK);
+      element.classList.add(...ROW_LINK.split(" "));
       element.setAttribute("aria-label", label);
       element.setAttribute("data-reference-style", style);
       return;
