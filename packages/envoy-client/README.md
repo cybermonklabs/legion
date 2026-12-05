@@ -1984,8 +1984,9 @@ a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results with `dispatch
-results --project`: [`docs/ci-results.md`](docs/ci-results.md) says how each works.
+placeholder of its run and no Dispatch credential; a session reads those results, and the results
+Dispatch's own read of a CI-results run writes, with `dispatch results --project`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a
