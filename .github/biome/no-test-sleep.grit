@@ -114,11 +114,8 @@ pattern declares_resolver($resolver, $scope) {
   }
 }
 
-pattern calls_of($local) {
-  `$callee($...)` as $call where {
-    $callee <: $local,
-    sleep($call, `a call of the setTimeout of node:timers/promises`)
-  }
+pattern calls_of($local, $why) {
+  `$callee($...)` as $call where { $callee <: $local, sleep($call, $why) }
 }
 
 pattern timers_of($space) {
@@ -135,7 +132,10 @@ or {
       `Bun["sleep"]`,
       `Bun?.sleep`,
       `Bun.sleepSync`,
+      `globalThis.Bun.sleep`,
+      `globalThis.Bun.sleepSync`,
       `$_.waitForTimeout`,
+      `$_?.waitForTimeout`,
       `waitForTimeout`,
       `$_["waitForTimeout"]`
     },
@@ -161,7 +161,17 @@ or {
       `setTimeout as $local`,
       `setTimeout` as $local
     },
-    $program <: contains calls_of($local)
+    $program <: contains calls_of($local, `a call of the setTimeout of node:timers/promises`)
+  },
+  `import { $names } from $source` where {
+    $source <: `"bun"`,
+    $names <: contains or {
+      `sleep as $local`,
+      `sleep` as $local,
+      `sleepSync as $local`,
+      `sleepSync` as $local
+    },
+    $program <: contains calls_of($local, `a call that sleeps on the real clock`)
   },
   or {
     `import * as $space from $source`,

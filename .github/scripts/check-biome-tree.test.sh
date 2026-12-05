@@ -13,7 +13,7 @@
 # file. A tree with no Biome under node_modules exits 2 too.
 #
 # The sleep policy, which the script runs after Biome (check-biome-tree-sleeps.ts):
-#   * the matcher, .github/biome/no-test-sleep.grit, reports each of its 22 reporting shapes on its
+#   * the matcher, .github/biome/no-test-sleep.grit, reports each of its 27 reporting shapes on its
 #     own line and none of its 10 silent ones;
 #   * a sleep is reported with its file and line under each of the three configuration shapes (the
 #     root's, packages/claude-envoy's and packages/test-fixtures'), in a new file of
@@ -21,11 +21,11 @@
 #     and no file under packages/dispatch/e2e or packages/dispatch/web/src is read;
 #   * a tracked test file fails, named, when Biome's file discovery leaves it out (a files.includes
 #     force-ignore of the root or of a nested configuration, or a .gitignore), when its configuration
-#     has no plugin override (plant 7), when no plugin override includes it (a new top-level
+#     has no plugin override, when no plugin override includes it (a new top-level
 #     directory), and when the linter is off for it; the eight packages/proof-editor/src/tests copies
 #     the linter is turned back on for report a sleep and no other rule;
 #   * a listed file still fails Biome's other checks, and a missing
-#     packages/dispatch/biome/fixed-waits.json fails, named (plant 8);
+#     packages/dispatch/biome/fixed-waits.json fails, named;
 #   * the matcher, the list and every configuration reference all gone exits 2;
 #   * a list entry with no reason, a reason under eight words, a category of neither kind, a path
 #     of no tracked test file, unsorted keys, a "!" entry the list lacks and a list entry with no
@@ -390,7 +390,7 @@ check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*
 # shapes' own lines are not formatted (one of them is an arrow parameter without parentheses), so
 # the fixture turns the formatter and the assist off for them, and leaves the linter on. The file
 # of shapes is larger than the fixtures' 2000 bytes, so this one takes the root's limit of 2 MiB.
-echo "case: the matcher reports each of its 22 reporting shapes and none of its 10 silent ones"
+echo "case: the matcher reports each of its 27 reporting shapes and none of its 10 silent ones"
 root=$(fixture shapes 2097152)
 root_config "$root" 2097152 '' '
     { "includes": ["packages/shapes/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
@@ -404,6 +404,9 @@ await Bun["sleep"](1); // reports
 await Bun?.sleep(1); // reports
 Bun.sleepSync(1); // reports
 await page.waitForTimeout(10); // reports
+await page?.waitForTimeout(10); // reports
+await globalThis.Bun.sleep(1); // reports
+globalThis.Bun.sleepSync(1); // reports
 await new Promise((r) => setTimeout(r, 10)); // reports
 await new Promise<void>((r) => { setTimeout(r, 10); }); // reports
 await new Promise((resolve) => setTimeout(() => resolve({ ok: 1 }), 10)); // reports
@@ -439,24 +442,30 @@ import { setTimeout as delay } from "timers/promises";
 await timers.setTimeout(10); // reports
 await new Promise<void>((done) => delay(10).then(done)); // reports
 TS
+cat > "$root/packages/shapes/bun-named.test.ts" <<'TS'
+import { sleep } from "bun";
+import { sleepSync as s } from "bun";
+await sleep(1); // reports
+s(1); // reports
+TS
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 shapes=0
 lines_reported=0
-for path in packages/shapes/sleeps.test.ts packages/shapes/timers-named.test.ts packages/shapes/timers-namespace.test.ts; do
+for path in packages/shapes/sleeps.test.ts packages/shapes/timers-named.test.ts packages/shapes/timers-namespace.test.ts packages/shapes/bun-named.test.ts; do
   lines=$(reported "$path")
   lines_reported=$((lines_reported + $(grep -c . <<< "$lines" || true)))
   while IFS=: read -r number text; do
     shapes=$((shapes + 1))
-    check "reports $path:$number, ${text% // reports}" "$(grep -qx "$number" <<< "$lines" && echo true || echo false)"
+    check "reports $path:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
   done < <(grep -n ' // reports$' "$root/$path")
   while IFS=: read -r number text; do
-    check "reports nothing at $path:$number, ${text% // silent}" "$(grep -qx "$number" <<< "$lines" && echo false || echo true)"
+    check "reports nothing at $path:$number, ${text% // silent}" "$(is "$(contains "$lines" "^$number\$")" false)"
   done < <(grep -n ' // silent$' "$root/$path")
 done
-check "the controls hold 22 reporting shapes" "$(is "$shapes" 22)"
-check "reports 22 lines, no more" "$(is "$lines_reported" 22)"
+check "the controls hold 27 reporting shapes" "$(is "$shapes" 27)"
+check "reports 27 lines, no more" "$(is "$lines_reported" 27)"
 check "says what each reported call is" "$(contains "$out" 'no-test-sleep: a resolver of Promise.withResolvers given to setTimeout in a test file')"
 
 echo "case: an unlisted sleep is reported with its file and line under each configuration shape and each suffix"
@@ -502,7 +511,7 @@ for path in "${left_out[@]}"; do
 done
 check "names no file Biome reads" "$(is "$(contains "$out" 'read.test.ts: Biome does not read')" false)"
 
-echo "case: a test file under a nested configuration with no plugin override fails, naming the configuration (plant 7)"
+echo "case: a test file under a nested configuration with no plugin override fails, naming the configuration"
 root=$(fixture no-envoy-override)
 mkdir -p "$root/packages/claude-envoy"
 printf '{ "root": false, "files": { "includes": ["**", "!!dist"] }, "formatter": { "indentStyle": "space" }, "json": { "formatter": { "enabled": false } } }\n' \
@@ -618,7 +627,7 @@ check "keeps Biome's formatting diagnostic" "$(contains "$out" 'Formatter would 
 check "reports no sleep there" "$(is "$(contains "$out" "^$A:[0-9]*:[0-9]* plugin")" false)"
 check "finds the policy clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 1 listed; ')"
 
-echo "case: a missing packages/dispatch/biome/fixed-waits.json fails, naming it (plant 8)"
+echo "case: a missing packages/dispatch/biome/fixed-waits.json fails, naming it"
 root=$(fixture no-fixed-waits)
 rm "$root/packages/dispatch/biome/fixed-waits.json"
 git -C "$root" add -A
@@ -780,7 +789,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the stale entry" "$(contains "$out" "^check-biome-tree: $A: listed, but the rule reports no sleep in it")"
 
-echo "case: each of the nine comments that suppress the rule fails, naming its file and line (plant 6)"
+echo "case: each of the nine comments that suppress the rule fails, naming its file and line"
 root=$(fixture suppressions)
 suppressed_paths=()
 suppressed_lines=()

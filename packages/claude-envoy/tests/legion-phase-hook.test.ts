@@ -64,7 +64,7 @@ const owesNothing = () => Response.json({ owes: false, work: "" })
  * where it asserts that nothing happens, until every request the endpoint made is answered
  * (`drained`). A boot arms its resume timer one turn after `boot()` (`deps.booted.then`), so a
  * case takes that turn before it moves the clock. The other cases wait on the real clock with
- * `waitFor`, which refuses to start on a fake one.
+ * `waitFor`.
  */
 const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "20",
