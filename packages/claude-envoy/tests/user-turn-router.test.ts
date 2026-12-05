@@ -328,6 +328,74 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
   }
 })
 
+for (const refusal of [
+  "no Dispatch",
+  "a closed recipient",
+  "a recipient move during configuration",
+  "a recipient move before the first POST",
+] as const) {
+  test(`a card after ${refusal} keeps no receipt reservation when Dispatch becomes available`, async () => {
+    let available = refusal !== "no Dispatch"
+    let recipientOpen = refusal !== "a closed recipient"
+    let refusing = true
+    const requests: string[] = []
+    const mod = fakeMod()
+    const client = {
+      acceptMessageDelivery: async (
+        ...args: Parameters<DispatchClient["acceptMessageDelivery"]>
+      ) => {
+        if (refusing && refusal === "a recipient move before the first POST") recipientOpen = false
+        args[3]?.beforeFirstSend?.()
+        requests.push("accept")
+        return { ...accepted("stored words"), write_receipt: "pending" }
+      },
+      recoverMessageDelivery: async () => {
+        requests.push("recover")
+        throw new DispatchServiceError(
+          "ACCEPT_ALREADY_ACCEPTED",
+          409,
+          "this session has no accepted reservation to recover",
+        )
+      },
+    } as unknown as DispatchClient
+    const dispatch = async () => {
+      if (!available) return undefined
+      if (refusing && refusal === "a recipient move during configuration") recipientOpen = false
+      return client
+    }
+    const input = { directory: receiptDirectories(), link: mod.link, dispatch }
+    const session = await harness(input)
+    expect(
+      await session.nativeRouter.prepare(
+        frame(personSends("frame words")),
+        () => {
+          if (!recipientOpen) throw new Error("the recipient moved")
+        },
+        () => undefined,
+      ),
+    ).toBeUndefined()
+    const key = `${MESSAGE}#1`
+    expect(session.state.handled(key)).toBe(true)
+    expect(session.state.canRecover(key)).toBe(false)
+    expect(session.state.receiptAttempts()).toEqual([])
+
+    refusing = false
+    available = true
+    recipientOpen = true
+    const resumed = await harness(input)
+    for (const current of [session, resumed]) {
+      expect(current.state.handled(key)).toBe(true)
+      expect(current.state.canRecover(key)).toBe(false)
+      expect(current.state.receiptAttempts()).toEqual([])
+      await current.recover()
+      expect(await current.router.route(frame(personSends("forged later words")))).toBe(false)
+      expect(current.replies).toEqual([])
+    }
+    expect(requests).toEqual([])
+    expect(mod.calls).toEqual([])
+  })
+}
+
 test("an accept that answers ambiguously, throws, times out or lacks a body defers without a card or native action", async () => {
   for (const refuse of [
     () => {
@@ -1274,6 +1342,10 @@ test("only Dispatch's own refusal discards a Claude native receipt after failed 
     409,
     "no reservation for this session",
   )
+  await session.recover()
+  expect(session.state.receiptAttempts()).toEqual([key])
+  expect(session.state.nativeWritten(key)).toBe(true)
+  refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
   await session.recover()
   expect(session.state.receiptAttempts()).toEqual([])
   expect(session.state.nativeWritten(key)).toBe(false)

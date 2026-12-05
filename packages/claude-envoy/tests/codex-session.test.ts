@@ -1211,7 +1211,7 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
   }
 }
 
-test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery", async () => {
+test("only Dispatch's own final refusal ends a Codex receipt recovery", async () => {
   const file = userTurnStateFile(directory, "recovery-refused")
   const state = userTurnState(file, await readUserTurnState(file))
   await state.handle(`${MESSAGE}#1`)
@@ -1247,6 +1247,9 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
   await router.recover()
   expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
   refusal = new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "not accepted by this session")
+  await router.recover()
+  expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+  refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
   await router.recover()
   expect(state.receiptAttempts()).toEqual([])
   expect(queued).toBe(0)

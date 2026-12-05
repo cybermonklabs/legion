@@ -9,6 +9,7 @@ body: |-
   After updating the plugin, enable and trust its new UserPromptSubmit hook in /hooks, then resend any refused Send.
   Unresolved accepts and recoveries become neither fallback cards nor native turns; their frames return to the listener without holding later Sends in the session's ordered queue.
   Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
+  Overlapping recovery no longer discards receipts for accepted user turns.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

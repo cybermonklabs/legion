@@ -460,10 +460,17 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
   refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 503, "a backend failure");
   await recoverReservations(recovery);
   expect([...reservations]).toEqual([key]);
+  refusal = new DispatchServiceError(
+    "ACCEPT_ALREADY_ACCEPTED",
+    409,
+    "an in-flight accept has no committed reservation yet"
+  );
+  await recoverReservations(recovery);
+  expect([...reservations]).toEqual([key]);
   refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "the recovery route proved absence");
   await recoverReservations(recovery);
   await recoverReservations(recovery);
-  expect(recoveries).toBe(4);
+  expect(recoveries).toBe(5);
   expect(reservations.size).toBe(0);
   expect(session.recorded.has(key)).toBe(true);
 });

@@ -190,8 +190,10 @@ export function isFinalUserTurnRefusal(error: unknown, operation: "accept" | "re
   if (operation === "recover" && error.status === 404) return error.code === "MESSAGE_NOT_FOUND";
   if (error.status === 403) return error.code === "ACCEPT_FORBIDDEN";
   if (error.status !== 409) return false;
+  // Recovery can find no reservation before an in-flight accept commits.
+  // Fresh accept's same refusal is final, but recovery must keep its reservation.
+  if (error.code === "ACCEPT_ALREADY_ACCEPTED") return operation === "accept";
   return [
-    "ACCEPT_ALREADY_ACCEPTED",
     "ACCEPT_NOT_DIRECT",
     "ACCEPT_NOT_WRITTEN_BY_PERSON",
     "ACCEPT_WRITTEN_BY_AGENT",
@@ -333,16 +335,22 @@ export async function acceptUserTurn(
     }
   };
   try {
-    checkRecipient();
-    const dispatch = await options.dispatch();
-    if (dispatch === undefined) {
-      if (recovering) throw new Error("Dispatch is not configured for acceptance recovery");
-      return undefined;
+    let dispatch: DispatchClient | undefined;
+    try {
+      checkRecipient();
+      dispatch = await options.dispatch();
+      if (dispatch === undefined) {
+        if (recovering) throw new Error("Dispatch is not configured for acceptance recovery");
+        return undefined;
+      }
+      checkRecipient();
+      unresolved = true;
+    } finally {
+      // A fresh attempt that cannot reach Dispatch keeps only its handled-card marker.
+      if (!unresolved) await options.receiptMode?.(key, false);
     }
-    checkRecipient();
     const actor = { actor: { id: options.actorId, kind: "session" as const } };
     let accepted: AcceptedMessageDelivery;
-    unresolved = true;
     try {
       accepted = recovering
         ? await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
@@ -356,7 +364,8 @@ export async function acceptUserTurn(
       // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
       if (
         !writeOutcomeUnknown(error) &&
-        (isFinalUserTurnRefusal(error, recovering ? "recover" : "accept") ||
+        (!unresolved ||
+          isFinalUserTurnRefusal(error, recovering ? "recover" : "accept") ||
           (!recovering &&
             error instanceof DispatchServiceError &&
             error.fromDispatch &&
