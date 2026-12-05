@@ -913,6 +913,57 @@ func installStoreManifest(t *testing.T, value BlockSchema) error {
 	return Install(value)
 }
 
+// A new binary can reach a store before its type migration does. Its native elements are
+// installed only once the store reaches their since, without changing their creation versions.
+func TestAStoreBeforeANativeElementInstallsOnlyWhatItsVersionReads(t *testing.T) {
+	var own BlockSchema
+	if err := json.Unmarshal(embedded.json, &own); err != nil {
+		t.Fatal(err)
+	}
+	versions := []int{own.Version, own.Version + 1}
+	for _, elements := range [][]BlockSchemaElement{own.Nodes, own.Marks} {
+		for _, element := range elements {
+			if element.Since > 1 {
+				versions = append(versions, element.Since-1)
+			}
+		}
+	}
+	slices.Sort(versions)
+	for _, version := range slices.Compact(versions) {
+		var store BlockSchema
+		if err := json.Unmarshal(manifestAsOf(t, version), &store); err != nil {
+			t.Fatal(err)
+		}
+		// The store declares typed blocks, not the binary's native nodes and marks.
+		store.Nodes, store.Marks = nil, nil
+		if err := installStoreManifest(t, store); err != nil {
+			t.Fatalf("install the store at version %d: %v", version, err)
+		}
+		var installed BlockSchema
+		if err := json.Unmarshal(SchemaJSON(), &installed); err != nil {
+			t.Fatal(err)
+		}
+		wantVersion := min(version, own.Version)
+		if installed.Version != wantVersion {
+			t.Fatalf("store version %d installed version %d, want %d", version, installed.Version, wantVersion)
+		}
+		for _, group := range []struct {
+			name      string
+			own, held []BlockSchemaElement
+		}{{"nodes", own.Nodes, installed.Nodes}, {"marks", own.Marks, installed.Marks}} {
+			var want []BlockSchemaElement
+			for _, element := range group.own {
+				if max(element.Since, 1) <= wantVersion {
+					want = append(want, element)
+				}
+			}
+			if !slices.Equal(group.held, want) {
+				t.Errorf("store version %d installed native %s %+v, want %+v", version, group.name, group.held, want)
+			}
+		}
+	}
+}
+
 // runsAlone makes the testing package refuse t as a parallel test, now and later: t.Setenv fails
 // a test that has called t.Parallel, or whose parent has, and t.Parallel fails a test that has
 // called t.Setenv. Every helper that swaps the process-wide manifest or block schema calls it, so

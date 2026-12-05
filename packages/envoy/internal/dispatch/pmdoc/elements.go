@@ -193,6 +193,9 @@ func elementWeight(node ast.Node) int {
 	switch {
 	case node.Kind() == ast.KindDocument:
 		return 0
+	case node.Kind() == kindMathInline:
+		// Like a block, an inline formula makes its own live element and raw source text.
+		return blockWeight
 	case node.Kind() == extensionast.KindTableCell:
 		return tableCellWeight
 	case node.Type() == ast.TypeBlock:

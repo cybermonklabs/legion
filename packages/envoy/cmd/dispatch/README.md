@@ -5158,6 +5158,9 @@ It moves the thirteen still-staged elements' `creatable_since` from 15 to 16, in
 Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 15 and creatable only at 16; this migration enables no staged writer.
 It follows `20261201081635_graph_supertags_check_ci_repo`.
+Apply `legion-envoy-v35.108.0` before this release: it first carries `20261202010918_pull_request_link_reads`, whose `create sequence` removes bounded-write admission from every later pending migration in the same census.
+The migration keeps its creation-time number; the backfilled-store test models that released prerequisite without relaxing the census.
+If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
 
 ### The view over the store
 

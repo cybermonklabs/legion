@@ -113,7 +113,7 @@ func (m *compiledManifest) install() {
 
 // Install makes value, read from the node store, the installed manifest. The store holds the
 // typed blocks alone: the nodes and marks of the Proof schema are this build's own, the ones its
-// parser and renderer know, so value is installed with the embedded manifest's. A value whose
+// parser and renderer know, restricted to the installed version. A value whose
 // version is above the embedded one is a store a newer build migrated: it is installed at this
 // build's own version, with the elements whose since is at or below that version and nothing
 // else (asOfVersion), and the process keeps serving, as every build does while two builds serve
@@ -124,7 +124,7 @@ func Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
-	value.Nodes, value.Marks = embeddedElements()
+	value.Nodes, value.Marks = embeddedElements(value.Version)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
 	encoded, err := json.Marshal(value)
@@ -254,15 +254,16 @@ func enumDefaultThisBuildReads(typeName, attribute string, attr BlockAttributeSc
 	return nil
 }
 
-// embeddedElements is the nodes and marks the embedded manifest declares, as blocks.json writes
-// them: compileManifest writes 1 for every version an element leaves out, which the served
-// manifest leaves out as the file does.
-func embeddedElements() (nodes, marks []BlockSchemaElement) {
+// embeddedElements is the nodes and marks the embedded manifest declares at version, as
+// blocks.json writes them: compileManifest writes 1 for every version an element leaves out,
+// which the served manifest leaves out as the file does.
+func embeddedElements(version int) (nodes, marks []BlockSchemaElement) {
 	var declared BlockSchema
 	if err := json.Unmarshal(embedded.json, &declared); err != nil {
 		panic(fmt.Sprintf("pmdoc: decode embedded block schema: %v", err))
 	}
-	return declared.Nodes, declared.Marks
+	unread := func(element BlockSchemaElement) bool { return max(element.Since, 1) > version }
+	return slices.DeleteFunc(declared.Nodes, unread), slices.DeleteFunc(declared.Marks, unread)
 }
 
 func BuiltSchemaVersion() int {

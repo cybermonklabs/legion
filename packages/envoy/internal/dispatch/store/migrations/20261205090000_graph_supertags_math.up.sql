@@ -3,6 +3,12 @@
 -- select the manifest version it installs. Keep every previously staged element
 -- staged: raising this version must not enable another feature's writer.
 -- These primary-key updates and literal inserts follow the bounded-write rule.
+-- Apply legion-envoy-v35.108.0 first: it is the first release containing
+-- 20261202010918_pull_request_link_reads, whose CREATE SEQUENCE takes bounded-write
+-- admission from every later migration while it is pending in the same census.
+-- This migration follows it over a store where it is already applied, as
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema proves.
+-- Roll back the image alone; leave the store and its recorded migration intact.
 update graph_nodes set attributes = '{"block_type":true,"content":"block+","render":"host","version":15,"position":0}'::jsonb where kind = 'supertag' and id = 'callout';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":15,"position":1}'::jsonb where kind = 'supertag' and id = 'ask';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+","render":"host","version":15,"position":2,"since":3,"creatable_since":3}'::jsonb where kind = 'supertag' and id = 'requirement';
