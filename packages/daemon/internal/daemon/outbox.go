@@ -6010,7 +6010,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !told {
 		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
 		if err == nil && notice != nil {
-			err = r.enqueueControllerNotice(ctx, issue.Key, *notice)
+			err = r.enqueueNotice(ctx, issue.Key, notice.Kind, *notice)
 			told = err == nil
 		}
 		if err != nil {
@@ -6153,17 +6153,19 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 		role, issue, pod, issue, made, found, ends, issue)
 }
 
-// enqueueControllerNotice writes one controller notice of issue in a transaction of its own on the pool,
-// and wakes its lane once that transaction commits.
-func (r *outbox) enqueueControllerNotice(ctx context.Context, issue string, notice record.ControllerNotice) error {
-	row, err := record.NewOutboxRow(issue, notice, r.now().UTC())
+// enqueueNotice writes payload, a notice of issue whose kind is kind (record.Notice or
+// record.ControllerNotice), as one row in a transaction of its own on the pool, due at the
+// outbox's clock (now), and wakes its lane: the daemon's records wake it as that transaction
+// commits (projectRecords.Enqueue), and wake wakes it again after, for a store that wakes nothing.
+func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.NoticeKind, payload record.OutboxPayload) error {
+	row, err := record.NewOutboxRow(issue, payload, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
 	}
-	r.wake(issue, notice.OutboxKind())
+	r.wake(issue, payload.OutboxKind())
 	return nil
 }
 

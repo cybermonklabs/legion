@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -278,22 +277,9 @@ func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue 
 	words := fmt.Sprintf("task %s of %s waits for the join of its needs: GitHub has no branch %s of its need %s", task.Task, issue.Key, missing.branch, missing.need)
 	if !strings.HasPrefix(row.LastError, taskJoinToldPrefix) {
 		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or stop the task with stop_task."}
-		if err := r.enqueueNotice(ctx, issue.Key, notice); err != nil {
+		if err := r.enqueueNotice(ctx, issue.Key, notice.Kind, notice); err != nil {
 			return err
 		}
 	}
 	return fmt.Errorf("%s%s: %w", taskJoinToldPrefix, words, missing.err)
-}
-
-// enqueueNotice writes one notice of issue in a transaction of its own on the pool, waking its
-// lane as it commits (store.Transact).
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.Notice) error {
-	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return nil
 }
