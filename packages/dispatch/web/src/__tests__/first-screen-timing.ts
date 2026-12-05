@@ -1,12 +1,30 @@
 import { jest, spyOn } from "bun:test";
 
+import type { ElementPaint } from "../lib/browser-timing-draws";
 import * as rum from "../lib/rum";
 import { realClock } from "./fake-clock";
 
+/** What the code under test reads of an Element Timing entry. */
+type Paint = Pick<ElementPaint, "element" | "identifier" | "renderTime">;
+
+/** The Element Timing entry of `element`'s paint at `renderTime`. Like Chromium's, it gives its
+ *  element only while that element is connected. */
+export function elementPaint(element: Element, renderTime: number): Paint {
+  return {
+    get element() {
+      return element.isConnected ? element : null;
+    },
+    identifier: element.getAttribute("elementtiming") ?? "",
+    renderTime,
+  };
+}
+
+/** `emitPaint` delivers the paint of `element` at `renderTime`, so a caller that gives no
+ *  `element` delivers its entries with `emit`. */
 export function mockFirstScreen(
   main: HTMLElement,
-  element: Element,
-  renderTime: number,
+  element?: Element,
+  renderTime?: number,
   checkCallback?: (callback: FrameRequestCallback | undefined) => void
 ) {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
@@ -18,13 +36,12 @@ export function mockFirstScreen(
   const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
   document.body.append(main);
 
-  let emitPaint: (() => void) | undefined;
+  type Notify = (list: { getEntries: () => readonly Partial<Paint>[] }) => void;
+  let notify: Notify | undefined;
   class ElementObserver {
     static readonly supportedEntryTypes = ["element"];
-    constructor(
-      notify: (list: { getEntries: () => { element: Element; renderTime: number }[] }) => void
-    ) {
-      emitPaint = () => notify({ getEntries: () => [{ element, renderTime }] });
+    constructor(callback: Notify) {
+      notify = callback;
     }
     observe() {}
     takeRecords() {
@@ -57,7 +74,10 @@ export function mockFirstScreen(
       callback?.(at);
     },
     emitPaint() {
-      emitPaint?.();
+      notify?.({ getEntries: () => [{ element, renderTime }] });
+    },
+    emit(entries: readonly Paint[]) {
+      notify?.({ getEntries: () => entries });
     },
     observe(path: string, observeBrowserTimings: () => void) {
       Object.defineProperty(document, "hidden", { configurable: true, value: false });

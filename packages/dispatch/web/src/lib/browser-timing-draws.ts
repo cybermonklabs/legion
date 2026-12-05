@@ -213,10 +213,10 @@ export class BrowserDraws {
     return finish;
   }
 
-  /** A first-screen entry records a past paint, not what is visible at delivery. On every screen,
-   *  the mark keeps the paint of the visit's first eligible element, also when that element is
-   *  removed and drawn again before Chromium reports it: a mark of the redraw would overstate the
-   *  first screen (dispatch://LINUX-2409/comment/68ca89ba-9cf1-4999-8439-5d4a7cef22df).
+  /** A first-screen entry records a past paint, not what is visible at delivery. The mark keeps
+   *  the paint of the visit's first eligible element, also when that element is removed and drawn
+   *  again before Chromium reports it: a mark of the redraw would overstate the first screen
+   *  (dispatch://LINUX-2409/comment/68ca89ba-9cf1-4999-8439-5d4a7cef22df).
    *  `allowPendingMarkdown` counts a Markdown body's raw text, shown while its formatting is owed,
    *  as drawn. */
   waitForFirstScreen(

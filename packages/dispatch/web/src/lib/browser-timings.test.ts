@@ -7,8 +7,7 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { realClock } from "../__tests__/fake-clock";
-import { mockFirstScreen } from "../__tests__/first-screen-timing";
+import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
@@ -843,33 +842,18 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
 // the row is drawn again, with `element` null, because its element is no longer connected
 // (measured at 766f2d93 in dispatch://LINUX-2409/comment/4df7eaf7-473b-44b5-a761-45158ae2dfe8:
 // first paints at 896, 748, 672 and 748 ms, marks of the redraw at 964, 812, 792 and 848 ms). A
-// mark of the redraw overstates the first screen, so every screen keeps the paint of its first
-// eligible element, as the live view does
-// (dispatch://LINUX-2409/comment/68ca89ba-9cf1-4999-8439-5d4a7cef22df). That holds whether a
-// frame of the watcher found the first row, or the row was added after the watcher's frame
-// callback and painted before its next one.
+// mark of the redraw overstates the first screen, so the mark keeps the paint of the first
+// eligible row. That holds whether a frame of the watcher found the first row, or the row was
+// added after the watcher's frame callback and painted before its next one.
 test.each(["on the page when the visit starts", "added after a frame callback"] as const)(
   "an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint",
   async (first) => {
     // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?redrawn-${first}`);
-    type Paint = {
-      readonly element: Element | null;
-      readonly identifier: string;
-      readonly renderTime: number;
-    };
-    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-    const originalURL = location.href;
-    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-    const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
     const main = document.createElement("main");
     main.id = "main-content";
     const list = document.createElement("ul");
     main.append(list);
-    document.body.append(main);
     // A row's age carries the Inbox's Element Timing name, as `Inbox.tsx` draws it.
     const row = () => {
       const item = document.createElement("li");
@@ -881,61 +865,13 @@ test.each(["on the page when the visit starts", "added after a frame callback"] 
       return age;
     };
 
-    let notify: ((list: { getEntries: () => Paint[] }) => void) | undefined;
-    class ElementObserver {
-      static readonly supportedEntryTypes = ["element"];
-      constructor(callback: (list: { getEntries: () => Paint[] }) => void) {
-        notify = callback;
-      }
-      observe() {}
-      takeRecords() {
-        return [];
-      }
-    }
-    // Chromium's entry gives its element only while that element is connected.
-    const paint = (element: Element, renderTime: number): Paint => ({
-      get element() {
-        return element.isConnected ? element : null;
-      },
-      identifier: "inbox-content",
-      renderTime,
-    });
-
-    jest.useFakeTimers();
-    const now = spyOn(performance, "now").mockReturnValue(0);
-    let pendingFrame: FrameRequestCallback | undefined;
-    const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation(
-      (callback) => {
-        pendingFrame = callback;
-        return 1;
-      }
-    );
-    const cancelFrame = spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {
-      pendingFrame = undefined;
-    });
-    const runFrame = (at: number) => {
-      now.mockReturnValue(at);
-      const callback = pendingFrame;
-      pendingFrame = undefined;
-      callback?.(at);
-    };
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
     try {
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      Object.defineProperty(globalThis, "PerformanceObserver", {
-        configurable: true,
-        value: ElementObserver,
-      });
-      history.replaceState(null, "", "/?type=reply");
-      // The observer is under test, not the page-lifetime navigation listeners.
-      const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
-      try {
-        timings.observeBrowserTimings();
-      } finally {
-        listeners.mockRestore();
-      }
+      screen.observe("/?type=reply", timings.observeBrowserTimings);
       const onPage = first === "on the page when the visit starts" ? row() : undefined;
       timings.startBrowserVisit("/", "/", "inbox", undefined);
-      runFrame(16);
+      screen.runFrame(16);
       // Otherwise the row comes in after the watcher's frame callback, which found no row.
       const firstRow = onPage ?? row();
       await Promise.resolve();
@@ -943,11 +879,11 @@ test.each(["on the page when the visit starts", "added after a frame callback"] 
       list.replaceChildren();
       const redrawn = row();
       await Promise.resolve();
-      runFrame(32);
-      runFrame(48);
+      screen.runFrame(32);
+      screen.runFrame(48);
       jest.advanceTimersByTime(20);
       now.mockReturnValue(70);
-      notify?.({ getEntries: () => [paint(firstRow, 20), paint(redrawn, 40)] });
+      screen.emit([elementPaint(firstRow, 20), elementPaint(redrawn, 40)]);
       now.mockReturnValue(2_000);
       jest.advanceTimersByTime(2_000);
 
@@ -958,20 +894,7 @@ test.each(["on the page when the visit starts", "added after a frame callback"] 
       });
     } finally {
       timings.identifyBrowserUser(undefined);
-      main.remove();
-      history.replaceState(null, "", originalURL);
-      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-      else Object.defineProperty(document, "hidden", hidden);
-      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
-      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
-      requestFrame.mockRestore();
-      cancelFrame.mockRestore();
-      now.mockRestore();
-      realClock();
-      startView.mockRestore();
-      reset.mockRestore();
-      mark.mockRestore();
-      tracking.mockRestore();
+      screen.restore();
     }
   }
 );
