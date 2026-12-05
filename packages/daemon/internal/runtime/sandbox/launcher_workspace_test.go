@@ -236,9 +236,9 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 // The read through a pod's launcher sends the merged heads it is given in its frame
 // (shimwire.WorkspaceWork.MergedHeads), in their order and in either scope, the ordinary read and
 // the all-head read of a disk a pause holds, so the launcher leaves each and its ancestors out of
-// the work it counts; and its answer carries the same heads (runtime.WorkspaceWork.MergedHeads),
-// with the pod it read. More heads than shimwire.MaxWorkspaceWorkMergedHeads is the read's error,
-// the frame's own refusal, that names the pod and holds no work, and no frame reaches the launcher.
+// the work it counts; its answer names the pod it read. More heads than
+// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, that names the
+// pod and holds no work, and no frame reaches the launcher.
 func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("f", 40)
@@ -248,8 +248,8 @@ func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	heads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
 	for i, allHeads := range []bool{false, true} {
 		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads, heads)
-		if err != nil || work.PodUID != pod || work.Count != 1 || !slices.Equal(work.MergedHeads, heads) {
-			t.Fatalf("allHeads=%t: the read = %+v, %v; want the launcher's one commit in pod %s, with the merged heads %q", allHeads, work, err, pod, heads)
+		if err != nil || work.PodUID != pod || work.Count != 1 {
+			t.Fatalf("allHeads=%t: the read = %+v, %v; want the launcher's one commit in pod %s", allHeads, work, err, pod)
 		}
 		sent := g.workspaceReadsSent()
 		if len(sent) != i+1 || sent[i].AllHeads != allHeads || !slices.Equal(sent[i].MergedHeads, heads) {
@@ -259,7 +259,7 @@ func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 
 	over := headsOverTheBound()
 	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, over)
-	if !errors.Is(err, shimwire.ErrMalformedFrame) || work.PodUID != pod || work.HoldsWork() || work.MergedHeads != nil {
+	if !errors.Is(err, shimwire.ErrMalformedFrame) || work.PodUID != pod || work.HoldsWork() {
 		t.Fatalf("a read with %d merged heads = %+v, %v; want the frame's own refusal naming pod %s and no work", len(over), work, err, pod)
 	}
 	if sent := g.workspaceReadsSent(); len(sent) != 2 {

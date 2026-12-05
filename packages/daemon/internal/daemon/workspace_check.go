@@ -108,37 +108,49 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 // made: through the role's shim the check names (runtime.WorkspaceWorkReader), or, for a check of
 // a pod in which no role process runs (payload.Launcher), through the pod's launcher
 // (runtime.PodWorkspaceReader). The read is sent the merged heads the issue's record names, read
-// from the store right before it (store.Store.MergedHeads), and leaves each and its ancestors out
-// of the work it counts. A runtime that cannot make the read is such an error, and so is a store
-// that cannot answer the heads: a read without them could count a merged pull request's final head
-// as work, so none is made, and the check declines as for any read that could not be made.
+// from the store right before it (mergedHeadsOf), and leaves each and its ancestors out of the work
+// it counts; the work of a read that succeeded carries them (runtime.WorkspaceWork.MergedHeads). A
+// runtime that cannot make the read is such an error, and so is a store that cannot answer the
+// heads: a read without them could count a merged pull request's final head as work, so none is
+// made, and the check declines as for any read that could not be made.
 func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload record.IssueWorkspaceCheck) (runtime.WorkspaceWork, error) {
 	if payload.Launcher {
 		reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
 		if !ok {
 			return runtime.WorkspaceWork{}, errors.New("the runtime cannot have the pod's launcher read the issue workspace")
 		}
-		heads, err := r.mergedHeads(ctx, issue)
+		heads, err := mergedHeadsOf(ctx, r.trees, r.project, issue)
 		if err != nil {
 			return runtime.WorkspaceWork{}, err
 		}
-		return reader.PodWorkspaceWork(ctx, issue, payload.AllHeads, heads)
+		work, err := reader.PodWorkspaceWork(ctx, issue, payload.AllHeads, heads)
+		if err == nil {
+			work.MergedHeads = heads
+		}
+		return work, err
 	}
 	reader, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceWorkReader)
 	if !ok {
 		return runtime.WorkspaceWork{}, errors.New("the runtime cannot read the issue workspace")
 	}
-	heads, err := r.mergedHeads(ctx, issue)
+	heads, err := mergedHeadsOf(ctx, r.trees, r.project, issue)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	return reader.WorkspaceWork(ctx, issue, payload.Role, heads)
+	work, err := reader.WorkspaceWork(ctx, issue, payload.Role, heads)
+	if err == nil {
+		work.MergedHeads = heads
+	}
+	return work, err
 }
 
-// mergedHeads is the merged heads issue's record names (outboxTrees.MergedHeads), for the read of
-// its workspace (readIssueWorkspace), with an error that says those heads could not be read.
-func (r *outbox) mergedHeads(ctx context.Context, issue string) ([]string, error) {
-	heads, err := r.trees.MergedHeads(ctx, r.project, issue)
+// mergedHeadsOf is the merged heads the record of issue names in project, read through st
+// (store.Store.MergedHeads), for a read of the issue's workspace (outbox.readIssueWorkspace,
+// supervision.readPodWorkspace), with an error that says those heads could not be read.
+func mergedHeadsOf(ctx context.Context, st interface {
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
+}, project, issue string) ([]string, error) {
+	heads, err := st.MergedHeads(ctx, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
 	}
@@ -497,7 +509,7 @@ func commitList(ids []string) string {
 	if len(ids) == 0 {
 		return "none"
 	}
-	return "[" + strings.Join(ids, " ") + "]"
+	return fmt.Sprint(ids)
 }
 
 // declineMessage is what the role is told when the release's check finds work in the workspace

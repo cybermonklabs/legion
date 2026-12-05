@@ -56,8 +56,8 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // lessMerged is revset, the work a read counts, given mergedHeads, the final head of each of the
 // issue's merged pull requests as the daemon recorded it: revset less each head and every ancestor
 // of one (mergedAncestry), which for WorkRevset is each head subtracted beside origin's branches and
-// tags. With no head it is revset itself, the read a caller that names none makes. ReadWork reads
-// WorkRevset through it, and ReadAllWork the jj half of its read (allWorkRevset).
+// tags. With no head it is revset itself, the read a caller that names none makes. readWork lists
+// through it the work of ReadWork (WorkRevset) and the jj half of ReadAllWork's (allWorkRevset).
 //
 // A merged pull request's commits are not work: their change is on the base, and it belongs to the
 // pull request, not to this workspace. Origin's branches do not say so after a squash merge, which
@@ -92,12 +92,13 @@ func mergedAncestry(mergedHeads []string) string {
 }
 
 // CheckMergedHeads refuses a merged head that is not a commit id, 40 lowercase hexadecimal digits
-// (commitID), naming it. ReadWork and ReadAllWork run it before any command, since each head goes
-// into a jj revset and a git command line, so a value of any other shape is never put into either:
-// a revset such as `all()` in a head's place would subtract every commit and read a workspace full
-// of work as none. The daemon's frame is held to the same shape (shimwire.WorkspaceWork.Validate);
-// this is the read's own guard, which the launcher's read in a namespace of its own also runs on
-// the heads its command line carries (internal/launcher's WorkspaceRead).
+// (commitID), naming it. ReadWork and ReadAllWork run it before any command (readWork), since each
+// head goes into a jj revset and a git command line, so a value of any other shape is never put
+// into either: a revset such as `all()` in a head's place would subtract every commit and read a
+// workspace full of work as none. The daemon's frame is held to the same shape
+// (shimwire.WorkspaceWork.Validate); this is the read's own guard, which the launcher's read in a
+// namespace of its own also runs on the heads its command line carries (internal/launcher's
+// WorkspaceRead).
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
 		if !commitID.MatchString(head) {
@@ -153,10 +154,7 @@ func leftBehindRevset(mergedHead string) string {
 // the git ref jj keeps for it (refs/jj/keep). The read changes no file of the working copy, moves
 // no bookmark and pushes nothing, and it needs no git.
 func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	if err := CheckMergedHeads(mergedHeads); err != nil {
-		return "", false, nil, err
-	}
-	return readWork(run, jj, dir, lessMerged(WorkRevset, mergedHeads), mergedHeads, global...)
+	return readWork(run, jj, dir, WorkRevset, mergedHeads, global...)
 }
 
 // allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches
@@ -211,10 +209,7 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // Each of them takes a deliberate write by a role that could delete the work as easily. A git that
 // fails fails the read, and so does a git that does not know an option of gitReadOptions.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	if err := CheckMergedHeads(mergedHeads); err != nil {
-		return "", false, nil, err
-	}
-	head, changed, work, err = readWork(run, jj, dir, lessMerged(allWorkRevset, mergedHeads), mergedHeads, global...)
+	head, changed, work, err = readWork(run, jj, dir, allWorkRevset, mergedHeads, global...)
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -344,15 +339,20 @@ func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool,
 	return changes != "", nil
 }
 
-// readWork is the jj read ReadWork and ReadAllWork share, with revset the work it lists: the
-// working copy's commit and whether it is empty, read with the read's one snapshot; where
-// mergedHeads are given and the working copy is not empty, whether its commit is a merged head or
-// an ancestor of one (mergedAncestry), which then holds no change of this workspace's; and the
-// commits revset names, newest first. Each command after the first is --ignore-working-copy, so
-// all read the state the snapshot left. With no head it runs the first command and the listing
-// alone. A check that answers anything but the working copy's commit leaves the change counted, so
-// a reading jj does not answer as expected keeps the pod rather than taking it.
+// readWork is the jj read ReadWork and ReadAllWork share, the first thing each runs, with revset
+// the work it lists less mergedHeads and their ancestors (lessMerged). It refuses a head that is not
+// a commit id before any command (CheckMergedHeads). Then it reads the working copy's commit and
+// whether it is empty, with the read's one snapshot; where mergedHeads are given and the working
+// copy is not empty, whether its commit is a merged head or an ancestor of one (mergedAncestry),
+// which then holds no change of this workspace's; and the commits it lists, newest first. Each
+// command after the first is --ignore-working-copy, so all read the state the snapshot left. With no
+// head it runs the first command and the listing alone. A check that answers anything but the
+// working copy's commit leaves the change counted, so a reading jj does not answer as expected keeps
+// the pod rather than taking it.
 func readWork(run func(args ...string) (string, error), jj, dir, revset string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+	if err := CheckMergedHeads(mergedHeads); err != nil {
+		return "", false, nil, err
+	}
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)
 	}
@@ -372,7 +372,7 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 		}
 		changed = merged != head
 	}
-	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", revset, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", lessMerged(revset, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
 		return "", false, nil, err
 	}

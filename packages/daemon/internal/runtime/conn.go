@@ -174,10 +174,9 @@ type Conn interface {
 	// WorkspaceWork has the agent's side read whether the workspace every role of issue shares
 	// holds work that no branch or tag on origin holds, within timeout, leaving out mergedHeads,
 	// the final heads of the issue's merged pull requests, and their ancestors
-	// (WorkspaceWorkReader); the answer of a read that succeeded carries them
-	// (WorkspaceWork.MergedHeads). A frame with more heads than
-	// shimwire.MaxWorkspaceWorkMergedHeads, or with a head that is not a commit id, is refused
-	// before it is sent (shimwire.WorkspaceWork.Validate). The read snapshots the
+	// (WorkspaceWorkReader). A frame with more heads than shimwire.MaxWorkspaceWorkMergedHeads, or
+	// with a head that is not a commit id, is refused before it is sent
+	// (shimwire.WorkspaceWork.Validate). The read snapshots the
 	// working copy, as every jj command that reads it does: jj records an operation and, where
 	// files changed, a new working-copy commit and the git ref jj keeps for it (refs/jj/keep). It
 	// changes no file of the working copy, moves no bookmark and pushes nothing. A shim that

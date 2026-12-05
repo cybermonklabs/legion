@@ -130,10 +130,9 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 // A read through a role sends the merged heads it is given, which the reader leaves out with
 // their ancestors: through the tester, in the frame its own shim is sent (fake.WorkspaceWorkRead,
 // the stream's frame), and through the reviewer, in the frame the launcher of the reviewer's pod is
-// sent (launcherWorkspaceWork); each answer carries the heads its frame carried. More heads than
-// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, through either
-// role, and neither the shim nor the launcher is sent a frame. Dropping the heads on either path,
-// or from either answer, fails this test.
+// sent (launcherWorkspaceWork). More heads than shimwire.MaxWorkspaceWorkMergedHeads is the read's
+// error, the frame's own refusal, through either role, and neither the shim nor the launcher is
+// sent a frame. Dropping the heads on either path fails this test.
 func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	issueHead := strings.Repeat("a", 40)
@@ -153,16 +152,16 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
 
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, heads)
-	if err != nil || !work.Changed || !slices.Equal(work.MergedHeads, heads) {
-		t.Fatalf("the read through the tester = %+v, %v; want its shim's change with the merged heads %q", work, err, heads)
+	if err != nil || !work.Changed {
+		t.Fatalf("the read through the tester = %+v, %v; want its shim's change", work, err)
 	}
 	if reads := shim.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
 
 	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, heads)
-	if err != nil || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID || !slices.Equal(work.MergedHeads, heads) {
-		t.Fatalf("the read through the reviewer = %+v, %v; want its pod's launcher's reading with the merged heads %q", work, err, heads)
+	if err != nil || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
+		t.Fatalf("the read through the reviewer = %+v, %v; want its pod's launcher's reading", work, err)
 	}
 	if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
 		t.Fatalf("the reviewer's pod's launcher was sent %+v, want one read that carries the merged heads %q", sent, heads)

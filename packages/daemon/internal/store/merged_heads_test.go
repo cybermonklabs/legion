@@ -43,10 +43,8 @@ func (r mergedHeadsRecord) write(what string, write func(ctx context.Context, tx
 // issue records key in tree, in implementing.
 func (r mergedHeadsRecord) issue(key, tree string) {
 	r.t.Helper()
-	r.write("record "+key, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: key, Project: "LEGION", Tree: tree, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
-			DefaultBranch: "main", Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	})
+	putRunIssue(r.t, r.st, record.Issue{Key: key, Project: "LEGION", Tree: tree, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+		DefaultBranch: "main", Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 }
 
 // merged writes the merge snapshot of key: pull request number merged at head.

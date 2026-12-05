@@ -14,14 +14,8 @@ import (
 // carries — have to fit one line, and both frames have to decode back to what was sent: the daemon
 // reads the work it names on the issue off the result as it arrives.
 func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
-	commits := make([]string, MaxWorkspaceWorkCommits)
-	for index := range commits {
-		commits[index] = fmt.Sprintf("%040x", index+1)
-	}
-	mergedHeads := make([]string, MaxWorkspaceWorkMergedHeads)
-	for index := range mergedHeads {
-		mergedHeads[index] = fmt.Sprintf("%040x", index+1)
-	}
+	commits := commitIDs(MaxWorkspaceWorkCommits)
+	mergedHeads := commitIDs(MaxWorkspaceWorkMergedHeads)
 	for name, sent := range map[string]Frame{
 		"the request": WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000},
 		"a request with every merged head the wire carries": WorkspaceWork{
@@ -59,15 +53,24 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	}
 }
 
-// mainWorkspaceWork is WorkspaceWork as a shim and a launcher built before MergedHeads decode it.
-type mainWorkspaceWork struct {
+// commitIDs is n distinct commit ids: the numbers 1 to n, each as 40 hexadecimal digits.
+func commitIDs(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%040x", i+1)
+	}
+	return ids
+}
+
+// olderWorkspaceWork is WorkspaceWork as a shim and a launcher built before MergedHeads decode it.
+type olderWorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
 	AllHeads  bool   `json:"allHeads,omitempty"`
 }
 
-func (mainWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
+func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
 
 // No rollout updates the daemon and every pod's shim and launcher at once, so the merged heads
 // cross both ways. A request that carries them decodes, through the frame decoder's own body, into
@@ -80,11 +83,11 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	older, err := decodeInto[mainWorkspaceWork](line)
+	older, err := decodeInto[olderWorkspaceWork](line)
 	if err != nil {
 		t.Fatalf("a shim built before mergedHeads cannot decode %s: %v", line, err)
 	}
-	if want := (mainWorkspaceWork{ID: sent.ID, Issue: sent.Issue, TimeoutMs: sent.TimeoutMs, AllHeads: sent.AllHeads}); older != want {
+	if want := (olderWorkspaceWork{ID: sent.ID, Issue: sent.Issue, TimeoutMs: sent.TimeoutMs, AllHeads: sent.AllHeads}); older != want {
 		t.Fatalf("a shim built before mergedHeads decodes %s as %#v, want %#v", line, older, want)
 	}
 
@@ -119,14 +122,8 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 // and a message to the role.
 func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 	head := strings.Repeat("c", 40)
-	tooMany := make([]string, MaxWorkspaceWorkCommits+1)
-	for index := range tooMany {
-		tooMany[index] = fmt.Sprintf("%040x", index+1)
-	}
-	tooManyHeads := make([]string, MaxWorkspaceWorkMergedHeads+1)
-	for index := range tooManyHeads {
-		tooManyHeads[index] = fmt.Sprintf("%040x", index+1)
-	}
+	tooMany := commitIDs(MaxWorkspaceWorkCommits + 1)
+	tooManyHeads := commitIDs(MaxWorkspaceWorkMergedHeads + 1)
 	for name, frame := range map[string]interface{ Validate() error }{
 		"a request with no id":                        WorkspaceWork{Issue: "INFRA-945", TimeoutMs: 1},
 		"a request with no issue key":                 WorkspaceWork{ID: "x", Issue: "legion/INFRA-945\") | all()", TimeoutMs: 1},

@@ -2593,6 +2593,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	// A launch reads the merged heads its issue's record names only under a runtime that sends
+	// them, one whose launch reads the issue's pod through its launcher before its own replacement
+	// of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's launchTaken); under any other,
+	// tmux's among them, it reads and carries none (specs.mergedHeads).
+	var mergedHeads func(ctx context.Context, issue string) ([]string, error)
+	if _, ok := rt.(runtime.PodWorkspaceReader); ok {
+		mergedHeads = launchMergedHeads(st, p.project)
+	}
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
@@ -2600,7 +2608,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(st, p.project)),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), mergedHeads),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2697,7 +2705,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // daemon's own wiring. hostWorkspaces, variants and mergedHeads are the parts that need
 // supervision's runtime and store: whether the runtime leaves each claim's workspace to the
 // daemon's host (runtime.Runtime.ProvisionsWorkspaces false), the arms a launch reads from the
-// store (launchVariants), and the merged heads the issue's record names (launchMergedHeads).
+// store (launchVariants), and the merged heads the issue's record names (launchMergedHeads), nil
+// under a runtime that is no runtime.PodWorkspaceReader, whose launch makes no read to send them.
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {

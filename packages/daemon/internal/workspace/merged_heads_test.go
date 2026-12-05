@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -90,14 +89,6 @@ func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// writeFile writes content to path, as a role writes a file of its working copy.
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A pod whose working copy is an empty commit on its last pull request's final head H, after
 // GitHub squash-merged that pull request and deleted its branch and a role fetched, holds no
 // work: H is on no branch of origin, but its change is on main. Given H, both reads answer no work
@@ -165,7 +156,7 @@ func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
-	writeFile(t, filepath.Join(f.issue.Dir, "next.txt"), "the next change\n")
+	writeFiles(t, f.issue.Dir, map[string]string{"next.txt": "the next change\n"})
 	for _, read := range mergedReads {
 		changed, work := f.readIn(read.read, merged)
 		edited := commitOf(t, f.issue.Dir, "@")
@@ -226,7 +217,7 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 			t.Fatalf("ProvisionTask(%s): %v", branch, err)
 		}
 		if task == "c" {
-			writeFile(t, filepath.Join(provisioned.Dir, "unmerged.txt"), "task c's unmerged work\n")
+			writeFiles(t, provisioned.Dir, map[string]string{"unmerged.txt": "task c's unmerged work\n"})
 			runSetup(t, provisioned.Dir, "jj", "commit", "-m", "task c's unmerged work", "-R", provisioned.Dir)
 			heads["unmerged"] = commitOf(t, provisioned.Dir, "@-")
 		}

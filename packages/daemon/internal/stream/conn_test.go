@@ -1154,12 +1154,10 @@ func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
 
 // The workspace read carries the merged heads the daemon gives it in its frame
 // (shimwire.WorkspaceWork.MergedHeads), in their order, so the shim leaves each and its ancestors
-// out of the work it counts, and the answer of the read carries the same heads
-// (runtime.WorkspaceWork.MergedHeads), which the daemon's decline and keep lines name. More heads
-// than the frame's bound is the read's error, the frame's own refusal, and nothing reaches the
-// shim: the next read the shim receives is the one after it. Dropping the heads from the frame, or
-// from the answer, or sending a frame over the bound, fails this test.
-func TestWorkspaceWorkSendsTheMergedHeadsAndItsAnswerCarriesThem(t *testing.T) {
+// out of the work it counts. More heads than the frame's bound is the read's error, the frame's
+// own refusal, and nothing reaches the shim: the next read the shim receives is the one after it.
+// Dropping the heads from the frame, or sending a frame over the bound, fails this test.
+func TestWorkspaceWorkSendsTheMergedHeads(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	const budget = 5 * time.Minute
@@ -1187,8 +1185,8 @@ func TestWorkspaceWorkSendsTheMergedHeadsAndItsAnswerCarriesThem(t *testing.T) {
 	if err := awaitResult(t, result); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(work.MergedHeads, heads) || work.Count != 1 || work.Head != commit {
-		t.Fatalf("the read answered %+v, want the shim's one commit and the merged heads %q its frame carried", work, heads)
+	if work.Count != 1 || work.Head != commit {
+		t.Fatalf("the read answered %+v, want the shim's one commit", work)
 	}
 }
 

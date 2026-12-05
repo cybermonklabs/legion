@@ -52,17 +52,16 @@ const mergedHeadsSQL = `select heads.head from issues i
 // the pod's clone keeps it visible, so a working copy that still stands on it would read as work
 // origin does not hold and keep the pod. An issue project does not record names none.
 func (s *Store) MergedHeads(ctx context.Context, project, issue string) ([]string, error) {
-	var heads []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	what := "read the merged heads of " + issue
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, mergedHeadsSQL, project, issue)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("%s: %w", what, err)
 		}
-		heads, err = pgx.AppendRows([]string(nil), rows, pgx.RowTo[string])
-		return err
+		heads, err := pgx.AppendRows([]string(nil), rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return heads, nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("read the merged heads of %s: %w", issue, err)
-	}
-	return heads, nil
 }

@@ -739,11 +739,11 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
-	// MergedHeads are the merged heads the read's frame carried (shimwire.WorkspaceWork.MergedHeads),
-	// which the read left out with their ancestors, nil for a frame that carried none. Each reader
-	// sets them on the answer of a read that succeeded, from the frame it sent, so a line that names
-	// what the read found names the heads it was weighed against too (internal/daemon's
-	// declineReason and workspaceRead.attrs).
+	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads),
+	// which it left out with their ancestors, nil for a read sent none. The daemon sets them on a
+	// read that succeeded, from the heads it sent (internal/daemon's readIssueWorkspace and
+	// readPodWorkspace), so a line that names what the read found names the heads it was weighed
+	// against too (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
 }
 
@@ -790,19 +790,17 @@ func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
-// its reason, which the wire requires to be set; otherwise the answer is the work read, with the
-// merged heads request, the frame the caller sent, carried (WorkspaceWork.MergedHeads). A refusal
+// its reason, which the wire requires to be set; otherwise the answer is the work read. A refusal
 // is a read that could not be made, and never the empty read: the caller names it as an error. The
 // caller names the pod where it knows it (WorkspaceWork.PodUID).
-func WorkspaceWorkOf(request shimwire.WorkspaceWork, answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
+func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
 	if err := answer.Validate(); err != nil {
 		return WorkspaceWork{}, "", err
 	}
 	if !answer.OK {
 		return WorkspaceWork{}, answer.Error, nil
 	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
-		MergedHeads: request.MergedHeads}, "", nil
+	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
 }
 
 // KeptPodStart is a role's start in the pod of podUID whose Sandbox owns the issue's kept volume
@@ -1000,7 +998,8 @@ func (k Known) Validate() error {
 // internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
 // pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
 // workspace-taken notice names no merged head as work the replacement took; nil where the record
-// names none. The tmux runtime ignores it: it replaces no pod.
+// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
+// so under any other, tmux's among them, which replaces no pod, a launch carries none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string

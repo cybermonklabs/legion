@@ -1322,9 +1322,8 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
 // holds work that no branch or tag on origin holds, over that claim's connection, within
 // Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the issue's merged pull
-// requests, and their ancestors (runtime.WorkspaceWorkReader): the frame carries them, and the
-// answer of a read that succeeded carries them too (runtime.Conn.WorkspaceWork). The role named
-// must be one whose process runs in the issue's own
+// requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame carries
+// (runtime.Conn.WorkspaceWork). The role named must be one whose process runs in the issue's own
 // running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
 // with no locator, one whose pod is not the recorded one, and one with no connection are each a
 // refusal rather than an answer of no work.

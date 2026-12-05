@@ -328,10 +328,9 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
 // answer, an error's included, names pod. Its frame carries mergedHeads
-// (shimwire.WorkspaceWork.MergedHeads), which the launcher's read leaves out with their ancestors,
-// and the answer of a read that succeeded carries them too (runtime.WorkspaceWorkOf). A frame the
-// wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a
-// commit id among them, is the read's error and is not sent.
+// (shimwire.WorkspaceWork.MergedHeads), which the launcher's read leaves out with their ancestors.
+// A frame the wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is
+// not a commit id among them, is the read's error and is not sent.
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session := r.launchers.workspaceReader(issue, pod)
@@ -353,7 +352,7 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, 
 	if !ok {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
-	work, refused, err := runtime.WorkspaceWorkOf(frame, result)
+	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)

@@ -209,11 +209,10 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 // INFRA-8057: the read a launch's own replacement makes through the pod's launcher (launchTaken)
 // sends the merged heads the launch's spec carries (runtime.SpawnSpec.MergedHeads), which the
 // daemon reads from the issue's record, so the launcher leaves each and its ancestors out and the
-// daemon is not told that the replacement took a merged pull request's final head; the work the
-// daemon is handed carries the heads its frame carried. A spec that carries more heads than the
-// frame's bound (shimwire.MaxWorkspaceWorkMergedHeads) still replaces the pod, and the daemon is
-// handed the read's error, the frame's own refusal, with no read sent. The replacement is the one
-// of TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan.
+// daemon is not told that the replacement took a merged pull request's final head. A spec that
+// carries more heads than the frame's bound (shimwire.MaxWorkspaceWorkMergedHeads) still replaces
+// the pod, and the daemon is handed the read's error, the frame's own refusal, with no read sent.
+// The replacement is the one of TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan.
 func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -247,7 +246,6 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 				}
 				return
 			}
-			want.Work.MergedHeads = tc.heads
 			took.want(t, want, "not bound", "")
 			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
 				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)

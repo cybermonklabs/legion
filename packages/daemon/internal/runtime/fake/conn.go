@@ -256,8 +256,7 @@ func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
 // does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the
-// merged heads the read was sent, which the answer carries as the stream's does
-// (runtime.WorkspaceWorkOf). A frame the wire refuses — more heads than
+// merged heads the read was sent. A frame the wire refuses — more heads than
 // shimwire.MaxWorkspaceWorkMergedHeads, or one that is not a commit id — is refused with
 // shimwire.ErrMalformedFrame before anything is recorded, as the stream refuses it before it sends.
 // With no reading given it fails, so a test that never expected the read sees the request go
@@ -278,7 +277,6 @@ func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Durat
 	}
 	work := *c.work
 	work.Commits = slices.Clone(work.Commits)
-	work.MergedHeads = slices.Clone(mergedHeads)
 	return work, nil
 }
 

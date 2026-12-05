@@ -408,8 +408,7 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 
 // ScriptWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork of issue answer work, as
 // the Sandbox runtime answers what the shim of a role in the issue's pod, or the pod's launcher,
-// read: the roles and the launcher of a pod read the one workspace. Each answer carries the merged
-// heads its own read was sent in place of work's (workspaceWork). An issue no call named holds no
+// read: the roles and the launcher of a pod read the one workspace. An issue no call named holds no
 // work, which is the uninteresting case.
 func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) {
 	r.mu.Lock()
@@ -423,15 +422,13 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
 // WorkspaceWork records its call, the merged heads it was sent among it, and answers what
-// FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else no work; the answer
-// of a read that succeeded carries those heads, as the Sandbox runtime's does
-// (runtime.WorkspaceWork.MergedHeads).
+// FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else no work.
 func (r *Runtime) WorkspaceWork(_ context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Role: role, MergedHeads: slices.Clone(mergedHeads)})
-	return r.workspaceWork(issue, mergedHeads)
+	return r.workspaceWork(issue)
 }
 
 // OnWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork run during first, before it
@@ -469,20 +466,18 @@ func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads boo
 			pod = now
 		}
 	}
-	work, err := r.workspaceWork(issue, mergedHeads)
+	work, err := r.workspaceWork(issue)
 	work.PodUID = pod
 	return work, err
 }
 
-// workspaceWork is what a read of issue sent mergedHeads answers, the caller holding mu: the
-// scripted reading with those heads on it, or the scripted failure.
-func (r *Runtime) workspaceWork(issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+// workspaceWork is what a read of issue answers, the caller holding mu.
+func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
 	if err := r.failures["WorkspaceWork:"+issue]; err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	work := r.work[issue]
 	work.Commits = append([]string(nil), work.Commits...)
-	work.MergedHeads = slices.Clone(mergedHeads)
 	return work, nil
 }
 

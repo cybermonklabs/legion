@@ -174,8 +174,9 @@ type specs struct {
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
 	// launch's own replacement of the issue's pod (its launchTaken), which leaves each head and its
-	// ancestors out. Boot always sets it; it is nil only in a test whose specs literal leaves it
-	// out, and such a specs carries no head.
+	// ancestors out. Boot sets it only under a runtime that makes that read
+	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
+	// literal leaves it out, it is nil, and a launch reads and carries no head.
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)
 }
 
