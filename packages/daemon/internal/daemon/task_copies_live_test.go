@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // taskCopiesControlEnv names the control a run of task-copies.sh makes; unset or empty, it makes
@@ -74,19 +73,17 @@ var taskCopiesControls = map[string]string{
 	// the last commits of the conflict issue's a and c forgotten before the check reads them: the
 	// check reads no need's commit and ends UNKNOWN, never ok.
 	"lasts-unrecorded": "join-conflict-repaired",
-	// the runtime reports the process of the conflict issue's implementer of d gone, and the daemon
-	// launches it again: a second launch of an agent that took steps of that issue.
+	// the process of the conflict issue's implementer of d ends while it works d's first step, and
+	// the daemon launches it again with the task it held: a second launch of an agent that took a
+	// step of that issue.
 	"implementer-gone": "one-pod",
 	// the check reads no call of the runtime: it reads no launch and ends UNKNOWN, never ok.
 	"calls-unread": "one-pod",
 }
 
-// taskCopiesLive is one run of task-copies.sh's proof: the run over its two issues, and the agent
-// of the conflict issue's d that worked d's first step, whose process the control implementer-gone
-// ends (repairer).
+// taskCopiesLive is one run of task-copies.sh's proof: the run over its two issues.
 type taskCopiesLive struct {
 	*liveTasksRun
-	repairer *stepClaimant
 }
 
 // TestTaskCopiesLive drives the proof's checks against one booted daemon and one Dispatch, over two
@@ -265,7 +262,8 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 // its agent so and how to repair the join. The agent repairs it as its task says in d's working
 // copy and pushes its own work (tasksRig.implement, repairJoin). The join branch then holds a's
 // and c's last commits, and x.txt with both lines and no conflict marker, and d's own work starts
-// from it.
+// from it. Under the control implementer-gone, the agent's process ends before it does any of
+// that, and the agent works the step once the daemon has launched it again (implementerGone).
 func (l *taskCopiesLive) joinConflictRepaired() {
 	l.t.Helper()
 	l.giveTasksPlan(examplePlan)
@@ -281,13 +279,15 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 		l.t.Fatalf("d's first step is told %q, want it told %q and how to repair the join", d.text, told)
 	}
 	l.note("d's first step, given to %s in %s, is told that GitHub could not join c into %s, and how to repair it", c.token, d.dir, join)
+	if l.control == "implementer-gone" {
+		c, d = l.implementerGone(c)
+	}
 	followed := d
 	if l.control == "no-repair" {
 		followed.text = joinRepairPattern.ReplaceAllString(d.text, "")
 		l.note("control no-repair: d's agent acts on its task with the repair taken out of it")
 	}
 	l.implement(c, followed)
-	l.repairer = c
 	lasts := maps.Clone(l.lasts)
 	if l.control == "lasts-unrecorded" {
 		delete(lasts, "a")
@@ -331,10 +331,6 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 // so every step it took, in every task, ran in that one session (onePodOf).
 func (l *taskCopiesLive) onePod() {
 	l.t.Helper()
-	if l.control == "implementer-gone" {
-		l.on(l.issues[1].key)
-		l.implementerGone()
-	}
 	launches, creates := l.podLaunches()
 	calls := l.rt.Calls()
 	if l.control == "calls-unread" {
@@ -346,32 +342,36 @@ func (l *taskCopiesLive) onePod() {
 	}
 }
 
-// implementerGone is the control implementer-gone: the process of the conflict issue's implementer
-// of d (repairer) ends, its pane's connection with it, the runtime reports it gone, and the daemon
-// launches that claim again.
-func (l *taskCopiesLive) implementerGone() {
+// implementerGone is the control implementer-gone, on the conflict issue's d, whose first step c
+// took and works in its turn: c's process ends before c completes the step or does any of its work,
+// its pane's connection with it, and the runtime answers the daemon's probe that it is gone, as a
+// pane's exit is (stepClaimant.exit). The claim still holds its task, so the daemon judges a death
+// with work outstanding, takes the task back and launches the claim again on its session
+// (supervise's died, relaunchAfterFailure), and sends the new process that task again once it is
+// ready. The walk meets the new launch as the pane of the same agent in its session (ended,
+// attachOn), and answers that agent and the step sent again, which the check's walk then works.
+// one-pod then fails on the second launch of an agent that took a step of the issue.
+func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskStep) {
 	l.t.Helper()
-	c := l.repairer
-	held := l.d.claim(c.token)
-	if held.Locator == nil {
+	if held := l.d.claim(c.token); held.Locator == nil {
 		l.t.Fatalf("control implementer-gone: %s records no process to end", c.token)
 	}
-	launches := func() int {
-		n := 0
-		for _, call := range l.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token {
-				n++
-			}
-		}
-		return n
+	l.ended[c.token] = true
+	l.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone, Detail: "the driver ended the process"})
+	c.closeConn()
+	again, step := l.firstStepOf("d")
+	if again.token != c.token || again.session != c.session {
+		l.t.Fatalf("control implementer-gone: d's first step was sent again to %s in session %s, want %s in its session %s", again.token, again.session, c.token, c.session)
 	}
-	before := launches()
-	c.mu.Lock()
-	_ = c.sh.conn.Close()
-	c.mu.Unlock()
-	l.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the driver ended the process"})
-	testwait.WithinPolling(l.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch again of "+string(c.token), func() bool { return launches() > before })
-	l.note("control implementer-gone: the runtime reported %s gone, and the daemon launched it again", c.token)
+	launches := 0
+	for _, call := range l.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token {
+			launches++
+		}
+	}
+	l.note("control implementer-gone: %s's process ended in its turn on d's first step and the runtime answered the daemon's probe that it was gone; the daemon launched %s %d times and sent it d's first step again in its session %s",
+		c.token, c.token, launches, c.session)
+	return again, step
 }
 
 // branchlessPod is the rig's pod whose shim takes every adoption as one naming no branch, as a shim

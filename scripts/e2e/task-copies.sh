@@ -57,9 +57,10 @@
 #                          branch lacks;
 #   lasts-unrecorded       the last commits of the second issue's a and c forgotten before the
 #                          read: join-conflict-repaired reads no need's commit and ends UNKNOWN;
-#   implementer-gone       the runtime reports the process of the second issue's implementer of d
-#                          gone and the daemon launches it again: one-pod fails on its second
-#                          launch;
+#   implementer-gone       the process of the second issue's implementer of d ends while it works
+#                          d's first step, before it completes it, the runtime reports it gone,
+#                          and the daemon launches it again with the task it held, which that
+#                          agent then works in its session: one-pod fails on its second launch;
 #   calls-unread           the check reads no call of the runtime: one-pod reads no launch and
 #                          ends UNKNOWN.
 # A check that passes under the control naming it ends the run with `FAIL control

@@ -25,12 +25,25 @@ import (
 //
 // Its control (the check's own): the needs of task C taken out of the plan_tasks row the store
 // holds once register_plan took the plan, before the gate opens, so C starts with A and B before
-// B is done, and the assertion that C starts after B is done fails.
+// B is done. The walk judges that rule once it worked C's first step (afterStep), from every task
+// as the store held it when that step was taken (walkedStep.tasks), and fails there, before the
+// walk goes on: a plan in which C needs nothing has two tasks that merge, which register_plan
+// refuses to build, and the walk of such a store fails later, at E's tester's completion. The
+// assertion of the whole walk that C starts after B is done (startedAfter) stays.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	r.giveExamplePlan()
 	r.openGate(phase.Implementing)
+	r.afterStep = func(_ *stepClaimant, step taskStep) {
+		if step.task != "c" || step.phase != string(phase.Implementing) || step.place != 1 {
+			return
+		}
+		started := r.stepOf("c", phase.Implementing, 1)
+		if b := started.tasks["b"]; b.state != record.TaskDone {
+			t.Fatalf("c started before b was done: when c's first step was taken, b stood %q, and c starts after b is done. The tasks then: %v", b.state, started.tasks)
+		}
+	}
 	r.walkFromGate()
 
 	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {

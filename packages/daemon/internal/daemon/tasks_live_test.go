@@ -411,21 +411,28 @@ var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]s
 	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
 
 // stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
-// is of the key k (agentsPlan): once the gate opens, x and y both run, and y's step waits for its
-// agent with no start of its own; x's step is the one given, to k; once x's step passes, y's step
-// is given to k's claim, in its one session, and the implementer was launched once, for k; once
-// y's step passes, z runs.
+// is of the key k (agentsPlan): once the gate opens, x and y both run. y works on a branch of its
+// own, legion/<KEY>.y, so its step first waits for its join, the branch Legion makes for it, and
+// the check waits at most stepRecordsWait for that wait to end; y's step then waits for its agent
+// with no start of its own. A y whose step never leaves the wait for its join within that bound,
+// or leaves it for anything but the wait for its agent, fails the check naming how it stands. x's
+// step is the one given, to k; once x's step passes, y's step is given to k's claim, in its one
+// session, and the implementer was launched once, for k; once y's step passes, z runs.
 func (l *tasksLive) stepWaitsForAgent() {
 	l.t.Helper()
 	l.givePlanText(l.controlled("y-own-agent", l.planText(agentsPlan),
 		`{#y steps="implementer:k"}`, `{#y steps="implementer"}`))
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
-	tasks := l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
+	l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
 		return tasks["x"].state == string(record.TaskRunning) && tasks["y"].state == string(record.TaskRunning)
 	})
 	l.tasksNow("once its gate opened")
-	l.yWaits(tasks["y"], "once its gate opened")
+	tasks := l.waitTasks("y's step out of the wait for its join, the branch Legion makes for it,", func(tasks map[string]liveTask) bool {
+		return tasks["y"].state != string(record.TaskRunning) || tasks["y"].wait != string(record.StepWaitJoin)
+	})
+	l.tasksNow("once y's step left the wait for its join")
+	l.yWaits(tasks["y"], "once its step left the wait for its join")
 	k, x := l.firstStepOf("x")
 	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
 	l.yWaits(l.tasks()["y"], "while k works x's step")
