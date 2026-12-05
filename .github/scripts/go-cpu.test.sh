@@ -874,7 +874,7 @@ check "the one process it leaves running is the sampler that sampler.pid names" 
 check "which runs" "$([ -n "$sampler" ] && ! gone "$sampler" && echo true || echo false)"
 check "with /dev/null as its stdin, stdout and stderr, so it holds none of the step's pipes" "$(is "$(readlink "/proc/${sampler:-0}/fd/0" "/proc/${sampler:-0}/fd/1" "/proc/${sampler:-0}/fd/2" 2> /dev/null | tr '\n' ' ' || true)" '/dev/null /dev/null /dev/null ')"
 check "and leads a session of its own" "$(is "$(session_of "${sampler:-0}")" "${sampler:-none}")"
-# Two ticks of the 2 s sampler, with room for a loaded runner: the harness pool runs this harness
+# Two ticks of the 2 s sampler, with room for a loaded runner: Bazel runs this harness
 # beside others, and a check that waits only one tick's slack would fail on load, not on a fault.
 while [ "$(lines_in "$sampled/proc-stat.tsv")" -lt 2 ] && [ "$(($(now_us) - started))" -lt 10000000 ]; do
   sleep 0.1

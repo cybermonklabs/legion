@@ -63,7 +63,7 @@ of the plan, the five output shapes of the CI before the cut-over):
       `<name>.xml.exit` the status and error count: bun's report leaves out a file that did not
       load, so a report with no .exit, an error count other than 0, no XML or an XML that does not
       parse is an unreadable record, and the list is incomplete.
-  (d) harness-times-<job id>/, `-p 'harness-times-*'` (harness-pool.sh): each entry NNN's
+  (d) harness-times-<job id>/, `-p 'harness-times-*'` (the old harness pool): each entry NNN's
       NNN.name holds the name the pool started it under, the file it ran from the job's working
       directory, and its part; a TypeScript file there (bun_test_run.py ran it) is a Bun test
       file, any other file a harness. An entry that names a directory (`scripts/approve/`) is a
@@ -89,7 +89,7 @@ of the plan, the five output shapes of the CI before the cut-over):
               from the directory of the job's report <name>.xml (c), which leaves out a file
               with no test case;
         and each *.test.sh file the script runs by its path (a command of its own, or the
-              script bash or sh runs; not one it only names, as harness-pool.sh's arguments
+              script bash or sh runs; not one it only names, as the old pool's arguments
               do), a harness, by its path from the step's working directory, as the pool's are.
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
@@ -657,7 +657,7 @@ def step_harnesses(words):
     """The shell harnesses a line of a step's script runs by their path, given its lexed words: a
     command that is a *.test.sh file, or the *.test.sh file bash or sh runs
     (`bash scripts/e2e-local.test.sh`, `parts=$(bash x.test.sh --parts)`); never one the line only
-    names, as harness-pool.sh's arguments name the files the pool runs."""
+    names, as the old workflows' pool start command named the files the pool ran."""
     found = []
     start, shell = True, False
     for word in words:

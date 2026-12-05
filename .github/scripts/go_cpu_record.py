@@ -199,7 +199,7 @@ ROW_CLASSES, IN_TOTAL = go_cpu_runner.ROW_CLASSES, go_cpu_runner.IN_TOTAL
 
 REPO = "cybermonklabs/legion"
 # The page of a run's jobs: GitHub answers a page of 100 jobs of a large run with HTTP 502, and
-# one of 30 in time, as `.github/scripts/harness_case_times.py#JOBS_PAGE` measured.
+# one of 30 in time.
 JOBS_PAGE = 30
 # The fewest runs a spread is measured over.
 MIN_RUNS = 5

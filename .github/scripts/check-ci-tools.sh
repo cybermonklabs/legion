@@ -88,8 +88,8 @@
 #      it; a .bazelversion with no bazel row is that same download, and is refused too, as is a
 #      bazel row with no readable .bazelversion. The `bazel-aarch64` row answers to it through
 #      the -aarch64 clause below.
-#      The `bazelisk` row's `version` is that worker Dockerfile's `ARG BAZELISK_VERSION` and its
-#      `digest` is that file's `ARG BAZELISK_SHA256`; the `bazel` row's `version` is that file's
+#      The `bazelisk` row's `version` is the worker image's `ARG BAZELISK_VERSION` and its
+#      `digest` is that image's `ARG BAZELISK_SHA256`; the `bazel` row's `version` is that image's
 #      `ARG BAZEL_VERSION` and its `digest` is that file's `ARG BAZEL_SHA256`. The image's bazel
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one

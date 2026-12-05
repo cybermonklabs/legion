@@ -64,17 +64,6 @@ harness_test(
     ],
 )
 
-# Job test: "Test the harness pool".
-harness_test(
-    name = "harness_pool_test",
-    src = "harness-pool.test.sh",
-    data = [
-        "harness-pool.sh",
-        "harness_line_times.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: "Test release scripts". The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
 # installs from are inputs too.
@@ -105,16 +94,6 @@ harness_test(
     src = "release-bump.test.sh",
     data = [
         "release-bump.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: "Test the harness case time reader".
-harness_test(
-    name = "harness_case_times_test",
-    src = "harness_case_times.test.sh",
-    data = [
-        "harness_case_times.py",
         "test-lib.sh",
     ],
 )
@@ -1204,7 +1183,6 @@ exports_files(
         "go-release-notices.sh",
         "go-tagged-tests.sh",
         "go_build_tags.py",
-        "harness-pool.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1215,7 +1193,6 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
-        "runner-load.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",

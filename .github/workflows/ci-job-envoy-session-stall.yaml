@@ -150,7 +150,7 @@ jobs:
       # under this step's --test_timeout=900, so a hang ends at its guard before Bazel's timeout.
       # The room is the job's `timeout-minutes: 20` (1 200 s) less the time before the suite starts
       # and after its run, on CI's record, which is of the jobs that ran each suite as a step of its
-      # own in .github/scripts/harness-pool.sh, before this step ran them: a suite started once the
+      # own in a pool of background harnesses, before this step ran them: a suite started once the
       # pool gave it a slot, so its start was its step's start, from the job's start, plus the
       # seconds it waited for a slot, which the pool's wait step printed for each suite. Each
       # paragraph below takes its own suite's slowest start over the green envoy-session-stall jobs

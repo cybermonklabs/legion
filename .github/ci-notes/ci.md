@@ -1833,111 +1833,6 @@ The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
 (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 
-## The harness pool
-
-No job queues a harness through this pool: each shell harness is a Bazel target (`harness_test`,
-`bazel/sh/defs.bzl`) of its job's unit, such as `test/test` or `envoy-go-checks/envoy-go-checks`,
-and Bazel runs a unit's reached targets beside each other. `.github/scripts/harness-pool.sh` stays,
-with its own harness `//.github/scripts:harness_pool_test`, a target of `test/test`. History: the
-rest of this section says how the pool ran a job's harnesses while the jobs queued them there.
-
-.github/scripts/harness-pool.sh runs a job's script harnesses beside each other. A job's steps
-run one after another, and a shell harness of fakes mostly waits - on a fake's answer, a poll, a
-deadline - so as steps they kept the runner's other cores idle: on green pull-request jobs of
-2026-11-22, before the test job and envoy-go-checks lost their builds, lints and typechecks to
-tooling-checks and envoy-go-build, envoy-go-checks' harness steps were 944 s of its 1,292 s
-median (n=724) and the test job's 366 s of its 638 s (n=416). Each harness makes its own
-temporary directory (mktemp); the pool gives it none. Before the pool was written,
-envoy-go-checks' 19 harnesses of the time were run at once on a dev box, each with its own
-TMPDIR, and all passed but dev-stack.test.sh, which fails alone there too (its fakes use `$$` as
-a port, and that box's process ids pass 65535).
-
-Each harness step keeps its name, its `if:` and its working directory, and runs
-`harness-pool.sh start <name> <command>`, which queues the command and returns: the step's
-result says only that its harness was queued. The harnesses start in the order queued, no more
-at once than the runner has processors (nproc), each in a session of its own with its standard
-input from /dev/null, its output in a log of its own, SIGINT and SIGQUIT at their defaults (a
-command started with `&` by a shell without job control starts with both ignored, which would
-make a harness's own INT traps do nothing), and the runner's per-step files (GITHUB_STEP_SUMMARY,
-GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE) pointed at files of its own entry, since
-the step that queued it has ended. The job's step "Wait for the script harnesses and judge
-them" waits for the last of them and is their verdict: it prints each one's log in a group of
-its own headed by its exit status, wall seconds, CPU seconds and seconds waiting for a slot,
-fails with an `::error` naming each that failed, and writes the same table to the job summary.
-It runs after a failed step too (`!cancelled()`), so a harness queued before the failure is
-still judged. A cancel or the job's timeout during the wait signals it: the step `exec`s it, and
-the runner signals a running step only when its condition no longer holds (on a cancel or the
-job's timeout), which with `always()` it would always hold; on its own shutdown and on a step's
-own timeout, whatever its condition. The runner sends an INT first when it cancels a step, when
-the step times out and when the runner itself shuts down (actions/runner's ProcessInvoker,
-CancelAndKillProcessTree). An INT stops the wait: it names each harness still running with its
-log so far and exits 1. A TERM that reaches the wait while it still waits ends it at once, with
-status 143 and no report, as a TERM ends the shell of a plain step; once the report has begun,
-the wait ignores INT and TERM. The runner records no exit status for a step it stopped itself,
-so .github/scripts/runner-shutdown.sh can read a shutdown, during the wait as during any step,
-only where a TERM from outside the runner ended the step before the runner cancelled it. A wait
-that trapped that TERM would report and exit 1, and the shutdown of a job whose suites the pool
-runs would read as a failure of the change. A job cancelled before the wait began runs "Name the
-script harnesses a cancelled job left" (`wait --now`, which exits 1) instead. A recorder killed
-before its harness ended is a failure, and the pool ends that harness's session before its slot
-goes to another. `start
---minutes <n>` bounds one harness as a step's timeout-minutes did and hands it
-HARNESS_POOL_DEADLINE_MS. The runner ends a step's leftover processes only at the job's end, so
-a harness outlives the step that queued it and the job's timeout-minutes still bounds it.
-
-A harness belongs in the pool when nothing else in the job writes what it reads and it reads
-nothing of its parents. One that needs an earlier step is queued after it
-(release-push.test.sh after install-changie, disk_watch.test.sh after the user-namespace
-sysctl, and go-cache-working-set.test.sh after setup-go). In envoy-go-checks they are queued
-right after the Go cache restore and the helm install
-(the cluster test's nats.yaml render runs that helm, and a pooled harness takes the PATH of the
-step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
-the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
-the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-fourteen stack suites the same way, after the contracts build they all import and the build of the
-Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
-
-Each job that queues harnesses also keeps a record of when each line of each harness's log was
-written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
-when the wait prints it at the end, so the job's log says when the wait printed each line and
-nothing about when the harness wrote it: every shell row of the weekly test inventory had no
-seconds for that reason. The pool starts .github/scripts/harness_line_times.py beside each
-harness, on that harness's log, and it writes `<epoch seconds with microseconds>\t<the line's
-bytes>` per line to the entry's `.lines`. A line's time is after its write and normally within
-one poll of it, 50 ms; the sleep between polls is a least time, not a most, so a loaded runner
-can make it later. The harness starts only once that stamper is reading, and a stamper not
-reading two seconds after its harness's slot is granted is killed, so no line carries the time
-of a late first read. When the harness ends the recorder gives up its slot (`<entry>.ended`)
-before it drains the stamper, so a queued harness never waits on the record. The stamper then
-reads the log out, compares what it stamped with the log itself hash for hash, and writes the
-bytes it read; the recorder writes the log's own size beside it, and the wait drops that size
-where the log has grown since (a process the harness left behind), so a reader can tell a whole
-record from a part. The step "Upload the harness case
-times" (.github/actions/harness-times-upload, `if: always()`) keeps those files, with each
-entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
-artifact `harness-times-<the job's check
-run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
-stamper reads the log and never the harness, every file the record needs is written so that a
-failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
-`times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
-fails leaves an incomplete record, which the reader reports as UNKNOWN, and its error output in
-the entry's recorder log, which the wait prints in the harness's group. The upload step has
-`continue-on-error: true` in each job that queues harnesses: an upload that fails is a red mark
-on that step, the job and its ci-ok report keep the harnesses' verdict, and the reader's UNKNOWN
-for a job with no artifact covers the lost record. The one thing the
-pool changes for a harness is PYTHONUNBUFFERED=1, so that a Python program's lines reach the log
-when it prints them rather than when it ends and carry their own times.
-
-envoy-go-checks also keeps the runner's load beside that record. Its step "Sample the runner's load
-while the harnesses run" starts .github/scripts/runner-load.sh before the first harness is queued,
-and the step "Stop sampling the runner's load" stops it before the upload: one line a second of
-/proc/stat's processor ticks, forks and run queue and the kernel's pressure stall totals, which the
-same artifact carries as `runner-load.tsv`. So an entry whose CPU is far below its wall is read
-against what the runner did over its interval, never guessed at. The sampler decides nothing
-either: its stop step has `continue-on-error: true`.
-
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
@@ -2490,8 +2385,7 @@ them.
 The same action reads each Go test target's `test.log` (`-test.v=test2json`) back into test2json
 events beside them, one `*.jsonl` per target, so `go_cpu_record.py coverage` reads a Bazel run's
 events as it read `go test`'s.
-The jobs have no "Check the job kept go test events" step: a leg whose share of a unit holds no Go
-test target keeps no `*.jsonl`, and passes.
+A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
 write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
 exit status unchanged.
@@ -2506,7 +2400,7 @@ Two steps around each job's tests print what the rows add up to:
   appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
   (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
   be one more process there.
-- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), the step before the
   job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
   `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
@@ -2514,8 +2408,7 @@ Two steps around each job's tests print what the rows add up to:
   pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
-  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, passes a job that kept no `*.jsonl`.
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
@@ -2960,21 +2853,6 @@ suites, the newer-subject delivery suite and the role topics (test/envoy-stack.t
 takeover smoke (`--test_env=LEGION_ENVOY_STACK_BIN`), so each starts the two binaries and builds
 nothing. A link in each suite would share the processors with rows that read real clocks, as a
 compile does.
-
-The suites are queued longest first by each suite's wall in the pool after that build, so that
-the shorter ones fill the other cores around the longest. For ten of them that wall is the
-median of six jobs of probe run 46030395172: the smoke 117 s, envoy-client's NATS stall 107 s,
-the session state rig 88 s, claude-envoy's stall 77 s, the broker credential tests 30 s (27.5 to
-49.9 s, queued ahead of pi-envoy for that longest reading), pi-envoy's stall 32 s, the comment
-mention 17 s, the design-gate advice 9 s, the keyed resend 8 s and the moved-approval advice 7 s.
-The three that joined the job after that probe are placed by their walls in job 140859710731:
-the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
-refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
-after that job and has no wall measured in the pool yet; it is queued last, after the
-moved-approval advice, the suite whose rows it is built like. The fixture CI job's suite
-(ci-report.live.test.ts and ci-report-long-output.live.test.ts in one bun test) took 30 s as a
-step after the CI-result suite in run 46101801634, and is queued after the broker credential
-tests.
 
 ## What the refill live proof shows
 

@@ -22,9 +22,8 @@
 #   harness.sh <harness from the root> [<argument>...]
 #   harness.sh --parts <list flag> [--deadline <NAME>] <harness from the root>
 #     --deadline <NAME>  exports NAME as this run's start plus its TEST_TIMEOUT less 30 s, in epoch
-#                        milliseconds, as .github/scripts/harness-pool.sh hands a part
-#                        HARNESS_POOL_DEADLINE_MS, so a wait of the harness names what it waited
-#                        for before Bazel stops the run.
+#                        milliseconds, so a wait of the harness names what it waited for before
+#                        Bazel stops the run.
 set -euo pipefail
 
 usage='usage: harness.sh [--parts <list flag> [--deadline <NAME>]] <harness from the root> [<argument>...]'
