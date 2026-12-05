@@ -47,7 +47,7 @@ The grant can exceed the cap but counts against it.
 `Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
 `StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
 The binding ends when an issue leaves the workflow (`leave`), closes after its merge (`closeMerged`), or gets a different pull request (`putPullRequest`).
-It also ends when the task restarts (`restartTask`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
+It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
 Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
 When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
 Other moves leave any binding to the old tree inactive.
