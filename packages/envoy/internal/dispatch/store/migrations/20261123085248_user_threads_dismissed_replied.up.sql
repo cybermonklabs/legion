@@ -8,8 +8,8 @@
 -- the state does not list.
 --
 -- A row can carry a dismissal and a null replied_at: a dismissal by name reads the threads the
--- request names in no state (inboxDismissNamedThreads), so it can mark a thread nobody else wrote
--- in. user_threads_dismissed (20261105093503) is partial on dismissed_at alone, so it holds those
+-- request names in no state (inboxDismissNamedThreads), so it can mark a thread nobody else has
+-- written in since they took part. user_threads_dismissed (20261105093503) is partial on dismissed_at alone, so it holds those
 -- rows too. A page read through it walks every such row newer than the page and reads each one's
 -- table row to test replied_at, then drops it.
 --

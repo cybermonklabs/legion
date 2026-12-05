@@ -87,9 +87,10 @@ var myRepliesOwner = `
 // "Dismissed" is `replied_at is not null and dismissed_at is not null`, the predicate of
 // user_threads_dismissed_replied (migration 20261123085248): every dismissed thread the Inbox
 // state could list. What it leaves out is a thread the person dismissed by request that nobody
-// else wrote in, a row a dismissal by name can mark while its replied_at is still null
-// (inboxDismissNamedThreads narrows to no state). user_threads_record clears the mark when
-// somebody else writes again (migration 20261105093501), so no read compares the two marks.
+// else has written in since they took part, a row a dismissal by name can mark while its
+// replied_at is still null (inboxDismissNamedThreads narrows to no state). user_threads_record
+// clears the mark when somebody else writes again (migration 20261105093501), so no read compares
+// the two marks.
 var (
 	myRepliesUnread    = myRepliesOwner + ` and u.unread`
 	myRepliesInbox     = myRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`

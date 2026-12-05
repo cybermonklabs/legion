@@ -321,7 +321,7 @@ func itemProjections() []projection {
 			pastBound: `select count(*) from ` + blocks + ` b where not ` + graphstore.AddressFitsSQL(`b.node_id`),
 			unmarked: `
 		select count(*) from ` + blocks + ` b
-		where not exists (select 1 from ` + blockNodes + ` bn where bn.` + item.column + ` = b.` + item.column + ` and bn.block_id = b.block_id)
+		where ` + refs.ItemBlockHasNoNode(refs.ItemKind(item.kind), "b") + `
 		  and ` + graphstore.AddressFitsSQL(`b.node_id`),
 			populations: createdPopulations(blocks+` b join `+blockJoin, `b.created_at`, `true`),
 			narrowings: []narrowing{{
@@ -344,8 +344,7 @@ func itemProjections() []projection {
 		select count(*) from ` + links + ` r where not ` + graphstore.AddressFitsSQL(`r.from_node`) + ` or not ` + graphstore.AddressFitsSQL(`r.to_id`),
 			unmarked: `
 		select count(*) from ` + links + ` r
-		where not exists (select 1 from ` + linkNodes + ` rn where rn.` + item.column + ` = r.` + item.column + ` and rn.block_id = r.block_id
-		                  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
+		where ` + refs.ItemLinkHasNoNode(refs.ItemKind(item.kind), "r") + `
 		  and ` + graphstore.AddressFitsSQL(`r.from_node`) + ` and ` + graphstore.AddressFitsSQL(`r.to_id`),
 			populations: createdPopulations(links+` r join `+linkJoin, `r.created_at`, `true`),
 			emptyAgrees: true,
