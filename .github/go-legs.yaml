@@ -18,7 +18,7 @@
 # leg's tests run; which readings are errors that stop a leg and which are warnings it works
 # through is written in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 # (a package in no place or two, the legs and the matrix, `unlisted`) and
-# #why-internaldaemons-tests-run-in-three-legs (the groups of a split package's tests). A leg sees
+# #why-internaldaemons-tests-run-in-four-legs (the groups of a split package's tests). A leg sees
 # only its own job, so .github/scripts/ci_job_reads.py's hold_daemon_legs and hold_envoy_legs,
 # which the changes job imports, hold each module's job keys to the jobs whose legs run
 # (daemon-go and daemon-go-race; envoy-go and envoy-go-race) beside `elsewhere`, `unlisted` and
@@ -172,13 +172,15 @@ packages/daemon:
       - internal/capabilities                   # 10 s
       - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
-  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
-  # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
-  # one leg of it alone was the job's time; the four others are leg 4, whose time is
-  # internal/launcher's.
+  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in four
+  # legs, 1-3 and 5, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml),
+  # since one leg of it alone was the job's time and three groups held a leg over 13 minutes of job
+  # at the 90th percentile: the four groups model 422 s each, serial tests' sum plus parallel tests'
+  # sum over 4, where three model 562 s each at the same times. The four others are leg 4, whose
+  # time is internal/launcher's.
   daemon-go-race:
     1:
-      - internal/daemon: 1                      # 537 s whole; 293, 260 and 218 s a group in run 45678673783
+      - internal/daemon: 1                      # 537 s whole
     2:
       - internal/daemon: 2
     3:
@@ -188,6 +190,8 @@ packages/daemon:
       - internal/intake                         # 235 s
       - internal/sessionproxy                   # 8 s
       - internal/shimwire                       # 2 s
+    5:
+      - internal/daemon: 4
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/textcheck: text-checks

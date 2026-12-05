@@ -16,7 +16,7 @@ go test step pipes what this prints to xargs:
 
 The rules the legs and the groups keep, and what is refused as an error and what passes with a
 warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
-#why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
+#why-internaldaemons-tests-run-in-four-legs. In short: every package of the module in exactly one
 place of the file, every top-level test of a split package in exactly one group, and a leg that
 runs a group runs that package alone. A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs

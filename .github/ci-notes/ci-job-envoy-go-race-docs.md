@@ -27,7 +27,7 @@ floor of the leg that holds it. A fourth leg would move nothing.
 
 The groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`, one group per leg, and
 the rules they keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
+[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-four-legs).
 
 Two things this lane needs that the daemon's did not:
 
