@@ -86,11 +86,11 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            # The test kits are on the list because 13 files of Dispatch's test helper packages
-            # that are not _test.go files import them: benchtime/buffers.go,
-            # docs/docstest/docstest.go, githubapp/githubapptest/request_timeout.go,
-            # mergewindow/mergewindowtest/harness.go, seven of store/storetest and two of
-            # textversions/textversionstest.
+            # The test kits are on the list because 14 files of Dispatch's test helper packages
+            # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
+            # benchtime/buffers.go, docs/docstest/docstest.go,
+            # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
+            # seven of store/storetest and two of textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
@@ -98,6 +98,7 @@ linters:
             - github.com/sjawhar/envoy/internal/explaintest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/clock/clocktest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/githubtest$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testnats$ # shared test kit: only Dispatch's test helper packages import it
     forbidigo:
       # With type information forbidigo reads a selector as <package name>.<type>.<name>, a
       # pointer taken off, beside the package's import path, so the pattern names bus.Client's
@@ -200,9 +201,6 @@ linters:
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^internal/dispatch/agentstream/agentstreamtest/agentstreamtest\.go$ # testnats: dispatch://INFRA-7349
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(testnats)'
       - path: ^internal/dispatch/api/message_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
