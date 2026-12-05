@@ -148,9 +148,27 @@ A child may wait on a sibling's merge in the same repository: release it with `-
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
-child's first phase starts, the architect above it keeps the child.
+gate and asks you nothing.
+The architect above it reviews the child's first spec and Verification before release.
+For later versions, the child's architect compares with the newest child version the parent approved.
+Parent review is required for:
+
+- an added or removed requirement, or a change in its meaning.
+
+- added work outside the parent's spec, or parent-required work dropped from the child's scope.
+
+- a removed or weakened check serving a requirement.
+
+Adding or strengthening a check does not itself require parent review.
+The child's architect decides and asks the parent when uncertain.
+For required review, it notifies the parent.
+Work with that version and worker notification wait for an approving `Spec review of` comment.
+Otherwise, it immediately notifies affected phase holders, naming the version and what changed.
+It sends the parent no message about that version.
+A root reviews against its approved spec.
+A child reviewing a grandchild uses its current spec, or its newest parent-approved spec while required parent review is pending.
+A question only you can answer goes up to the root's architect, which asks it on the root.
+Until the child's first phase starts, the architect above it keeps the child.
 
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its

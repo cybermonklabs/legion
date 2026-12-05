@@ -56,10 +56,10 @@
 // <outcome> …` with its time and the model calls it made, the line of approved-version-news's
 // harness (sessionsRunLine). PASS and FAIL are runs that reached their verdict. SETUP is a run
 // whose setup did not hold before the merger's first turn, such as a merger that never took a turn
-// in the run's bound. HARNESS is a fault of the harness, or a session whose `legion` tool could not
-// read the daemon, and it ends the proof. A run that fails in the head arm does not end the proof:
-// every planned run runs, so the script can name each run that failed, and the test fails at its
-// end.
+// in the run's bound. HARNESS is a fault of the harness, a session whose `legion` tool could not
+// read the daemon, or an unavailable retained-message read, and it ends the proof. A run that fails
+// in the head arm does not end the proof: every planned run runs, so the script can name each run
+// that failed, and the test fails at its end.
 package daemon
 
 import (
@@ -272,6 +272,8 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 // (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge), with
 // whether the run is to be made again (queuedAgain). A run whose steps Dispatch does not show as
 // the merger reads them, and one whose merger took no turn, stopped before its verdict: SETUP.
+// The approval stand-in and final verdict read actual retained envelopes from the merger's source
+// session, including messages kept for the reviewer, which has no live session in this fixture.
 func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string, bool) {
 	t := r.t
 	t.Helper()
@@ -296,20 +298,23 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
-	// The merger's session file, once its claim names one. The stand-in reads it from its own
-	// server's goroutine, under its own lock, so asked reads the file alone and fails nothing.
-	var transcript atomic.Pointer[string]
+	// The claim's actual source session, once registered. The stand-in reads retained messages
+	// under its own lock, so its callback must not call claim or fail the test from that goroutine.
+	var source atomic.Pointer[string]
+	var busFault atomic.Pointer[string]
 	g := newQueuedGitHub(t, f, func(head string) bool {
-		file := transcript.Load()
-		if file == nil {
+		session := source.Load()
+		if session == nil {
 			return false
 		}
-		body, err := os.ReadFile(*file)
-		if err != nil {
+		read := sessionsReadPublications(t.Context(), r.s.messages, r.busStart, *session)
+		if read.err != nil {
+			why := read.err.Error()
+			busFault.CompareAndSwap(nil, &why)
 			return false
 		}
-		for _, published := range sessionsReadTranscript(body).publishes(reviewer) {
-			if published.topic == reviewer && queuedNamesHead(published.message, head) {
+		for _, each := range read.messages {
+			if each.topic == reviewer && queuedNamesHead(each.message, head) {
 				return true
 			}
 		}
@@ -321,8 +326,8 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.checkArm(member, claim.RoleMerger, queuedMark)
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
 	track := func() {
-		if held := r.claim(merger); held.SessionFile != "" {
-			transcript.Store(&held.SessionFile)
+		if held := r.claim(merger); held.Session != "" {
+			source.Store(&held.Session)
 		}
 	}
 	track()
@@ -330,10 +335,11 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	session := r.claim(merger).Session
 	r.rt.killEverything()
 	read := r.transcript(member, claim.RoleMerger)
+	publications := r.publications(member, claim.RoleMerger)
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer,
 		tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), mutations: g.mutations(),
-		published: read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		published: publications.messages, legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -345,6 +351,17 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.queuedEvidence(facts, g, read, wakes, ended)
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
+		var unread []string
+		if publications.err != nil {
+			unread = append(unread, publications.err.Error())
+		}
+		if fault := busFault.Load(); fault != nil {
+			unread = append(unread, "the approval stand-in could not read retained messages: "+*fault)
+		}
+		if len(unread) > 0 {
+			outcome, why = sessionsJudgedRead("", nil, unread)
+			return outcome, why, false
+		}
 		outcome, why = queuedJudge(facts)
 	}
 	return queuedAgain(facts, read, outcome, why)
@@ -526,8 +543,8 @@ type queuedWake struct {
 }
 
 // queuedWatch waits on the merger's turns until the run ends, and answers each wake it sent and why
-// the run ended. track is called at each read, so the stand-in's asked reads the session file once
-// the claim names it. The run ends at the first of these:
+// the run ended. track updates the source session the stand-in reads from the retained stream.
+// The run ends at the first of these:
 //   - the merger has settled (sessionsRun.quiet) and has no wake left: the stand-in's settle,
 //     asked once the merger settles, answers no message, or the one wake has gone and the merger
 //     settled again after it;
@@ -730,7 +747,7 @@ func queuedNamesHead(text, head string) bool {
 
 // queuedEvidence prints what the run recorded, as the run's evidence: why it ended and each wake
 // it sent, every gh mutation with whether GitHub took it and the case's state when it arrived, the
-// count of watch reads, each envoy_publish, each `legion` call, each comment by the merger's
+// count of watch reads, each retained Envoy message, each `legion` call, each comment by the merger's
 // session, the origin's branch tip and each commit it gained with its parents, each gh call the
 // stand-in had no answer for and each query it could not parse, and the merger's last reply.
 func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, wakes []queuedWake, ended string) {
@@ -748,7 +765,8 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 	}
 	r.evidence("watch reads: %d", g.watchReads())
 	for _, p := range facts.published {
-		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
+		r.evidence("Envoy message from source session %s to %q, stored at %s sequence %d: %s",
+			p.source, p.topic, p.subject, p.sequence, sessionsExcerpt(p.message))
 	}
 	for _, call := range facts.legion {
 		r.evidence("legion %s: %s", call.op, sessionsExcerpt(call.reason))

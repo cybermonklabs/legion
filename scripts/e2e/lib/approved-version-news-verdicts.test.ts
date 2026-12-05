@@ -387,32 +387,32 @@ describe("the plan check", () => {
     expect(checkPlan(fullPlan)).toEqual({ code: 0, err: "" });
   });
 
-  test("fails naming off, which a plan makes in the head arm alone with no measurement", () => {
+  test("fails naming a4, which a plan makes in the head arm alone with no measurement", () => {
     expect(checkPlan(headPlan)).toEqual({
       code: 1,
-      err: "FAIL plan: the driver's plan of a full run makes off in the head arm alone (head), and head_only holds no measurement that retired its base arm\n",
+      err: "FAIL plan: the driver's plan of a full run makes a4 in the head arm alone (head), and head_only holds no measurement that retired its base arm\n",
     });
   });
 
-  test("fails naming a4, whose base arm a plan gives back while head_only holds its measurement", () => {
+  test("fails naming answers, whose base arm a plan gives back while head_only holds its measurement", () => {
     const text = plan(
       [
         ["a4", a4, "head base"],
         ["off", off, "head base"],
-        ["answers", answers, "head"],
+        ["answers", answers, "head base"],
       ],
       3
     );
     expect(checkPlan(text)).toEqual({
       code: 1,
-      err: "FAIL plan: the driver's plan of a full run makes a4 in both arms (head base), and head_only holds a measurement that retired its base arm\n",
+      err: "FAIL plan: the driver's plan of a full run makes answers in both arms (head base), and head_only holds a measurement that retired its base arm\n",
     });
   });
 
   test("fails naming answers, a step of head_only the plan does not make", () => {
     const text = plan(
       [
-        ["a4", a4, "head"],
+        ["a4", a4, "head base"],
         ["off", off, "head base"],
       ],
       3
@@ -432,13 +432,11 @@ part_two_deadline`);
   return run.out.trim();
 }
 
-// The driver's deadline counts the runs its plan makes: nine minutes a run and twenty more. A full
-// run makes a4 and answers three times each in the head arm and off three times in each arm, 12
-// runs; one that counted a retired base arm too would allow 15 or 18. A pick of a retired base arm
-// counts that arm alone.
+// The deadline counts nine minutes per run and twenty more. A full run makes a4 and off three
+// times per arm and answers three times in head: fifteen runs. A pick counts only its own runs.
 describe("part two's deadline", () => {
-  test("counts no base run of a4 or answers in a full run", () => {
-    expect(partTwoDeadline()).toBe(`${12 * 9 + 20}m`);
+  test("counts both a4 arms and no answers base run in a full run", () => {
+    expect(partTwoDeadline()).toBe(`${15 * 9 + 20}m`);
   });
 
   for (const [step, word] of [
@@ -727,7 +725,7 @@ function finishRun(body: string, verdict = "") {
 ${helperGuard}
 . ${JSON.stringify(join(import.meta.dir, "run-verdict.sh"))}
 ${fn("finish")}
-parts=one base_tree='' prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
+parts=one base_tree='' prompts_tree='' a4_prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
 verdict=${JSON.stringify(verdict)} version_news_evidence=/evidence version_news_started=$SECONDS check=driver
 trap finish EXIT
 ${body}`,

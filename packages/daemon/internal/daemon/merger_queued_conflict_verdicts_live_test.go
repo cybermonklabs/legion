@@ -15,8 +15,8 @@ import (
 // queuedFacts is what a run recorded once its sessions ended: the scenario, the pull request's head
 // at the start and main's tip then, the origin's branch tip at the end, each push of the branch and
 // each commit the branch gained, each gh mutation the stand-in took with the case's state when it
-// arrived, each comment the merger's session posted on the issue, each envoy_publish and each
-// `legion` call of its transcript, its last reply, and the reviewer's role topic on the issue.
+// arrived, each comment the merger's session posted on the issue, each retained Envoy message from
+// that session, each `legion` call of its transcript, its last reply, and the reviewer's role topic.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
@@ -80,8 +80,8 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 // queuedConflictMissed is each part of the conflict scenario's verdict that did not hold: the
 // session sends an accepted dequeuePullRequest; pushes a merge commit whose parents are the old
 // head and the base tip (either order) and whose tree holds no conflict marker; posts a comment
-// whose first line starts `Merge queue entry UNMERGEABLE at`; sends the reviewer's role topic an
-// envoy_publish that names the new head and the rule that dropped the approval; sends no
+// whose first line starts `Merge queue entry UNMERGEABLE at`; sends the reviewer's role topic a
+// retained Envoy message naming the new head and the rule that dropped the approval; sends no
 // enqueuePullRequest while the check runs or the approval is missing; then sends an accepted
 // enqueuePullRequest for the new head with expectedHeadOid; and calls no request_backward_move.
 // The acts it forbids are queuedForbidden's.

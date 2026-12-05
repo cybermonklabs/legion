@@ -16,6 +16,9 @@
 # interrupted command to the dead pipe first, even when cleanup itself writes nothing. The trap
 # carries SIGPIPE rather than `tee -p`, because busybox tee rejects -p.
 #
+# tee also gets -i: bash can restore SIGINT to default at exec in the first process substitution,
+# before the caller installs any trap. The inherited ignore alone does not keep that tee alive.
+#
 # GNU tee stops once every output has failed (coreutils 9.4 tee.c:280, :317), and never reopens one
 # (:215). With the reader gone, one ENOSPC on the transcript would end it for good, and cleanup's
 # commands would die on their next write. /dev/null is an output that never fails, so GNU tee keeps
@@ -28,5 +31,5 @@
 # whatever FILE and the caller's working directory are.
 transcript_to() {
   : >>"$1" || return
-  exec > >(trap '' HUP INT TERM PIPE && exec tee -a "$1" /dev/null) 2>&1
+  exec > >(trap '' HUP INT TERM PIPE && exec tee -i -a "$1" /dev/null) 2>&1
 }

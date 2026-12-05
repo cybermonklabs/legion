@@ -176,12 +176,19 @@ const newsMarks = sessionsLines.flatMap((line) => {
   const mark = /^\s*sessions\w*Mark\s*=\s*"(.*)"\s*$/.exec(line);
   return mark === null ? [] : [mark[1]];
 });
+// a4's rule mark: the text of the sessionsReviewRule constant of the same driver, which the script
+// finds a4's base by, read in the form the script reads it ("" where the driver writes none).
+const reviewRuleForm = /^\s*sessionsReviewRule\s*=\s*"(.*)"\s*$/;
+const reviewRuleLine = sessionsLines.find((line) => reviewRuleForm.test(line)) ?? "";
+const reviewRule = reviewRuleForm.exec(reviewRuleLine)?.[1] ?? "";
 // The two prompt files part two's base arm takes in the scratch checkout, a prompt with no news
-// mark, and the same prompt with every news mark after it.
+// mark, the same prompt with every news mark after it, and that one with a4's rule mark after
+// them.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const workerPrompt = join(promptsDir, "go", "worker-common.md");
 const unmarked = "a base prompt\n";
 const marked = `${unmarked}${newsMarks.map((mark) => `${mark}\n`).join("")}`;
+const ruled = `${marked}${reviewRule}\n`;
 // What the script's refusal of a history with no base says to do.
 const remedy =
   "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>";
@@ -233,10 +240,18 @@ type Scratch = {
  * starts, and answers each commit a test names, by name. */
 type History = (scratch: Scratch, base: string) => Record<string, string>;
 
-/** The base, then the commit that adds the news marks to a prompt file, which is HEAD. */
+/** The base, then the commit that adds the news marks and a4's rule mark to a prompt file, which
+ * is HEAD, so a4's base is the base too. */
 const markAdded: History = ({ commit }, base) => ({
   base,
-  mark: commit("the change", { [workerPrompt]: marked }),
+  mark: commit("the change", { [workerPrompt]: ruled }),
+});
+
+/** The base, then the commit that adds the news marks alone, which is HEAD: no commit adds a4's
+ * rule mark. */
+const noRule: History = ({ commit }, base) => ({
+  base,
+  mark: commit("the change adds the news marks alone", { [workerPrompt]: marked }),
 });
 
 /** The base alone: no commit adds a news mark. */
@@ -251,16 +266,33 @@ const shallowAtMark: History = (scratch, base) => {
   return commits;
 };
 
+/** A history whose news marks the clone holds the base of, and whose first commit that adds a4's
+ * rule mark has no parent in the clone. The change adds the news marks on the base (mark), a side
+ * commit on the base adds the rule mark to another prompt file (rule), HEAD merges the two, and
+ * .git/shallow names rule, as a clone cut at it would. The base stays in the clone through mark,
+ * so only a4's base is lost. */
+const shallowAtRule: History = ({ checkout, git, commit }, base) => {
+  const mark = commit("the change adds the news marks", { [workerPrompt]: marked });
+  git("checkout", "-q", "-b", "side", base);
+  const rule = commit("a side commit adds a4's rule mark", {
+    [reviewerPrompt]: `${unmarked}${reviewRule}\n`,
+  });
+  git("checkout", "-q", "-");
+  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", rule);
+  writeFileSync(join(checkout, ".git", "shallow"), `${rule}\n`);
+  return { base, mark, rule };
+};
+
 /** A history whose first commit that adds a news mark adds the second mark sessions_file names
- * alone (c1), and whose next commit adds the rest (c2), which is HEAD. The real history adds them
- * the other way round (b537812fb5 the architect's, then 843864d305 the worker's), so this one shows
- * that the base follows the first adder of any mark, not the first mark's adder, whose parent here
- * is c1. */
+ * alone (c1), and whose next commit adds the rest and a4's rule mark (c2), which is HEAD. The real
+ * history adds them the other way round (b537812fb5 the architect's, then 843864d305 the worker's),
+ * so this one shows that the base follows the first adder of any mark, not the first mark's adder,
+ * whose parent here is c1. */
 const secondMarkFirst: History = ({ commit }, c0) => {
   const c1 = commit("the change adds the second news mark", {
     [workerPrompt]: `${unmarked}${newsMarks[1]}\n`,
   });
-  const c2 = commit("the change adds the other news marks", { [workerPrompt]: marked });
+  const c2 = commit("the change adds the other news marks", { [workerPrompt]: ruled });
   return { c0, c1, c2 };
 };
 
@@ -288,19 +320,21 @@ const unreadMark: History = (scratch, base) => {
   };
 };
 
-/** A branch merged forward: main adds the news marks after c0 (c1) and moves on (c2), which
- * origin/main names; the branch forks at c0, makes a commit of its own, and merges c2 forward,
- * and HEAD is that merge. */
+/** A branch merged forward past main's change of a4's rule: main adds the news marks after c0
+ * (c1), then adds a4's rule mark (c2), as this change does once it merges, and moves on (c3), which
+ * origin/main names; the branch forks at c0, makes a commit of its own, and merges c3 forward, and
+ * HEAD is that merge. Its merge base with origin/main, c3, carries the rule mark. */
 const mergedForward: History = ({ git, commit }, c0) => {
   const c1 = commit("main adds the news marks", { [workerPrompt]: marked });
-  const c2 = commit("main moves on", {
+  const c2 = commit("main adds a4's rule mark", { [workerPrompt]: ruled });
+  const c3 = commit("main moves on", {
     [reviewerPrompt]: `${unmarked}a later sentence of main's\n`,
   });
-  git("update-ref", "refs/remotes/origin/main", c2);
+  git("update-ref", "refs/remotes/origin/main", c3);
   git("checkout", "-q", "-b", "branch", c0);
   commit("the branch's own change", { "branch-change": "the branch's own change\n" });
-  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c2);
-  return { c0, c1, c2 };
+  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c3);
+  return { c0, c1, c2, c3 };
 };
 
 /**
@@ -425,6 +459,10 @@ case " $* " in
     cp "$key" "$seen/first"
     printf '%s\\n' "$APPROVED_VERSION_NEWS_BASE_COMMIT" >"$seen/base-commit"
     cp -R "$APPROVED_VERSION_NEWS_BASE_PROMPTS" "$seen/base-prompts"
+    if [ -n "\${APPROVED_VERSION_NEWS_A4_BASE_PROMPTS:-}" ]; then
+      printf '%s\\n' "$APPROVED_VERSION_NEWS_A4_BASE_COMMIT" >"$seen/a4-base-commit"
+      cp -R "$APPROVED_VERSION_NEWS_A4_BASE_PROMPTS" "$seen/a4-base-prompts"
+    fi
     if [ -n "\${STAND_IN_AWAIT_REFRESH:-}" ]; then
       for _ in $(seq 1 300); do
         [ "$(<"$key")" = "$(<"$seen/first")" ] || break
@@ -490,8 +528,7 @@ printf '%s' "$token"
   };
 }
 
-const a4Head = retired[0].headOnly;
-const answersHead = retired[1].headOnly;
+const answersHead = retired[0].headOnly;
 const noControl = "(no control: the base arm passed every run that reached its assertion)";
 // The driver's plan of each pick below, as pickSessions makes it from the plan of a full run.
 const basePlan = plan(
@@ -504,7 +541,7 @@ const basePlan = plan(
 );
 const onePlan = plan(
   [
-    ["a4", a4, "head"],
+    ["a4", a4, "head base"],
     ["off", off, "head base"],
     ["answers", answers, "head"],
   ],
@@ -524,6 +561,7 @@ gitHost.describe("the script's run of both parts", () => {
   test("reads PASS for a full run, which picks nothing", () => {
     const run = bothPartsRun({}, { full: fullPlan }, [
       ...runsOf(a4, "head", passed, passed, passed),
+      ...runsOf(a4, "base", failed, failed, failed),
       ...runsOf(off, "head", passed, passed, passed),
       ...runsOf(off, "base", failed, failed, failed),
       ...runsOf(answers, "head", passed, passed, passed),
@@ -531,7 +569,7 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
     expect(run.last).toEndWith(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3 ${a4Head}; off head 3/3, base 0/3 (control bites); answers head 3/3 ${answersHead}; model calls: 12)`
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3, base 0/3 (control bites); off head 3/3, base 0/3 (control bites); answers head 3/3 ${answersHead}; model calls: 15)`
     );
     // The plan check's build is the run's one: each part's driver check takes it and builds none.
     expect(run.out.match(/^ {3}built .+\.test from /gm)).toHaveLength(1);
@@ -558,13 +596,13 @@ gitHost.describe("the script's run of both parts", () => {
   test("reads MEASURED, not PASS, for APPROVED_VERSION_NEWS_STEP=a4, naming each step and arm it left out", () => {
     const run = bothPartsRun(
       { APPROVED_VERSION_NEWS_STEP: "a4" },
-      { full: fullPlan, pick: plan([["a4", a4, "head"]], 3) },
-      runsOf(a4, "head", passed, passed, passed)
+      { full: fullPlan, pick: plan([["a4", a4, "head base"]], 3) },
+      [...runsOf(a4, "head", passed, passed, passed), ...runsOf(a4, "base", failed, failed, failed)]
     );
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: MEASURED in \d+s \(/);
     expect(run.last).toContain(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=a4, leaving out off head, off base, answers head: a4 head 3/3 ${a4Head}; model calls: 3, evidence: `
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=a4, leaving out off head, off base, answers head: a4 head 3/3, base 0/3 (control bites); model calls: 6, evidence: `
     );
   }, 60_000);
 
@@ -574,6 +612,7 @@ gitHost.describe("the script's run of both parts", () => {
       { full: fullPlan, pick: onePlan },
       [
         ...runsOf(a4, "head", passed),
+        ...runsOf(a4, "base", failed),
         ...runsOf(off, "head", passed),
         ...runsOf(off, "base", failed),
         ...runsOf(answers, "head", passed),
@@ -582,7 +621,7 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: MEASURED in \d+s \(/);
     expect(run.last).toContain(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_RUNS=1, with 1 run of each arm in place of 3: a4 head 1/1 ${a4Head}; off head 1/1, base 0/1 (control bites); answers head 1/1 ${answersHead}; model calls: 4, evidence: `
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_RUNS=1, with 1 run of each arm in place of 3: a4 head 1/1, base 0/1 (control bites); off head 1/1, base 0/1 (control bites); answers head 1/1 ${answersHead}; model calls: 5, evidence: `
     );
   }, 60_000);
 
@@ -597,18 +636,18 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.out).not.toContain("approved version news e2e: MEASURED");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at part-two after \d+s \(/);
     expect(run.last).toContain(
-      "part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=off, leaving out a4 head, answers head: off head 1/2, base 0/0 (base did not run); model calls: 2, evidence: "
+      "part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=off, leaving out a4 head, a4 base, answers head: off head 1/2, base 0/0 (base did not run); model calls: 2, evidence: "
     );
   }, 60_000);
 
   // The script keeps no table of part two's steps: a step the driver's plan adds is counted in
-  // each arm the plan makes it in, and a plan that gives a4 its base arm back, while head_only
-  // still holds the measurement that retired it, fails the run at the plan check, naming a4.
+  // each arm the plan makes it in. A plan that gives answers its retired base arm back fails
+  // the plan check, naming answers.
   test("counts each arm of a step the driver's plan adds", () => {
     const extra = "extra-a-step-the-driver-added";
     const withExtra = plan(
       [
-        ["a4", a4, "head"],
+        ["a4", a4, "head base"],
         ["off", off, "head base"],
         ["answers", answers, "head"],
         ["extra", extra, "head base"],
@@ -617,6 +656,7 @@ gitHost.describe("the script's run of both parts", () => {
     );
     const run = bothPartsRun({}, { full: withExtra }, [
       ...runsOf(a4, "head", passed, passed, passed),
+      ...runsOf(a4, "base", failed, failed, failed),
       ...runsOf(off, "head", passed, passed, passed),
       ...runsOf(off, "base", failed, failed, failed),
       ...runsOf(answers, "head", passed, passed, passed),
@@ -626,16 +666,16 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
     expect(run.last).toContain(
-      `; answers head 3/3 ${answersHead}; extra head 3/3, base 2/3 (control bites); model calls: 18)`
+      `; answers head 3/3 ${answersHead}; extra head 3/3, base 2/3 (control bites); model calls: 21)`
     );
   }, 60_000);
 
-  test("fails at the plan check, naming a4, where the driver's plan gives a4 its base arm back", () => {
+  test("fails at the plan check, naming answers, where the driver's plan gives answers its base arm back", () => {
     const back = plan(
       [
         ["a4", a4, "head base"],
         ["off", off, "head base"],
-        ["answers", answers, "head"],
+        ["answers", answers, "head base"],
       ],
       3
     );
@@ -645,7 +685,7 @@ gitHost.describe("the script's run of both parts", () => {
     ]);
     expect(run.code).toBe(1);
     expect(run.out).toContain(
-      "FAIL plan: the driver's plan of a full run makes a4 in both arms (head base), and head_only holds a measurement that retired its base arm\n"
+      "FAIL plan: the driver's plan of a full run makes answers in both arms (head base), and head_only holds a measurement that retired its base arm\n"
     );
     expect(run.last).toMatch(/^approved version news e2e: FAIL at plan after \d+s \(/);
   }, 60_000);
@@ -666,9 +706,10 @@ gitHost.describe("the script's run of both parts", () => {
   }, 60_000);
 });
 
-// A full run's part two: every head run passes, and off's base runs fail at their assertion.
+// A full run's part two: every head run passes, and a4's and off's base assertions fail.
 const fullRun = [
   ...runsOf(a4, "head", passed, passed, passed),
+  ...runsOf(a4, "base", failed, failed, failed),
   ...runsOf(off, "head", passed, passed, passed),
   ...runsOf(off, "base", failed, failed, failed),
   ...runsOf(answers, "head", passed, passed, passed),
@@ -872,21 +913,16 @@ function controlRun(history: History) {
   return { code: result.exitCode, out, last: out.trimEnd().split("\n").at(-1) ?? "", commits };
 }
 
-// The base part two's base arm and part one's negative control run against where no
-// --base-commit names one: the first parent of the first commit in HEAD's history that adds a news
-// mark. In a branch merged forward past main's commit that adds the marks, the base is that
-// commit's parent, which carries none, while the merge base of HEAD and origin/main, the base
-// before this rule, carries them: the first test shows both, so it fails on the old rule. Where
-// the first commit that adds a mark adds the second mark sessions_file names, and a later one the
-// first, the base is the first one's parent, and not the parent of the first mark's adder. A
-// history in which no commit adds a mark, and one cut where a shallow clone cuts it, are refused
-// with exit 2, naming the remedies. A driver line that assigns a news mark in a form the script
-// does not read fails the run with exit 1, naming the line, where a read that skipped it passed.
+// off and part one's control retain the historical pre-news base. a4 instead takes the parent of
+// the first commit that adds its rule mark, found as the news base is found, so its base neither
+// moves with origin/main nor carries the rule once main holds it. Both prompt snapshots and commits
+// are checked below, so using the ancient control or the merge base for a4 cannot pass this
+// fixture. Missing history and unreadable mark declarations are refused for either base.
 gitHost.describe("the base", () => {
   /** Each prompt file part two's stand-in driver was given as the base's, by its path in the copy
    * it kept, with its text. */
-  const basePrompts = (dir: string) => {
-    const copy = join(dir, "seen", "base-prompts");
+  const basePrompts = (dir: string, arm = "base-prompts") => {
+    const copy = join(dir, "seen", arm);
     return Object.fromEntries(
       readdirSync(copy, { recursive: true, encoding: "utf8" })
         .filter((path) => statSync(join(copy, path)).isFile())
@@ -894,26 +930,70 @@ gitHost.describe("the base", () => {
     );
   };
 
-  test("is the parent of the first commit that adds a news mark, in a branch merged forward past it", () => {
+  test("is the parent of the first commit that adds a news mark, and a4's the parent of the first that adds its rule mark, in a branch merged forward past both", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, mergedForward);
-    const { c0, c1, c2 } = run.commits;
-    // The test's own control: the old rule's base, the merge base of HEAD and origin/main, is c2,
-    // whose prompts carry the news marks, so a run on that rule fails every check below.
-    expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c2);
-    const mainPrompt = git(run.checkout, "show", `${c2}:${workerPrompt}`);
-    expect(newsMarks.length).toBeGreaterThan(0);
-    for (const mark of newsMarks) expect(mainPrompt).toContain(mark);
+    const { c0, c1, c2, c3 } = run.commits;
+    // The test's own control: the merge base with origin/main, c3, already carries a4's rule mark,
+    // so a4's base read from it would fail the head's arm check in its base arm; c2 alone adds it.
+    expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c3);
+    expect(git(run.checkout, "show", `${c3}:${workerPrompt}`)).toContain(reviewRule);
+    expect(
+      git(run.checkout, "log", "--format=%H", `-S${reviewRule}`, "HEAD", "--", promptsDir)
+    ).toBe(c2);
     expect(run.code).toBe(0);
-    expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
     expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
+    expect(seen(run.dir, "a4-base-commit")).toBe(`${c1}\n`);
+    const a4Prompts = basePrompts(run.dir, "a4-base-prompts");
+    expect(a4Prompts[workerPrompt]).toBe(marked);
+    expect(a4Prompts[reviewerPrompt]).toBe(unmarked);
     const prompts = basePrompts(run.dir);
     expect(Object.keys(prompts).sort()).toEqual([reviewerPrompt, workerPrompt].sort());
     for (const text of Object.values(prompts)) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
+      for (const mark of [...newsMarks, reviewRule]) expect(text).not.toContain(mark);
     }
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
+  }, 60_000);
+
+  test("is refused with exit 2 for a4's base arm, before part one, where no commit in HEAD's history adds a4's rule mark", () => {
+    const run = bothPartsRun(
+      { APPROVED_VERSION_NEWS_STEP: "a4", APPROVED_VERSION_NEWS_ARM: "base" },
+      { full: fullPlan, pick: plan([["a4", a4, "base"]], 3) },
+      runsOf(a4, "base", failed, failed, failed),
+      "PASS",
+      {},
+      noRule
+    );
+    expect(run.code).toBe(2);
+    expect(run.out).toContain("git fetch --unshallow");
+    expect(run.out).not.toContain("== assertions");
+    expect(existsSync(join(run.dir, "seen", "a4-base-commit"))).toBe(false);
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at plan after \d+s \(/);
+  }, 60_000);
+
+  test("is refused with exit 2 for a4's base arm where the clone lacks the parent of the first commit that adds a4's rule mark", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtRule);
+    expect(git(run.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(run.code).toBe(2);
+    expect(run.out).toContain("git fetch --unshallow");
+    expect(run.out).not.toContain("== assertions");
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at plan after \d+s \(/);
+  }, 60_000);
+
+  test("keeps off's historical base without requiring a4's rule mark for an off-only pick", () => {
+    const run = bothPartsRun(
+      { APPROVED_VERSION_NEWS_STEP: "off" },
+      { full: fullPlan, pick: plan([["off", off, "head base"]], 3) },
+      [
+        ...runsOf(off, "head", passed, passed, passed),
+        ...runsOf(off, "base", failed, failed, failed),
+      ],
+      "PASS",
+      {},
+      noRule
+    );
+    expect(run.code).toBe(0);
+    expect(seen(run.dir, "base-commit")).toBe(`${run.commits.base}\n`);
+    expect(existsSync(join(run.dir, "seen", "a4-base-commit"))).toBe(false);
   }, 60_000);
 
   test("is the parent of the first commit that adds any news mark, where that commit adds the second mark", () => {

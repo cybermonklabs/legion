@@ -69,27 +69,34 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 ## Reviewing a child's spec
 
-No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
+Review each child's first spec and Verification before release, whoever wrote them.
+For later versions, the child's architect compares with the newest child version the parent approved.
+Parent review is required when that comparison shows any of these changes:
 
-1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
-   Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
-   Report first if the text omits why data cannot be recovered.
-   Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
-   Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
+- A requirement is added, removed or changed in meaning.
 
-2. Approve or request changes, with a reason either way.
+- Work outside the parent's spec is added, or parent-required work is dropped from the child's scope.
 
-3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
-   then tell the child's architect with `envoy_publish`:
+- A check serving a requirement is removed or weakened.
 
-   ```text
-   Spec review of <child key> v<n> by <parent key>: approved
-   Spec review of <child key> v<n> by <parent key>: changes requested
-   ```
+Adding or strengthening a check does not itself require parent review.
+The child's architect decides whether review is required.
+If uncertain, it asks the parent.
 
-As the child's architect: tell the architect above you of each new version, naming each document and its version;
-tell your workers of it only after its approving comment; answer `changes requested` with a new version.
-A decision only a person can make goes to the architect above you, never into your spec.
+Read `skill://legion-architect/references/child-spec-review.md` before you review a version.
+
+As the child's architect:
+
+1. For required review, send the parent each document and version with `envoy_publish`.
+   Await its approving `Spec review of` comment.
+   Until then, do not work with that version or notify affected phase holders.
+   Then notify those holders, naming the version and what changed.
+   Answer `changes requested` with a new version.
+
+2. Otherwise, proceed immediately and notify affected phase holders, naming the version and what changed.
+   Send no message to the parent about that version.
+
+Send decisions only a person can make to the parent, never into your spec.
 
 ## Across repositories
 

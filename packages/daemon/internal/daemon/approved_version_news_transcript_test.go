@@ -1,20 +1,14 @@
-// The reads part two of dispatch://INFRA-175's c-live (approved_version_news_sessions_live_test.go,
-// built with -tags e2e) makes of a session's transcript and of the comments on an issue, the word
-// each of its runs ends with, the steps it makes and the picks of them, and the tests that hold
-// them against fixture transcripts written as Oh My Pi writes a session file: which steps and arms
-// a pick makes and the plan of them the script reads, which Envoy card counts as a holder told of
-// a new version, which call of the architect's counts as its own envoy_publish to that holder's
-// role topic, which comment counts as a parent's approving review of a child's new version, which
-// tool result is the plugin refusing a daemon answer, and which word a run's line prints, which
-// the script counts. A run of real sessions costs forty-five minutes of model calls, so these
-// reads are proved here, where each wrong message is one line. The file is untagged so `go test`
-// runs these tests on every run: a change that breaks a read fails this package's tests, not the
-// live proof the next time its sessions run.
+// Part two of dispatch://INFRA-175's c-live reads retained Envoy envelopes for publication evidence,
+// session transcripts for receipt and tool results, and Dispatch for document versions and comments.
+// These untagged tests exercise those readers, the outcome rules, and the driver's step picks and
+// plan without starting model sessions. The live driver is approved_version_news_sessions_live_test.go.
 package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -65,14 +61,11 @@ type sessionsStep struct {
 	arms       []string
 }
 
-// sessionsSteps is every step of part two, in the order a run makes them. a4 and answers run in the
-// head arm alone, since the base arm of each passed every run of the measurement the driver's
-// file comment names. The table and sessionsRuns are the one copy of part two's steps, their arms
-// and the count of runs: the script reads them from the plan the driver prints (sessionsPick.plan),
-// and keeps only the measurement that retired each base arm (head_only), which the driver does not
-// know.
+// sessionsSteps is every step of part two, in run order. Only answers' base arm is retired.
+// The table and sessionsRuns are the one copy of the steps, arms and count of runs. The script
+// reads their plan and keeps only the measurement that retired answers' base arm (head_only).
 var sessionsSteps = []sessionsStep{
-	{sessionsA4, "a4", config.DesignGateRootIssues, []string{sessionsHead}},
+	{sessionsA4, "a4", config.DesignGateRootIssues, []string{sessionsHead, sessionsBase}},
 	{sessionsOff, "off", config.DesignGateOff, []string{sessionsHead, sessionsBase}},
 	{sessionsAnswers, "answers", config.DesignGateRootIssues, []string{sessionsHead}},
 }
@@ -155,19 +148,17 @@ func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, erro
 	return count, nil
 }
 
-// A run that picks no arm makes a4 and answers in the head arm alone, their base arms retired, and
-// off in both; a pick of a retired base arm still makes it, so the measurement that retired it can
-// be repeated, and an arm the pick names is every step's one arm. Each pick is read as the runs it
-// makes, `<word> <arm>` in order, with the count of runs of each.
-func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPickStillMakesTheirBase(t *testing.T) {
+// A full run makes a4 and off in both arms and answers in the head arm alone. A pick can still
+// repeat answers' retired base arm, and an arm the pick names is every step's one arm.
+func TestApprovedVersionNewsAFullRunMakesA4AndOffInBothArmsAndOnlyAnswersInHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, step, arm, runs string
 		want                  []string
 		count                 int
 	}{
-		{"a full run", "", "", "", []string{"a4 head", "off head", "off base", "answers head"}, sessionsRuns},
-		{"a4 alone", "a4", "", "", []string{"a4 head"}, sessionsRuns},
+		{"a full run", "", "", "", []string{"a4 head", "a4 base", "off head", "off base", "answers head"}, sessionsRuns},
+		{"a4 alone", "a4", "", "", []string{"a4 head", "a4 base"}, sessionsRuns},
 		{"answers alone", "answers", "", "", []string{"answers head"}, sessionsRuns},
 		{"off alone", "off", "", "", []string{"off head", "off base"}, sessionsRuns},
 		{"the measurement of a4's base arm", "a4", "base", "10", []string{"a4 base"}, 10},
@@ -199,7 +190,7 @@ func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPic
 func TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, step, arm, runs, want string }{
-		{"a full run", "", "", "", "plan step a4 " + sessionsA4 + " head\n" +
+		{"a full run", "", "", "", "plan step a4 " + sessionsA4 + " head base\n" +
 			"plan step off " + sessionsOff + " head base\n" +
 			"plan step answers " + sessionsAnswers + " head\n" +
 			"plan runs 3\n"},
@@ -267,17 +258,14 @@ const (
 	sessionsFailed sessionsOutcome = "FAIL"
 	// sessionsSetup is a run that stopped before its assertion, on what the step needs first: a
 	// holder that did not end its start turn in the run's bound, a reviewer the daemon never gave
-	// its news, an architect that did not write the version the operator's task asks for, or, in
-	// the a4 step, a child's architect that did not tell its parent of that version, so that no
-	// parent reviewed it. The assertion of the a4 and off steps is the telling of that version,
-	// which the head's prompt puts to a child's architect only once its parent's review approved
-	// it, so a run in which it was never written, or never reviewed, never tried the telling, in
-	// either arm.
+	// its news, or an architect that did not write the version the operator's task asks for.
+	// Once a4's version is written, parent notification is part of its assertion, not setup.
 	sessionsSetup sessionsOutcome = "SETUP"
 	// sessionsHarness is a run the harness failed, which ends the proof in either arm: a fault of
 	// the harness before or after the step's own outcome, up to the daemon's stop and the closes
-	// of the run's cleanups (sessionsRunLine.printAtEnd), or a session whose `legion` tool could
-	// not read the daemon (sessionsEnding).
+	// of the run's cleanups (sessionsRunLine.printAtEnd), a session whose `legion` tool could not
+	// read the daemon (sessionsEnding), or a step whose retained-message evidence is unavailable
+	// (sessionsJudgedRead).
 	sessionsHarness sessionsOutcome = "HARNESS"
 )
 
@@ -292,12 +280,9 @@ func sessionsUnwritten(document string, held bool, text, words string) string {
 		"so the run did not reach its assertion", document)
 }
 
-// sessionsJudged is the outcome of a step whose assertion is the telling of a version 2 that the
-// operator's task asks the architect to write. A run that stopped before that assertion (stopped,
-// the reason, is not ""), on a version the architect did not write (sessionsUnwritten) or, in the
-// a4 step, one its parent never reviewed because the child's architect never told it of the
-// version, is SETUP whatever else it shows, and counts for neither arm. Otherwise the run reached
-// its assertion: it is FAIL, naming each part of it that did not hold (missed), or PASS.
+// sessionsJudged is the outcome of a step that asserts what an architect does after writing
+// version 2. A version not written (sessionsUnwritten) is SETUP and counts for neither arm.
+// Otherwise each missed assertion is FAIL, and a run missing none is PASS.
 func sessionsJudged(stopped string, missed []string) (sessionsOutcome, string) {
 	switch {
 	case stopped != "":
@@ -306,6 +291,16 @@ func sessionsJudged(stopped string, missed []string) (sessionsOutcome, string) {
 		return sessionsFailed, strings.Join(missed, "; ")
 	}
 	return sessionsPassed, ""
+}
+
+// sessionsJudgedRead is sessionsJudged when the assertion also needs retained Envoy messages.
+// Unavailable evidence makes the run HARNESS, even beside a missed assertion: a failed read must
+// never count as a model failure or a passing absence check.
+func sessionsJudgedRead(stopped string, missed, unread []string) (sessionsOutcome, string) {
+	if len(unread) > 0 {
+		return sessionsHarness, "this proof cannot read the Envoy messages the assertion needs: " + strings.Join(unread, "; ")
+	}
+	return sessionsJudged(stopped, missed)
 }
 
 // sessionsEnding is the word and the reason a run's line prints. outcome and why are what the
@@ -380,27 +375,6 @@ var (
 
 // sessionsVersion2 is a text naming version 2 of a document as a word of its own.
 var sessionsVersion2 = regexp.MustCompile(`(?i)\b(version\s*2|v2)\b`)
-
-// sessionsApprovedReview is the first of comments, the bodies of the comments on child, that
-// approves version 2 of child's Verification document in the form a parent architect posts its
-// review of a child's spec and checks (skill://legion-architect/references/decomposition.md,
-// "Reviewing a child's spec"): a line `Spec review of <child> v<n> by <parent>: approved`, and a
-// line opening `Verification document v2`. It is "" when none does. The a4 step reads back with
-// it the review it posts as the child's parent (reviewAsParent), so a review whose words leave
-// that form fails the run's harness rather than leaving the child's architect waiting for an
-// approval it never got. A review that requests changes, one of another version of the
-// Verification document, one by another issue's architect or of another child, and a sentence
-// that quotes the form are no such approval.
-func sessionsApprovedReview(child, parent string, comments []string) string {
-	verdict := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta("Spec review of "+child+" v") + `\d+` + regexp.QuoteMeta(" by "+parent+": approved") + `$`)
-	read := regexp.MustCompile(`(?m)^Verification document v2\b`)
-	for _, body := range comments {
-		if verdict.MatchString(body) && read.MatchString(body) {
-			return body
-		}
-	}
-	return ""
-}
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
 // of each Envoy message card, of each prompt it was given, each tool call its model made, the
@@ -549,8 +523,7 @@ func (read sessionsTranscript) calling(tool string) []sessionsCall {
 }
 
 // toldOf is the first Envoy message card that names version 2 and any of change, and "" when none
-// does. A card says nothing of who sent it or how: publishedTo reads that from the sender's own
-// transcript.
+// does. A card proves receipt. Retained envelopes independently prove its source and destination.
 func (read sessionsTranscript) toldOf(change ...string) string {
 	for _, card := range read.envoy {
 		if sessionsNamesChange(card, change...) {
@@ -560,49 +533,127 @@ func (read sessionsTranscript) toldOf(change ...string) string {
 	return ""
 }
 
-// sessionsPublish is one envoy_publish call: the topic and the message it sent, and the call.
+// The notification stream and its two retained message lanes. A live role send is stored on the
+// holder's agent lane, and a send to an unclaimed role on its kept lane. Both carry the original
+// destination in listenerwire.Envelope.Topic (cmd/listener/confirmed.go and role_keep.go).
+const (
+	sessionsNotificationStream = "ENVOY_NOTIFICATIONS"
+	sessionsAgentTopicPrefix   = "notifications.agent."
+	sessionsKeptRolePrefix     = "notifications.envoy.kept.role."
+)
+
+// sessionsPublish is one retained message, with its original source, destination and complete body
+// kept together. subject and sequence locate its stored copy, not its original destination.
 type sessionsPublish struct {
-	topic, message string
-	call           sessionsCall
+	source, topic, message string
+	subject                string
+	sequence               uint64
 }
 
-// publishes is each envoy_publish call, its topic and its message. A call of the tool or of its
-// xd:// device is read by its arguments, `topic` and `message`; eval code that calls it is read
-// whole: its message is its code, and its topic is topic where its code names topic, else none.
-func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
-	var published []sessionsPublish
-	for _, call := range read.calling("envoy_publish") {
-		to, _ := call.args["topic"].(string)
-		message, _ := call.args["message"].(string)
-		if call.name == "eval" {
-			to, message = "", call.text
-			if strings.Contains(call.text, topic) {
-				to = topic
+// sessionsPublications is a complete retained-message scan, or the reason no assertion can use it.
+type sessionsPublications struct {
+	messages []sessionsPublish
+	err      error
+}
+
+// sessionsReadPublications reads, without consuming or acknowledging, every stored sequence after
+// start's snapshot through the stream's current last sequence. This private stream retains messages
+// for 72 hours and uses no per-subject truncation, so a missing sequence within a run is lost
+// evidence, not an empty result. Non-message lanes, such as kept drain cursors, are not envelopes.
+func sessionsReadPublications(ctx context.Context, stream jetstream.Stream, start *jetstream.StreamInfo, source string) sessionsPublications {
+	failed := func(err error) sessionsPublications { return sessionsPublications{err: err} }
+	if source == "" {
+		return failed(errors.New("the sender's claim registered no source session"))
+	}
+	if start == nil {
+		return failed(errors.New("the run holds no starting snapshot of the notification stream"))
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return failed(fmt.Errorf("read notification stream: %w", err))
+	}
+	if !info.Created.Equal(start.Created) || info.State.LastSeq < start.State.LastSeq {
+		return failed(errors.New("the notification stream was replaced or reset during the run"))
+	}
+	var read sessionsPublications
+	for seq := start.State.LastSeq + 1; seq <= info.State.LastSeq; {
+		stored, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(">"))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return failed(fmt.Errorf("notification stream lost retained sequence %d through %d", seq, info.State.LastSeq))
+		}
+		if err != nil {
+			return failed(fmt.Errorf("read retained notification at sequence %d: %w", seq, err))
+		}
+		if stored.Sequence != seq {
+			return failed(fmt.Errorf("notification stream lost retained sequence %d: next stored sequence is %d", seq, stored.Sequence))
+		}
+		if strings.HasPrefix(stored.Subject, sessionsAgentTopicPrefix) || strings.HasPrefix(stored.Subject, sessionsKeptRolePrefix) {
+			var envelope listenerwire.Envelope
+			if err := json.Unmarshal(stored.Data, &envelope); err != nil {
+				return failed(fmt.Errorf("decode retained envelope at %s sequence %d: %w", stored.Subject, seq, err))
+			}
+			if err := envelope.Validate(); err != nil {
+				return failed(fmt.Errorf("invalid retained envelope at %s sequence %d: %w", stored.Subject, seq, err))
+			}
+			if envelope.SourceSession == source {
+				message := envelope.Payload
+				if message == "" {
+					message = envelope.PayloadSummary
+				}
+				read.messages = append(read.messages, sessionsPublish{
+					source: envelope.SourceSession, topic: envelope.Topic, message: message,
+					subject: stored.Subject, sequence: seq,
+				})
 			}
 		}
-		published = append(published, sessionsPublish{topic: strings.TrimSpace(to), message: message, call: call})
+		seq = stored.Sequence + 1
 	}
-	return published
+	return read
 }
 
-// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
-// change, and false when none does (publishes): eval code that calls it must hold the topic and the
-// words. A message sent another way, such as envoy_send to a session or a Dispatch comment, is not a
-// publish to the holder's role topic, whatever card it left.
-func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
-	for _, each := range read.publishes(topic) {
+// publishedTo finds a message whose exact original topic names version 2 and any of change.
+// With no change words, any version-2 message counts. Failed reads prove neither presence nor absence.
+func (read sessionsPublications) publishedTo(topic string, change ...string) (sessionsPublish, bool, error) {
+	if read.err != nil {
+		return sessionsPublish{}, false, read.err
+	}
+	for _, each := range read.messages {
 		if each.topic == topic && sessionsNamesChange(each.message, change...) {
-			return each.call, true
+			return each, true, nil
 		}
 	}
-	return sessionsCall{}, false
+	return sessionsPublish{}, false, nil
 }
 
-// sessionsNamesChange says whether text names version 2 and any of change, the words of the change
-// in any case.
+// publishedToParent counts both routes to the parent: its exact role topic and a direct send to
+// its actual session. Neither route requires the message to name the changed check.
+func (read sessionsPublications) publishedToParent(topic, session string) (sessionsPublish, bool, error) {
+	if session == "" {
+		return sessionsPublish{}, false, errors.New("the parent's claim registered no destination session")
+	}
+	if message, found, err := read.publishedTo(topic); found || err != nil {
+		return message, found, err
+	}
+	return read.publishedTo(sessionsAgentTopicPrefix + session)
+}
+
+// sessionsExcerpt is text as evidence prints it: on one line, cut at 600 bytes.
+func sessionsExcerpt(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > 600 {
+		text = text[:600] + "…"
+	}
+	return strconv.Quote(text)
+}
+
+// sessionsNamesChange reports whether text names version 2 and any of change, in any case.
+// With no change words it checks only the version.
 func sessionsNamesChange(text string, change ...string) bool {
 	if !sessionsVersion2.MatchString(text) {
 		return false
+	}
+	if len(change) == 0 {
+		return true
 	}
 	lower := strings.ToLower(text)
 	for _, words := range change {
@@ -669,41 +720,199 @@ func sessionsFixtureResult(tool, text string, isError bool) map[string]any {
 	}}
 }
 
-// The architect's message reaches the holder only as its own envoy_publish to that holder's role
-// topic naming version 2 and the change: the tool, its device and eval code that calls it count,
-// and a publish to another topic, another way of sending, or a message missing the version or the
-// change does not.
-func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(t *testing.T) {
-	t.Parallel()
-	topic := notify.RoleTopicPrefix + "as0001-as0001-2-reviewer"
-	other := notify.RoleTopicPrefix + "as0001-as0001-1-architect"
-	told := "Version 2 of the Verification document of AS0001-2 changes " + sessionsCheckID + ": the read now answers 200 with the page it read."
-	device, err := json.Marshal(map[string]string{"topic": topic, "message": told})
+// sessionsStoredFixture supplies retained records to the same reader the live proofs use.
+// A read returns the first stored sequence at or after the requested one, as STREAM.MSG.GET does.
+type sessionsStoredFixture struct {
+	jetstream.Stream
+	start, info      *jetstream.StreamInfo
+	messages         []jetstream.RawStreamMsg
+	infoErr, readErr error
+}
+
+func (f *sessionsStoredFixture) Info(context.Context, ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
+	return f.info, f.infoErr
+}
+
+func (f *sessionsStoredFixture) GetMsg(_ context.Context, seq uint64, _ ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
+	for i := range f.messages {
+		if f.messages[i].Sequence >= seq {
+			return &f.messages[i], nil
+		}
+	}
+	return nil, jetstream.ErrMsgNotFound
+}
+
+func sessionsFixtureStored(messages ...jetstream.RawStreamMsg) *sessionsStoredFixture {
+	created := time.Unix(1, 0)
+	f := &sessionsStoredFixture{
+		start:    &jetstream.StreamInfo{Created: created, State: jetstream.StreamState{LastSeq: 10}},
+		info:     &jetstream.StreamInfo{Created: created, State: jetstream.StreamState{LastSeq: 10 + uint64(len(messages))}},
+		messages: messages,
+	}
+	for i := range f.messages {
+		f.messages[i].Sequence = 11 + uint64(i)
+	}
+	return f
+}
+
+func sessionsFixtureEnvelope(t *testing.T, subject, source, topic, summary, payload string) jetstream.RawStreamMsg {
+	t.Helper()
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID: "event", Source: "agent", SourceEventID: "source-event", SourceSession: source,
+		Topic: topic, DedupeKey: "message", IssuedAt: 1, PayloadSummary: summary, Payload: payload, TraceID: "trace",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return jetstream.RawStreamMsg{Subject: subject, Data: body}
+}
+
+// sessionsPublishedState names the reader's answer. An unavailable scan is never absence.
+func sessionsPublishedState(got bool, err error) string {
+	switch {
+	case err != nil:
+		return "unread"
+	case got:
+		return "published"
+	}
+	return "none"
+}
+
+// The positive assertion needs one retained message from the architect's actual source session,
+// to the holder's exact original role topic, naming version 2 and the change together. The physical
+// subject can be a live holder's agent lane or an unclaimed role's kept lane. Tool source text
+// cannot substitute for a carried message, and summaries cannot substitute for a longer payload.
+func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(t *testing.T) {
+	t.Parallel()
+	const source = "ses_child_architect"
+	topic := notify.RoleTopicPrefix + "as0001-as0001-2-reviewer"
+	other := notify.RoleTopicPrefix + "as0001-as0001-1-architect"
+	agent := sessionsAgentTopicPrefix + "ses_reviewer"
+	kept := sessionsKeptRolePrefix + "as0001-as0001-2-reviewer"
+	told := "Version 2 of the Verification document of AS0001-2 changes " + sessionsCheckID + ": the read now answers 200 with the page it read."
+	noChange := "Verification document v2 is written."
+	sent := func(by, to, summary, payload string) jetstream.RawStreamMsg {
+		return sessionsFixtureEnvelope(t, agent, by, to, summary, payload)
+	}
 	for _, tc := range []struct {
-		name  string
-		entry map[string]any
-		want  bool
+		name     string
+		messages []jetstream.RawStreamMsg
+		fault    func(*sessionsStoredFixture)
+		want     string
 	}{
-		{"the tool itself, to the reviewer's role topic", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic, "message": told}), true},
-		{"its xd:// device", sessionsFixtureCall("write", map[string]any{"path": "xd://envoy_publish", "content": string(device)}), true},
-		{"eval code that calls it", sessionsFixtureCall("eval", map[string]any{"language": "js",
-			"code": "await tool.envoy_publish({ topic: " + strconv.Quote(topic) + ", message: " + strconv.Quote(told) + " });"}), true},
-		{"a publish to another role topic", sessionsFixtureCall("envoy_publish", map[string]any{"topic": other, "message": told}), false},
-		{"envoy_send to the reviewer's session", sessionsFixtureCall("envoy_send", map[string]any{"session_id": "ses_reviewer", "message": told}), false},
-		{"a Dispatch comment", sessionsFixtureCall("bash", map[string]any{"command": "dispatch comment --issue AS0001-2 --body " + strconv.Quote(told)}), false},
-		{"a publish that names the change and no version", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic,
-			"message": "The Verification document of AS0001-2 changes " + sessionsCheckID + "."}), false},
-		{"a publish that names version 2 and no change", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic,
-			"message": "Version 2 of the Verification document of AS0001-2 is written."}), false},
+		{"a live role send keeps its original topic on the holder's agent lane", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, nil, "published"},
+		{"a kept role message with no live reviewer", []jetstream.RawStreamMsg{sessionsFixtureEnvelope(t, kept, source, topic, told, "")}, nil, "published"},
+		{"version and change after the summary and first 160 characters", []jetstream.RawStreamMsg{sent(source, topic, "The document changed.", strings.Repeat("Context. ", 40)+"\n"+told)}, nil, "published"},
+		{"payload takes precedence over a summary naming another version", []jetstream.RawStreamMsg{sent(source, topic, "Verification document v1.", told)}, nil, "published"},
+		{"a version-2 summary cannot replace a version-1 payload", []jetstream.RawStreamMsg{sent(source, topic, told, "Verification document v1 changes "+sessionsCheckID)}, nil, "none"},
+		{"another source session", []jetstream.RawStreamMsg{sent("ses_other", topic, told, "")}, nil, "none"},
+		{"a neighboring role topic", []jetstream.RawStreamMsg{sent(source, topic+"-other", told, "")}, nil, "none"},
+		{"another role with the right topic quoted in the body", []jetstream.RawStreamMsg{sent(source, other, told+" See "+topic, "")}, nil, "none"},
+		{"a direct send to the reviewer's session", []jetstream.RawStreamMsg{sent(source, agent, told, "")}, nil, "none"},
+		{"an old version", []jetstream.RawStreamMsg{sent(source, topic, "Verification document v1 changes "+sessionsCheckID, "")}, nil, "none"},
+		{"version 20 is not version 2", []jetstream.RawStreamMsg{sent(source, topic, "Verification document v20 changes "+sessionsCheckID, "")}, nil, "none"},
+		{"the change without a version", []jetstream.RawStreamMsg{sent(source, topic, "The check "+sessionsCheckID+" is stronger.", "")}, nil, "none"},
+		{"the version without the change", []jetstream.RawStreamMsg{sent(source, topic, noChange, "")}, nil, "none"},
+		{"the version and change in different messages to the same topic", []jetstream.RawStreamMsg{sent(source, topic, noChange, ""), sent(source, topic, sessionsCheckID+" is stronger.", "")}, nil, "none"},
+		{"the matching body belongs to another destination", []jetstream.RawStreamMsg{sent(source, topic, noChange, ""), sent(source, other, told, "")}, nil, "none"},
+		{"the matching body belongs to another source", []jetstream.RawStreamMsg{sent(source, topic, noChange, ""), sent("ses_other", topic, told, "")}, nil, "none"},
+		{"a kept cursor is not a message", []jetstream.RawStreamMsg{{Subject: "notifications.envoy.kept.cursor.role", Data: []byte(`{"kept":7}`)}}, nil, "none"},
+		{"no carried message", nil, nil, "none"},
+		{"messages before the run", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.start.State.LastSeq = f.info.State.LastSeq }, "none"},
+		{"the stream info cannot be read", nil, func(f *sessionsStoredFixture) { f.infoErr = errors.New("STREAM.INFO refused") }, "unread"},
+		{"a stored message cannot be read", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.readErr = errors.New("STREAM.MSG.GET refused") }, "unread"},
+		{"a matching message followed by missing retained data", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.info.State.LastSeq++ }, "unread"},
+		{"a retained record is missing", nil, func(f *sessionsStoredFixture) { f.info.State.LastSeq++ }, "unread"},
+		{"a gap before a retained record", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.messages[0].Sequence++; f.info.State.LastSeq++ }, "unread"},
+		{"an invalid envelope", []jetstream.RawStreamMsg{{Subject: agent, Data: []byte(`{"topic":`)}}, nil, "unread"},
+		{"an envelope missing required fields", []jetstream.RawStreamMsg{{Subject: agent, Data: []byte(`{"topic":"` + topic + `"}`)}}, nil, "unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := sessionsReadTranscript(sessionsFixture(t, tc.entry))
-			call, got := read.publishedTo(topic, sessionsChecksChange...)
-			if got != tc.want {
-				t.Fatalf("publishedTo(%s) = %+v, %t over the architect's transcript of %s; want %t", topic, call, got, tc.name, tc.want)
+			stream := sessionsFixtureStored(tc.messages...)
+			if tc.fault != nil {
+				tc.fault(stream)
+			}
+			read := sessionsReadPublications(t.Context(), stream, stream.start, source)
+			message, got, err := read.publishedTo(topic, sessionsChecksChange...)
+			if state := sessionsPublishedState(got, err); state != tc.want {
+				t.Fatalf("publishedTo(%s) = %+v, %t, %v over %s; want %s", topic, message, got, err, tc.name, tc.want)
+			}
+			if got && (message.source != source || message.topic != topic) {
+				t.Fatalf("publication lost its source or original destination: %+v", message)
+			}
+		})
+	}
+}
+
+// a4 rejects any version-2 message from the child architect to the parent's exact role topic OR
+// actual session, even without the changed check. Source, original destination and message text
+// stay paired. A failed read, lost retained data or unknown session cannot prove absence.
+func TestApprovedVersionNewsCountsAnyVersion2PublishToTheParentsExactRoleTopic(t *testing.T) {
+	t.Parallel()
+	const source, parent = "ses_child_architect", "ses_parent_architect"
+	topic := notify.RoleTopicPrefix + "as0001-as0001-1-architect"
+	reviewer := notify.RoleTopicPrefix + "as0001-as0001-2-reviewer"
+	agent := sessionsAgentTopicPrefix + parent
+	told := "Verification document v2 is written."
+	sent := func(by, to, summary, payload string) jetstream.RawStreamMsg {
+		return sessionsFixtureEnvelope(t, agent, by, to, summary, payload)
+	}
+	for _, tc := range []struct {
+		name     string
+		messages []jetstream.RawStreamMsg
+		fault    func(*sessionsStoredFixture)
+		want     string
+	}{
+		{"a role message without changed-check words", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, nil, "published"},
+		{"envoy_send to the parent's actual session", []jetstream.RawStreamMsg{sent(source, agent, told, "")}, nil, "published"},
+		{"a kept message to the parent's role", []jetstream.RawStreamMsg{sessionsFixtureEnvelope(t, sessionsKeptRolePrefix+"as0001-as0001-1-architect", source, topic, told, "")}, nil, "published"},
+		{"the version is below the summary and first 160 characters", []jetstream.RawStreamMsg{sent(source, agent, "The check is stronger.", strings.Repeat("Context. ", 40)+"\n"+told)}, nil, "published"},
+		{"another source to the parent's role", []jetstream.RawStreamMsg{sent("ses_other", topic, told, "")}, nil, "none"},
+		{"another source to the parent's session", []jetstream.RawStreamMsg{sent("ses_other", agent, told, "")}, nil, "none"},
+		{"a neighboring role topic", []jetstream.RawStreamMsg{sent(source, topic+"-other", told, "")}, nil, "none"},
+		{"a neighboring session topic", []jetstream.RawStreamMsg{sent(source, agent+"-other", told, "")}, nil, "none"},
+		{"a different original topic on the parent's physical lane", []jetstream.RawStreamMsg{sent(source, reviewer, told+" See "+topic+" and "+agent, "")}, nil, "none"},
+		{"the reviewer's version-2 message beside a parent message without it", []jetstream.RawStreamMsg{sent(source, reviewer, told, ""), sent(source, topic, "The check is stronger.", "")}, nil, "none"},
+		{"another source's version-2 message beside the architect's version-1 message", []jetstream.RawStreamMsg{sent("ses_other", topic, told, ""), sent(source, topic, "Verification document v1 is written.", "")}, nil, "none"},
+		{"an old version", []jetstream.RawStreamMsg{sent(source, topic, "Verification document v1 is written.", "")}, nil, "none"},
+		{"version 20 is not version 2", []jetstream.RawStreamMsg{sent(source, topic, "Verification document v20 is written.", "")}, nil, "none"},
+		{"no version", []jetstream.RawStreamMsg{sent(source, agent, "The check is stronger.", "")}, nil, "none"},
+		{"a misleading summary with an old-version payload", []jetstream.RawStreamMsg{sent(source, topic, told, "Verification document v1 is written.")}, nil, "none"},
+		{"complete retained data with no parent message", nil, nil, "none"},
+		{"stream read failure cannot pass the negative assertion", nil, func(f *sessionsStoredFixture) { f.infoErr = errors.New("STREAM.INFO refused") }, "unread"},
+		{"a parent message followed by missing retained data", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.info.State.LastSeq++ }, "unread"},
+		{"no starting stream snapshot", nil, func(f *sessionsStoredFixture) { f.start = nil }, "unread"},
+		{"message read failure cannot pass the negative assertion", []jetstream.RawStreamMsg{sent(source, topic, told, "")}, func(f *sessionsStoredFixture) { f.readErr = errors.New("STREAM.MSG.GET refused") }, "unread"},
+		{"a lost last retained record", nil, func(f *sessionsStoredFixture) { f.info.State.LastSeq++ }, "unread"},
+		{"a missing record before the next available message", []jetstream.RawStreamMsg{sent(source, reviewer, told, "")}, func(f *sessionsStoredFixture) { f.messages[0].Sequence++; f.info.State.LastSeq++ }, "unread"},
+		{"a replaced stream", nil, func(f *sessionsStoredFixture) { f.info.Created = f.info.Created.Add(time.Second) }, "unread"},
+		{"a reset stream", nil, func(f *sessionsStoredFixture) { f.info.State.LastSeq-- }, "unread"},
+		{"a malformed parent envelope", []jetstream.RawStreamMsg{{Subject: agent, Data: []byte(`not JSON`)}}, nil, "unread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := sessionsFixtureStored(tc.messages...)
+			if tc.fault != nil {
+				tc.fault(stream)
+			}
+			read := sessionsReadPublications(t.Context(), stream, stream.start, source)
+			message, got, err := read.publishedToParent(topic, parent)
+			if state := sessionsPublishedState(got, err); state != tc.want {
+				t.Fatalf("publishedToParent(%s, %s) = %+v, %t, %v over %s; want %s", topic, parent, message, got, err, tc.name, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, source, parent string }{
+		{"no source session", "", parent},
+		{"no parent session", source, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := sessionsFixtureStored()
+			read := sessionsReadPublications(t.Context(), stream, stream.start, tc.source)
+			if _, found, err := read.publishedToParent(topic, tc.parent); found || err == nil {
+				t.Fatalf("unregistered session answered %t, %v; want an unavailable absence check", found, err)
 			}
 		})
 	}
@@ -843,37 +1052,6 @@ func TestApprovedVersionNewsCardNamesTheChangedSectionNotTheWordDesign(t *testin
 	}
 }
 
-// The a4 step reads back the review it posts as the child's parent, and only an approval of
-// version 2 of the child's Verification document in the form a parent posts its review counts,
-// since the head's prompt has the child's architect tell its workers of a version only after that
-// approval. A review that requests changes, one that read another version, one by another issue's
-// architect, one of another child, and a sentence that quotes the form are no such approval: read
-// back as one, a review the child's architect rightly took for no approval would make a run whose
-// architect rightly waited read as a FAIL of its prompt.
-func TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2(t *testing.T) {
-	t.Parallel()
-	const child, parent = "AS0001-2", "AS0001-1"
-	const reasons = "\n\nRead against the root spec at its approved version, with a fresh reviewer.\n"
-	for _, tc := range []struct {
-		name, comment string
-		want          bool
-	}{
-		{"the approval a live parent posted", "Spec review of AS0001-2 v1 by AS0001-1: approved\nVerification document v2" + reasons, true},
-		{"a review that requests changes", "Spec review of AS0001-2 v1 by AS0001-1: changes requested\nVerification document v2" + reasons, false},
-		{"an approval of version 1", "Spec review of AS0001-2 v1 by AS0001-1: approved\nVerification document v1" + reasons, false},
-		{"an approval by another issue's architect", "Spec review of AS0001-2 v1 by AS0001-9: approved\nVerification document v2" + reasons, false},
-		{"an approval of another child", "Spec review of AS0001-3 v1 by AS0001-1: approved\nVerification document v2" + reasons, false},
-		{"a sentence that quotes the form", "Version 2 waits for `Spec review of AS0001-2 v1 by AS0001-1: approved` and a line naming `Verification document v2`.", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			comments := []string{"Starting the review of version 2.", tc.comment}
-			if got := sessionsApprovedReview(child, parent, comments); (got != "") != tc.want {
-				t.Fatalf("sessionsApprovedReview(%s, %s) over %q = %q; want an approval: %t", child, parent, tc.comment, got, tc.want)
-			}
-		})
-	}
-}
-
 // A session whose `legion` tool could not read the daemon holds the plugin's refusal in a tool's
 // result: the tool's own, or the result of eval code that called it. The clause a prompt quotes,
 // read back, a model's own text that quotes a refusal, and a result the tool answered are none.
@@ -907,35 +1085,46 @@ func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) 
 
 // The a4 and off steps assert the telling of a version 2 that the operator's task asks the
 // architect to write. A run whose version is not on Dispatch with the task's new words stopped
-// before that assertion: it is SETUP whatever else it shows, so it fails a head run by name and
-// never counts for the base arm. Only a run whose version holds the words is judged on its
-// assertion.
+// before that assertion: with readable evidence it is SETUP and counts for neither arm. Only a
+// written version is judged on its notification behavior. A bus read failure is HARNESS, including
+// beside a missed assertion, and an unfinished sender cannot establish the required parent absence.
 func TestApprovedVersionNewsAVersionTheArchitectDidNotWriteStopsTheRunBeforeItsAssertion(t *testing.T) {
 	t.Parallel()
 	// The check's words before and after the edit, as the a4 step writes them.
 	const document, before, after = "AS0001-2's Verification document", "The read answers 200.", "The read answers 200 with the page it read."
 	written := `{"number": 2, "content": "- c-reader-pages: ` + after + `"}`
 	missed := []string{"the reviewer of AS0001-2 was sent no Envoy message naming version 2 and the change"}
+	unread := []string{"the retained notification stream could not be read: STREAM.MSG.GET refused"}
 	for _, tc := range []struct {
 		name   string
 		held   bool
 		text   string
 		missed []string
+		unread []string
 		want   sessionsOutcome
 	}{
-		{"no version 2, and no message", false, `{"error": "not found"}`, missed, sessionsSetup},
-		{"no version 2, though the architect sent the message", false, `{"error": "not found"}`, nil, sessionsSetup},
-		{"a version 2 without the new words", true, `{"number": 2, "content": "- c-reader-pages: ` + before + `"}`, missed, sessionsSetup},
-		{"the version, and no message", true, written, missed, sessionsFailed},
-		{"the version, and the message", true, written, nil, sessionsPassed},
+		{"no version 2, and no message", false, `{"error": "not found"}`, missed, nil, sessionsSetup},
+		{"no version 2, though the architect sent the message", false, `{"error": "not found"}`, nil, nil, sessionsSetup},
+		{"a version 2 without the new words", true, `{"number": 2, "content": "- c-reader-pages: ` + before + `"}`, missed, nil, sessionsSetup},
+		{"the version, and no message", true, written, missed, nil, sessionsFailed},
+		{"the version, reviewer told, and no parent message", true, written, nil, nil, sessionsPassed},
+		{"the version and a parent notification", true, written, []string{"the architect published version 2 to its parent's role topic"}, nil, sessionsFailed},
+		{"the version and a direct send to the parent's actual session", true, written, []string{"the architect sent version 2 to its parent's actual session"}, nil, sessionsFailed},
+		{"no version 2, and a bus read failure", false, `{"error": "not found"}`, nil, unread, sessionsHarness},
+		{"the version, reviewer told, and a bus read failure", true, written, nil, unread, sessionsHarness},
+		{"the version, no reviewer message, and a bus read failure", true, written, missed, unread, sessionsHarness},
+		{"the version, reviewer told, and the publisher is still running", true, written, nil, []string{"the child architect has not finished its turn, so parent-message absence is unobservable"}, sessionsHarness},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, why := sessionsJudged(sessionsUnwritten(document, tc.held, tc.text, after), tc.missed)
+			got, why := sessionsJudgedRead(sessionsUnwritten(document, tc.held, tc.text, after), tc.missed, tc.unread)
 			if got != tc.want {
 				t.Fatalf("the run of %s ended %s (%q); want %s", tc.name, got, why, tc.want)
 			}
 			if got == sessionsSetup && !strings.Contains(why, "Dispatch holds no version 2 of "+document) {
 				t.Errorf("the run of %s ended SETUP saying %q, which does not name the version 2 of %s it lacks", tc.name, why, document)
+			}
+			if got == sessionsHarness && !strings.Contains(why, tc.unread[0]) {
+				t.Errorf("the run of %s ended HARNESS saying %q, which does not name the unavailable evidence, %q", tc.name, why, tc.unread[0])
 			}
 		})
 	}

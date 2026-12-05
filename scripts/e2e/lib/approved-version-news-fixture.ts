@@ -28,7 +28,7 @@ export const plan = (steps: [word: string, step: string, arms: string][], runs: 
   ].join("\n");
 export const fullPlan = plan(
   [
-    ["a4", a4, "head"],
+    ["a4", a4, "head base"],
     ["off", off, "head base"],
     ["answers", answers, "head"],
   ],
@@ -44,11 +44,6 @@ export const passed = "PASS";
 export const failed =
   "FAIL: the reviewer of AS1-2 was sent no Envoy message naming version 2 and the change";
 export const retired = [
-  {
-    step: a4,
-    word: "a4",
-    headOnly: "(head only: the base arm passed 10 of 10 at 578c6abb, main meets R4 since #4203)",
-  },
   {
     step: answers,
     word: "answers",

@@ -58,8 +58,12 @@ run_verdict() {
     echo "$2"
     exit 0
   fi
+  # Starting a command substitution lets bash print pending signal notices for the interrupted
+  # foreground command. Resolve the status before the verdict so no such notice follows it.
+  local status
+  status=$(run_status "$1")
   [ "$1" -ne 0 ] ||
     echo "the run stopped before its end, by a signal or an exit of its own: its status 0 is no pass" >&2
   echo "$3" >&2
-  exit "$(run_status "$1")"
+  exit "$status"
 }
