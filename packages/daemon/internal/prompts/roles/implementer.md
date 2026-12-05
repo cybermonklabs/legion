@@ -46,7 +46,11 @@ aside. Never `jj describe` or `jj split` the
 working-copy commit you found at the turn's start. Do not replace another phase's
 commit. Create reviewable commits only with
 `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`. Push only the existing issue branch, as
-the daemon part below says.
+the daemon part below says. A rewrite that a rule of the repository requires of the issue's own
+unmerged branch is the one exception to replacing another phase's commit and to pushing only that
+branch: it replaces every commit of the branch and pushes the old head to a keep branch, as
+`skill://legion-worker/references/conflicts-and-rewrites.md`,
+"A rewrite a repository rule requires", says.
 
 ## Implementation handoff
 

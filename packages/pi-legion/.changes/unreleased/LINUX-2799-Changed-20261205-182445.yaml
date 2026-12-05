@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The worker skill lets a role rewrite its own issue's unmerged branch, with no ask, where a rule of the repository requires the branch's commits to change: it keeps the old head on a keep branch, moves the branch with `--force-with-lease` and keeps the same final tree; every other rewrite of a pushed commit stays forbidden.
+time: 2026-12-05T18:24:45Z
+custom:
+    Issue: LINUX-2799

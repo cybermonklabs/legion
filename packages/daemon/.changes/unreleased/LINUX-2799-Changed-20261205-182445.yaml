@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The worker and implementer role prompts name the one exception to their rule against rewriting a pushed commit and pushing any branch but the issue branch: a rewrite that a rule of the repository requires of the issue's own unmerged branch, which keeps the old head on a keep branch.
+time: 2026-12-05T18:24:45Z
+custom:
+    Issue: LINUX-2799

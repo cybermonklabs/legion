@@ -1,13 +1,13 @@
-# Conflicts, retargets, and a wrong pushed commit
+# Conflicts, retargets, a wrong pushed commit, and a required rewrite
 
-Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
+Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, a commit you pushed is wrong, or a rule of the repository requires the branch's pushed commits to change.
 
 ## Reintegrating the base
 
 The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
 Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
-Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
+Never with `jj rebase`, which rewrites pushed commits: the one rewrite of pushed commits allowed is *A rewrite a repository rule requires*, below, and it keeps the branch's final tree, so it brings in no base.
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
@@ -67,6 +67,29 @@ Where every step of the task has run, in `retro` or in `accepting` with no step 
 ## A wrong pushed commit
 
 Never rewrite a pushed commit: no `jj squash --into` it, no new description, no backward bookmark move, no force push.
+The one exception is *A rewrite a repository rule requires*, below.
 A rewrite moves every commit built on it and leaves reviews, CI runs and links naming a commit GitHub no longer holds.
 Answer a wrong commit with a follow-up commit on top, and a wrong message with a line in the PR body.
 A base frozen for others to stack on takes its fixes the same way; the body's `Chain` line records it.
+
+## A rewrite a repository rule requires
+
+Rewrite the pushed commits of the issue branch only when both of these are true:
+
+- A rule of the repository requires the branch's commits to change, for example a rule on commit messages or trailers, and no follow-up commit or line in the PR body can meet it.
+
+- The branch is your issue's own `legion/<KEY>`, not merged, and no other issue's branch or pull request is based on it.
+
+Ask no person for this rewrite: it is part of pushing your own branch.
+It is not a destructive command, because the old head stays on origin on a keep branch, so each review, CI run and link that names an old commit still reaches it.
+A push can dismiss approvals where the base's ruleset dismisses stale reviews on push, so make the rewrite before the last review and before the approvals where you can.
+
+1. Build the new history with the same final tree as the old head.
+
+2. Push the old head to a keep branch, then move `legion/<KEY>` to the new head with `--force-with-lease` on the old head: `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-required-rewrite`.
+
+3. Post one `dispatch comment` on the issue that names the old head, the keep branch, the new head and the tree they share.
+
+4. Record each `before_merge` check with no `ci_check` again at the new head by the rule of `skill://legion-worker/references/results.md#what-a-result-is`: the tree is the same, but the commits and their messages are new, so a check that reads them runs again.
+
+Every other rewrite of a pushed commit is forbidden, as *A wrong pushed commit* says.
