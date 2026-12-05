@@ -82,13 +82,12 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
 import { partyOfAddress } from "../refs/party-mention";
 import { mentionOptions } from "../refs/party-options";
-import { draftParties } from "../refs/party-references";
+import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
@@ -118,7 +117,9 @@ import {
   replyPrefill,
   type SeededMention,
   seededDraft,
+  seedHostedDraft,
   submittedAskOptions,
+  withoutOpeningSeeds,
 } from "./composer-draft";
 import {
   type AnchorRefusal,
@@ -150,6 +151,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   type Address,
   addressWords,
+  commandWithoutTextRefusal,
   type DeliveryPlan,
   deliveryPlan,
   heldSeeds,
@@ -168,7 +170,7 @@ import { type AwayAddress, type AwayDraft, useUnsentDrafts } from "./unsent-draf
 import { useAgents } from "./useAgents";
 import { useComposerSend } from "./useComposerSend";
 import { useDraftHomes } from "./useDraftHomes";
-import { mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
+import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 
 /** Where a composer says a reply to a deleted post goes instead, after
  *  `COMPOSER_WORDS.deletedReply`; the issue page's box says both in one sentence of its host's
@@ -190,6 +192,32 @@ export function canSubmitComposer(
   return refusal === undefined && !isSaving && pendingUploads === 0;
 }
 
+/** The question Close and Escape raise over a draft the reader has not sent, with Discard and
+ *  Keep. The composer asks it over its own draft, and the Inbox's compose dialog over the message
+ *  it keeps, so both ask in the same words. */
+export function DiscardDraftPrompt({
+  onDiscard,
+  onKeep,
+}: {
+  onDiscard: () => void;
+  onKeep: () => void;
+}): ReactNode {
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      role="alert"
+    >
+      <span>Discard draft?</span>
+      <button className="font-semibold underline" onClick={onDiscard} type="button">
+        Discard
+      </button>
+      <button className="underline" onClick={onKeep} type="button">
+        Keep
+      </button>
+    </div>
+  );
+}
+
 /**
  * Why Send refuses a draft it is not busy with, or undefined when it would take it: an empty
  * draft, and a delivery command with nothing after it - `/btw ` alone, where the box holds text
@@ -207,15 +235,9 @@ function draftRefusal(
     return replacement.trim() === "" ? "Type the replacement text first." : undefined;
   }
   if (body.trim() === "") return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
-  if (
-    kind === "comment" &&
-    outbound.delivery !== undefined &&
-    outbound.delivery !== "steer" &&
-    outbound.body.trim() === ""
-  ) {
-    return `${refusals.afterCommand.before}${DELIVERY_COMMANDS[outbound.delivery]}${refusals.afterCommand.after}`;
-  }
-  return undefined;
+  return kind === "comment"
+    ? commandWithoutTextRefusal(outbound, refusals.afterCommand)
+    : undefined;
 }
 
 /** What the composer shows for `refusal`: the host's own words, where it has some about the mark
@@ -690,6 +712,23 @@ function OutlineRefusal({
   );
 }
 
+/** A draft its host keeps (`MentionComposerProps.hostDraft`): the body the field starts from, and
+ *  where every body it holds is reported. */
+export interface HostDraft {
+  readonly starting: string;
+  readonly onChange: (body: string) => void;
+  /** Discards every send the host owns, not just the one in this editor. */
+  readonly onDiscard: () => void;
+  /** Prepares the Inbox's issue comment, including its required recipient and send refusal. */
+  readonly prepareComment?: (body: string) => {
+    body: string;
+    parties: DraftParties;
+    refusal: string | null;
+  };
+  /** Clears the host's discard prompt once the write starts. */
+  readonly onSend?: () => void;
+}
+
 interface MentionComposerProps {
   readonly agents?: readonly Agent[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
@@ -726,6 +765,13 @@ interface MentionComposerProps {
    *  nothing of its own to show renders neither. */
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
+  /** The Inbox's draft survives changes of recipients. The field uses `starting` on mount and
+   *  reports its text without the address it seeded itself. No separate unsent draft is kept. */
+  readonly hostDraft?: HostDraft;
+  /** Arms the form's focus hand-off on a press (`armOnPress`). Send keeps that hand-off while
+   *  it waits for an answer, unless it becomes late first. The field and Send stay held even
+   *  then, until the reader stops trying or the server answers. */
+  readonly heldSend?: boolean;
   /** Where the host hands this composer a draft the reader carried from another one with that
    *  composer's own control: the phone thread composer's Cancel reply, whose draft goes to the
    *  docked composer at the issue's own address (`usePhoneThread`'s `cancelReply`). */
@@ -761,7 +807,8 @@ interface MentionComposerProps {
    *  when the thread opens again shows it, and the host decides where the reader goes. */
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: () => void;
-  readonly onSent?: (sent: HeldSend) => void;
+  /** Called with Dispatch's answer when the send succeeds, or `null` if there was no answer. */
+  readonly onSent: (answer: unknown) => void;
   /** Draws the composer as the issue page's box at the foot of its outline (`OutlineLook`), in
    *  place of its own look. A send that lands then calls `onSent` alone, since the box stays
    *  where it is and its host places the focus, and Escape ends the target or leaves the box
@@ -850,6 +897,8 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit,
+  heldSend = false,
+  hostDraft,
   seedMentions = [],
   inline = false,
   intake,
@@ -871,13 +920,22 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  /** The statement the issue page's box comments on: part of the address the composer shows, as
+   *  its reply is. */
+  const statement = outline?.anchor;
+  const hosted = hostDraft !== undefined;
+  const composeAddress = useMemo<Address | undefined>(
+    () => (hosted ? { anchor, edit, owner, replyTo, statement } : undefined),
+    [anchor, edit, hosted, owner, replyTo, statement]
+  );
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
   const outgoing = useComposerSend(mutationKey, {
-    landed: (sent) => landed(sent),
+    composeAddress,
+    landed: (sent, answer) => landed(sent, answer),
     refused: (held) => {
-      landedSend.current = undefined;
+      landedThread.current = undefined;
       replaceDraft(held.draft.draft);
     },
   });
@@ -885,15 +943,17 @@ export function MentionComposer({
   const registerComposer = useComposerRegistry();
   /** This composer's send by name, which is what the margin looks it up by. */
   const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
+  /** The name the reader's unsent drafts are kept under (`useKeptDrafts`): none where the host
+   *  keeps the draft itself (`hostDraft`). */
+  const keptName = hostDraft === undefined ? composerName : undefined;
   const unsent = useUnsentDrafts();
-  /** The statement the issue page's box comments on: part of the address the composer shows, as
-   *  its reply is. */
-  const statement = outline?.anchor;
   // Only the mount reads it, so it is computed once rather than on every keystroke (`mountDraft`).
-  const [initial] = useState(() =>
-    mountDraft({
+  // A host that keeps the draft gives the field its body, over a held send's draft too: a refused
+  // or out send keeps its own request, and Send composes from the field as it stands.
+  const [initial] = useState<MountDraft & { readonly seeds?: readonly SeededMention[] }>(() => {
+    const mounted = mountDraft({
       anchor,
-      composerName,
+      composerName: keptName,
       edit,
       held: outgoing.held,
       inline,
@@ -903,20 +963,25 @@ export function MentionComposer({
       standing,
       statement,
       unsent,
-    })
-  );
+    });
+    return hostDraft === undefined
+      ? mounted
+      : {
+          ...mounted,
+          ask: undefined,
+          ...seedHostedDraft(hostDraft.starting, seedMentions[0]),
+          replacement: "",
+          taken: false,
+        };
+  });
   /** The body field and, for a suggestion, the replacement field, each reached through the
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const landedSend = useRef<HeldSend | undefined>(undefined);
-  const landedHere = () => {
-    const sent = landedSend.current;
-    return sent !== undefined && inboxThreadSentBy(sent.mutationKey) === outgoing.inboxThreadId
-      ? sent
-      : undefined;
-  };
-  const [formRef, trackForm] = useSendFormRef({ landed: () => landedHere() !== undefined });
+  const landedThread = useRef<string | undefined>(undefined);
+  const [formRef, trackForm] = useSendFormRef({
+    landed: () => inInbox && landedThread.current === outgoing.inboxThreadId,
+  });
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -939,7 +1004,12 @@ export function MentionComposer({
   // reader's own edit that leaves the draft no longer opening with one lets it go for good
   // (`onBodyChange`), so a link the reader writes in its place is theirs.
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
+  const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds ?? []);
   const [body, setBody] = useState(initial.body);
+  // Every body the field holds goes to a host that keeps the draft itself (`hostDraft`).
+  const reportBody = useRef(hostDraft?.onChange);
+  reportBody.current = hostDraft?.onChange;
+  useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
   const [replacement, setReplacement] = useState(initial.replacement);
   /** The edited comment's blocks as the field's edits moved them, while the blocks route has
    *  answered them; Save carries their ids (`carriedBlocks`). */
@@ -997,7 +1067,13 @@ export function MentionComposer({
    *  after the first is seeded as the first was. The kind, the urgency and `Allow multiple` are
    *  the reader's settings, not the draft, and stay. */
   const clearDraft = () => {
-    replaceDraft({ body: seededDraft(seedMentions, "", owner) });
+    if (hostDraft === undefined) {
+      replaceDraft({ body: seededDraft(seedMentions, "", owner) });
+    } else {
+      const seed = seedHostedDraft("", seedMentions[0]);
+      hostSeeds.current = seed.seeds;
+      replaceDraft({ body: seed.body });
+    }
     setAskOptions([emptyAskOption()]);
   };
   // The pills under the draft read it as a reader of the stored text will (`useDraftPills`),
@@ -1020,7 +1096,13 @@ export function MentionComposer({
   useLayoutEffect(() => {
     if (seededFor.current === seedKey) return;
     seededFor.current = seedKey;
-    replaceDraft({ body: seededDraft(seedMentions, body, owner) });
+    if (hostDraft === undefined) {
+      replaceDraft({ body: seededDraft(seedMentions, body, owner) });
+    } else {
+      const seed = seedHostedDraft(withoutOpeningSeeds(body, hostSeeds.current), seedMentions[0]);
+      hostSeeds.current = seed.seeds;
+      replaceDraft({ body: seed.body });
+    }
   }, [seedKey]);
   // The edited comment's blocks, read when the edit opens and again whenever the comment changes,
   // then followed through every edit of the field, so Save carries each block's id. A read that
@@ -1112,18 +1194,23 @@ export function MentionComposer({
 
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
-   *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
-   *  sent, so it is not closed. */
-  const landed = (sent: HeldSend) => {
-    if (inInbox) landedSend.current = sent;
+   *  seeds. The host receives Dispatch's answer. The issue page's line stays where it is, and
+   *  its host moves the focus to what was sent, so it is not closed. */
+  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
+    landedThread.current = outgoing.inboxThreadId;
     clearDraft();
-    onSent?.(sent);
-    if (!inline && sent.request.edit === undefined && !outlined) onClose();
+    onSent(answer);
+    if (!inline && sentEdit === undefined && !outlined) onClose();
   };
   const { refusal } = outgoing;
   const inboxReadHeld = inInbox && outgoing.readHeld;
   const sending = outgoing.sending || inboxReadHeld;
-  useHeldThroughAnswer(inInbox && sending, (outgoing.held ?? landedHere())?.focus ?? null);
+  // Inbox replies keep the captured press through their read. Compose's focus hold ends when
+  // its send becomes late, without releasing its draft or adding an Inbox read.
+  useHeldThroughAnswer(
+    (inInbox && sending) || (heldSend && outgoing.sending && outgoing.held?.status !== "late"),
+    inInbox ? (outgoing.held?.focus ?? null) : undefined
+  );
   // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
   // its own.
   const refusedKind = closed && kind !== "comment";
@@ -1160,8 +1247,14 @@ export function MentionComposer({
    *  field (`offered`) - it raises `Discard draft?` rather than dropping what they wrote with
    *  nothing said, and it closes at once over an empty field with nothing offered. */
   const closeOrAsk = () => {
+    if (hostDraft !== undefined && outgoing.sendingNow()) return;
+    if (confirmingDiscard && hostDraft !== undefined) {
+      hostDraft.onDiscard();
+      return;
+    }
+    const draft = hostDraft === undefined ? body : withoutOpeningSeeds(body, hostSeeds.current);
     if (
-      (!hasUnsavedInput(body, replacement, askOptions) && offered === undefined) ||
+      (!hasUnsavedInput(draft, replacement, askOptions) && offered === undefined) ||
       confirmingDiscard
     ) {
       onClose();
@@ -1213,7 +1306,7 @@ export function MentionComposer({
     takeOffered,
   } = useKeptDrafts({
     anchor,
-    composerName,
+    composerName: keptName,
     discard: discardNow,
     edit,
     field: { askOptions, body, multiple, replacement, urgency },
@@ -1320,6 +1413,13 @@ export function MentionComposer({
     if (replySeeds.current.length > 0) {
       replySeeds.current = openingSeeds(change.body, replySeeds.current);
     }
+    if (hostSeeds.current.length > 0) {
+      // Even replacing the seed with identical text is a reader's edit when it crosses the link.
+      hostSeeds.current =
+        change.range !== undefined && change.range.start < (hostSeeds.current[0]?.text.length ?? 0)
+          ? []
+          : openingSeeds(change.body, hostSeeds.current);
+    }
     setBody(change.body);
     setConfirmingDiscard(false);
   };
@@ -1373,25 +1473,35 @@ export function MentionComposer({
    *  in Send's task may not have rendered yet and the field holds its own line endings, and every
    *  prop and setting that addresses or shapes it - or, for a Retry, what `requestFor` makes of
    *  the refused send it replaces. */
-  const sentRequest = (refused: HeldSend | undefined): SentRequest =>
+  const sentRequest = (refused: HeldSend | undefined, sentBody: string): SentRequest =>
     requestFor(
-      refused?.request,
-      refused?.status === "refused" ? refused.refusal : undefined,
-      composedRequest(
-        field.current?.textarea()?.value ?? body,
-        replacementField.current?.textarea()?.value ?? replacement
-      )
+      hostDraft === undefined ? refused?.request : undefined,
+      hostDraft === undefined && refused?.status === "refused" ? refused.refusal : undefined,
+      composedRequest(sentBody, replacementField.current?.textarea()?.value ?? replacement)
     );
+  const prepareComment = (draft: string) => {
+    if (hostDraft?.prepareComment === undefined) return undefined;
+    const [seed] = openingSeeds(draft, hostSeeds.current);
+    if (seed !== undefined) {
+      // The editable address is inline. Send it on its own line so the prose can open a block.
+      const prose = withoutOpeningSeeds(draft, hostSeeds.current);
+      draft = prose === "" ? seed.text : `${seed.text}\n\n${prose}`;
+    }
+    return hostDraft.prepareComment(draft);
+  };
+  const preparedComment = prepareComment(body);
   /** Who this draft addresses, read from its own words (`draftParties`): the delivering
    *  parties, whose advertised modes the notices below are drawn from, and whether it names a
    *  party at all, which is what decides that a typed `/btw` is a command. */
-  const parties = useMemo(() => draftParties(body), [body]);
+  const preparedParties = preparedComment?.parties;
+  const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
+  const preparedBody = preparedComment?.body ?? body;
   const effectiveTargets: readonly string[] =
     owner.kind === "session"
       ? [`session:${owner.sessionId}`]
       : replyTo?.parentKind === "message" && replyTo.thread !== undefined
         ? [replyTo.thread.target]
-        : parties.targets;
+        : sendParties.targets;
   const targetOptions = effectiveTargets.flatMap((target) => {
     const option = options.find((candidate) => candidate.target === target);
     return option === undefined ? [] : [option];
@@ -1406,7 +1516,7 @@ export function MentionComposer({
   // makes the message this composer's, in the mode its own targets advertise.
   const held = outgoing.held?.request;
   const heldPicked =
-    held?.pickedDelivery !== undefined && unedited(held, composedRequest())
+    held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
       ? held.pickedDelivery
       : undefined;
   // Whether this draft goes in that plain mode: a reply to a thread keeps the thread's mode, and
@@ -1415,21 +1525,21 @@ export function MentionComposer({
     heldPicked === undefined &&
     (owner.kind === "session"
       ? replyTo?.thread?.delivery === undefined
-      : replyTo?.parentKind !== "message" && parties.named);
+      : replyTo?.parentKind !== "message" && sendParties.named);
   const inheritedDelivery =
     heldPicked ??
     (owner.kind === "session"
       ? (replyTo?.thread?.delivery ?? plainMode)
       : replyTo?.parentKind === "message"
         ? replyTo.thread?.delivery
-        : parties.named
+        : sendParties.named
           ? plainMode
           : undefined);
   // A picked mode sends the body as written: no `/btw` or `/aside` at its start is a command.
   const outbound =
     heldPicked === undefined
-      ? deliveryPlan(body, inheritedDelivery)
-      : { body, delivery: heldPicked };
+      ? deliveryPlan(preparedBody, inheritedDelivery)
+      : { body: preparedBody, delivery: heldPicked };
   // A closed issue refuses a suggestion or an ask: the composer is only still here for a send of
   // its own that is out, or its refusal, and Send says why it cannot go. A post its author deleted
   // takes no reply (`409 POST_DELETED`), and no host offers a Reply on one, so a composer answers
@@ -1458,6 +1568,7 @@ export function MentionComposer({
       elsewhereReason ??
       (changed === undefined ? undefined : refusalWords.editChanged) ??
       (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
+      preparedComment?.refusal ??
       draftRefusal(kind, body, replacement, outbound, refusalWords));
   const footId = useId();
   const canSubmit = canSubmitComposer(submitReason, sending, upload.pending);
@@ -1494,14 +1605,22 @@ export function MentionComposer({
    *  control that could change or discard the draft; the held send covers that hold in this task
    *  before React draws the fieldset held. From here on the held send keeps the draft, so the
    *  unsent copy under the send name goes. */
-  const send = () =>
-    outgoing.send((refused) => {
-      landedSend.current = undefined;
-      setConfirmingDiscard(false);
-      field.current?.closePicker();
-      forgetUnsent();
-      return sentRequest(refused);
-    });
+  const send = () => {
+    const visible = field.current?.textarea()?.value ?? body;
+    const prepared = visible === body ? preparedComment : prepareComment(visible);
+    if (prepared !== undefined && prepared.refusal !== null) return;
+    outgoing.send(
+      (refused) => {
+        landedThread.current = undefined;
+        hostDraft?.onSend?.();
+        setConfirmingDiscard(false);
+        field.current?.closePicker();
+        forgetUnsent();
+        return sentRequest(refused, prepared?.body ?? visible);
+      },
+      prepared === undefined ? undefined : { body: visible, replacement }
+    );
+  };
   /** The hold on the draft from Send's own task on, before React draws the fieldset held: the
    *  fieldset's capture stops every click, input, change, paste and drop bound for a control in
    *  it - so no file goes into a draft that is out, and no press acts - and every key but the
@@ -1533,6 +1652,10 @@ export function MentionComposer({
    *  the draft it was about. A host whose `onClose` unmounts the composer draws no commit with the
    *  empty field, so nothing is kept for this address as it goes (`keepNothing`). */
   const discard = () => {
+    if (hostDraft !== undefined) {
+      if (!outgoing.sendingNow()) hostDraft.onDiscard();
+      return;
+    }
     keepNothing();
     clearDraft();
     outgoing.discard();
@@ -1626,25 +1749,13 @@ export function MentionComposer({
   // draft is thrown away, the drafts kept beside the field, what a send to the mentioned sessions
   // would do, and the upload and the send's own state.
   const discardPrompt = confirmingDiscard ? (
-    <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-      role="alert"
-    >
-      <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={discard} type="button">
-        Discard
-      </button>
-      <button
-        className="underline"
-        onClick={() => {
-          setConfirmingDiscard(false);
-          lastFocusedField.current?.focus();
-        }}
-        type="button"
-      >
-        Keep
-      </button>
-    </div>
+    <DiscardDraftPrompt
+      onDiscard={discard}
+      onKeep={() => {
+        setConfirmingDiscard(false);
+        lastFocusedField.current?.focus();
+      }}
+    />
   ) : null;
   // A kind the closed issue refuses can send nothing, and a margin compose of that kind ends once
   // it offers nothing (`useMarginSheet`), so a draft taken into its field would go with no word:
@@ -2344,6 +2455,7 @@ export function MentionComposer({
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
+      {...(heldSend ? ARM_ON_PRESS : undefined)}
       onSubmit={submit}
       ref={trackForm}
     >

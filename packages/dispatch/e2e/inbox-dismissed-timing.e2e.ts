@@ -17,9 +17,9 @@ import {
   row,
   WIDE,
 } from "./dismissed-view";
+import { chooseShow } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
-import { chooseShow } from "./inbox-view";
 import { median } from "./shard-split";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";

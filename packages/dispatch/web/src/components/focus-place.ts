@@ -631,8 +631,10 @@ export function landWhole(element: HTMLElement): boolean {
  *  `foot`, if given, is its mirror at the bottom edge, as the selection bar stands at the foot of
  *  the screen (`SelectionBar`'s `barAtFoot`): the window, and each box whose scrollport the bar
  *  stands over - the Inbox's list column from 1280 px - shows `element` whole above the bar's top
- *  edge (`aboveFoot`), so a mark partly under the bar is scrolled wholly above it. A bar that
- *  stands beside `element` rather than under it, below a box's scrollport, or with no box covers
+ *  edge (`aboveFoot`), so a mark partly under the bar is scrolled wholly above it. `footScope`,
+ *  if given, supplies the horizontal footprint for that cover, such as the control's owning row.
+ *  The target's own edges still determine every scroll. Without `footScope`, its columns decide
+ *  the cover too. A bar beside that footprint, below a box's scrollport, or with no box covers
  *  nothing there.
  *  When `origin` is given, its box moves to `origin.top` where `element` lies whole in sight
  *  there, else to the closest position to it that brings `element` into the room, rather than
@@ -642,7 +644,8 @@ export function scrollToNearest(
   head: Element | null = null,
   origin?: { readonly box: HTMLElement; readonly top: number },
   over: Element | null = null,
-  foot: Element | null = null
+  foot: Element | null = null,
+  footScope: Element | null = null
 ): void {
   const boxes = clippingBoxes(element);
   const headBox = head === null ? undefined : boxes.find((box) => box.contains(head));
@@ -651,7 +654,8 @@ export function scrollToNearest(
     const sight = aboveFoot(
       belowHead(scrollportOf(box), box === headBox ? head : null),
       foot,
-      drawn
+      drawn,
+      footScope
     );
     const from = box === origin?.box ? origin.top - box.scrollTop : 0;
     scrollNearestIn(box, drawn, sight, from, roomIn(box, sight));
@@ -663,26 +667,29 @@ export function scrollToNearest(
     aboveFoot(
       belowHead(belowHead(viewport(), headBox === undefined ? head : null), over),
       foot,
-      drawn
+      drawn,
+      footScope
     )
   );
 }
 
 /** Lands the selection bar's target at its nearest visible edge, inside the room of each box
  *  that must scroll and by the cut alone in the window, below `over` and above `foot` there if
- *  given (`scrollToNearest`). The table can supply the scroll position before it had to draw a
- *  virtual row: show the measured checkbox at the closest position to that starting point, not
- *  to the draw's jump. */
+ *  given, with `footScope` supplying only the horizontal footprint of the foot's cover
+ *  (`scrollToNearest`). The table can supply the scroll position before it had to draw a virtual
+ *  row: show the measured checkbox at the closest position to that starting point, not to the draw's
+ *  jump. */
 export function landNearest(
   element: HTMLElement,
   head: Element | null = null,
   origin?: { readonly box: HTMLElement; readonly top: number },
   over: Element | null = null,
-  foot: Element | null = null
+  foot: Element | null = null,
+  footScope: Element | null = null
 ): boolean {
   let firstOrigin = origin;
   return land(element, () => {
-    scrollToNearest(element, head, firstOrigin, over, foot);
+    scrollToNearest(element, head, firstOrigin, over, foot, footScope);
     firstOrigin = undefined;
   });
 }
@@ -774,16 +781,22 @@ function belowHead(edges: Edges, head: Element | null): Edges {
 }
 
 /** The part of `edges` above `foot`, an element fixed over the bottom edge of the window
- *  (`scrollToNearest`'s `foot`), where it stands under `drawn`: where its box meets `drawn`'s
- *  columns and its top edge stands inside `edges`. A foot with no box, one beside `drawn`, and one
- *  wholly below or above `edges` take nothing off them. */
-function aboveFoot(edges: Edges, foot: Element | null, drawn: Edges): Edges {
+ *  (`scrollToNearest`'s `foot`), where its box meets the columns of `scope`, or of `drawn` where
+ *  no scope is given, and its top edge stands inside `edges`. A foot with no box, one beside those
+ *  columns, and one wholly below or above `edges` take nothing off them. */
+function aboveFoot(
+  edges: Edges,
+  foot: Element | null,
+  drawn: Edges,
+  scope: Element | null = null
+): Edges {
   if (foot === null) return edges;
   const cover = foot.getBoundingClientRect();
+  const columns = scope === null ? drawn : scope.getBoundingClientRect();
   const under =
     cover.height > 0 &&
-    cover.left < drawn.right &&
-    cover.right > drawn.left &&
+    cover.left < columns.right &&
+    cover.right > columns.left &&
     cover.top > edges.top &&
     cover.top < edges.bottom;
   return under ? { ...edges, bottom: cover.top } : edges;

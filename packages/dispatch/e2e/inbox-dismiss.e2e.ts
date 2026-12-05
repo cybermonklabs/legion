@@ -13,12 +13,12 @@ import {
 } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
+import { chooseShow, controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import {
-  backToList,
-  headControls,
   inboxList,
   inboxPane,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -35,7 +35,6 @@ import {
   THREAD_SESSION,
   unreadThreadRows,
 } from "./inbox-threads";
-import { chooseShow } from "./inbox-view";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -322,15 +321,26 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
     );
     await expect(page.locator("[data-inbox-row-left]")).toBeEmpty();
 
+    // The selection bar replaces Back, so return to the list with Escape.
+    await paneScroller(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(readingView(page)).toHaveCount(0);
     await selectRow(page, agentRowId(seeded.agent));
+    // The unrelated Ask mark keeps the selection bar in place of the reading strip's More.
+    await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
+    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
+    await paneScroller(page).focus();
     const sent = nextDismiss(page);
-    await (await headControls(page))
-      .locator(`[data-inbox-dismiss="${agentRowId(seeded.agent)}"]`)
-      .click();
+    await page.keyboard.press("e");
     expect((await sent).postDataJSON()).toMatchObject({ threads: [agentRowId(seeded.agent)] });
     await expect.poll(async () => dismissedThreads()).toBe(2);
 
-    await backToList(page);
+    // The selection bar still replaces Back. Escape from the reading scroller returns to the list.
+    await paneScroller(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(readingView(page)).toHaveCount(0);
     await expect(replyRow).toHaveCount(0);
     await expect(agentRow).toHaveCount(0);
     await expect(rows).toHaveCount(1);
@@ -684,7 +694,11 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${agentId}"]`)).toBeVisible();
     expect(await bandHeadings(page)).toEqual([]);
-    await expect(page.locator("[data-inbox-mark-all]")).toHaveCount(0);
+    // No **Mark all read**: the bar's **More**, which holds it alone in the bar's wide line, is
+    // not drawn.
+    await expect(controlRow(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
 
     // The view is in the address, so a reload opens it again.
     await page.reload();
@@ -794,6 +808,52 @@ test("a reply the reader sends from the Dismissed view leaves the thread there",
 // ---------------------------------------------------------------------------
 // A dismiss the server refuses.
 // ---------------------------------------------------------------------------
+
+// SLOW(>=2s): three seeded rows, with one marked while a Dismiss of another is refused.
+test("on a phone a refused Dismiss is visible below the selection bar @phone @phone-only", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await page
+      .locator(`[data-inbox-row="${agentRowId(seeded.agent)}"]`)
+      .getByRole("checkbox")
+      .check();
+    await selectRow(page, replyRowId(seeded.reply));
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await expect(bar).toContainText("1 selected");
+    const refuse = await refusePosts(page, DISMISS_ROUTE);
+    await paneScroller(page).focus();
+    const sent = nextDismiss(page);
+    await page.keyboard.press("e");
+    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
+    refuse();
+
+    const alert = page.getByRole("alert").filter({ hasText: "Could not dismiss 1 thread" });
+    await expect(alert).toHaveText(`Could not dismiss 1 thread: ${WRITE_REFUSED.error}.`);
+    await expect(alert).toBeVisible();
+    await expect(readingView(page)).toBeVisible();
+    // The bar's bottom edge and the alert's top edge, read until the layout settles: the refusal
+    // starts at or below the bar, never under it.
+    await expect
+      .poll(
+        async () => {
+          const [barBox, alertBox] = await Promise.all([bar.boundingBox(), alert.boundingBox()]);
+          return (
+            (alertBox?.y ?? Number.NEGATIVE_INFINITY) - (barBox?.y ?? 0) - (barBox?.height ?? 0)
+          );
+        },
+        { message: "the refusal starts below the selection bar" }
+      )
+      .toBeGreaterThanOrEqual(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 test("a refused dismiss puts the row back where it stood and says so", async ({ browser }) => {
   const seeded = await seedInbox();

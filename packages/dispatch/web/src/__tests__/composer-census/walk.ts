@@ -823,8 +823,10 @@ function followSlot(
   return drawn ? undefined : `draws its ${prop} nowhere the census can see`;
 }
 
-/** Whether a spread of the whole props hands `prop` to a component: no later attribute or spread
- *  can replace it, and explicit children override `children` from the spread. */
+/** Whether `spread`, a component's whole props spread into an element (`<Inner {...props} />`),
+ *  hands `prop` on to that element: the element is a component's, no attribute or spread after
+ *  the spread may pass it again, and, for `children`, the element wraps nothing of its own. A
+ *  plain element is not followed, so a slot spread onto one alone is unread. */
 function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
   const element = spread.parent.parent;
   if (isPlainTag(tagOf(element) as ts.JsxTagNameExpression)) return false;
@@ -842,7 +844,9 @@ function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
   );
 }
 
-/** Follow the slot into the receiving component and then up from the element that received it. */
+/** Follows a slot `receiver` hands on in a spread of its whole props (`handsOn`), as the walk
+ *  follows one passed on by name: into the component the element draws, and up from the element
+ *  in `receiver`. */
 function followSpread(
   walk: Walk,
   spread: ts.JsxSpreadAttribute,

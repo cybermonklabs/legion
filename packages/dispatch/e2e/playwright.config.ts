@@ -430,7 +430,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
@@ -474,9 +474,8 @@ const parallelProjects = [
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-  // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
-  // out of every project above them, here and in the three other projects
-  // that name it.
+  // keeps the clock-read files in the `-alone` projects at the end of this list. The other
+  // parallel projects that name the ignore also leave these files out.
   {
     name: "webkit",
     testIgnore: [
@@ -598,7 +597,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
@@ -709,10 +708,10 @@ const parallelProjects = [
  * worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
  * the run to that: its guard fails a measuring row in a run of more than one worker rather than
  * letting it report a reading of what the other workers were running, so such a reading survives
- * only where it was taken alone, whatever project it was taken in. The rows of
- * `agent-workspace-timing.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read a clock of their own
- * and reach that guard nowhere, so the refusal at the top of this file prints `--workers=1`,
- * and `bun run e2e:clock` names it too.
+ * only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
+ * `agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks
+ * rather than using that guard. For those files, the refusal at the top of this file prints
+ * `--workers=1`, and `bun run e2e:clock` names it too.
  *
  * Each still caps its own workers at one, which holds a project's own rows to one at a time
  * however wide the run is: the `workers: 1` below is this config's default, which a command
@@ -733,6 +732,8 @@ const parallelProjects = [
  * `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
  * engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
  * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+ * `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
+ * conversation's wake after exercising the pane and subscription budget.
  * `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
  * proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
  *

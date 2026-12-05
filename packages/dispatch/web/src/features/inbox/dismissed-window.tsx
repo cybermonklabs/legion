@@ -40,8 +40,9 @@ export interface DismissedWindowHandle {
    *  takes it back itself with what this answers, which does nothing once the row is handed over.
    *  A row the loaded rows lose before it is drawn is never handed over. */
   drawRow: (id: string, index: number, land: (row: HTMLElement) => void) => () => void;
-  /** Focuses a loaded row, scrolling to it first if it is not drawn yet. */
-  focusRow: (id: string, index: number, align?: "auto" | "center") => void;
+  /** Focuses a loaded row, scrolling to it first if needed. A range step extends only once its
+   *  destination takes focus; a cancelled request never calls `onFocus`. */
+  focusRow: (id: string, index: number, align?: "auto" | "center", onFocus?: () => void) => void;
   /** The still-loaded row whose focus fell to the page or drawer when the window passed it. */
   windowedOrigin: () => string | undefined;
 }
@@ -53,8 +54,6 @@ type RowFocus =
 interface DismissedWindowProps {
   /** The list column's or drawer's scroller; undefined when the page scrolls. */
   readonly box: RefObject<HTMLElement | null> | undefined;
-  /** The selection beside the reading column; elsewhere the keys move focus instead. */
-  readonly hand: string | undefined;
   readonly handle: RefObject<DismissedWindowHandle | null>;
   /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
@@ -75,14 +74,15 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
 }
 
 function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
-  // TanStack remeasures the loaded list when this callback's identity changes.
-  const getItemKey = useCallback(
-    (index: number) => {
-      const row = rows[index];
-      return row === undefined ? index : rowId(row);
-    },
-    [rows]
-  );
+  // TanStack remeasures the loaded list when the callback changes. Keep immutable key snapshots
+  // while the ordered IDs match, so old callbacks keep the sequence they captured.
+  const keySequence = useRef<readonly string[]>([]);
+  const before = keySequence.current;
+  if (before.length !== rows.length || rows.some((row, index) => rowId(row) !== before[index])) {
+    keySequence.current = rows.map(rowId);
+  }
+  const keys = keySequence.current;
+  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
   return {
     count: rows.length,
     estimateSize: () => rowHeight,
@@ -115,7 +115,6 @@ function DismissedBoxWindow(
 
 function DismissedRows({
   box,
-  hand,
   handle,
   nextCursor,
   onMargin,
@@ -132,6 +131,7 @@ function DismissedRows({
     readonly id: string;
     readonly origin: Element | null;
     readonly originId: string | undefined;
+    readonly onFocus: (() => void) | undefined;
   } | null>(null);
   // The selection bar's landing on a row the window has not drawn (`drawRow`), until the commit
   // that draws the row hands it over.
@@ -156,14 +156,17 @@ function DismissedRows({
       pendingLanding.current = pending;
       virtualizer.scrollToIndex(index, { align: "auto" });
       return () => {
-        if (pendingLanding.current === pending) pendingLanding.current = null;
+        if (pendingLanding.current !== pending) return;
+        pendingLanding.current = null;
+        virtualizer.cancelScroll();
       };
     },
-    focusRow: (id, index, align = "auto") => {
+    focusRow: (id, index, align = "auto", onFocus) => {
       const row = drawnRow(id);
       if (row !== null) {
         pendingFocus.current = null;
         row.focus();
+        onFocus?.();
         return;
       }
       const origin = document.activeElement;
@@ -172,7 +175,7 @@ function DismissedRows({
         fromRow != null && list.current?.contains(fromRow)
           ? (fromRow.getAttribute(ROW_ATTRIBUTE) ?? undefined)
           : undefined;
-      pendingFocus.current = { id, origin, originId };
+      pendingFocus.current = { id, onFocus, origin, originId };
       virtualizer.scrollToIndex(index, { align });
     },
     windowedOrigin: () => {
@@ -229,6 +232,7 @@ function DismissedRows({
     if (row === null) return;
     pendingFocus.current = null;
     row.focus({ preventScroll: true });
+    pending.onFocus?.();
   });
 
   // The bar's landing (`drawRow`) is the hand-off's to take back, so no focus move spends it: it
@@ -248,15 +252,6 @@ function DismissedRows({
     virtualizer.cancelScroll();
     pending.land(row);
   });
-
-  // The pane selection scrolls a drawn row itself. For an undrawn row, scroll here after the
-  // ViewportAnchor's layout effect, which would otherwise undo the scroll.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a selection change may scroll, not a window redraw.
-  useEffect(() => {
-    if (hand === undefined || drawnRow(hand) !== null) return;
-    const index = rows.findIndex((row) => rowId(row) === hand);
-    if (index !== -1) virtualizer.scrollToIndex(index, { align: "auto" });
-  }, [hand]);
 
   useLayoutEffect(() => {
     const noted = focusedIn.current;

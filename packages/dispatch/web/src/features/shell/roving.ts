@@ -37,7 +37,8 @@ function reachableRows(nodes: readonly HTMLElement[]): HTMLElement[] {
   return nodes.filter((node) => node.closest("details:not([open])") === null);
 }
 
-/** The neighbour of `at`, clamped to the list; from -1, the first or last row in the direction. */
+/** The index one step from `at` through a list of `count` rows: its neighbour, clamped at both
+ *  ends; from no row (`at` of -1), the first going down and the last going up. */
 export function roveIndex(count: number, at: number, delta: 1 | -1): number {
   if (at === -1) return delta === 1 ? 0 : count - 1;
   return Math.max(0, Math.min(count - 1, at + delta));

@@ -22,7 +22,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { chooseDisplay, rowControls } from "./filters";
+import { chooseDisplay } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -371,25 +371,6 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   const options = page.getByRole("listbox", { name: `${label} options` });
   await expect(options).toHaveCount(1);
   return options;
-}
-
-/** Chooses **View → Show** in the page or the Inbox drawer (`within`), then closes the menu.
- *  The menu is `AnchoredPanel`'s, portalled to the body, so it is read off the page; its
- *  trigger is read in `within`'s own control row. On a phone the page's trigger is under the
- *  bar's Inbox options, which this opens first. */
-export async function chooseShow(
-  page: Page,
-  label: "Inbox" | "Dismissed",
-  within: Page | Locator = page
-): Promise<void> {
-  if (within === page) await showPhoneOptions(page);
-  const trigger = rowControls(within).getByRole("button", { exact: true, name: "View" });
-  if ((await expandedState("the View menu", trigger)) === "shut") await trigger.click();
-  const menu = page.getByRole("dialog", { name: "View" });
-  await expect(menu).toHaveCount(1);
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
 }
 
 /** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the

@@ -280,10 +280,10 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 
 /** The projects whose rows are read from the wall clock: that a card's draw holds the main thread
  *  for less than a second, measured through `e2e/main-thread-hold.ts`, and the timings in
- *  `agent-workspace-timing.e2e.ts` and `inbox-dismissed-timing.e2e.ts`. They run one row at
- *  a time so that the readings measure the page's own work.
- *  The names live here rather than in the config for the reason `stubProjectNames` gives: the
- *  config selects its own projects with this list, a bun test holds each of them to the fields
+ *  `agent-workspace-timing.e2e.ts`, `agent-workspace-budget.e2e.ts` and
+ *  `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that a reading measures the
+ *  page's own work. They are named here for the reason `stubProjectNames` above gives:
+ *  the config selects its projects with this list, a bun test holds each of them to the fields
  *  that keep them out of the default selection and at one row at a time, and the three modules
  *  that account for the whole suite list these projects beside the default ones, since a listing
  *  that names no project holds no row of theirs once they are out of the default selection. A
@@ -295,9 +295,11 @@ export const clockProjectNames: readonly string[] = [
   "webkit-alone",
 ];
 
-/** The wall-clock specs, each by the part of its file name that is its own. The project
- *  selection pattern and `clockFileOnCommandLine` both read this list. */
+/** A wall-clock file is spelled once here and read twice: by the pattern below, which the
+ *  projects use to select files, and by `clockFileOnCommandLine`, which refuses a command that
+ *  names one of these files without a project. */
 export const clockSpecNames: readonly string[] = [
+  "agent-workspace-budget",
   "agent-workspace-timing",
   "heavy-bodies",
   "inbox-dismissed-timing",

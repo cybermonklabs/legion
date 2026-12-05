@@ -24,16 +24,9 @@ export function focusHolder(page: Page): Promise<{ name: string; takesText: bool
   });
 }
 
-/** The locator's label while it holds focus, or the tag of the element that holds it instead. */
-export function focusLabel(locator: Locator, label: string): Promise<string | undefined> {
-  return locator.evaluate(
-    (element, name) =>
-      document.activeElement === element ? name : document.activeElement?.tagName,
-    label
-  );
-}
-
-/** The focus holder's tag, role, name, test id and Inbox row for a failure message. */
+/** The element holding the focus in `page`, in words for a failure: the page's body, or its tag,
+ *  its role, its accessible name as its label or its text gives it, its test id, and the Inbox
+ *  row it is in. */
 export function describeFocus(page: Page): Promise<string> {
   return page.evaluate(() => {
     const active = document.activeElement;
@@ -62,13 +55,42 @@ export function holdsFocus(target: Locator): Promise<boolean> {
   return target.evaluate((node) => node === document.activeElement);
 }
 
-/** Wait for one frame and one task, for redraws and focus placement. */
+/** One frame and one task on, by when the page has drawn what it last read and its components'
+ *  hand-offs have placed the focus. */
 export function frameAndTask(page: Page): Promise<void> {
   return page.evaluate(() => {
     const done = Promise.withResolvers<void>();
     requestAnimationFrame(() => setTimeout(done.resolve, 0));
     return done.promise;
   });
+}
+
+/** Presses Tab from where the focus is, at most `limit` times, until `target` holds it.
+ *  Fails, naming `what` and where the focus is, unless it gets there. */
+export async function tabTo(
+  page: Page,
+  target: Locator,
+  what: string,
+  limit: number
+): Promise<void> {
+  // Each read follows a key press whose focus move the browser makes before the press resolves,
+  // and the line after the loop reads the focus again and fails with its holder.
+  for (let pressed = 0; pressed < limit && !(await holdsFocus(target)); pressed += 1) {
+    await page.keyboard.press("Tab");
+  }
+  expect(
+    await holdsFocus(target),
+    `Tab reaches ${what}; the focus is on ${await describeFocus(page)}`
+  ).toBe(true);
+}
+
+/** The locator's label while it holds focus, or the tag of the element that holds it instead. */
+export function focusLabel(locator: Locator, label: string): Promise<string | undefined> {
+  return locator.evaluate(
+    (element, name) =>
+      document.activeElement === element ? name : document.activeElement?.tagName,
+    label
+  );
 }
 
 /**

@@ -21,6 +21,7 @@ import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
   requestDocumentsApproved,
@@ -237,8 +238,7 @@ export function ReadingPaneHead({
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
-  // The Inbox hears the chip's review from its press, since its row is named leaving from there
-  // (`HeadReviewsContext`).
+  // Only Request changes tells the Inbox through this context that the row is leaving.
   const reviews = useContext(HeadReviewsContext);
   const lead = approval === undefined ? undefined : artifact;
   const gate = rowApprovalGate({ ask, kind: "ask" });
@@ -378,9 +378,13 @@ export function ThreadPaneHead({
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
         thread={thread}
       />
-      <Link className={`text-sm ${linkText} ${linkHoverText}`} data-inbox-owner="" to={page}>
+      <WorkspaceLink
+        className={`text-sm ${linkText} ${linkHoverText}`}
+        data-inbox-owner=""
+        to={page}
+      >
         Open page
-      </Link>
+      </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
       <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />

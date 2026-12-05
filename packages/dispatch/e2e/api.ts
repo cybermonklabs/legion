@@ -626,7 +626,9 @@ export function markThreadRead(threadId: string, readThrough: string, options: A
   );
 }
 
-/** Dismiss or restore the named threads, or dismiss the threads under the reader's narrowing. */
+/** `POST /api/v1/me/inbox/dismiss`: the Inbox's **Dismiss**, and with `restore` its **Move to
+ *  Inbox** - by the row ids a page drew, or under the list's own narrowing with a mark, the
+ *  request **Select all** sends. Answers how many threads it changed. */
 export function dismissInbox(
   body: Body<"/api/v1/me/inbox/dismiss", "post">,
   options: ApiOptions = {}

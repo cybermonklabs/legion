@@ -2,11 +2,11 @@ import { setLiveSessions } from "./agents";
 import { createIssue, createProject, dismissInbox } from "./api";
 import { countDismissedThreads, isDismissedPage, seedDismissedThreads } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
+import { chooseShow } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
-import { chooseShow } from "./inbox-view";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
