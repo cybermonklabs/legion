@@ -12,12 +12,14 @@ export interface SessionSends {
   readonly pending: readonly HeldSend[];
   /** Sends `body` as written in `delivery`, under a key and a name of its own beneath `name`: each
    *  press is its own write, and it goes out behind every earlier message to the session still
-   *  being tried. */
+   *  being tried. `singleFlight` keeps `name` as the send's address so a second press of that
+   *  control is ignored until its first write settles. */
   readonly send: (
     name: MutationKey,
     body: string,
     delivery: MessageDeliveryMode,
-    press?: Event
+    press?: Event,
+    options?: { singleFlight: boolean }
   ) => void;
   /** Sends a refused message again, at the back of the session's line, as every Retry but a
    *  mounted composer's does: one body decides what those carry (`HeldSends.retry`), while a
@@ -61,11 +63,12 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
     discard: (held) => void store.discard(held.mutationKey),
     pending,
     retry: (held) => store.retry(held.mutationKey),
-    send: (name, body, delivery, press) => {
+    send: (name, body, delivery, press, options) => {
+      if (options?.singleFlight === true && store.sendingNow(name)) return;
       const sendKey = newSendKey();
       recordSendPress(sessionId, sendKey, press?.timeStamp);
       registerNamedWrite(sendKey, beginNamedPress(TIMING_MARK.liveSend, press));
-      store.send([...name, sendKey], {
+      store.send(options?.singleFlight === true ? name : [...name, sendKey], {
         anchor: undefined,
         ask: { multiple: false, options: [], urgency: "med" },
         draft: { body, replacement: "" },

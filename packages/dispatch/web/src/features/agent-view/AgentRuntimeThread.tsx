@@ -10,10 +10,11 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 import type { Message, MessageRead } from "../../api/types";
 import { dispatchId, streamId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
+import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
-import { AgentThread } from "./AgentThread";
+import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -87,8 +88,10 @@ export function AgentRuntimeThread({
   placeholder,
   replayCount,
   resetKey,
+  sendAgain,
   sendDisabled,
   sessionId,
+  stop,
   stored,
   viewer,
 }: {
@@ -108,7 +111,7 @@ export function AgentRuntimeThread({
   /** Picks the mode the next message goes in, as the row under the message box does. */
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
-  onSend: (body: string, press?: Event) => void;
+  onSend: (body: string, again?: string, press?: Event) => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -120,14 +123,17 @@ export function AgentRuntimeThread({
    *  (`useAgentStream`'s `replays`). */
   replayCount: number;
   resetKey: string;
+  sendAgain: SendAgainControl;
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
-  stored: readonly MessageRead[];
+  stop: StopPresentation;
+  stored: readonly MessageRead[] | undefined;
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
+  const { messages: streamedMessages, results } = conversation;
   // Use raw IDs here. Keep only the stored users and borrowers in the last committed transcript.
   const committedKeys = useRef<{
     readonly storedUsers: ReadonlySet<string>;
@@ -136,7 +142,8 @@ export function AgentRuntimeThread({
   const { rowKeys, messages } = useMemo(() => {
     const previousKeys = committedKeys.current;
     const nextKeys = { storedUsers: new Set<string>(), borrowed: new Map<string, string>() };
-    const messagesOfReads = storedMessages(stored);
+    const transcript = { messages: streamedMessages, results };
+    const messagesOfReads = storedMessages(stored ?? []);
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
     // naming whoever wrote it. An untagged one is returned unchanged and its stored copy is never
@@ -157,7 +164,9 @@ export function AgentRuntimeThread({
     // this frame, and the reply on Dispatch every message to a session gets - so the stored
     // reply to one of these is the same text again, and the view draws it nowhere.
     const reported = new Set<string>();
-    for (const [id, turn] of dispatchTurns(conversation)) {
+    const withdrawnBody = (message: Message): string | undefined =>
+      withdrawnFromSession(message.deliveries, sessionId) ? message.body : undefined;
+    for (const [id, turn] of dispatchTurns(transcript)) {
       const source = byID.get(turn.dispatchMessageId);
       if (source?.author.kind !== "user") continue;
       const takeover = takesOverStored(turn, source.body);
@@ -175,7 +184,7 @@ export function AgentRuntimeThread({
         message.in_reply_to !== null &&
         reported.has(message.in_reply_to)
       );
-    const streamed = toThreadMessages(conversation).map((message) => {
+    const streamed = toThreadMessages(transcript).map((message) => {
       const rawId = message.id;
       const ownId = streamId(rawId);
       const source = matched.get(rawId);
@@ -209,6 +218,7 @@ export function AgentRuntimeThread({
               : borrowed === source.id
                 ? undefined
                 : dispatchId(source.id),
+          withdrawnBody: source === undefined ? undefined : withdrawnBody(source),
         }),
       };
     });
@@ -247,7 +257,11 @@ export function AgentRuntimeThread({
           content,
           createdAt,
           id,
-          metadata: dispatchMetadata({ ...corrected, author: otherAuthor(message, viewer) }),
+          metadata: dispatchMetadata({
+            ...corrected,
+            author: otherAuthor(message, viewer),
+            withdrawnBody: withdrawnBody(message),
+          }),
           role: "user" as const,
         };
       });
@@ -257,7 +271,7 @@ export function AgentRuntimeThread({
         (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
       ),
     };
-  }, [conversation, sessionId, stored, viewer]);
+  }, [streamedMessages, results, sessionId, stored, viewer]);
   useLayoutEffect(() => {
     committedKeys.current = rowKeys;
   }, [rowKeys]);
@@ -297,7 +311,7 @@ export function AgentRuntimeThread({
         .trim();
       const press = submittedAt.current;
       submittedAt.current = undefined;
-      onSend(body, press);
+      onSend(body, undefined, press);
     },
   });
 
@@ -351,8 +365,10 @@ export function AgentRuntimeThread({
         placeholder={placeholder}
         replayCount={replayCount}
         resetKey={resetKey}
+        sendAgain={sendAgain}
         sends={sends}
         sessionId={sessionId}
+        stop={stop}
         submittedAt={submittedAt}
       />
     </AssistantRuntimeProvider>

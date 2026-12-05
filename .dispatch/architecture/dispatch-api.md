@@ -8,6 +8,34 @@ The body of every route in the API route table (`api.Register`), among them the 
 The same package holds `sessionanswers.Latency`, the begin of each running answers read this process serves and the end of the latest one that took longer than 800 ms (`SlowRead`), which `routeHandler` records for the answers routes through `timedAnswersReads` (`Deps.AnswersLatency`, `session_answers.go`), timed from the moment the read enters the route's handler chain, as the access log times it, and which the keyword fill's pause reads (`textversions`, `dispatch-textversions`).
 The largest package in the server and the one every Dispatch feature touches. It resolves an agent's actor through the listener's OIDC package (`oidc`), matches a session's topics through the listener's `routing` package (`routing.Match`, `subscribers.go`), and uses the listener's `metrics` package, hence the edge to `envoy-listener`. The edge to `contracts` is the wire contract: `envoy-dispatch openapi` emits one OpenAPI document per API version from the route table and the Go types its rows declare (`packages/contracts/schemas/dispatch-openapi.json` for `/api/v1`, `dispatch-openapi-v2.json` for `/api/v2`), and `packages/contracts` renders each into the TypeScript shapes the table declares; what the table does not carry is written by hand in `packages/contracts`. It also runs the related-item check (a search by the text's rarest words and by meaning, waited on for at most 5 s and recorded in `related_checks`), the no-write routes and the records routes over it, and the term-statistics refresh its keyword picker reads. Every issue create, and every ask that the ask routes create, gets the check once its write commits. The ask that an approval request opens gets no check. A document edit through the edits routes gets one check for each decision block it adds, up to five, and each block past the fifth is answered that its check was not made.
 
+Both API versions serve `POST /agents/{session_id}/interrupts` from one route row (`route_api_v2_agents_{session_id}_interrupts+post.go`).
+It uses the corresponding send route's person scope and caller checks.
+The route requires a JSON body with a nonempty `turn_id`.
+The handler (`agent_interrupts.go`) validates the session UUID before forming a NATS subject.
+It returns the submitted `turn_id` and the session's outcome.
+Only `stopped` includes `withdrawn`, an array of recorded message IDs.
+Only `cannot_stop` includes `reason`.
+
+No responder, a reply past the five-second deadline, or an invalid reply returns `409 AGENT_NO_ANSWER`.
+The timeout reply warns that a publish already in progress may still stop the turn.
+A missing or failed relay returns `503 STREAM_UNAVAILABLE`.
+An unkeyed client disconnect does not cancel the wait or the withdrawal write.
+An admitted Stop keeps its five-second reply window during graceful shutdown.
+Dispatch commits the withdrawals from an in-time `stopped` answer before replying `200`.
+While serving, Dispatch accepts a valid late answer for up to one minute after the five-second wait without changing the HTTP reply.
+The late withdrawal write has the same write limit, but runs outside the request and its access log.
+If shutdown has already begun when the initial wait ends, Dispatch skips late collection.
+Shutdown cancels any late wait, late withdrawal write and registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
+Dispatch logs the HTTP outcome once as `dispatch: agent stop`.
+While serving, Dispatch logs a valid late answer separately as `dispatch: late agent stop answer`.
+Both lines include the caller, session, turn and withdrawal counts.
+The bounded registry lookup does not delay the HTTP response.
+
+Both OpenAPI documents describe `withdrawn_at` as an optional timestamp on `MessageDelivery` and on the acceptance response that embeds it.
+The `omitempty` tag makes Dispatch omit the field on attempts a stop did not withdraw.
+Dispatch includes the timestamp on attempts a stop withdrew.
+
 The related-item check of a write that asks a person a question offers more than one project's items. An ask create, a new decision block, the POST form of `/api/v1/projects/{key}/related`, which `dispatch related` calls, and `POST /api/v2/projects/{key}/related-searches` with `include=other_projects` also carry up to two answered questions of other projects (`other_projects`, read by `related_other_projects.go`). That leg searches by meaning alone, because the keyword leg weighs each word against the term statistics of one project. It starts as soon as the check holds its embedding, on a second connection mark the check takes before it opens the one-project read, and it reuses that embedding. Once the meaning stage answers, the check waits at most 300 ms for the leg (`crossProjectGrace`, `awaitCrossProject`), and the wait also ends at the meaning stage's deadline. A leg that fails, that overruns that wait, or that got no connection leaves the one-project answer whole, records no reason and offers no item. A check that fell back to keywords offers none either. An issue create and the GET form of that route ask for none, so the dashboard's new-issue dialog draws the asking project's items alone. Each offer of an ask create is one `write_suggestions` row of role `other_project`, beside that check's `related` rows, and the outcome sweep resolves it like any other row. A new decision block's offers reach no row, because such a row is keyed by the ask the offer was made on and a block has none. `GET /api/v1/related-checks` answers `other_project_offers` beside the counts it reads from `related_checks`: the ask creates of the window that made such an offer, counted once each. The check answers no `decision` any more, and `persistSuggestions` writes no row of that role.
 
 `GET /api/v1/issues/{key}/legion` (`legion_issue.go`) answers one issue's Legion state from what the Legion intake recorded, and the revision of the issue's runs from the workflow store: `{issue, project, configured, state, read, runs_revision}`.
