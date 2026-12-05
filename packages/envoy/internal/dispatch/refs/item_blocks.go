@@ -781,14 +781,17 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	b.Queue(what, statement, args...)
 }
 
-// itemWindowBlocks is the item's blocks as the windows that embed them hold them: each block's
-// text and node type under the id this index gives it.
-func itemWindowBlocks(blocks []itemblocks.Block, ids []string) []itemblocks.WindowBlock {
+// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
+// empty ids when only the window text or count is needed.
+func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
+		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
+		if ids != nil {
+			windowed[i].ID = ids[i]
+		}
 	}
-	return windowed
+	return itemblocks.Windows(context, windowed)
 }
 
 // itemBlockState is the state of an item's blocks that its windows are stamped with
@@ -1338,7 +1341,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		itemblocks.Windows(windowContext, itemWindowBlocks(blocks, ids)), clearItemWindowsOwed(tables, itemID))
+		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context

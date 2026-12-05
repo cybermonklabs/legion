@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestSearchLatencyOnCorpus measures GET /api/v1/search against a real corpus copy
-// (scripts/corpus-copy.sh) and logs its p50, p95 and maximum. It sets no absolute bound: what a
-// copy answers in depends on the machine and its load, so scripts/search-latency-compare.sh runs
-// this test from a base checkout and this one against the same copy, alternately, and gates on
-// the two. It is deliberately env-gated so CI never runs it.
+// TestSearchLatencyOnCorpus measures GET /api/v1/search in the builds Job as the evaluation
+// account, against the copy that scripts/corpus-copy.sh restores there. It logs p50, p95 and
+// maximum latency. It sets no absolute bound: latency depends on the machine and its load.
+// scripts/search-latency-compare.sh runs this test from both checkouts alternately against the
+// same copy and gates on the difference. The test skips without the copy's database URL.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")

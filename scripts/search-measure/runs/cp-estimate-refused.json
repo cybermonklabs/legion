@@ -1,0 +1,27 @@
+{
+  "source": {
+    "kind": "seeded",
+    "scale": 0.01
+  },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "rates_issue": "${env.COPY_RUN_RATES_ISSUE}",
+  "builds": [
+    {
+      "name": "main",
+      "commit": "main",
+      "mark": true,
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "1000000"
+      }
+    }
+  ],
+  "test": {
+    "rate_items_per_minute": 1
+  }
+}

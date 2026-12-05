@@ -66,6 +66,10 @@ func (r *seedRun) writeProjects(ctx context.Context) error {
 	})
 }
 
+func (r *seedRun) drawComponentText() (title, prose string) {
+	return r.plan.vocabulary.phrase(r.random, 3), r.plan.vocabulary.phrase(r.random, 12)
+}
+
 // writeArchitecture writes one architecture source and one snapshot for each project, the
 // components of that snapshot, and the dependencies between them: the three tables the
 // `component` arms of graph_edges read.
@@ -93,11 +97,11 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 			if component.Parent != "" {
 				parent = &component.Parent
 			}
+			title, prose := r.drawComponentText()
 			if _, err := tx.Exec(ctx, `
 				insert into components (project_key, id, title, prose, parent, paths, snapshot_id, source_id)
 				values ($1, $2, $3, $4, $5, '{}', $6, $6)
-			`, project.Key, component.ID, r.plan.vocabulary.phrase(r.random, 3),
-				r.plan.vocabulary.phrase(r.random, 12), parent, snapshot); err != nil {
+			`, project.Key, component.ID, title, prose, parent, snapshot); err != nil {
 				return fmt.Errorf("component %s/%s: %w", project.Key, component.ID, err)
 			}
 		}
@@ -113,6 +117,10 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+func (r *seedRun) drawIssueTitle() string {
+	return r.plan.vocabulary.phrase(r.random, 7)
 }
 
 // writeIssues writes every issue, parents before children, so issues_parent_key_fkey holds on
@@ -143,7 +151,7 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			}
 			rows = append(rows, []any{
 				issue.Key, project, issue.Number,
-				r.plan.vocabulary.phrase(r.random, 7), issue.Status, parent, seedActor,
+				r.drawIssueTitle(), issue.Status, parent, seedActor,
 				issue.CreatedAt, issue.CreatedAt, closedAt, issue.Rank, repo, int16(index % 4),
 			})
 			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))

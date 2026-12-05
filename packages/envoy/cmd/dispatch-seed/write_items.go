@@ -27,6 +27,55 @@ const itemBodyBytes = 600
 // message it writes.
 const askQuestionBlock = "b1"
 
+type askText struct {
+	question string
+	options  []model.AskOption
+	answer   *model.AskAnswer
+}
+
+type drawnAsk struct {
+	askText
+	anchor     *string
+	resolution *string
+}
+
+func (r *seedRun) drawAsk(index int) drawnAsk {
+	ask := r.plan.asks[index]
+	mention := ""
+	if nth := share(index, len(r.plan.asks), r.sizes.AskMentions); nth > 0 {
+		mention = r.plan.mentionText(index%len(mentionKinds), index)
+	}
+	drawn := drawnAsk{
+		askText: askText{
+			question: r.plan.askQuestion(r.random, mention, itemBodyBytes),
+			options:  r.plan.askOptions(r.random, ask.Options),
+		},
+	}
+	if ask.Anchored {
+		drawn.anchor = r.drawAnchor(ask.Document, ask.TableRow)
+	}
+	switch ask.State {
+	case "answered":
+		given := r.plan.vocabulary.phrase(r.random, 6)
+		answer := seedAskAnswer(drawn.options, given, ask.CreatedAt)
+		drawn.answer = &answer
+	case "resolved":
+		resolution := fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor)
+		drawn.resolution = &resolution
+	}
+	return drawn
+}
+
+func (r *seedRun) drawAnchor(documentIndex int, tableRow bool) *string {
+	document := r.plan.documents[documentIndex]
+	block := firstParagraphBlock
+	if tableRow {
+		block = r.tableRow
+	}
+	value := anchorJSON(document.ID, block, document.Versions, r.plan.vocabulary.phrase(r.random, 4))
+	return &value
+}
+
 // writeAsks writes the asks with their options, their followers, their mentions, the parts the
 // ask is indexed into and the `ask.opened` event each one is read through.
 //
@@ -76,13 +125,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			ask := r.plan.asks[index]
-			mention := ""
-			if nth := share(index, len(r.plan.asks), r.sizes.AskMentions); nth > 0 {
-				mention = r.plan.mentionText(index%len(mentionKinds), index)
-			}
-			question := r.plan.askQuestion(r.random, mention, itemBodyBytes)
-			options := r.plan.askOptions(r.random, ask.Options)
-			var issueKey, anchor, blockID *string
+			drawn := r.drawAsk(index)
+			question, options, anchor, answer := drawn.question, drawn.options, drawn.anchor, drawn.answer
+			var issueKey, blockID *string
 			var artifactID, blockArtifact *string
 			if ask.Issue >= 0 {
 				issueKey = &r.plan.issues[ask.Issue].Key
@@ -91,33 +136,17 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				artifactID = &r.plan.documents[ask.Document].ID
 			}
 			var anchorValue *model.Anchor
-			if ask.Anchored {
-				document := r.plan.documents[ask.Document]
-				block := firstParagraphBlock
-				if ask.TableRow {
-					block = r.tableRow
-				}
-				value := anchorJSON(document.ID, block, document.Versions, r.plan.vocabulary.phrase(r.random, 4))
-				anchor = &value
+			if anchor != nil {
 				// The payload carries the anchor the row holds, read back with the server's own
 				// reader of a stored anchor, so the two cannot describe different marks.
 				anchorValue = &model.Anchor{}
-				if err := model.DecodeAnchor([]byte(value), anchorValue); err != nil {
+				if err := model.DecodeAnchor([]byte(*anchor), anchorValue); err != nil {
 					return fmt.Errorf("ask %s: decode the anchor it is written with: %w", ask.ID, err)
 				}
 			}
 			if ask.BlockDoc >= 0 {
 				blockArtifact = &r.plan.documents[ask.BlockDoc].ID
 				blockID = &r.plan.asks[index].BlockID
-			}
-			var answer *model.AskAnswer
-			var resolution any
-			switch ask.State {
-			case "answered":
-				given := r.askAnswer(ask, options)
-				answer = &given
-			case "resolved":
-				resolution = fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor)
 			}
 			optionsJSON, err := json.Marshal(options)
 			if err != nil {
@@ -136,7 +165,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id)
 				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13)
 			`, ask.ID, issueKey, artifactID, seedActor, question, string(optionsJSON), anchor, ask.State,
-				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
+				answerJSON, drawn.resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
@@ -296,19 +325,37 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	return nil
 }
 
-// askAnswer is the answer an answered ask holds, in the shape the answer route writes
-// (api/ask_transitions.go): the answerer, the option it chose when the ask offers any, the text
-// it was given and its time. The part index reads the stored answer as a model.AskAnswer, takes
-// it as a part of its own and records its answerer as that part's maker (refs.askPartMakers), so
-// an answer of another shape would index as a part no answer of the server's ever is. Its time is
-// the ask's own, the one time every row and event of a seeded ask carries.
-func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAnswer {
+// seedAskAnswer is the answer an answered ask holds, in the shape the answer route writes.
+// A seeded answer selects the first option if there is one and includes the given text.
+func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {
 	selected := []string{}
 	if len(options) > 0 {
 		selected = []string{options[0].Label}
 	}
-	given := r.plan.vocabulary.phrase(r.random, 6)
-	return model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &given, At: ask.CreatedAt}
+	return model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &given, At: at}
+}
+
+func (r *seedRun) drawItemBody(blocks, mentionTo, mentionNth int) string {
+	mention := ""
+	if mentionTo >= 0 {
+		mention = r.plan.mentionText(mentionTo, mentionNth)
+	}
+	return r.plan.itemBody(r.random, blocks, mention, itemBodyBytes)
+}
+
+func (r *seedRun) drawLongerBody(body string) string {
+	return body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
+}
+
+func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anchor *string) {
+	body = r.drawItemBody(comment.Blocks, comment.MentionTo, comment.MentionNth)
+	if comment.Anchored {
+		anchor = r.drawAnchor(comment.Document, comment.TableRow)
+	}
+	if comment.Edited {
+		beforeEdit = r.drawLongerBody(body)
+	}
+	return body, beforeEdit, anchor
 }
 
 // writeComments writes the comments, indexes each one's blocks with the server's own indexer
@@ -369,27 +416,14 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		mentions := newMentionRows("comment")
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
-			mention := ""
-			if comment.MentionTo >= 0 {
-				mention = r.plan.mentionText(comment.MentionTo, comment.MentionNth)
-			}
-			body := r.plan.itemBody(r.random, comment.Blocks, mention, itemBodyBytes)
-			var issueKey, artifactID, anchor, repliesTo, askID *string
+			body, beforeEdit, anchor := r.drawComment(comment)
+			var issueKey, artifactID, repliesTo, askID *string
 			var editedAt any
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
 			if comment.Document >= 0 {
 				artifactID = &r.plan.documents[comment.Document].ID
-			}
-			if comment.Anchored {
-				document := r.plan.documents[comment.Document]
-				block := firstParagraphBlock
-				if comment.TableRow {
-					block = r.tableRow
-				}
-				value := anchorJSON(document.ID, block, document.Versions, r.plan.vocabulary.phrase(r.random, 4))
-				anchor = &value
 			}
 			if comment.RepliesTo >= 0 {
 				node := "comment/" + r.plan.comments[comment.RepliesTo].ID + "#b1"
@@ -426,9 +460,8 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				// The body before the edit held one block more. Indexing it first and the
 				// stored body second is the order the write and the edit ran in, and it leaves
 				// the dropped block with a null position.
-				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, longer, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
+					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
 			}
@@ -516,6 +549,14 @@ func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphsto
 	return nodes, tuples
 }
 
+func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) {
+	body = r.drawItemBody(message.Blocks, message.MentionTo, message.MentionNth)
+	if message.Reindexed {
+		beforeReindex = r.drawLongerBody(body)
+	}
+	return body, beforeReindex
+}
+
 // writeMessages writes the issue threads and indexes each message's blocks. Every fiftieth
 // message is indexed twice, the first time from a body one block longer: that is a reindex under
 // a parser reading the same text as fewer blocks, which leaves a message block with a null
@@ -541,11 +582,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			message := r.plan.messages[index]
-			mention := ""
-			if message.MentionTo >= 0 {
-				mention = r.plan.mentionText(message.MentionTo, message.MentionNth)
-			}
-			body := r.plan.itemBody(r.random, message.Blocks, mention, itemBodyBytes)
+			body, beforeReindex := r.drawMessage(message)
 			var inReplyTo, repliesTo *string
 			if message.InReplyTo >= 0 {
 				inReplyTo = &r.plan.messages[message.InReplyTo].ID
@@ -562,9 +599,8 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				return fmt.Errorf("message %s: %w", message.ID, err)
 			}
 			if message.Reindexed {
-				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, longer, seedOrigins,
-					message.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, beforeReindex, seedOrigins,
+					message.CreatedAt, text.ExtractAt(beforeReindex, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
