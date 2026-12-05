@@ -51,7 +51,9 @@ const (
 	// /api/v1, whether or not it names this row as its Successor. Such a row can share its path
 	// with that route: GET /api/v2/issues/{key}/steps lists the runs GET /api/v1/issues/{key}/steps
 	// answers, which names GET /api/v2/issues/{key}/step-tasks, and serving the row at /api/v1 too
-	// would collide with it. A row with no older /api/v1 answer takes the zero value instead.
+	// would collide with it. A row with no older /api/v1 answer takes the zero value instead, but
+	// for one whose own requirement names its /api/v2 path as the only path that answers it:
+	// GET /api/v2/source-maps/{file} is such a row.
 	onlyV2
 )
 

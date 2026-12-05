@@ -270,25 +270,6 @@ func openAPIConditionalReads(tag, otherTag string) []openAPIConditionalRead {
 	}
 }
 
-func TestIfNoneMatchMatches(t *testing.T) {
-	t.Parallel()
-	const tag = `"ab12"`
-	for _, row := range append(openAPIConditionalReads(tag, `"de34"`),
-		openAPIConditionalRead{"backslash-before-close", []string{`"a\", ` + tag}, true},
-		openAPIConditionalRead{"tag-with-extra-text", []string{tag + "invalid"}, false},
-		openAPIConditionalRead{"invalid-before-valid", []string{"word, " + tag}, true},
-	) {
-		t.Run(row.name, func(t *testing.T) {
-			if got := ifNoneMatchMatches(row.lines, tag); got != row.match {
-				t.Errorf("If-None-Match %q against %s matched %t, want %t", row.lines, tag, got, row.match)
-			}
-		})
-	}
-	if !ifNoneMatchMatches([]string{`"other", W/"a,b\c"`}, `"a,b\c"`) {
-		t.Error("the quoted tag with a comma and backslash did not match itself")
-	}
-}
-
 func requestServedOpenAPI(t *testing.T, handler http.Handler, query, encoding string, tags []string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, OpenAPIV2Path+query, nil, "")

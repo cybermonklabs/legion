@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -77,41 +76,11 @@ func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// ifNoneMatchMatches compares opaque tags weakly (RFC 9110 §13.1.2): W/ is ignored, but
-// the quoted text is compared byte for byte. A comma inside quotes is part of the tag, and
-// a backslash has no escaping role.
-func ifNoneMatchMatches(lines []string, tag string) bool {
-	if len(lines) == 1 && strings.Trim(lines[0], " \t") == "*" {
-		return true
-	}
-	for _, line := range lines {
-		for line != "" {
-			end, quoted := 0, false
-			for ; end < len(line); end++ {
-				if line[end] == ',' && !quoted {
-					break
-				}
-				if line[end] == '"' {
-					quoted = !quoted
-				}
-			}
-			candidate, _ := strings.CutPrefix(strings.Trim(line[:end], " \t"), "W/")
-			if candidate == tag {
-				return true
-			}
-			if end == len(line) {
-				break
-			}
-			line = line[end+1:]
-		}
-	}
-	return false
-}
-
 // getOpenAPIV2 answers GET /api/v2/openapi. It chooses the coding first, as compressAnswers would
-// (AcceptsEncoding), and then compares If-None-Match with that coding's own tag: a match answers
-// 304 with no body, and anything else the coding's kept bytes with Content-Encoding set on the
-// gzip one, so compressAnswers passes the answer through rather than compressing it again.
+// (AcceptsEncoding), and then compares If-None-Match with that coding's own tag, as every /api/v2
+// route reads the field (ifNoneMatchMatches): a match answers 304 with no body, and anything else
+// the coding's kept bytes with Content-Encoding set on the gzip one, so compressAnswers passes the
+// answer through rather than compressing it again.
 func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 	if err := s.openAPI.load(); err != nil {
 		s.writeHandlerError(w, r, err)
