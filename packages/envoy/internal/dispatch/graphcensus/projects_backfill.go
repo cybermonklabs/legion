@@ -143,7 +143,7 @@ var objectKinds = []objectKind{
 // document's node reads it under the node's lock (StateOrphanedGone). An ask's and a message's row
 // is keyed by a uuid, so an id that is no uuid names no row of them; it answers false for it rather
 // than let the cast in objectKind.rows abort its caller's transaction.
-func ObjectRowStands(ctx context.Context, q graphstore.Queryer, kind, id string) (bool, error) {
+func ObjectRowStands(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
 	for _, known := range objectKinds {
 		if known.kind != kind {
 			continue
@@ -163,7 +163,7 @@ func ObjectRowStands(ctx context.Context, q graphstore.Queryer, kind, id string)
 }
 
 // readStanding reads each address of ids with the stable identity of its current row.
-func readStanding(ctx context.Context, q graphstore.Queryer, kind objectKind, ids []string) (map[string]string, error) {
+func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, kind.rows, ids)
 	if err != nil {
 		return nil, err
@@ -407,7 +407,7 @@ func writableRows(ctx context.Context, database *store.Store, kind objectKind, n
 
 // heldProjects answers, by id, the project the store holds each node of kind at ids in, for the
 // nodes that hold one.
-func heldProjects(ctx context.Context, q graphstore.Queryer, kind string, ids []string) (map[string]string, error) {
+func heldProjects(ctx context.Context, q store.Queryer, kind string, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select id, project_key from graph_nodes where kind = $1 and id = any($2) and project_key is not null
 	`, kind, ids)

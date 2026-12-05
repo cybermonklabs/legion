@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
@@ -148,7 +149,7 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 // a row that holds no bytes (FILE_STORE_UNAVAILABLE on /api/v1, FILE_STORE_UNCONFIGURED on
 // /api/v2: apicode.FileStoreUnconfigured), so while one is live an upload keeps its bytes in its
 // row as well as in the bucket. backfill-files moves them out once every process has a bucket.
-func fleetServesFilesFromRows(ctx context.Context, db processes.Querier) (bool, error) {
+func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, error) {
 	bucketless, err := processes.Bucketless(ctx, db)
 	if err != nil {
 		return false, err

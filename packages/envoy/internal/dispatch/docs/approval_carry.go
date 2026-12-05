@@ -1017,7 +1017,7 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // from before an upload made a file or an image that document (the api package's storeArtifact),
 // and an approval of it - a plan review of a plan stored as a file - approved no text, so it
 // carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (carryInput, bool, error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}

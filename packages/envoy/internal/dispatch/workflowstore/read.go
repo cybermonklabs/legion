@@ -19,7 +19,7 @@ import (
 // that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
 // Legion never ran answers none. It reads the issue's runs as IssuesSteps reads them, and counts
 // none of their tuples, which its readers do not read.
-func IssueSteps(ctx context.Context, q Queryer, issue string) ([]StepRead, error) {
+func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
 	runs, err := readSteps(ctx, q, []string{issue}, false)
 	if err != nil {
 		return nil, err
@@ -56,7 +56,7 @@ type IssueRuns struct {
 // row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
 // the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
 // count (legionfacts' run_tuples).
-func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string]IssueRuns, error) {
+func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
 }
 
@@ -66,7 +66,7 @@ func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string]Issu
 // Each row counts its own run's tuples (nodeTuples) and the read adds them up by issue, which is
 // RunTuplesOf's count: a term that counted the issue's every run on each row would read the
 // issue's run tuples once for each of its runs.
-func readSteps(ctx context.Context, q Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
+func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
 	count := `0::bigint`
 	if counted {
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
@@ -111,7 +111,7 @@ func readSteps(ctx context.Context, q Queryer, keys []string, counted bool) (map
 // NewestPlan answers the plan of one issue's newest run: the plan node of the issue of the highest
 // generation, as ProjectPlans picks it (MadePlan.newerThan), nil where the issue has none. It reads
 // the `part_of` tuples into the issue as IssuesSteps does, so it costs the issue's own plans alone.
-func NewestPlan(ctx context.Context, q Queryer, issue string) (*Plan, error) {
+func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, error) {
 	rows, err := q.Query(ctx, `
 		select n.id, n.attributes, n.made_at
 		from workflow_tuples t
@@ -170,7 +170,7 @@ func compareRuns(left, right Step) int {
 // PlanOfIssue answers the plan id of issue as its node holds it, and false where issue holds no
 // plan of that id: none was written under it, or it is the plan of another issue. id is a plan's id
 // in its canonical spelling, as PutPlan stores it. It reads the one node row by its key.
-func PlanOfIssue(ctx context.Context, q Queryer, issue, id string) (Plan, bool, error) {
+func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, bool, error) {
 	rows, err := q.Query(ctx, `
 		select attributes from workflow_nodes where kind = '`+KindPlan+`' and id = $1
 	`, id)
@@ -208,7 +208,7 @@ func PlanOfIssue(ctx context.Context, q Queryer, issue, id string) (Plan, bool, 
 //
 // It reads RunTuplesOf of the issue, which IssuesSteps counts beside the runs as well, so the
 // count costs the issue's own runs' tuples and nothing else.
-func IssueRunsRevision(ctx context.Context, q Queryer, issue string) (int64, error) {
+func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	rows, err := q.Query(ctx, `select `+RunTuplesOf("$1"), issue)
 	if err != nil {
 		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
@@ -239,7 +239,7 @@ func IssueRunsRevision(ctx context.Context, q Queryer, issue string) (int64, err
 // through the `part_of` tuples into it (workflow_tuples_inbound, whose predicate the literal
 // to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
 // it lists no issue.
-func ProjectPlans(ctx context.Context, q Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
+func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
 	if filter.Limit > 0 {
@@ -418,7 +418,7 @@ type IssuePlans struct {
 // each to its node row and the node's own tasks tuples, so it costs their plans alone. The count
 // is a term of the same statement, so it sees the snapshot the versions are read in: a plan write
 // that commits while the statement runs is in both or in neither.
-func IssuesPlans(ctx context.Context, q Queryer, keys []string) (map[string]IssuePlans, error) {
+func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
 		select t.to_id, n.id,
 			n.attributes || coalesce(jsonb_build_object('`+AttributeTasks+`', v.to_id::jsonb), '{}'::jsonb)

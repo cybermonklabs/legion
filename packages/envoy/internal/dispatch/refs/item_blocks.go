@@ -359,7 +359,7 @@ type itemBlockLink struct {
 // block mention - the index writes them in the transaction that marks the state indexed, and a
 // state row goes only with its item - and so does one whose row q does not hold yet, the item
 // whose insert the calling transaction has queued.
-func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
+func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemIndex{}, err
@@ -835,7 +835,7 @@ type itemState struct {
 // reconciliation included, excludes every other writer of the item until then (IndexItem). An
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
-func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var err error
@@ -873,7 +873,7 @@ func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTab
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args := `
 		select block_id, kind, to_kind, to_id from `+tables.refs+` where `+tables.item+` = $1::uuid
 	`, []any{itemID}
@@ -925,7 +925,7 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // storedItemBlocks is every block the item ever held, current ones first in body order, then
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
-func storedItemBlocks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
+func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, type, text_sha256, coalesce(position, -1), excerpt from `+tables.blocks+`
 		where `+tables.item+` = $1::uuid
@@ -1134,7 +1134,7 @@ type OwedItemBlock struct {
 
 // OwedItemBlocks lists at most limit comments, messages and asks owed a block index, oldest
 // owed_at first, and locks nothing. Each table's read goes through its partial index on owed_at.
-func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock, error) {
+func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
 		select kind, id from (
 			(select 'comment' as kind, comment_id::text as id, owed_at from comment_block_state
@@ -1472,7 +1472,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // no block-aware build and holding no block yet - is not this arm's: windows under no block
 // are not its to write, the block arm indexes it whole, windows included, and that index marks
 // it here again.
-func ItemsOwedWindows(ctx context.Context, q Queryer, kind ItemKind, after string, limit int) ([]string, error) {
+func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err

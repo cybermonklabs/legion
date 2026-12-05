@@ -67,7 +67,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 		t.Fatalf("the block index holds the ask block's text %q, want the answered block", indexed)
 	}
 
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, nodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, nodeKind, address)
 	if err != nil {
 		t.Fatalf("read the ask block's node: %v", err)
 	}

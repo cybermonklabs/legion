@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A person's answer is held once, on the ask's node, and no reader of this build reads it from an
@@ -55,7 +56,7 @@ import (
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) {
+func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return false, err

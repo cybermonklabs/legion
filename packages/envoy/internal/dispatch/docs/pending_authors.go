@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A document's pending authors - every author whose change no committed version lists yet - are
@@ -585,7 +586,7 @@ func encodeActor(actor *model.Actor) (any, error) {
 // readLastPerson reads the document's latest person sender (doc_settlements_pending.last_person,
 // latestPersonOf), nil when the row is gone or names none. A version reads it in the transaction
 // holding the document's advisory lock, so no append changes it until that version ends.
-func readLastPerson(ctx context.Context, q Queryer, room string) (*model.Actor, error) {
+func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.Actor, error) {
 	var encoded []byte
 	err := q.QueryRow(ctx, `
 		select last_person from doc_settlements_pending where artifact_id = $1
@@ -607,7 +608,7 @@ func readLastPerson(ctx context.Context, q Queryer, room string) (*model.Actor, 
 // names. A room's load reads it on the pool reserved for loads and takes no advisory lock, which
 // a durable writer can hold for as long as its transaction runs; a settlement reads the source in
 // its own transaction under that lock (readSettlementEditSource).
-func readOwedSettlement(ctx context.Context, q Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
+func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
 	var encoded []byte
 	err = q.QueryRow(ctx, `
 		select last_actor from doc_settlements_pending where artifact_id = $1
@@ -634,7 +635,7 @@ func readOwedSettlement(ctx context.Context, q Queryer, room string) (owed bool,
 // keeps for the document, the value a write that named no edit source of its own copied into the
 // row it inserted (settlementPendingStatement). The settlement credits that editor with the text
 // they wrote and names them on no version that adds none of it (settlementAuthors).
-func readSettlementEditSource(ctx context.Context, q Queryer, room string) (recorded *model.Actor, kept bool, err error) {
+func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
 	var encoded []byte
 	err = q.QueryRow(ctx, `
 		select p.last_actor, coalesce(p.last_actor = kept.last_actor, false)
@@ -698,7 +699,7 @@ func (facts settlementRowFacts) unchangedSince(snapshot settlementRowFacts) bool
 // room's close gate waits here on nothing that could want that gate (closeRefusedAppendRoom).
 // The write reads it again through its own transaction, under the document's advisory lock, so
 // no append can land between that reading and the statement (persistLastActor).
-func readSettlementRowFacts(ctx context.Context, q Queryer, room string) (settlementRowFacts, error) {
+func readSettlementRowFacts(ctx context.Context, q store.Queryer, room string) (settlementRowFacts, error) {
 	var (
 		markedAt  time.Time
 		lastActor []byte

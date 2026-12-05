@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // holdAtLeast is the shortest time a message that holds its project's owed read goes back to the
@@ -769,10 +771,10 @@ func (c cursor) reset(stateURL string) cursor {
 }
 
 // readPosition reads project's setting and then its cursor (cursorColumns, scanCursor) through db,
-// the pool or a transaction (RowQueryer): inside a transaction with the setting `for share` and the
+// the pool or a transaction: inside a transaction with the setting `for share` and the
 // cursor `for update` where locked is set (lockPosition), and outside any transaction with no lock
 // otherwise (position). found is false for a project with no setting.
-func readPosition(ctx context.Context, db RowQueryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
+func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
 	settingLock, cursorLock := "", ""
 	if locked {
 		settingLock, cursorLock = " for share", " for update"

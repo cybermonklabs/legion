@@ -86,7 +86,7 @@ type indexedLink struct {
 // the predicate the reconciling delete visits them by, each with the block types it points at, so
 // a plan can tell a link whose attribute now names other types, and the version its blocks stand
 // at, all in the read phase of the write that plans the indexing (PlanBlocks).
-func ReadBlockIndex(ctx context.Context, q Queryer, artifactID string) (BlockIndex, error) {
+func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
 		return BlockIndex{}, err
@@ -299,7 +299,7 @@ type BlockIndexing struct {
 // such a pass, and it moves store_version to its own version, after which no tick marks the
 // document (docs' markVersionedDocuments) and no drain reaches the row. A pass over a document
 // only this release indexed reads none of it.
-func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
+func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
 	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index}
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing.
 	if !index.stand.admits(version.Number, rule) {
@@ -450,7 +450,7 @@ type writtenBlock struct {
 // and changed the blocks whose text this version changed (blockTexts).
 func (b *BlockIndexing) planLinks(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	index BlockIndex,
 	statement map[string][]heldLink,
 	changed map[string]struct{},
@@ -502,7 +502,7 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 // Queue), so the parse and render it makes (pmdoc.FragmentReadsAs) hold no transaction id. It
 // reads nothing when the plan named no candidate (aloneCandidates), as for a pass that lost the
 // revision fence, so a version that moves no such block pays nothing for it.
-func (b *BlockIndexing) KeepRespelled(ctx context.Context, q Queryer) error {
+func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) error {
 	kept, err := respelledBlocks(ctx, q, b.artifactID, b.candidates)
 	b.candidates = nil
 	if err != nil || len(kept) == 0 {
@@ -563,7 +563,7 @@ func (b BlockIndexing) Stated() graphstore.Uncaused {
 // every link to it and its own Referenced by panel show, so the version moved what they show. A
 // block whose citing link the indexing itself inserts or deletes is among Moved already, so the
 // read names the same targets the written index would.
-func (b BlockIndexing) Cited(ctx context.Context, q Queryer) ([]Target, error) {
+func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
 }
 
@@ -720,7 +720,7 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
-func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
+func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
 		from embeddings e cross join unnest(e.covers) as covered(block_id)
@@ -794,7 +794,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed: the one reader of it is the window arm's write above, whose document is stored.
-func documentTitle(ctx context.Context, q Queryer, artifactID string) (string, error) {
+func documentTitle(ctx context.Context, q store.Queryer, artifactID string) (string, error) {
 	var title string
 	if err := q.QueryRow(ctx, `select name from artifacts where id = $1::uuid`, artifactID).Scan(&title); err != nil {
 		return "", fmt.Errorf("read the title of %s for its windows: %w", artifactID, err)
@@ -953,7 +953,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // index probes for every row of document_block_versions: 112-122 ms a pass with 67,496 buffer
 // hits over the load-test deployment's 9,881 documents, for an answer of no rows, and a tick
 // runs it every 2 s while the arm has a full batch (INFRA-988).
-func DocumentsOwedWindows(ctx context.Context, q Queryer, after string, limit int) ([]string, error) {
+func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, documentsOwedWindowsQuery, uuidAfter(after), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents whose windows do not stand for their blocks: %w", err)
@@ -1021,7 +1021,7 @@ func uuidAfter(after string) string {
 
 // citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
 // block_refs row points at its node), as a block target.
-func citedBlocks(ctx context.Context, q Queryer, artifactID string, ids []string) ([]Target, error) {
+func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -1078,7 +1078,7 @@ type storedBlock struct {
 // beside the digest, in the one read of the document's rows the plan takes, because the pass
 // writes a node and a membership for every row that names none (PlanBlocks) and a second read of
 // the same rows would cost a scan of the document for every version.
-func storedBlocks(ctx context.Context, q Queryer, artifactID string) (map[string]storedBlock, map[string]int, error) {
+func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[string]storedBlock, map[string]int, error) {
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.text_sha256, b.created_at, b.node_kind is not null and b.node_address is not null,
 		       b.changed_version, v.renderer_version
@@ -1231,7 +1231,7 @@ func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair,
 // type the pointer allows, tested as the arm of graph_edges that answers the row tests it
 // (blockRefListed). A link either of whose blocks who may not see drops out the same way, since
 // neither end resolves to a node.
-func BlockLinks(ctx context.Context, q Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
+func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `
 		select r.kind, r.from_node, r.to_id, r.created_at, r.created_version
 		from block_refs r
@@ -1297,7 +1297,7 @@ type BlockChange struct {
 // decision's changed version and time are the greatest of its blocks', and BlockLinks gives the
 // same facts for the blocks it links to. A document the block index has not reached has no rows
 // and answers an empty map.
-func BlockChanges(ctx context.Context, q Queryer, artifactID string) (map[string]BlockChange, error) {
+func BlockChanges(ctx context.Context, q store.Queryer, artifactID string) (map[string]BlockChange, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, changed_at from document_blocks where artifact_id = $1::uuid
 	`, artifactID)
@@ -1364,7 +1364,7 @@ type DocumentAddress struct {
 // write's transaction.
 func BlockTargets(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	artifactID string,
 	address DocumentAddress,
 	written []model.ArtifactBlock,
@@ -1488,7 +1488,7 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 // part of the document at the latest version a block-aware build indexed below removedVersion, the
 // last one known to hold it (null when none is). The caller adds its pin. Authors that do not
 // decode (storedActors) fail the read.
-func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
+func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
 	var first blockFirst
 	var removedBy []byte
 	var removedAt *time.Time

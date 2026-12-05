@@ -49,6 +49,9 @@ const (
 	expiryUndelivered = "undelivered"
 )
 
+// RoleCopyExpiryOutcomes are the outcomes recorded after a role copy expires.
+var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
+
 // passKeptExpiries is the outbox's work on the copies it kept for roles whose hour ended with no
 // session taking them: it reads the listeners' expiry notices into outbox_role_copy_expiries
 // (readKeptExpiries), keeps each event again whose expiry owes it a keep, or forwards it to the

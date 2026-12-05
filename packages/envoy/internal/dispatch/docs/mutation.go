@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -2940,7 +2941,7 @@ func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.T
 
 // latestStoredVersion is the number of artifactID's latest stored version, 0 for none, with the
 // transaction's now().
-func latestStoredVersion(ctx context.Context, q Queryer, artifactID string) (int, time.Time, error) {
+func latestStoredVersion(ctx context.Context, q store.Queryer, artifactID string) (int, time.Time, error) {
 	var number int
 	var at time.Time
 	if err := q.QueryRow(ctx, `

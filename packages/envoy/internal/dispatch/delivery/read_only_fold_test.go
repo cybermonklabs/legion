@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -1127,7 +1126,7 @@ func foldColumn[T any](value *T) string {
 // foldRead asks question of its read on q, through attributor, with answers: the pool and the
 // request's answers for the read-only read, and the oracle's transaction and none for the
 // writer's.
-func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":

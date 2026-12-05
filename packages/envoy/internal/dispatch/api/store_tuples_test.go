@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,7 +70,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	written := decodeBody[model.Comment](t, response)
 
 	// The node the write stored, and the event that same transaction appended.
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, "comment", written.ID)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "comment", written.ID)
 	if err != nil || !held {
 		t.Fatalf("read the comment's node: held=%t err=%v", held, err)
 	}
@@ -325,7 +326,17 @@ func writtenNodes(t *testing.T, database *store.Store) []graphstore.Node {
 		t.Fatalf("read the kinds the store holds: %v", err)
 	}
 	for _, kind := range kinds {
-		held, err := graphstore.NodesOfKind(context.Background(), database.Pool, kind)
+		ctx := context.Background()
+		var held []graphstore.Node
+		var err error
+		switch kind {
+		case schemanodes.KindSupertag:
+			held, err = graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, database.Pool, kind)
+		case schemanodes.KindAttribute:
+			held, err = graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, database.Pool, kind)
+		default:
+			held, err = graphstore.NodesOfKind[graphstore.NoAttributes](ctx, database.Pool, kind)
+		}
 		if err != nil {
 			t.Fatalf("read the %s nodes: %v", kind, err)
 		}
@@ -427,7 +438,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	}
 
 	dropped := refKey + "#dropped"
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, "block", dropped)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "block", dropped)
 	if err != nil {
 		t.Fatalf("read the dropped block's node: %v", err)
 	}

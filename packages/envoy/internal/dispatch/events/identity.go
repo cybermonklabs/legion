@@ -6,14 +6,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx, so one query
-// serves both the plain-read and in-transaction paths.
-type Queryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // OpenedEventIDs resolves each ask's identity-establishing event id: its
 // ask.opened event, falling back to the earliest ask.answered/ask.resolved/
@@ -30,7 +24,7 @@ type Queryer interface {
 // same statement and reads it with the same scan, for a caller that resolves the ids beside its
 // other reads (api.queueAskDetails, for the issue read's batch and every list of asks), so the two
 // paths cannot drift.
-func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string]int64, error) {
+func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))
 	if len(askIDs) == 0 {
 		return result, nil

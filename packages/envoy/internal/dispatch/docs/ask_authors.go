@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // askBlockIDs collects the id of every ask block tree holds (pmdoc.WalkAskBlocks). It never
@@ -430,7 +431,7 @@ func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) 
 
 // readRecordedAskAuthors is the durable ask authors of room, keyed by block id. A settlement reads
 // them in its own transaction, under the document's advisory lock.
-func readRecordedAskAuthors(ctx context.Context, q Queryer, room string) (map[string]model.Actor, error) {
+func readRecordedAskAuthors(ctx context.Context, q store.Queryer, room string) (map[string]model.Actor, error) {
 	rows, err := q.Query(ctx, `select block_id, actor from doc_ask_block_authors where artifact_id = $1`, room)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's ask block authors: %w", err)

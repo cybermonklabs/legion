@@ -2,7 +2,6 @@ package graphstore
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -119,9 +118,8 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 // TestARestatingWriteKeepsTheStoredAttributes holds a write that restates a node (Node.Restates)
 // to keeping the attributes its row stores, as it keeps the row's visibility (writtenAttributes):
 // a restating writer owns the facts it writes the node again for, not the node's attributes,
-// which another write gave it. A node a plain write made with attributes keeps them when a
-// restating write states other attributes, and when one states none, as every restating writer
-// of this tree writes a node; a plain write still moves them.
+// which another write gave it. A node with stored attributes keeps them when a restating write
+// states other attributes, and when one states none; a plain write still moves them.
 //
 // Neither of those two restating writes moves anything else of the row, so the move's condition
 // alone keeps them from updating it, whatever the update would set. A restating write that writes
@@ -136,47 +134,53 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 	stored := Node{
 		Kind: KindSession, ID: "restated-attributes", Supertag: KindSession,
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{"title": "the stored title"},
-		MadeAt:     at, MadeBy: who, SourceEvent: NoEvent,
+		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
 	writeNode(t, ctx, database, stored)
-	requireNodeAttributes(t, ctx, database, stored, stored.Attributes, "the plain write that made it")
+	if _, err := database.Pool.Exec(ctx, `
+		update graph_nodes set attributes = '{"title":"the stored title"}' where kind = $1 and id = $2
+	`, stored.Kind, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := testNodeAttributes{Title: "the stored title"}
+	requireNodeAttributes(t, ctx, database, stored, want, "the SQL write that made its attributes")
 
 	restated := stored
 	restated.Restates, restated.MadeAt = true, at.Add(time.Minute)
-	restated.Attributes = map[string]any{"title": "the restated title"}
+	replacement := testNodeAttributes{Title: "the restated title", Rank: 3}
+	restated.Attributes = replacement
 	writeNode(t, ctx, database, restated)
-	requireNodeAttributes(t, ctx, database, stored, stored.Attributes, "a restating write stating other attributes")
+	requireNodeAttributes(t, ctx, database, stored, want, "a restating write stating other attributes")
 
 	bare := restated
 	bare.Attributes, bare.MadeAt = nil, at.Add(2*time.Minute)
 	writeNode(t, ctx, database, bare)
-	requireNodeAttributes(t, ctx, database, stored, stored.Attributes, "a restating write stating none")
+	requireNodeAttributes(t, ctx, database, stored, want, "a restating write stating none")
 
 	gone := restated
 	gone.State, gone.MadeAt = StateGone, at.Add(3*time.Minute)
 	writeNode(t, ctx, database, gone)
-	if row, held, err := ReadNode(ctx, database.Pool, gone.Kind, gone.ID); err != nil || !held || row.State != StateGone {
+	if row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, gone.Kind, gone.ID); err != nil || !held || row.State != StateGone {
 		t.Fatalf("read node %s/%s after a restating write that writes it gone: state %q, held %t, %v; want it gone, so that write updated the row",
 			gone.Kind, gone.ID, row.State, held, err)
 	}
-	requireNodeAttributes(t, ctx, database, stored, stored.Attributes, "a restating write stating other attributes that writes it gone")
+	requireNodeAttributes(t, ctx, database, stored, want, "a restating write stating other attributes that writes it gone")
 
 	plain := restated
 	plain.Restates, plain.MadeAt = false, at.Add(4*time.Minute)
 	writeNode(t, ctx, database, plain)
-	requireNodeAttributes(t, ctx, database, stored, plain.Attributes, "a plain write stating other attributes")
+	requireNodeAttributes(t, ctx, database, stored, replacement, "a plain write stating other attributes")
 }
 
 // requireNodeAttributes fails unless node's row holds want as its attributes after the write
 // after names.
-func requireNodeAttributes(t *testing.T, ctx context.Context, database *store.Store, node Node, want map[string]any, after string) {
+func requireNodeAttributes(t *testing.T, ctx context.Context, database *store.Store, node Node, want testNodeAttributes, after string) {
 	t.Helper()
-	row, held, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+	row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID)
 	if err != nil || !held {
 		t.Fatalf("read node %s/%s after %s: held %t, %v", node.Kind, node.ID, after, held, err)
 	}
-	if !maps.Equal(row.Attributes, want) {
+	if row.Attributes != want {
 		t.Errorf("after %s, node %s/%s's row holds the attributes %v, want %v: a restating write keeps the attributes the row stores, and only a plain write moves them",
 			after, node.Kind, node.ID, row.Attributes, want)
 	}
@@ -190,7 +194,7 @@ func requireBaseLog(
 	state, visibility string, states, visibilities []string,
 ) {
 	t.Helper()
-	row, held, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+	row, held, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
 	if err != nil || !held {
 		t.Fatalf("read node %s/%s: held %t, %v", node.Kind, node.ID, held, err)
 	}

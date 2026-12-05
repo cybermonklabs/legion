@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    Dispatch decodes graph and priority node attributes into Go structs.
+    Reads reject unknown names and invalid values.
+    When the stored block schema is newer than the build, only the block schema reader ignores unknown keys on schema nodes.
+    Dispatch uses `store.Queryer` as its shared database read interface.
+    Tests compare PostgreSQL CHECK constraints with the corresponding Go rules.
+time: 2026-12-02T22:47:52Z
+custom:
+    Issue: INFRA-7375

@@ -82,3 +82,6 @@ Each pass counts every GitHub request it makes for a repository, by endpoint, re
 A pass whose check-token mint fails logs its line too, with the requests the mint made.
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
+
+`delivery`'s SQL is hand-written, with no query generator.
+sqlc, measured on its 65 constant statements that return rows, adds hand-written Go lines there instead of removing them.

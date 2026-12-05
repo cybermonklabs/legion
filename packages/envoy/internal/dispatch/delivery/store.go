@@ -49,7 +49,7 @@ var ErrNoSettings = errors.New("delivery settings are not configured")
 
 // GetSettings reads the one delivery_settings row in q (the pool, or a transaction a read of
 // several statements holds), or ErrNoSettings when none has been written yet.
-func GetSettings(ctx context.Context, q Querier) (DeliverySettings, error) {
+func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
 	settings, err := ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -557,7 +557,7 @@ func latestShipBefore(repo, jobNames, applyStep, at string) string {
 // deploy reaches back to (ReadDeploys reads a window's shipped sets from it, and the day rows of
 // cybermonklabs/legion#3976 ask it whether a deploy can have been the first of its repository to
 // complete).
-func ReadLatestShipBefore(ctx context.Context, q Querier, deployRepo string, production Production, at time.Time) (time.Time, error) {
+func ReadLatestShipBefore(ctx context.Context, q store.Queryer, deployRepo string, production Production, at time.Time) (time.Time, error) {
 	var created time.Time
 	err := q.QueryRow(ctx, latestShipBefore("$1", "$2", "$3", "$4"), deployRepo, production.JobNames, production.ApplyStep, at).Scan(&created)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -886,7 +886,7 @@ func jobUnfinished(job DeliveryRunJob) bool {
 
 // RunTracked reports whether repo's run runID is stored: the job consumer reads GitHub only for a
 // run Dispatch already tracks, so a job event of any other run costs this one indexed read.
-func RunTracked(ctx context.Context, q Querier, repo string, runID int64) (bool, error) {
+func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
 	var tracked bool
 	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
 	return tracked, err
@@ -1053,7 +1053,7 @@ const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_job
 //
 // Returns a map keyed by run id for a caller to index directly, each run's jobs in ListRunJobs'
 // order; a run holding none of the names has no entry.
-func ListRunJobsForRuns(ctx context.Context, q Querier, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
+func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
 	}
@@ -1105,7 +1105,7 @@ func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRu
 // lists the named ones, for the callers that read every job a run ran: the Pipeline's PR checks
 // time every job of every run and tally every job that failed (measures.PRChecks), and the jobs
 // they report are whichever the runs hold, so no list of names can stand in for them.
-func listEveryRunJobForRuns(ctx context.Context, q Querier, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
+func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 	return runJobsByRun(ctx, q, runIDs, everyRunJobForRunsQuery, repo, runIDs)
 }
 
@@ -1115,14 +1115,14 @@ func listEveryRunJobForRuns(ctx context.Context, q Querier, repo string, runIDs 
 // primary key in (run_id, ...) order for `run_id = any($2)`, so an order by sorts the whole 28-day
 // read (about 50,000 rows), on disk past work_mem, where sorting each run's few jobs costs a few
 // milliseconds.
-func runJobsByRun(ctx context.Context, q Querier, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
+func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
 	}
 	return collectJobsByRun(ctx, q, len(runIDs), query, arguments...)
 }
 
-func collectJobsByRun(ctx context.Context, q Querier, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
+func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	byRun := make(map[int64][]DeliveryRunJob, runs)
 	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
@@ -1161,7 +1161,7 @@ const maxRunsPerWindow = 50_000
 // delivery_runs_kind_created indexes (repo, kind, runCreatedAt) to match this exact
 // filter/order. The bound is written into the statement only when it is set, so the plan of the
 // read with no bound keeps no test of an empty parameter.
-func listRuns(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch string, since time.Time, until *time.Time) ([]DeliveryRun, error) {
+func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time, until *time.Time) ([]DeliveryRun, error) {
 	bound, arguments := "", []any{repo, string(kind), since, branch, maxRunsPerWindow}
 	if until != nil {
 		bound, arguments = ` and `+runCreatedAt+` < $6`, append(arguments, *until)
@@ -1281,7 +1281,7 @@ type windowRuns struct {
 // "pull_request"): the prototype's `withinWindow(run.started_at)`, `branch=main` and
 // `event=pull_request` listings. Bounded by maxRunsPerWindow, as listRuns is;
 // delivery_runs_kind_started_at serves the filter and order.
-func listRunsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
+func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
 		from delivery_runs
@@ -1353,7 +1353,7 @@ type RunsWithJobs struct {
 // of them: the Pipeline page's deploy runs of its shown days, read for the jobs its deploy cards
 // follow (measures.DeployJobs reads no other), and the measures' deploys of a window, read for the
 // jobs a deploy is judged by (ReadDeploys).
-func listRunsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
+func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
 	})
@@ -1362,13 +1362,13 @@ func listRunsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind
 // listRunsWithEveryJobStartedIn is listRunsStartedIn's runs with listEveryRunJobForRuns' jobs of
 // them: the Pipeline page's PR-checks runs of its shown days, whose job timings and failing jobs
 // read every job a run ran.
-func listRunsWithEveryJobStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
+func listRunsWithEveryJobStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return listEveryRunJobForRuns(ctx, q, repo, runIDs)
 	})
 }
 
-func runsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
+func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
 	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
 	if err != nil {
 		return RunsWithJobs{}, err
@@ -1393,7 +1393,7 @@ const maxPullRequestsPerWindow = 50_000
 // timeline window and the facet computations that run over it. A partial row (merged_at still
 // null) is never in range and so never appears here — exactly right, since its lead time and
 // shipped status are not yet knowable.
-func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time) ([]DeliveryPullRequest, error) {
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
@@ -1408,7 +1408,7 @@ func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time
 // in ListPullRequestsInWindow's order, up to maxPullRequestsPerWindow: deploysOf's read of
 // Deploys.Earlier, which Containment restricts to the deploy repository so pull requests of other
 // repositories neither enter Earlier nor consume its row limit before a repository's first deploy.
-func listRepoPullRequestsInWindow(ctx context.Context, q Querier, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
+func listRepoPullRequestsInWindow(ctx context.Context, q store.Queryer, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
@@ -1490,7 +1490,7 @@ func OpenP0Keys(ctx context.Context, pool *store.Pool) (map[string]struct{}, err
 // recursion bounded by maxDepth, so it terminates even if a raced reparent ever commits a cycle;
 // the caller passes the cap the API's other parent walks use (api.parentDepthCap), since this
 // package cannot import api.
-func IssueAncestors(ctx context.Context, q Querier, keys []string, maxDepth int) (map[string]struct{}, error) {
+func IssueAncestors(ctx context.Context, q store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
 	ancestors := map[string]struct{}{}
 	if len(keys) == 0 {
 		return ancestors, nil

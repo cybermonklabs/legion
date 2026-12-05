@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx for reads.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // Followed is what one follow wrote: whether the follower row is new, and what the follow holds
 // for the event its caller appends after it (graphstore.Uncaused): the session's node, and the
 // ask node's followed_by to the session where this follow marked the follower row. A caller that
@@ -247,7 +242,7 @@ func PlanFollowNewAsk(askID string, author model.Actor, at time.Time) PlannedFol
 // states nothing of it. Queue holds the statement to the plan: a row it did not mark as the plan
 // read, or marked at another since, stops the write phase, since the fact the plan states would
 // not be that row's. An ask this transaction creates is planned by PlanFollowNewAsk, with no read.
-func PlanFollowAuthor(ctx context.Context, q RowQueryer, askID string, author model.Actor, at time.Time) (PlannedFollow, error) {
+func PlanFollowAuthor(ctx context.Context, q store.Queryer, askID string, author model.Actor, at time.Time) (PlannedFollow, error) {
 	if author.Kind != "session" || author.ID == "" {
 		return PlannedFollow{}, nil
 	}
@@ -396,7 +391,7 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 }
 
 // Followers lists askID's followers in the order they joined.
-func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
+func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
 	rows, err := db.Query(ctx, `
 		select session_id, since from ask_followers
 		where ask_id = $1

@@ -194,7 +194,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 	for _, person := range []string{brokerTestPerson, identityTwin} {
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindPerson, person); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, graphstore.KindPerson, person); err != nil || !held {
 			t.Errorf("the store holds no person node %s (err %v)", person, err)
 		}
 	}
@@ -230,7 +230,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		if kind == graphstore.KindPage {
 			id = graphstore.RolePageID(identityRole)
 		}
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, kind, id); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, kind, id); err != nil || !held {
 			t.Errorf("the store holds no %s node %s (err %v)", kind, id, err)
 		}
 	}

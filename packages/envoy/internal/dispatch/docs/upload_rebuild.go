@@ -121,7 +121,7 @@ func uploadRebuildRefused(cause string) error {
 		ErrDocumentTooLarge, maxUpdateItems, cause, next)
 }
 
-func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
+func readRetiredClients(ctx context.Context, q store.Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
 	rows, err := q.Query(ctx, `select client from doc_retired_clients where artifact_id = $1`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's retired clients: %w", err)

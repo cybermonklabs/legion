@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestExcerptStatementPlans prints the plans of the excerpt statements dispatch://INFRA-7790
@@ -87,7 +88,7 @@ func TestExcerptStatementPlans(t *testing.T) {
 // issue key as somebody who proves no author reads them, recorded as it sent it, text and
 // arguments. The read runs once on the runner's connection, which only reads.
 func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
-	read func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,
+	read func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,
 ) benchtime.Statement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}

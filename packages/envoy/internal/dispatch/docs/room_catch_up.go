@@ -13,6 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Room catch-up is what a process does with the durable change another process announces
@@ -77,7 +79,7 @@ type storedRow struct {
 
 // readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
 // and the rows past through in version order.
-func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
+func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
 	result, err := q.Query(ctx, catchUpStatement, room, through)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
@@ -126,7 +128,7 @@ func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (lo
 // and each depends only on rows before it, so an item left waiting for a missing dependency is a
 // store that holds a state the document never held (plan D3.8). That is logged at ERROR, naming
 // the room and the versions, and the room is left as it is.
-func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil

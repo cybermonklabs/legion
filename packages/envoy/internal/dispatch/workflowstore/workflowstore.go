@@ -32,11 +32,8 @@
 package workflowstore
 
 import (
-	"context"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -345,10 +342,4 @@ type PlansFilter struct {
 type PlansRead struct {
 	Issues               []IssuePlan
 	Total, FinishedTotal int
-}
-
-// Queryer is the query surface shared by a pool and a transaction. A write takes a pgx.Tx instead,
-// because it moves the node row and appends its tuples together.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
 }

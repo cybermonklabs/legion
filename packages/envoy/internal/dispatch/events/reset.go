@@ -3,6 +3,8 @@ package events
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // EventCursorCheck reads the newest event's id (0 when the log is empty) and the created_at of the
@@ -18,7 +20,7 @@ import (
 // statements, a reset committing between them answered with the old log's newest id and no row at
 // the cursor: the relay then took the old log's head for the new log's and ended the generation
 // opened after the reset as a second reset.
-func EventCursorCheck(ctx context.Context, q Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
+func EventCursorCheck(ctx context.Context, q store.Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)
 	`, cursor).Scan(&maxID, &cursorAt); err != nil {

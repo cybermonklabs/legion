@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -409,10 +408,10 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	}
 }
 
-// readWindowQueryer is a refs.Queryer over another that calls between before its second Query:
-// ReadWindow's read of the reviews, after its read of the head rows (readWindowPullRequests).
+// readWindowQueryer calls between before its second Query, which reads reviews after the head
+// rows (readWindowPullRequests).
 type readWindowQueryer struct {
-	refs.Queryer
+	store.Queryer
 	queries int
 	between func()
 }

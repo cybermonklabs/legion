@@ -189,7 +189,7 @@ func TestTheStoreCensusReportsARowWhoseNodeIsGone(t *testing.T) {
 
 	// The node is written again with its state alone moved, so every other column stands as the
 	// seed left it and the writer states the one state tuple the move is.
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, seeded.outer)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, seeded.outer)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("read the outer block's node: held %t, state %q, %v; want it live", held, node.State, err)
 	}

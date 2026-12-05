@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -339,7 +340,7 @@ var linksInQuery = sync.OnceValue(func() string {
 // (api's setStatementBudget), starts them with it too.
 const ClosureTag = "/* refs.Closure */\n"
 
-type taggedQueryer struct{ Queryer }
+type taggedQueryer struct{ store.Queryer }
 
 func (q taggedQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return q.Queryer.Query(ctx, ClosureTag+sql, args...)
@@ -372,7 +373,7 @@ type linkRow struct {
 // node is never listed through, or named as the via of, a node reserved for another author, and
 // such a node is never listed itself, since resolveNodes names only the nodes who may see
 // (VisibleKind, VisibleEnd).
-func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), who, issueKey)
 	if err != nil {
@@ -408,7 +409,7 @@ func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, o
 
 // readLinkRows runs statement, the out or the in statement, for issueKey as who reads it, and
 // answers its rows.
-func readLinkRows(ctx context.Context, q Queryer, statement string, who model.Actor, issueKey string) ([]linkRow, error) {
+func readLinkRows(ctx context.Context, q store.Queryer, statement string, who model.Actor, issueKey string) ([]linkRow, error) {
 	rows, err := q.Query(ctx, statement, issueKey, VisibilityArg(who))
 	if err != nil {
 		return nil, err

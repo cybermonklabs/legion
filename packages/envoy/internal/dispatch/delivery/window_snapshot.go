@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowIssuesQuery reads each issue of $1 as the window ranks it: its project, its own board
@@ -24,7 +25,7 @@ var windowIssuesQuery = `
 // issue key, its checked time, whether a link's read of it is owed and the selected in-repository
 // stack layer come from that read; this adapter neither rereads a head's issue link nor chooses a
 // different stack branch. A queue stay comes from the same row as the pull request's queue facts.
-func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
+func LoadWindowSnapshot(ctx context.Context, q store.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	read, err := ReadWindow(ctx, q, repo)
 	if err != nil {
 		return mergewindow.Snapshot{}, err

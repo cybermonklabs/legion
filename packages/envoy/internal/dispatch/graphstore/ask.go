@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The relations and values an ask's node holds beside its base attributes. The three relations
@@ -56,7 +57,7 @@ func (p AskPlaces) Fit() bool {
 // caller's transaction: anchor is the artifact id its block's document or its anchor names, owner
 // the artifact id an ask on no issue belongs to, and block the artifact id holding its block, each
 // nil where the ask has none. An id no row answers reads as no address.
-func ReadAskPlaces(ctx context.Context, q Queryer, anchor, owner, block *string) (AskPlaces, error) {
+func ReadAskPlaces(ctx context.Context, q store.Queryer, anchor, owner, block *string) (AskPlaces, error) {
 	var places AskPlaces
 	if anchor == nil && owner == nil && block == nil {
 		return places, nil

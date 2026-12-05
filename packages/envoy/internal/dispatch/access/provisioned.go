@@ -3,6 +3,8 @@ package access
 import (
 	"context"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PrivateOffList answers, sorted, the keys of the projects the database holds private that list,
@@ -11,7 +13,7 @@ import (
 // private before their full switch), does not name. Such a project stays private, and only its
 // owner's switch to public changes its visibility; the boot, the maintenance sweep and /healthz
 // report it (cmd/dispatch). With no private project it answers nothing, whatever the list.
-func PrivateOffList(ctx context.Context, q Querier, list []string) ([]string, error) {
+func PrivateOffList(ctx context.Context, q store.Queryer, list []string) ([]string, error) {
 	if list == nil {
 		list = []string{}
 	}

@@ -120,11 +120,11 @@ func (r *seedRun) writePriorities(ctx context.Context) error {
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				priority := priorities[index]
-				if err := prioritystore.Create(ctx, tx, priority.ID, map[string]string{
-					prioritystore.AttributeTitle:       priority.Title,
-					prioritystore.AttributeDescription: priority.Description,
-					prioritystore.AttributeOwner:       priority.Owner,
-					prioritystore.AttributeRank:        priority.Rank,
+				if err := prioritystore.Create(ctx, tx, priority.ID, prioritystore.Attributes{
+					Title:       priority.Title,
+					Description: priority.Description,
+					Owner:       priority.Owner,
+					Rank:        priority.Rank,
 				}, seedAuthor, priority.MadeAt); err != nil {
 					return err
 				}

@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The kinds of the objects Dispatch holds that a project or a conversation owns, as the graph
@@ -121,7 +122,7 @@ func ArtifactRefKey(issueKey, projectKey, session, slug string) string {
 // dated in the order the store appends it, and a read of a node as of a time reads what the store
 // held then. Which row a statement names is not read from its time but from its cause, the row's
 // own create event (graphcensus's ownLiveStatement).
-func StatementTime(ctx context.Context, q Queryer, kind, id string) (time.Time, error) {
+func StatementTime(ctx context.Context, q store.Queryer, kind, id string) (time.Time, error) {
 	var at time.Time
 	if err := q.QueryRow(ctx, `
 		select greatest(clock_timestamp(), (
@@ -181,7 +182,7 @@ func scopeColumns(project *string, parties []string) (*string, *string, error) {
 // document's project, else, for a file an agent's conversation owns, that conversation's session
 // (ArtifactNode). It reads one row of issues or artifacts in the caller's transaction. Neither
 // named, or neither found, answers nothing, which a writer then states nothing of.
-func ScopeOf(ctx context.Context, q Queryer, issueKey, artifactID *string) (project string, parties []string, err error) {
+func ScopeOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string) (project string, parties []string, err error) {
 	var projectKey, session *string
 	if err := q.QueryRow(ctx, `
 		select coalesce((select project_key from issues where key = $1), a.project_key), a.session_id

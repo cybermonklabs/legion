@@ -41,7 +41,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	if nobody.Code != http.StatusNotFound {
 		t.Fatalf("a login nobody holds answers %d %s, want 404, so the comparison proves nothing", nobody.Code, nobody.Body.String())
 	}
-	if _, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindPerson, second); err != nil || !found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindPerson, second); err != nil || !found {
 		t.Fatalf("the store holds no person node of %s (%v), so a page answered by the person node alone would be a 404 too", second, err)
 	}
 	hidden := page(second, first)

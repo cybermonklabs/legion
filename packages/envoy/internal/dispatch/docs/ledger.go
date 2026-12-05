@@ -398,7 +398,7 @@ func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 }
 
 // readNow reads the transaction's now() through q.
-func readNow(ctx context.Context, q Queryer) (time.Time, error) {
+func readNow(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var now time.Time
 	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)

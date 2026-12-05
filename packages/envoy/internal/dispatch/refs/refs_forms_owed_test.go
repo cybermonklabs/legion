@@ -15,7 +15,7 @@ import (
 )
 
 // formsOwed is every row of the forms queue as "kind id", in kind then id order.
-func formsOwed(t *testing.T, q Queryer) []string {
+func formsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select kind || ' ' || id::text from refs_forms_owed order by kind, id
@@ -39,7 +39,7 @@ func settleFormsQueue(t *testing.T, q Execer) {
 }
 
 // edgesFrom is every refs row of one source as "kind id", sorted.
-func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
+func edgesFrom(t *testing.T, q store.Queryer, fromKind, fromID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind || ' ' || to_id from refs where from_kind = $1 and from_id = $2 order by 1
@@ -56,7 +56,7 @@ func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
 
 // blockEdgesOf is every row of a block table whose owner column holds owner, as "block_id kind
 // id", sorted.
-func blockEdgesOf(t *testing.T, q Queryer, table, column, owner string) []string {
+func blockEdgesOf(t *testing.T, q store.Queryer, table, column, owner string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id || ' ' || to_kind || ' ' || to_id from `+table+` where `+column+` = $1::uuid order by 1
