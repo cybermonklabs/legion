@@ -1,5 +1,11 @@
 name: Install tmux
-description: Installs tmux with apt only if the runner's tmux cannot report its version.
+description: >-
+  Installs tmux with apt only if the runner's tmux cannot report its version. Both apt phases
+  retry through .github/scripts/ci-retry.sh: a transient fault five attempts each, the last
+  starting 150 s after the first, and an answer no retry changes, apt's `E: Failed to fetch <url>
+  404  Not Found` (or 401, 403, 410) in retry_fetch's default pattern, one attempt. apt's `Hash Sum
+  mismatch`, a mirror caught mid-sync, is retried. .github/scripts/ci-retry.test.sh drives this
+  action's run text against a stand-in apt-get.
 runs:
   using: composite
   steps:
@@ -7,7 +13,16 @@ runs:
       shell: bash
       run: |
         if ! tmux -V 2>/dev/null; then
-          sudo apt-get update &&
-            sudo apt-get install -y --no-install-recommends tmux &&
-            tmux -V
+          # The bounds, the inner `sudo timeout` and `-o APT::Update::Error-Mode=any`: the Retries
+          # note of .github/ci-budgets.md. The index read's 5 x 95 + 150 = 625 s and the package
+          # download's 5 x 125 + 150 = 775 s, 1400 s in all; the unpack after the download takes no
+          # network and stays bare.
+          # shellcheck source=.github/scripts/ci-retry.sh
+          . "$GITHUB_ACTION_PATH/../../scripts/ci-retry.sh"
+          retry_fetch "apt's package lists" 95 -- \
+            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
+          retry_fetch "tmux" 125 -- \
+            sudo timeout 120 apt-get install -y --no-install-recommends -d tmux >&2
+          sudo apt-get install -y --no-install-recommends tmux
+          tmux -V
         fi

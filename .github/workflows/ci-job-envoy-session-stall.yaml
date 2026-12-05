@@ -32,6 +32,7 @@ env:
 jobs:
   envoy-session-stall:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     services:
       postgres:
@@ -59,8 +60,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 337 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 335 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -78,6 +92,20 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # The module test/envoy-stack.ts builds the listener and natsd from, downloaded once and
+      # retried before the suites start it (ci-budgets.md's Retries note; the retried unit is the
+      # download, never the build). 180 s per attempt, 1.6 times the 113 s of the slowest cold
+      # run measured (packages/envoy/infra; packages/envoy 77 s, on an empty module cache on
+      # 2026-11-07), and an attempt the bound kills leaves what it fetched for the next one; the
+      # restore above makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 331 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -86,6 +114,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Build contracts for the stall suites
@@ -135,11 +164,11 @@ jobs:
       # The four stall suites' guards below (this one, the session state rig's, claude-envoy's and
       # pi-envoy's) each follow one rule: six times the worst reading, under the calibrated load, of
       # any row or hook its command runs, or the room its step leaves for one hang where that room
-      # is less, and never more than that room. The room is the job's `timeout-minutes: 20`
-      # (1 200 s) less the time before the suite starts and after the wait step, on CI's record. A
-      # suite starts once the pool gives it a slot, so its start is its step's start,
-      # from the job's start, plus the seconds it waited for a slot, which the wait step prints for
-      # each suite. Each comment takes its own suite's slowest start over the green
+      # is less, and never more than that room. The room is the job's 20-minute limit (1 200 s)
+      # less the time before the suite starts and after the wait step, on CI's record. A suite
+      # starts once the pool gives it a slot, so its start is its
+      # step's start, from the job's start, plus the seconds it waited for a slot, which the wait
+      # step prints for each suite. Each comment takes its own suite's slowest start over the green
       # envoy-session-stall jobs that ran the suites in the pool. The comments of this step, the
       # session state rig's and claude-envoy's read the green ci.yaml runs created from
       # 2026-11-28T12:04Z to 2026-11-29T07:42Z: 67 jobs of the 101 merge-group runs (runs
@@ -396,6 +425,12 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 339 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+        env:
+          STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-session-stall

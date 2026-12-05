@@ -32,6 +32,7 @@ env:
 jobs:
   airlock-lean:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -51,6 +52,11 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
+        # 1708 s (ci-budgets.md's Budgets note) -> 29 min.
+        # Cut to fit: other work 183 s (run 46993056591) leaves 16 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 16
         uses: ./.github/actions/install-gotestsum
       # No Go test cache family: the proxyrules package imports only the standard library and
       # internal/fold, which imports only the standard library. The job downloads no Go module.
@@ -61,16 +67,33 @@ jobs:
       # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
       # keyed on the runner's architecture, since elan and the toolchain are binaries of it, and on
       # the content of the lean-toolchain the model is built with. No restore-keys: an
-      # entry of another toolchain is exactly what this key keeps out, and `lake` would download
-      # the named one anyway. .github/workflows/ci-caches.yaml fills it on a push to main, as it
-      # fills every family this file restores.
+      # entry of another toolchain is exactly what this key keeps out, and the toolchain step
+      # below would download the named one anyway. .github/workflows/ci-caches.yaml fills it on a
+      # push to main, as it fills every family this file restores.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      # install-elan's own retry arithmetic: one `ci_tools_fetch` of the release tarball, 1708 s
+      # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-elan
+        # Cut to fit: other work 183 s (run 46993056591) leaves 16 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 16
+      # The toolchain lean-toolchain names, in a retried step of its own before `lake build`, so
+      # the build downloads nothing: on a hit of the restore above it is already installed and
+      # elan says so and fetches nothing, and on a miss this step downloads it.
+      - name: Install the Lean toolchain lean-toolchain names
+        # why: .github/ci-notes/ci-job-airlock-lean.md#the-lean-toolchain-step-and-its-bound
+        # 5 x 120 + 150 = 750 s -> 13 min.
+        # Fits: other work 184 s (run 46993056591) leaves 16 min.
+        timeout-minutes: 13
+        run: |
+          . .github/scripts/ci-retry.sh
+          toolchain=$(cat packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain)
+          retry_fetch "the Lean toolchain $toolchain" 120 -- elan toolchain install "$toolchain" >&2
       - name: Build the Lean model
         run: |
           lake build
@@ -102,6 +125,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 184 s (run 46993056591) leaves 16 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 16
+        env:
+          STEP_TIMEOUT_MINUTES: 16 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: airlock-lean

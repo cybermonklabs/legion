@@ -91,9 +91,10 @@ jobs:
           REQUESTED: ${{ inputs.script }}
         run: .github/scripts/select-e2e-proofs.sh
 
-  # One job per proof. Its limit is the script's own row, measured from that script's header with
-  # headroom: child-adoption drives eleven steps of a whole booted daemon through its envelopes
-  # and routes, and every proof builds its driver first.
+  # One job per proof. Each row's `timeout_minutes` is main's limit in .github/e2e-scripts.json
+  # (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note), and
+  # `run_timeout_minutes` fits the proof step below it; .github/scripts/select-e2e-proofs.sh holds
+  # `run_timeout_minutes` strictly below `timeout_minutes`.
   proof:
     needs: select
     name: ${{ matrix.proof }}
@@ -147,25 +148,80 @@ jobs:
       # psql, which it resets its schema with. A proof with no package installs none.
       - name: Install this proof's packages
         if: matrix.apt != ''
+        # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
+        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
+        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
+        # Cut to fit on dispatch-broker: other work 600 s (run 46150209342) leaves 15 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 15
         env:
           PACKAGES: ${{ matrix.apt }}
         run: |
-          sudo apt-get update
+          . .github/scripts/ci-retry.sh
+          # Both apt phases retry through .github/scripts/ci-retry.sh: five attempts, the last
+          # starting 150 s after the first. What bounds an attempt is the inner `sudo timeout`,
+          # not `timeout sudo`, so the signal reaches apt-get itself rather than a sudo holding
+          # it; retry_fetch's own bound sits five seconds above it and backstops the sudo
+          # alone. The script that stated that rule, .github/scripts/playwright-install.sh, went
+          # with #2938's move of the browser jobs into an image, so the rule is written here.
+          #
+          # 90 s for the index read, derived for this same runner image and these same
+          # indexes and now held here rather than in the deleted script: the slowest green
+          # `apt-get update` of the window it was measured over, job 127357441704, fetched
+          # 10.5 MB at 233 kB/s, so 12.9 MB of indexes need 55.4 s there.
+          # 120 s for the package download: a proof installs one package of
+          # .github/e2e-scripts.json (postgresql-client or tmux), a few MB against the 51.4 MB
+          # the deleted script's own set came to, and at the slowest green package rate of the
+          # same window, 186 kB/s, measured in job 127238648049, even 10 MB needs 54 s. The index read carries `-o APT::Update::Error-Mode=any`, which
+          # makes a failed index read fail the command instead of warning and exiting 0: without
+          # it retry_fetch has nothing to retry
+          # (.github/scripts/check-download-retry.sh's rule 5 is the whole reason).
+          retry_fetch "apt's package lists" 95 -- \
+            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
           # Each word is one package name of .github/e2e-scripts.json.
+          # The download is the half that retries; the unpack after it takes no network, so an
+          # attempt the bound kills never stops a dpkg run part way, which is why `-d` is here
+          # and the install without it follows.
+          # shellcheck disable=SC2086
+          retry_fetch "the proof's apt packages" 125 -- \
+            sudo timeout 120 apt-get install -y --no-install-recommends -d $PACKAGES >&2
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends $PACKAGES
 
       # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
       # both import this repository's packages.
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (the Budgets note of .github/ci-budgets.md) -> 57 min.
       - if: matrix.bun
+        # Cut to fit on dispatch-broker: other work 610 s (run 46150209342) leaves 14 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
         uses: ./.github/actions/setup-bun
+      # The install retries, as every dependency install in this repository's CI does
+      # (.github/scripts/ci-retry.sh): five bounded attempts, the last starting 150 s after the
+      # first. 180 s per attempt, the bound every Bun install of this repository's CI carries
+      # (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod, against at most
+      # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - if: matrix.bun
-        run: bun install --frozen-lockfile
+        name: Install the workspace's dependencies
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit on dispatch-broker: other work 605 s (run 46150209342) leaves 14 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
       # Each proof that starts the Go daemon: it refuses to boot without jj, and names it
       # (`missing required daemon tools: jj`), as run 40957651922 showed. This installs the jj the
       # worker image ships, which is the one the daemon is written for.
       - if: matrix.jj
+        # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+        # of the jj release, 3416 + 450 = 3866 s (the Budgets note of
+        # .github/ci-budgets.md) -> 65 min.
+        # Cut to fit on phase-entry-converge: other work 284 s (run 45639080822) leaves 15 min
+        # (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 15
         uses: ./.github/actions/install-jj
 
       # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
@@ -173,6 +229,10 @@ jobs:
       # that build, held to its pinned sha256, and exports its path as LEGION_TEST_OMP, which the
       # run step names to the script as LEGION_OMP_PATH.
       - if: matrix.omp
+        # install-omp's own retry arithmetic: its fetch of the release archive,
+        # 5 x 60 + 150 = 450 s -> 8 min.
+        # Fits on provider-error-retry: other work 568 s (run 46766626246) leaves 15 min.
+        timeout-minutes: 8
         uses: ./.github/actions/install-omp
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -186,6 +246,27 @@ jobs:
           # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
           cache: false
 
+      # Rule 11 of .github/scripts/check-download-retry.sh cannot see this job's Go builds:
+      # they are inside the proof scripts the step below calls - lib/live-daemon-proof.sh's
+      # build_daemon_driver builds packages/daemon's e2e driver, and dispatch-claimant-delivery.sh and
+      # verification-results.sh build packages/envoy's dispatch and natsd - which is the
+      # called-script limit that rule's reach paragraph names. setup-go above restores no cache
+      # (`cache: false`), so every run of every row fetches the module graph from
+      # proxy.golang.org, with no cache to hide it; this step is where that fetch retries.
+      # Two calls cover every row whichever workspace its script builds in: the root go.work
+      # (packages/daemon) and packages/envoy's own go.work.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
+        # -> 36 min.
+        # Held at tar-pin's 10-minute job limit: no run has measured that job, so its whole limit
+        # is its room, and no run has measured the step, so it has no floor (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 10
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the root workspace's Go modules" 180 -- go mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -196,6 +277,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       - name: Run the proof
+        # why: .github/ci-notes/e2e.md#the-proof-steps-own-limit
+        timeout-minutes: ${{ matrix.run_timeout_minutes }}
         env:
           SCRIPT: ${{ matrix.script }}
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}

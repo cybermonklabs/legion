@@ -1,9 +1,11 @@
 # The release_push_test filter's gate: what job test reads.
 GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-push.test.sh", [
     (f"{SCRIPTS}/release-push.sh", "the script under test"),
-    (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/release-push.sh#)/gh-read.sh`: restart, release and release-section source it for that "
+    (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/release-push.sh#)/gh-read.sh`: restart, release and release-section each source it for that "
                               "helper, which their gh calls go through; the stub gh answers them"),
     (f"{SCRIPTS}/release-bump.sh", "`.github/scripts/release-push.sh#prev_version`: its `version` command runs it on the previous version, and the version cases read its refusals"),
+    (f"{SCRIPTS}/npm-published-version.sh", "`.github/scripts/release-push.sh#first_npm`: its `version` command runs it for `--first-npm`, and the version cases drive it against a stub npm"),
+    *ci_retry("`.github/scripts/release-push.sh#first_npm`: its `version` command sources it for `--first-npm`, and the version cases read its retries"),
     (NOTICES_LOOPS, "release-push.test.sh's go-release-notices.sh cases symlink it into a fixture and run it over an empty list, "
                     "and over legion targets with a stub go"),
     (RELEASE_BUILD_LEGION, "release-push.test.sh's go-release-notices.sh cases symlink it beside that script, which runs its "

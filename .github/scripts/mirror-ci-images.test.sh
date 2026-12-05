@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Tests for `mirror-ci-images.sh`: it copies the rows the package does not hold, it copies no row
-# the package already holds, it asks for the row's digest and never an upstream tag, a run whose
-# package holds every row reads nothing outside that package, it refuses a library/golang row —
-# held or being copied — whose image carries another Go than the row's tag names, it reads which
-# repository a row names as .github/scripts/ci_images.py does, it copies nothing and reads no
-# registry for a row this repository builds rather than copies, and it fails naming the row
-# when a copy lands at another digest.
-#
+# Tests for `mirror-ci-images.sh`: it copies the rows in its part that the package does not hold,
+# it copies no row the package already holds, it asks for the row's digest and never an upstream
+# tag, a run whose package holds every row reads nothing outside that package, it refuses a
+# library/golang row — held or being copied — whose image carries another Go than the row's tag
+# names, it reads which repository a row names as .github/scripts/ci_images.py does, it copies
+# nothing and reads no registry for a row this repository builds rather than copies, it fails
+# naming the row when a copy lands at another digest, it splits rows across three parts covering
+# every row once and refuses a part outside 1..3 or empty by name, and it bounds the initial
+# unretried `crane digest` with `timeout 60` so a hanging registry reads as not held and goes to
+# the retried copy.
 # NO CASE REACHES THE NETWORK. Every case puts a stand-in `crane` first on PATH, which reads and
 # writes a stand-in registry under $CRANE_STATE: `tags` is one `<reference>\t<digest>` line per
 # tag `crane digest` can read, `upstreams` is one `<reference>\t<digest>` line per reference a
@@ -64,14 +66,37 @@ cat > "$work/bin/crane" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 state=${CRANE_STATE:?CRANE_STATE names the stand-in registry}
+# planned <subcommand> <reference>: where `plan-<subcommand>` holds a `<reference>\t<step>...`
+# line, the n-th ask of that reference takes the n-th step, the last again after them: `serve`
+# answers as below, and a file is a tool's captured standard error, printed with exit 1. Each ask
+# is counted in `asked-<subcommand>`.
+planned() {
+  local steps n
+  [ -f "$state/plan-$1" ] || return 0
+  steps=$(awk -F'\t' -v reference="$2" '$1 == reference { print $2 }' "$state/plan-$1")
+  [ -n "$steps" ] || return 0
+  printf '%s\n' "$2" >> "$state/asked-$1"
+  n=$(grep -cxF -- "$2" "$state/asked-$1")
+  read -r -a steps <<<"$steps"
+  [ "$n" -le "${#steps[@]}" ] || n=${#steps[@]}
+  [ "${steps[n - 1]}" != serve ] || return 0
+  cat "${steps[n - 1]}" >&2
+  exit 1
+}
 case "${1:-}" in
   digest)
     printf '%s\n' "$2" >> "$state/references"
+    planned digest "$2"
+    if [ -f "$state/hang-digest" ] && grep -qxF -- "$2" "$state/hang-digest"; then
+      rm -f -- "$state/hang-digest"
+      sleep 2
+    fi
     awk -F'\t' -v reference="$2" '$1 == reference { digest = $2 } END { if (digest == "") exit 1; print digest }' \
       "$state/tags"
     ;;
   copy)
     printf '%s\n%s\n' "$2" "$3" >> "$state/references"
+    planned copy "$2"
     digest=$(awk -F'\t' -v upstream="$2" '$1 == upstream { print $2 }' "$state/upstreams")
     if [ -z "$digest" ]; then
       echo "crane: $2 is in no upstream of this test" >&2
@@ -108,6 +133,24 @@ esac
 SH
 chmod +x "$work/bin/crane"
 
+# A stand-in `timeout` placed first on PATH only for the hanging-digest case: it records each
+# invocation's duration and command so the case proves `timeout 60 crane digest` was called, and
+# shortens a 60 s bound to 1 s so a hanging stand-in crane does not make the test wait a minute.
+real_timeout=$(command -v timeout)
+mkdir -p "$work/timeout-bin"
+cat > "$work/timeout-bin/timeout" <<SH
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s %s\n' "\${1:-}" "\${2:-}" "\${3:-}" >> "\${CRANE_STATE:?}/timeouts"
+bound=\${1:-}
+shift
+if [ "\$bound" = "60" ]; then
+  bound=1
+fi
+exec "$real_timeout" "\$bound" "\$@"
+SH
+chmod +x "$work/timeout-bin/timeout"
+
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
 # holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
 # `labels` pairs with that digest. The label is not decoration: the gate's rule 10 reads it
@@ -138,6 +181,10 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/state"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  # The script sources the retry helper from the tree it runs in, and the helper the stop-commands
+  # library beside it, so the fixture holds both.
+  ln -s "$script_dir/ci-retry.sh" "$root/.github/scripts/ci-retry.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -192,26 +239,31 @@ browser_row() {
 YAML
 }
 
-# run_mirror <root>: runs the script under test against that tree, with the stand-in crane first
-# on PATH, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
-# both survive the call.
+# run_mirror <root> [part…]: runs the script under test against that tree with the given
+# arguments, with the stand-in crane first on PATH, setting `out` to its combined output and
+# `status` to its exit code. Not a subshell, so both survive the call.
 run_mirror() {
   local root=$1
+  shift
   set +e
   out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" \
-    "$root/.github/scripts/mirror-ci-images.sh" 2>&1)
+    "$root/.github/scripts/mirror-ci-images.sh" "$@" 2>&1)
   status=$?
   set -e
 }
 
 echo "case: a row the package does not hold"
 root=$(fixture copies-the-missing-row)
-run_mirror "$root"
-check "exits 0" "$(is "$status" 0)"
+run_mirror "$root" 1
+check "part 1 exits 0" "$(is "$status" 0)"
+check "counts the row it held" \
+  "$(contains "$out" '^part 1: 1 row(s) already in the package, 0 copied, 0 built by this repository$')"
+run_mirror "$root" 2
+check "part 2 exits 0" "$(is "$status" 0)"
 check "names the copy" "$(contains "$out" "copy   docker.io/oven/bun:1.3.14@$BUN -> $REGISTRY:bun-1.3.14-1b2c3d4e")"
 check "and the digest it landed at" "$(contains "$out" "copied $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
-check "counts the row it held" \
-  "$(contains "$out" '^1 row(s) already in the package, 1 copied, 0 built by this repository$')"
+check "counts the row it copied" \
+  "$(contains "$out" '^part 2: 0 row(s) already in the package, 1 copied, 0 built by this repository$')"
 check "copied that row alone" "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
 check "and the package now holds its digest" "$(contains "$(cat "$root/state/package")" "$BUN")"
 # An upstream tag floats, so a reference without a digest names other bytes on another day.
@@ -222,29 +274,37 @@ echo "case: a row the package already holds"
 root=$(fixture copies-no-held-row)
 printf '%s\t%s\n' "$REGISTRY:bun-1.3.14-1b2c3d4e" "$BUN" >> "$root/state/tags"
 printf '%s\n' "$BUN" >> "$root/state/package"
-run_mirror "$root"
-check "exits 0" "$(is "$status" 0)"
-check "holds both rows" "$(contains "$out" "held   $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
+run_mirror "$root" 1
+check "part 1 exits 0" "$(is "$status" 0)"
+run_mirror "$root" 2
+check "part 2 exits 0" "$(is "$status" 0)"
+check "holds the second row" "$(contains "$out" "held   $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
 check "copies nothing" "$(is "$(cat "$root/state/copied")" "")"
 check "and says so" \
-  "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
+  "$(contains "$out" '^part 2: 1 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
 # A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
 # and that workflow pushes it: this script copies nothing for it and asks no registry about it.
-# The rows beside it are copied as they always were, and the summary accounts for all three.
+# The rows beside it are copied as they always were, and each part's summary accounts for its rows.
 root=$(fixture builds-one-row)
 browser_row "$root"
-run_mirror "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names the row it builds and the Dockerfile that builds it" \
-  "$(contains "$out" "^built  $REGISTRY:browser-60718293 $BROWSER (\.github/docker/browser\.Dockerfile)$")"
+run_mirror "$root" 1
+check "part 1 exits 0" "$(is "$status" 0)"
+check "part 1 counts its held row" \
+  "$(contains "$out" '^part 1: 1 row(s) already in the package, 0 copied, 0 built by this repository$')"
+run_mirror "$root" 2
+check "part 2 exits 0" "$(is "$status" 0)"
 check "copies the row the package lacks" \
   "$(contains "$out" "copied $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
+run_mirror "$root" 3
+check "part 3 exits 0" "$(is "$status" 0)"
+check "names the row it builds and the Dockerfile that builds it" \
+  "$(contains "$out" "^built  $REGISTRY:browser-60718293 $BROWSER (\.github/docker/browser\.Dockerfile)$")"
 check "copies the built row nowhere" \
   "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
-check "counts every row" \
-  "$(contains "$out" '^1 row(s) already in the package, 1 copied, 1 built by this repository$')"
+check "counts its built row" \
+  "$(contains "$out" '^part 3: 0 row(s) already in the package, 0 copied, 1 built by this repository$')"
 check "and asks crane about it nowhere" \
   "$(is "$(contains "$(cat "$root/state/references")" 'browser')" false)"
 
@@ -258,10 +318,12 @@ golang_row "$root" 1.27.1
 printf '%s\t%s\n' "$REGISTRY:bun-1.3.14-1b2c3d4e" "$BUN" >> "$root/state/tags"
 printf '%s\t%s\n' "$REGISTRY:golang-1.27.1-alpine-3d4e5f60" "$GOLANG" >> "$root/state/tags"
 printf '%s\n%s\n' "$BUN" "$GOLANG" >> "$root/state/package"
-run_mirror "$root"
-check "exits 0" "$(is "$status" 0)"
-check "holds every row" \
-  "$(contains "$out" '^3 row(s) already in the package, 0 copied, 0 built by this repository$')"
+for part in 1 2 3; do
+  run_mirror "$root" "$part"
+  check "part $part exits 0" "$(is "$status" 0)"
+  check "part $part holds its row" \
+    "$(contains "$out" "^part $part: 1 row(s) already in the package, 0 copied, 0 built by this repository$")"
+done
 check "reads the Go of the package's own copy" \
   "$(contains "$out" "go     $REGISTRY@$GOLANG carries Go 1.27.1, the version its upstream tag names")"
 check "copies nothing" "$(is "$(cat "$root/state/copied")" "")"
@@ -280,7 +342,7 @@ root=$(fixture golang-config-disagrees)
 golang_row "$root" 1.26.3
 printf '%s\t%s\n' "$REGISTRY:golang-1.27.1-alpine-3d4e5f60" "$GOLANG" >> "$root/state/tags"
 printf '%s\n' "$GOLANG" >> "$root/state/package"
-run_mirror "$root"
+run_mirror "$root" 3
 check "fails" "$(is "$status" 1)"
 check "names the reference it read and both versions" \
   "$(contains "$out" "$REGISTRY@$GOLANG carries Go 1.26.3, and this row's upstream tag names Go 1.27.1")"
@@ -299,7 +361,7 @@ echo "case: a library/golang row being copied whose image carries another Go tha
 # and reads it first: bytes whose label is wrong never land in the package.
 root=$(fixture golang-copy-disagrees)
 golang_row "$root" 1.26.3
-run_mirror "$root"
+run_mirror "$root" 3
 check "fails" "$(is "$status" 1)"
 check "names the reference it read and both versions" \
   "$(contains "$out" "docker.io/library/golang:1.27.1-alpine@$GOLANG carries Go 1.26.3, and this row's upstream tag names Go 1.27.1")"
@@ -311,7 +373,7 @@ check "and copies no golang row" \
 echo "case: a library/golang row whose image carries the Go its tag names"
 root=$(fixture golang-config-agrees)
 golang_row "$root" 1.27.1
-run_mirror "$root"
+run_mirror "$root" 3
 check "exits 0" "$(is "$status" 0)"
 check "names the Go the row's bytes carry" \
   "$(contains "$out" "go     docker.io/library/golang:1.27.1-alpine@$GOLANG carries Go 1.27.1, the version its upstream tag names")"
@@ -328,7 +390,7 @@ printf '%s\t%s\n' "registry.example.com:5000/library/golang:1.27.1-alpine@$GOLAN
   >> "$root/state/upstreams"
 printf '%s\t%s\n' "registry.example.com:5000/library/golang:1.27.1-alpine@$GOLANG" "1.26.3" \
   >> "$root/state/configs"
-run_mirror "$root"
+run_mirror "$root" 3
 check "fails" "$(is "$status" 1)"
 check "names the reference it read and both versions" \
   "$(contains "$out" "registry.example.com:5000/library/golang:1.27.1-alpine@$GOLANG carries Go 1.26.3, and this row's upstream tag names Go 1.27.1")"
@@ -338,12 +400,162 @@ check "and copies no golang row" \
 echo "case: a copy that lands at another digest"
 root=$(fixture copy-lands-elsewhere)
 printf '%s\t%s\n' "docker.io/oven/bun:1.3.14@$BUN" "$OTHER" > "$root/state/upstreams"
-run_mirror "$root"
+run_mirror "$root" 2
 check "fails" "$(is "$status" 1)"
 check "names the row and both digests" \
   "$(contains "$out" "$REGISTRY:bun-1.3.14-1b2c3d4e landed at $OTHER, and the row says $BUN")"
 check "names the reference it copied" "$(contains "$out" "This copy read docker.io/oven/bun:1.3.14@$BUN")"
 check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
+
+# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). The copy reads its upstream under
+# retry_fetch's default pattern, so crane's MANIFEST_UNKNOWN there is one attempt, and a 502 that
+# lasts is five and fails. The read-back after the copy follows the run's own write, so it tries
+# not found again (cybermonklabs/legion#7157's R1) and stops at once on crane's DENIED. The
+# answers are crane's own, captured in .github/scripts/testdata/permanent-answers/; `sleep` is a
+# stand-in that returns at once, so the ladder's waits cost nothing.
+answers="$script_dir/testdata/permanent-answers"
+mkdir -p "$work/sleep-bin"
+printf '#!/bin/sh\nexit 0\n' > "$work/sleep-bin/sleep"
+chmod +x "$work/sleep-bin/sleep"
+run_mirror_slept() {
+  local root=$1
+  shift
+  set +e
+  out=$(PATH="$work/bin:$work/sleep-bin:$PATH" CRANE_STATE="$root/state" \
+    "$root/.github/scripts/mirror-ci-images.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+bun_source="docker.io/oven/bun:1.3.14@$BUN"
+bun_tag="$REGISTRY:bun-1.3.14-1b2c3d4e"
+asked() { grep -cxF -- "$2" "$1" 2> /dev/null || true; }
+
+echo "case: a copy whose upstream answers manifest unknown is one attempt"
+root=$(fixture copy-manifest-unknown)
+printf '%s\t%s\n' "$bun_source" "$answers/crane-manifest-unknown.permanent.stderr" > "$root/state/plan-copy"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after one copy" "$(is "$(asked "$root/state/asked-copy" "$bun_source")" 1)"
+check "naming crane's answer" "$(contains "$out" 'with an answer no retry changes (exit 1): Error: .*MANIFEST_UNKNOWN: manifest unknown$')"
+
+echo "case: a copy whose upstream answers 502 every time is five attempts, and fails"
+root=$(fixture copy-502)
+printf '%s\t%s\n' "$bun_source" "$answers/crane-manifest-502.transient.stderr" > "$root/state/plan-copy"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after five copies" "$(is "$(asked "$root/state/asked-copy" "$bun_source")" 5)"
+check "with the ladder's ::error:: of exhaustion" "$(contains "$out" "^::error::the copy of $bun_source failed to download after 5 attempts (last exit 1)\$")"
+
+echo "case: a read-back after the copy that answers manifest unknown is tried again"
+root=$(fixture readback-unknown)
+# The first ask is the unretried read that finds the tag missing, the next two the read-back's.
+printf '%s\t%s %s serve\n' "$bun_tag" "$answers/crane-digest-unknown.permanent.stderr" \
+  "$answers/crane-digest-unknown.permanent.stderr" > "$root/state/plan-digest"
+run_mirror_slept "$root" 2
+check "exits 0" "$(is "$status" 0)"
+check "after three reads of the tag, the read-back's second passing" "$(is "$(asked "$root/state/asked-digest" "$bun_tag")" 3)"
+check "and the copy landed" "$(contains "$out" "copied $bun_tag $BUN")"
+
+echo "case: a read-back after the copy that answers denied is one attempt"
+root=$(fixture readback-denied)
+printf '%s\t%s %s\n' "$bun_tag" "$answers/crane-digest-unknown.permanent.stderr" \
+  "$answers/crane-manifest-badlogin.permanent.stderr" > "$root/state/plan-digest"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after two reads of the tag, the read-back's first its last" "$(is "$(asked "$root/state/asked-digest" "$bun_tag")" 2)"
+check "naming crane's denial" "$(contains "$out" 'with an answer no retry changes (exit 1): Error: .*DENIED: denied$')"
+
+echo "case: a part outside the range or empty is refused by name"
+root=$(fixture bad-parts)
+for bad in 0 4 abc; do
+  run_mirror "$root" "$bad"
+  check "part '$bad' fails" "$(is "$status" 1)"
+  check "part '$bad' names the part and range" \
+    "$(contains "$out" "^::error file=.github/ci-images.yaml::mirror-ci-images takes a part in 1\.\.3, and this call asked for '$bad'\$")"
+done
+# A 2-row manifest splits ceil(2/3) = 1 per part, so part 3 has no rows and is refused by name.
+run_mirror "$root" 3
+check "empty part 3 fails" "$(is "$status" 1)"
+check "names part 3 and the range" \
+  "$(contains "$out" "^::error file=.github/ci-images.yaml::part '3' of 1\.\.3 has no rows to copy")"
+run_mirror "$root"
+check "missing part fails" "$(is "$status" 1)"
+check "says it takes one argument" \
+  "$(contains "$out" "this call gave 0, so it reads nothing and copies nothing")"
+check "none of those calls asked crane anything" "$(is "$(cat "$root/state/references")" "")"
+
+echo "case: splitting an eight-row manifest across three parts covers every row once"
+# 7 upstream rows and 1 built row (8 rows total): ceil(8 / 3) = 3, so part 1 takes 3 rows,
+# part 2 takes 3 rows, and part 3 takes 1 upstream row and 1 built row.
+root=$(fixture three-parts-split)
+cat > "$root/.github/ci-images.yaml" <<YAML
+registry: $REGISTRY
+
+images:
+YAML
+: > "$root/state/upstreams"
+: > "$root/state/tags"
+: > "$root/state/package"
+: > "$root/state/copied"
+: > "$root/state/references"
+expected_copied=""
+for idx in 1 2 3 4 5 6 7; do
+  digest=$(printf 'sha256:%064x' "$idx")
+  short="${digest#sha256:}"
+  short="${short:0:8}"
+  cat >> "$root/.github/ci-images.yaml" <<YAML
+  - upstream: docker.io/example/img$idx:1.0
+    tag: img$idx-1.0-$short
+    digest: $digest
+YAML
+  printf '%s\t%s\n' "docker.io/example/img$idx:1.0@$digest" "$digest" >> "$root/state/upstreams"
+  expected_copied+="${expected_copied:+$'\n'}docker.io/example/img$idx:1.0@$digest"
+done
+browser_row "$root"
+
+run_mirror "$root" 1
+check "part 1 exits 0" "$(is "$status" 0)"
+check "part 1 copies its three rows" \
+  "$(contains "$out" '^part 1: 0 row(s) already in the package, 3 copied, 0 built by this repository$')"
+check "part 1 copied img1..img3 alone" \
+  "$(is "$(wc -l < "$root/state/copied" | tr -d ' ')" 3)"
+
+run_mirror "$root" 2
+check "part 2 exits 0" "$(is "$status" 0)"
+check "part 2 copies its three rows" \
+  "$(contains "$out" '^part 2: 0 row(s) already in the package, 3 copied, 0 built by this repository$')"
+check "parts 1 and 2 together copied six rows" \
+  "$(is "$(wc -l < "$root/state/copied" | tr -d ' ')" 6)"
+
+run_mirror "$root" 3
+check "part 3 exits 0" "$(is "$status" 0)"
+check "part 3 copies its one upstream row and accounts for its built row" \
+  "$(contains "$out" '^part 3: 0 row(s) already in the package, 1 copied, 1 built by this repository$')"
+check "the three parts together copied every upstream row once in manifest order" \
+  "$(is "$(cat "$root/state/copied")" "$expected_copied")"
+check "and asked crane about the built row nowhere" \
+  "$(is "$(contains "$(cat "$root/state/references")" 'browser')" false)"
+
+echo "case: a hanging crane digest is bounded by timeout 60 and falls through to the retried copy"
+# The package already holds nats, and the stand-in crane sleeps 2 s on its first digest before
+# printing it. Under the stand-in timeout (which records the 60 s bound and cuts it to 1 s), the
+# unretried digest times out, so the row reads as not held and goes to the retried copy. Without
+# `timeout 60`, crane finishes its sleep, prints the held digest, and skips the copy.
+root=$(fixture hanging-digest)
+: > "$root/state/timeouts"
+printf '%s\n' "$REGISTRY:nats-2.10-0a1b2c3d" > "$root/state/hang-digest"
+set +e
+out=$(PATH="$work/timeout-bin:$work/bin:$PATH" CRANE_STATE="$root/state" \
+  "$root/.github/scripts/mirror-ci-images.sh" 1 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+check "ran crane digest under timeout 60" \
+  "$(contains "$(cat "$root/state/timeouts")" '^60 crane digest$')"
+check "read the stalled row as not held and copied it" \
+  "$(is "$(cat "$root/state/copied")" "docker.io/library/nats:2.10@$NATS")"
+check "and counted it as copied" \
+  "$(contains "$out" '^part 1: 0 row(s) already in the package, 1 copied, 0 built by this repository$')"
 
 echo "case: the gate's rule 9 before the copy, and after it"
 # ci.yaml's ci-images job runs this script and then the gate's package mode, in that order,
@@ -420,13 +632,16 @@ check "the gate fails before the copy" "$(is "$status" 1)"
 check "naming the row the package lacks" "$(contains "$out" "($held_back, the copy of")"
 check "and the status it answered" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 
-set +e
-out=$(PATH="$work/bin:$PATH" CRANE_STATE="$state" "$mirror_script" 2>&1)
-status=$?
-set -e
-check "the copy runs" "$(is "$status" 0)"
-check "and copies that one row" "$(contains "$out" "copied $REGISTRY:$held_back ")"
-
+copied_out=""
+for part in 1 2 3; do
+  set +e
+  out=$(PATH="$work/bin:$PATH" CRANE_STATE="$state" "$mirror_script" "$part" 2>&1)
+  status=$?
+  set -e
+  check "the copy part $part runs" "$(is "$status" 0)"
+  copied_out+="$out"$'\n'
+done
+check "and copies that one row" "$(contains "$copied_out" "copied $REGISTRY:$held_back ")"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CRANE_STATE="$state" "$gate_script" package 2>&1)
 status=$?

@@ -32,11 +32,15 @@
 # Copy the workspace's go.work and go.work.sum, and each used module's go.mod and go.sum, at the
 # same paths relative to the repository root, so local replacements still resolve. A use path
 # must stay inside its workspace. Run go mod download all in the copy with GOSUMDB=off, so the
-# module download asks the checksum database for nothing. Go writes any missing content hashes
-# and the go.mod hashes of versions it reads, even ones it does not select. Compare the
-# workspace's go.work.sum in the checkout and the copy: it is the only checksum file a workspace
-# download writes. Unverified hashes stay in the copy, even if a kill prevents its cleanup.
+# module download asks the checksum database for nothing. That download retries through
+# .github/scripts/ci-retry.sh at 180 s an attempt, the bound .github/ci-budgets.md's Retries note
+# gives a go mod download. Go writes any missing content hashes and the go.mod hashes of versions
+# it reads, even ones it does not select. Compare the workspace's go.work.sum in the checkout and
+# the copy: it is the only checksum file a workspace download writes. Unverified hashes stay in
+# the copy, even if a kill prevents its cleanup.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-retry.sh
+source "$(dirname "$0")/ci-retry.sh"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -117,7 +121,8 @@ check_workspace() {
     goroot=$(GOWORK="$PWD/$work" go env GOROOT) &&
       GOTOOLCHAIN=local "$goroot/bin/go" work edit -json "$work" > "$tmp/work.json" &&
       copy_inputs &&
-      (cd "$copy/$base" && GOWORK="$copy/$work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all >&2)
+      (cd "$copy/$base" && GOWORK="$copy/$work" GOSUMDB=off GOTOOLCHAIN=local \
+        retry_fetch "the modules of $name, in a copy" 180 -- "$goroot/bin/go" mod download all >&2)
   } 2> "$tmp/check.err" || {
     printf '::error file=%s::Could not download %s in a copy, so this check says nothing about the checksums committed in %s:\n' "$sum" "$name" "$sum" >&2
     cat -- "$tmp/check.err" >&2

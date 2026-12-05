@@ -8,6 +8,22 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
+## What the push paths name beside the packages
+
+Beside the packages' own manifests and directories, the push trigger's paths name four groups of
+files, each with the comment that stood above it in this workflow:
+
+- The two plugins' shared prepack, which stages each one's skills and writes its notices
+  (scripts/pi-plugin-prepack.sh).
+- The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
+  the Go archives' target list (scripts/third-party-notices.ts, scripts/go-third-party-notices.sh,
+  scripts/assemble-third-party-notices.sh and .github/go-release-targets.json).
+- The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
+  the worker image, which reads both (worker_image below; scripts/daemon-contract-order.sh and
+  scripts/daemon-contract.sh).
+- The worker image's remaining inputs (worker_image below; .omp-pin, .bun-version, .dockerignore
+  and .github/workflows/worker-image.yaml).
+
 ## Why the workflow level permissions block is empty, and the four stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
@@ -90,9 +106,10 @@ skills/ (scripts/pi-plugin-prepack.sh stages pi-legion's share into legion/skill
 package's skills/ links into skills/), the notices generator, the prepack and patches/ (the
 bundles inline nats.js with patches/nats@2.29.3.patch applied). Everything after
 packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
-commit there still releases: each is a --patch-path. Nothing has been published under this
-name, so --first-npm seeds the line at npm's 0.0.0 and the first release bumps from the whole
-history.
+commit there still releases: each is a --patch-path. Before the first claude-envoy-v* tag,
+nothing but npm's 0.0.0 placeholder had been published under this name, so --first-npm seeded
+the line at 0.0.0 and the first release bumped from the whole history. Since that tag, the
+newest claude-envoy-v* tag is the previous release and --first-npm is not read.
 
 ## The Go legion's version arguments and the command that prints its envoy packages
 
@@ -172,9 +189,13 @@ release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry 
 The Go `legion`: linux and darwin archives of the binary, which embeds its role prompts, with
 its THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
 committed: a Go module carries no version file, so the tag alone records the version, and
-`legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
-this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
-for any branch.
+`legion version` names it. Only main releases one: a workflow_dispatch on main runs it as a push does, and a
+workflow_dispatch from another branch skips this job, so the worker image job, worker_image,
+then publishes that commit's sha- tag alone, as it does for any branch.
+
+Each of the four build jobs (`legion_build`, `pi_envoy_build`, `pi_legion_build` and
+`claude_envoy_build`) declares `contents: read` alone: it is for the checkout, and nothing in
+any build job writes to the repository, a registry or a release.
 
 legion_build versions, builds and smoke-tests the archives and hands them to publish as an
 artifact. It runs the module's code and every third-party module it links, so it holds no write
@@ -206,10 +227,16 @@ plugin pair" refuses to release this legion unless npm then carries exactly this
 ## How legion_build stamps the contract order
 
 The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
-merge order before dependency code runs. The build links that stamp into the archive.
-The smoke test checks the version, commit and linked plugins, then checks the contract
-count and every entry's number and slug against the stamp. An unstamped archive reports
-`order id`; the smoke test requires `order stamped`, even with no entries.
+merge order before dependency code runs: fetch-depth 0 fetches every branch into
+refs/remotes/origin, so refs/remotes/origin/main, the main the script reads, is there, and the
+stamp is read before setup-go, as the tags are. The build links that stamp into the archive;
+.github/scripts/release-build-legion.sh refuses to build without one and says why.
+The smoke test checks the version, commit and linked plugins, then holds `legion version
+--contracts` line by line to the stamp: `contract` L plus the stamp's count of ids, L the
+greatest number of packages/contracts/fixtures/daemon-api/released-contracts.json; `order
+stamped`, even with no entries (the stamp `v1:`); and each id of the stamp in its order, the
+k-th numbered L + k and followed by its slug. An unstamped archive reports `order id`, so it
+fails the smoke test even where its ids fall in the stamp's order.
 
 ## What the legion build writes and why it is static
 
@@ -226,7 +253,9 @@ publish writes SHA256SUMS over the archives it accepts.
 
 legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
 legion_build produced one. It has its own job so the term list never reaches the build.
-The publish steps for Legion require it to succeed.
+The publish steps for Legion require it to succeed. pi_envoy_names and pi_legion_names run the
+same check over the changelog entries pi_envoy_build and pi_legion_build rendered, and
+publish's steps for each of those packages require its names job to succeed.
 
 ## What pi_envoy_build hands to publish
 
@@ -259,13 +288,40 @@ A fragment stays under packages/pi-envoy/.changes/unreleased/ after the release 
 it, so fold-notes renders the ones this release's own commits first added, which are the
 ones its tag will hold. A release no fragment belongs to renders no file, and the `notes`
 line fold-notes prints says which of the two it was, since publish cannot look into the
-artifact before it downloads it.
+artifact before it downloads it. legion_build's step of the same name renders legion's the same
+way: the fragments under packages/daemon/.changes/unreleased/ that this release's own commits
+first added, and the same `notes` line says whether there were any.
+
+## Why pi_envoy_build points its manifest at the packed bundle
+
+The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
+sessions) load the source without a build. The published tarball ships only the
+self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
+omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job commits a
+version, so the committed manifest keeps whatever it last held.
+
+## Why the packed tarball's repository url is checked in the build jobs
+
+Read repository.url back out of the tarball the publish job will hand npm, not out of the
+working tree: npm refuses a publish with provenance whose url is not the publishing
+repository's, and this catches that here rather than in the job holding the credentials.
+pi_legion_build's step of the same name is pi_envoy_build's check, over that package's
+tarball: the packed manifest, which is what npm verifies the provenance against, must name the
+publishing repository. Before that, pi_legion_build rewrites its manifest's repository.url as
+pi_envoy_build does, for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
+gives; this job's tree is discarded, so the committed manifest keeps its repository.
 
 ## Why pi_legion_build reads the tags before setup-bun
 
 First, before setup-bun, as pi_envoy_build's version step is, and releasing again a tag
 an earlier attempt pushed for this commit as that step does, over the paths
 $PI_LEGION_VERSION_ARGS names (the workflow's `env:` says why each is there).
+
+## Why pi_legion_build writes the contract number
+
+The committed manifest declares no contract number: the pack writes the one of this tree
+(scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
+manifest, as it writes the version.
 
 ## What the Legion plugin's changelog step renders
 
@@ -306,6 +362,11 @@ What it builds and checks: packages/claude-envoy/scripts/verify-build.sh, which 
 plugin twice into scratch directories outside the checkout, compares the two byte for
 byte and packs it into the tar `release-push.sh check-built` then checks member by member.
 The private-name check of the build is claude_envoy_names's, below.
+
+## Where the Claude plugin's checked build is put
+
+What it writes: release-push.sh extract-built. The package tracks neither directory, so
+this is what puts the checked build where `bun pm pack` finds it.
 
 ## What the Claude plugin's pack step puts in the tarball
 
@@ -363,12 +424,17 @@ private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
-The first protected write downloads the archive to the job's runner temp directory, with up to three retries.
+The first protected write downloads the archive to the job's runner temp directory, through
+.github/scripts/ci-retry.sh's retry_fetch: five attempts, each bounded at 60 s, and any failure,
+a connection reset included, starts the next.
 Later writes in that job copy and verify those same pinned archive bytes before running the scan.
 No archive comes from another job or an Actions cache.
 If the script cannot read the archive or verify its pinned digest, it refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
+Its outputs are pair_ok, whether pi-envoy and pi-legion each published or had nothing to release
+in this run, and version and tag, the legion release this run made, empty unless legion released
+in this run.
 
 A package's first step runs when its build released and its names job succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
@@ -380,6 +446,13 @@ package starts from the run's commit (`git checkout --force --detach
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
 reads the same tags its first attempt pushed.
+
+The checkout fetches every tag for release-push.sh and for legion's existing-tag check, and
+leaves no credential in the checkout: the deploy key reaches the push steps alone. Each
+downloaded artifact (tarball and rendered changelog entries) goes under $RUNNER_TEMP, outside
+the checkout, so no package's reset of the checkout removes it and no git command sees it.
+Each npm publish is handed the build job's .tgz directly, never a repack here, so no package
+script (prepack) runs in this job.
 
 ## Why the publish job holds each of its scopes
 
@@ -451,6 +524,15 @@ both plugins are in one of those states; otherwise legion is not released and
 worker_image_attest does not attest the image on main, so neither links a plugin version
 npm lacks.
 
+In that step, pair_released <build result> <skip> <release outcome> <released version>: succeeds when npm
+carries a version of the package for this run, and sets `released` to the version its release
+published, or to nothing when it released nothing in this run; it fails when its release did
+not publish, and the package's member is then nothing. This step's own dispatch is which of
+the three a run is in; release-push.sh pair-version <tag prefix> turns that answer into a
+version, reading the newest tag for a package that released nothing in this run. Each
+pair-version call is written where its version is resolved rather than inside the function,
+so both read as runs this step waits for (dispatch://INFRA-1545, round 37).
+
 ## Why legion is released only once both plugins are on npm
 
 legion: what legion_build built and smoke-tested, once legion_names found no private name in
@@ -466,6 +548,10 @@ version and that commit's target list, which it reads through `release-push.sh l
 release-push.sh handed refuses a version that is not X.Y.Z and an artifact that is not exactly
 those archives, each a regular file, and prints the tag. SHA256SUMS is then written over them,
 and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
+
+The step runs release-push.sh twice, as `legion-targets` and as `handed` (main's #5206 added the
+first), so it carries 91 minutes, the whole minute above 2 x 2700 = 5400 s
+(#the-release-jobs-budgets), and its STEP_TIMEOUT_MINUTES is the same 91.
 
 ## Why the deploy key reaches legion's tag step alone
 
@@ -513,6 +599,8 @@ block (the build, with actions: read and checks: write for the ci-ok report its 
 only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation). The release note, which needs contents: write,
 and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
+worker_image_attest declares the same scopes as worker_image, for the same reason: the grant
+must cover every permissions block of worker-image.yaml, the build's this call skips included.
 
 ## Why the image attestation is a second call of worker-image.yaml
 
@@ -543,9 +631,12 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed. It runs beside worker_image_attest, not after it: if the attestation
-fails, the release names a digest that the consumers' `gh attestation verify` refuses, which
-fails closed. It runs no build and no dependency code, only the runner's own `docker buildx
+package in publish failed. Its condition is on `always()`, so a job skipped upstream does not
+skip this one, and it tests the results of both jobs it reads, as this file's section "Why the
+workflow level permissions block is empty, and the four stages a release waits for" says. It
+runs beside worker_image_attest, not after it: if the attestation fails, the release names a
+digest that the consumers' `gh attestation verify` refuses, which fails closed. It runs no build
+and no dependency code, only the runner's own `docker buildx
 imagetools`, release-push.sh, gh and the pinned login action, so the scopes it holds never meet
 the Dockerfile worker_image ran.
 
@@ -567,3 +658,82 @@ the job unless the tag names exactly the digest the release note and the attesta
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+
+## The release jobs' budgets
+
+Every job keeps `main`'s limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`): `legion_build` 15 minutes, `pi_envoy_build` 10 minutes,
+`pi_legion_build` 10 minutes, `claude_envoy_build` 15 minutes, `publish` 10 minutes, and
+`worker_image_release` 10 minutes. `publish` and `worker_image_release` set `JOB_TIMEOUT_MINUTES`
+equal to `timeout-minutes` so `gh-read.sh`'s wait stays within the job's limit.
+
+Each retried step carries its own retry arithmetic fitted inside its job's limit less the job's
+other measured work: a step running `release-push.sh` once has retry arithmetic of
+`6 x 450 = 2700 s -> 46 min`, one running it twice has `2 x 2700 = 5400 s -> 91 min`, the
+plugin-version step (four calls) has `4 x 2700 = 10800 s -> 181 min`, `Build legion` has
+`427 + 1050 + 2700 = 4177 s -> 70 min` (`#the-legion-build-step-and-its-notices-script`),
+`install-changie` has `1708 s -> 29 min`, `setup-bun` has `3416 s -> 57 min`, and the workspace
+install has `5 x 180 + 150 = 1050 s -> 18 min`. Each step takes its limit by the step rule of
+`.github/ci-budgets.md#the-budgets-note` (the term that decides it is noted beside each step's
+limit in `.github/workflows/release.yaml`). In `legion_build`, which keeps `main`'s 15-minute
+limit, the longest measured run (777 s) leaves 2 minutes for most of the seven retried steps, so
+six take their floors: 3 minutes for the version read, the plugin-version read, the changie
+install, the changelog and the tripwire, and 13 for `Build legion`. The module download, which no
+run has measured, takes the most that fits, 2 minutes. The workspace install takes its floor in
+`pi_legion_build`, 8 minutes, and in `pi_envoy_build` its floor capped at that job's 10 minutes.
+
+The "Check the plugin pair npm carries" step of `publish` writes its `pair-version` calls outside
+the `pair_released` function so both read as runs the step waits for; the body stays inline there,
+as `.github/scripts/check-release-credentials.sh` requires of a job holding a credential.
+publish and worker_image_release hold a credential, and the credentialed publish jobs of the
+three release workflows are an exception of R2 of dispatch://INFRA-1545, so no step of either
+retries anything. They carry these keys because their steps run release-push.sh, which the build
+jobs run too and which therefore keeps its one retried fetch, the leak engine's in `leak_guard`:
+each step that runs the script is priced at that fetch at each of `leak_guard`'s six call sites,
+2700 s a run, so it carries a `timeout-minutes` of its own, its job a key a comment prices, and
+no run of the script sits inside a shell function, where its runs cannot be counted. The
+10 minutes and the bare steps these two jobs carry on main hold none of it, in any of their
+release-push.sh steps or either key, and main's `pair_member` runs the script inside a shell
+function.
+
+Every step of this workflow that runs release-push.sh, or release-plugin-versions.sh, which runs
+it, sets STEP_TIMEOUT_MINUTES to its own `timeout-minutes` in its `env:`, whichever of the
+script's commands it runs: `restart`, `release` and `release-section` make their GitHub calls
+through .github/scripts/gh-read.sh's gh_wait_reset, which waits out a spent API budget only
+within the nearer of the job's limit and the step's, and .github/scripts/check-workflow-files.sh
+refuses a step with a limit of its own that reaches gh-read.sh and passes none
+(dispatch://INFRA-1545, round 55). Those entries carry no comment in the workflow, which stands
+close to that check's 64,000-byte limit; this paragraph is theirs.
+
+## The legion build step and its notices script
+
+`Build legion`, in legion_build, runs .github/scripts/release-build-legion.sh, which runs
+scripts/go-third-party-notices.sh once for each target of .github/go-release-targets.json. That
+script installs go-licenses through .github/scripts/ci-retry.sh at the 180 s module bound,
+5 x 180 + 150 = 1050 s, and only where its `$tool` is not already executable; the tool's
+directory is named by the go-licenses version and the host's Go version, not by the GOOS or
+GOARCH the packages target, so every call after the first finds that build and fetches nothing,
+and the step waits for one ladder. Before it builds anything, release-build-legion.sh also runs
+`release-push.sh legion-targets` (main's #5206) for the list of targets, so the step carries that
+script's whole arithmetic, as .github/ci-budgets.md#the-budgets-note prices a step whose `run:`
+reaches a script: its leak-guard fetch at every one of `leak_guard`'s six call sites,
+6 x 450 = 2700 s, as every other step that runs release-push.sh carries it
+(#the-release-jobs-budgets). The budget is derived by hand: those two ladders beside the step's
+measured duration, which holds the cross-builds and the notices, 427 s at most over the 11 runs
+of the step in the 30 successful runs of this workflow
+created from 2026-11-20T12:23Z to 2026-11-21T08:25Z (job 136642681904 of run 44839077231; the
+other runs released no legion and skipped it). `427 + 1050 + 2700 = 4177 s -> 70 min` is the
+step's own retry arithmetic, cut inside `legion_build`'s 15-minute `main` limit.
+
+## Why legion_build downloads its Go modules before the build
+
+The modules this job's build compiles, downloaded once and retried, so the build itself reads the
+module cache and never the proxy (dispatch://INFRA-1545, R1 and its D1: the retried unit is the
+download, never the build). Five bounded attempts through .github/scripts/ci-retry.sh, the last
+starting 150 s after the first. 180 s per attempt: a cold `go mod download` of packages/daemon -
+an empty module cache, this repository at this commit - measured 81 s on 2026-11-07, and the
+slowest cold run measured anywhere in this repository is packages/envoy/infra's 113 s, so the
+bound is 1.6 times that slowest measurement. It can be that tight where a tarball fetch's could
+not: an attempt the bound kills leaves what it fetched in the module cache, and the next attempt
+resumes from there. The go-daemon cache the step before it restores makes the common run far
+shorter. 5 x 180 + 150 = 1050 s -> 18 min.

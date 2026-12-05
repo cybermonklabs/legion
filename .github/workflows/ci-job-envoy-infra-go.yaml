@@ -59,6 +59,7 @@ jobs:
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
     # the one it ran under.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -75,6 +76,11 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        # Cut to fit: other work 434 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 24
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
       # runner's architecture, the Go version and the hash of the files that choose the module
@@ -88,14 +94,59 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # The infra module's own workspace, downloaded once and retried before the live tests below
+      # (ci-budgets.md's Retries note; the retried unit is the download, never the
+      # build and never the test). 180 s per attempt: a cold `go mod download` of
+      # packages/envoy/infra measured 113 s on an empty module cache on 2026-11-07, the slowest
+      # of the three modules measured there, so the bound is 1.6 times it; an attempt it kills
+      # leaves what it fetched in the module cache for the next one to resume from, which a
+      # tarball fetch cannot do.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 410 s (run 47450933848) leaves 25 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Pull the NATS and Postgres test container images
+        # Its own retry arithmetic: 3 image(s) at 5 x 60 + 150 = 450 s each
+        # (.github/actions/pull-test-images) -> 23 min.
+        # Fits: other work 419 s (run 47450933848) leaves 25 min.
+        timeout-minutes: 23
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
+      # gcp's live tests install helm, nats-server, the config reloader and the exporter with
+      # `go install module@version`, which builds from each module's own go.mod and reads no
+      # go.work, so the workspace download above covers none of it: four download sites inside a
+      # `go test`. They come down here instead, through the one helper, and the test takes them
+      # from LEGION_LIVE_TOOL_DIR rather than installing its own (dispatch://INFRA-1545).
+      # One call per tool and no loop, because a loop's passes are what this repository's
+      # download check cannot count, and a figure nobody can read is a budget nobody can check.
+      - name: Download the tools envoy-infra's live tests run
+        # Its own retry arithmetic: four installs, each 5 x 180 + 150 = 1050 s, so 4200 s, and
+        # the budget stands strictly above it rather than level with it -> 71 min.
+        # Cut to fit: other work 376 s (run 47450933848) leaves 25 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 25
+        run: |
+          . .github/scripts/ci-retry.sh
+          mkdir -p "$RUNNER_TEMP/live-tools"
+          cd packages/envoy/infra
+          export GOBIN="$RUNNER_TEMP/live-tools" GOWORK=off
+          retry_fetch "helm v3.20.2" 180 -- go install helm.sh/helm/v3/cmd/helm@v3.20.2
+          retry_fetch "nats-server v2.15.1" 180 -- go install github.com/nats-io/nats-server/v2@v2.15.1
+          retry_fetch "the config reloader v0.24.0" 180 -- \
+            go install github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0
+          retry_fetch "the nats exporter v0.20.2" 180 -- \
+            go install github.com/nats-io/prometheus-nats-exporter@v0.20.2
       - name: Live tests of envoy-infra against nats-server (natslive)
+        env:
+          LEGION_LIVE_TOOL_DIR: ${{ runner.temp }}/live-tools
+        # The tools come down in the step above, so this step holds no retried call of its own.
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
@@ -109,6 +160,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 435 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 24
+        env:
+          STEP_TIMEOUT_MINUTES: 24 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-infra-go
@@ -123,6 +180,7 @@ jobs:
     # second and the unit step under -race 50 s (run 44565671151); with none, the two vets took
     # 175 and 162 s and the race unit step 234 s (run 44563221379). No run has measured this half
     # alone yet, so the limit stays the one it ran under.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -138,6 +196,11 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 28
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets and this job's race unit step.
@@ -149,6 +212,17 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # The infra module's own workspace, downloaded once and retried before the vets and the
+      # unit tests below, as envoy-infra-go downloads it (ci-budgets.md's Retries note; the
+      # retried unit is the download, never the build and never the test). 180 s per attempt, the
+      # bound envoy-infra-go's step of this name derives.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 206 s (run 46694859222) leaves 28 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Check Go formatting
         run: |
           unformatted=$(gofmt -l .)
@@ -204,6 +278,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 28
+        env:
+          STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-infra-build

@@ -53,8 +53,9 @@ group:
 - A merged group's run is never cancelled: it tested the tree that landed, and its ci-ok is what
   let the merge happen. The act counts a run merged when the base's tip contains its head.
 - It does not poll: it is one short job per deleted branch.
-- A read GitHub still refuses after gh-read.sh's ladder cancels nothing and ends the job red, with
-  an `::error::` line that starts with `UNKNOWN: read refused:` and names the read.
+- A read GitHub still refuses after retry_fetch's ladder (.github/scripts/ci-retry.sh, run through
+  gh-read.sh's gh_wait_reset) cancels nothing and ends the job red, with an `::error::` line that
+  starts with `UNKNOWN: read refused:` and names the read.
 - `cancel-started` and its force-cancel stay: they end a pull request's older groups the moment
   its next group starts, which is sooner than the old group's branch is deleted.
 
@@ -79,6 +80,37 @@ the job shape this one has (one `ubuntu-24.04-arm` job, a sparse checkout, gh-re
 maximum 650 s, and 6 of the 20 above 60 s; the job itself, minimum 5 s, median 7 s, maximum 9 s.
 Runner acquisition has a long tail, so the report below gives it apart from the job's own work.
 
+## The cancel-removed-group job's budget
+
+The one step that waits on the network, `Cancel the removed group's ci.yaml run`, runs
+.github/scripts/cancel-started-act.sh's removal act. Each of its calls is one ladder of
+retry_fetch (.github/scripts/ci-retry.sh) run through gh-read.sh's gh_wait_reset, at the 30 s an
+attempt the Retries note of .github/ci-budgets.md gives one page of a GitHub API route, so each
+costs 5 x 30 + 150 = 300 s at most (the Budgets note of the same file). The calls that act can
+wait for, in its order:
+
+- the list of REMOVED_REF's ci.yaml merge-group runs, one page: 300 s;
+- the first `git ls-remote` of the branch and its base, 300 s, the 10 s sleep, and the second
+  read, 300 s;
+- one comparison of a head with the base's tip for each head of an unfinished run, and one
+  force-cancel for each run the decision names. Both loops run over the run list, whose
+  `--limit` is 20, so neither can make more than 20 calls, and each is priced at 20:
+  20 x 300 = 6000 s each.
+
+300 + 300 + 10 + 300 + 20 x 300 + 20 x 300 = 12910 s -> 216 min is the step's own retry
+arithmetic.
+
+The job keeps `main`'s 5-minute limit (`JOB_TIMEOUT_MINUTES: 5`; R7 of
+`dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Inside 5 minutes less
+the job's other measured work (11 s, run 47475967853), the step and its `STEP_TIMEOUT_MINUTES`
+are cut to 4 minutes, the most that fits, above its floor (its 7-day maximum of 24 s, job
+142964894252, plus the 151.2 s ladder of a gh read = 175.2 s -> 3 min).
+
+A stated limit (also in `gh-read.sh`'s header): a wait for a spent API budget is held to the
+limits with that call's own ladder and 30 s after it, not with the calls after it, and the
+`rate_limit` read `gh-read.sh` makes after a ladder whose last attempt failed is in no ladder's
+arithmetic. So a wait followed by 5xx answers on the later calls can run the step to its
+4-minute limit, which the runner reports as the step's timeout, never as a pass.
 ## Groups whose branch outlives them
 
 A group whose branch is never deleted fires no `delete` event, so this workflow never cancels its

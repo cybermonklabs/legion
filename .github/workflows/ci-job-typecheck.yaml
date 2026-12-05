@@ -32,6 +32,7 @@ env:
 jobs:
   typecheck:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -59,6 +60,19 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      # The module the vet below compiles, downloaded once and retried before it (ci-budgets.md's
+      # Retries note; the retried unit is the download, never the vet). 180 s per attempt, as that
+      # note derives. The restore above makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 200 s (run 47242151038) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+
       # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
       # sandbox/live*_test.go), which a caller runs against a real cluster.
       - name: Vet the Go daemon, its e2e-tagged live proofs included
@@ -83,6 +97,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 212 s (run 47242151038) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
+        env:
+          STEP_TIMEOUT_MINUTES: 6 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: typecheck

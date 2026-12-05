@@ -77,14 +77,20 @@ two Bun tarballs the bytes item already carries. Its two fetches of get.helm.sh 
 fault are shortened like every fetch of a host FAULT_HOSTS holds, so each takes about a
 second, as the other shortened fetches of that item do.
 
-The gotestsum row adds a faulted install, a timed install with nowhere to go and two
-corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
-and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
-minutes of headroom, for a 22-minute limit.
+THE GOTESTSUM ROW ADDS NINE STEPS TO THAT SUM AND NO MINUTE: the head's own
+`install-gotestsum` under the fault, its timed install with nowhere to go and the mark before it,
+and the corrupt, install and read steps of its two corrupted-payload cases. Its tarball at 1.13.0
+is 2,622,918 bytes: `stage`, the faulted install and the two corrupted cases move about 10.5 MB in
+all, less than the helm row's 70 MB.
+Its fetches under the fault are shortened like every fetch of a host FAULT_HOSTS holds, so each
+takes about a second, as the other shortened fetches of that item do.
 
-EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
-and the twenty-nine installs whose control accepts a failure are timed as well, against
+EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES A `timeout-minutes` OF ITS
+OWN: in this job the merge base's seven `base-*` installs 11 and its other thirty-two
+installs their retry arithmetic, 29, 57 or 65 minutes (the key section below), and in
+tool-fallback-arm each half's six installs theirs, setup-bun 57, install-crane 29,
+install-changie 29, install-gotestsum 29, install-jj 65 and install-elan 29. The twenty-nine
+installs whose control accepts a failure are timed as well, against
 the seconds .github/scripts/ci-tools-proof.sh holds every timed install to: a step the
 runner ends at its own bound leaves `outcome=failure` behind it, which those controls
 accept, so the wall time is the only reading that tells a hang from the refusal the case
@@ -113,6 +119,15 @@ out.`; and the `outcome=failure` the caller's later steps read was measured in j
 129872208213, where a later step printed `steps.<id>.outcome`. The runner is about
 twelve seconds late, so a bound is a ceiling and not a stopwatch.
 
+THE JOB CEILING AND STEP LIMITS. `tool-fallback` keeps `main`'s 22-minute limit (R7 of
+`dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Each retried step carries
+its own retry arithmetic (1708 s -> 29 min for one `ci_tools_fetch`, 3416 s -> 57 min for
+`setup-bun`, 3866 s -> 65 min for `install-jj`, 9161 s -> 153 min and 7573 s -> 127 min for the
+x86_64 and aarch64 blob checks, 4270 s -> 72 min for the control step, and 14091 s -> 235 min for
+`stage`'s eleven staged rows: `6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s`), cut to the most
+that fits inside 22 minutes less the job's other measured work (9 minutes, or 11 minutes for the
+`install-crane` steps). `.github/scripts/ci-tools-proof.sh#INSTALL_BOUND` is 480 s (60 s under
+the 9-minute / 540 s step limit) so a step stopped by its own timeout cannot pass as a refusal.
 ## Why the merge base is checked out
 
 The merge base, for the negative control the seven `base-*` steps run: a second tree of this same repository,
@@ -346,6 +361,9 @@ clock as well. Without it an install that hung would satisfy its own control and
 the job green, where before those bounds the same hang held the job to its own ceiling,
 which cancels it and fails ci-ok, so somebody looked.
 
+This control step's own retry arithmetic covers ten ladders at the per-ladder ceiling
+`.github/scripts/ci-tools.sh` derives at the 60 s bound (`10 x 427 = 4270 s -> 72 min`), cut to
+9 minutes inside `tool-fallback`'s 22-minute limit.
 ## The head's own installs under the fault
 
 The head's own installs, under the same fault and with no continue-on-error: each must
@@ -419,9 +437,10 @@ jj never reaches that path.
 ## Case 7 of 20, and the branch setup-bun takes for it
 
 Case 7 of 20: the installed Bun is one byte changed and still answers the pinned revision,
-so setup-bun's third step takes the branch that installs nothing — a Bun of the pinned
-version is already at ~/.bun/bin/bun, and the first step found it there, so the word this
-one writes for it is `existing-install` — and the fourth step refuses those bytes.
+so setup-bun's bun-second-source step takes the branch that installs nothing — a Bun of the
+pinned version is already at ~/.bun/bin/bun, and the bun-already-here step found it there with no
+cache hit to subtract, so the word this one writes for it is `existing-install` — and the last
+step refuses those bytes.
 Measured on 2026-11-08: the 107308936-byte binary of the bun-linux-x64 row answers
 `--revision 1.4.4+38afee6c8` with its final byte changed, as it does whole, so the
 branch this case needs is the branch it takes. The `Change the last byte of the installed Bun` step reads that answer again
@@ -430,11 +449,11 @@ last byte.
 
 ## Case 8 of 20, and why it takes the Bun pair away itself
 
-Case 8 of 20: with no Bun of the pinned version on this runner, setup-bun's third step
+Case 8 of 20: with no Bun of the pinned version on this runner, setup-bun's bun-second-source step
 must read the second source, and the npm package serves one byte changed.
 This case takes the pair away itself rather than leaning on the case before it. That
 case's refusal does remove the bun and the bunx it refused from ~/.bun/bin — setup-bun's
-fourth step says so — but a case that must read the second source is held to its own
+last step says so — but a case that must read the second source is held to its own
 state and not to the one the case before it happened to leave.
 
 ## Case 11 of 20, and the digest the changed byte trips
@@ -546,3 +565,28 @@ The proxy stops with this job, and the steps after this one must not be routed t
 it: the ci-ok-report step, `Report ci-ok when this job decides a merge-group run`, runs ./.github/actions/ci-ok-report, whose ci-ok-report.sh can read the run's jobs and post a check run with gh, which would otherwise
 go through a proxy that is about to go. The rig writes the emptied variables, as it
 wrote the proxy ones.
+
+## What each blob check costs
+
+One blob check per machine, while the filler in the ci-images job splits each machine's rows into
+three parts: each step runs .github/scripts/tool-fallback-package-blobs.sh with its machine, which
+calls ci_tools_mirror_rows with no part to read all of that machine's ghcr-mirror rows, using the
+one reading of the machine split both sides share, so every ghcr-mirror row is checked by exactly
+one of the two steps or both fail (.github/ci-budgets.md, "The ci-images job's ceiling and the
+tool copy", says why the reads are split). Each step's own retry arithmetic is read off the script's loop rather than taken as one
+ladder: the anonymous pull token, at the 60 s an attempt .github/scripts/ci-tools.sh's token
+helper defaults to, 427 s; and one HEAD per ghcr-mirror row of its machine, through
+ci_tools_registry_head with `--follow`, whose two requests - the package's answer and the read
+of the store a redirect points at - each take 30 s an attempt, 2 x 397 = 794 s each. x86_64 has
+eleven such rows (crane, changie, gotestsum, mise, jj, elan, quint, quint-evaluator, apalache,
+temurin-jre and helm), 11 x 794 = 8734 s, and aarch64 nine (the `-aarch64` rows of crane,
+changie, gotestsum, mise, jj, elan, quint, quint-evaluator and temurin-jre; helm has no arm64 row,
+and apalache's asset names no machine, so its one machine-neutral copy is x86_64's to check),
+9 x 794 = 7146 s. Both per-ladder figures come from one place, .github/scripts/ci-tools.sh's own
+`--retry-max-time` block, which writes them as 427 s at 60 and 397 s at 30.
+427 + 8734 = 9161 s -> 153 min for the x86_64 step and 427 + 7146 = 7573 s -> 127 min for the
+aarch64 one, each step's figure in place of the one `ci_tools_fetch`, 1708 s, since the step
+loops over its rows.
+Each request rides the
+ladder an install's read of the same blob rides, so the script holds no attempts of its own
+(dispatch://INFRA-1545, R2).

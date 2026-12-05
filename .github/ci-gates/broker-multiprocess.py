@@ -5,7 +5,7 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", exact=[
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('broker-multiprocess', BROKER_MP_STEP)} takes its -run from it"),
-) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod")
+) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod") + go_modules("broker-multiprocess")
   + install_gotestsum("broker-multiprocess") + go_test_events("broker-multiprocess"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/cipher/policy/**', "filter broker_multiprocess held packages/envoy/internal/cipher/policy/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),

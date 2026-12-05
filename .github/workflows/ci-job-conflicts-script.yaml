@@ -23,18 +23,28 @@ on:
 jobs:
   conflicts-script:
     runs-on: ubuntu-24.04-arm
+    # main's default limit of 360 (R7 of dispatch://INFRA-4858/spec;
+    # .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 360
     env:
-      # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait. It is more
-      # than twice the job read as the test step's bound below is read: green job 143029919332
-      # (run 46755317678) took 39 s, which at the 65 times of failed job 143022563965 (run
-      # 46753311702) is 42 min, and the 40 rows each at that bound would be 67 min.
-      JOB_TIMEOUT_MINUTES: 360
+      JOB_TIMEOUT_MINUTES: 360 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Fits: other work 39 s (run 46694859222) leaves 359 min.
+        timeout-minutes: 57
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 36 s (run 46694859222) leaves 359 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the conflict measurement script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts
@@ -58,6 +68,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 41 s (run 46694859222) leaves 359 min.
+        timeout-minutes: 43
+        env:
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: conflicts-script

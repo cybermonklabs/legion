@@ -87,6 +87,7 @@ jobs:
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     permissions:
       contents: read
@@ -111,11 +112,17 @@ jobs:
             echo "envoy_image=$image"
           } >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
+        # Cut to fit: other work 26 s (run 47212996092) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9
         run: .github/scripts/release-push.sh no-credential
 
   build:
     needs: targets
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # Checks out and uploads; nothing here writes to the repository or a registry.
     permissions:
@@ -128,13 +135,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 2 x 1708 = 3416 s, setup-bun's two `ci_tools_fetch` calls -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 103 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+      # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
+      - name: Install dependencies
+        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 97 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
+      # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
+      - name: Download the Go modules the build compiles
+        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -142,6 +170,11 @@ jobs:
       # commit, and the step reads it back.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
       - name: Build envoy binary
+        # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
+        # 54 + 1050 = 1104 s -> 19 min.
+        # Cut to fit: other work 60 s (run 47237149805) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         env:
           SHA: ${{ github.sha }}
         run: |
@@ -159,6 +192,11 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
       - name: Check this job holds no credential (tripwire)
+        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        env:
+          STEP_TIMEOUT_MINUTES: 8
         run: .github/scripts/release-push.sh no-credential
 
   # One leg per platform, on a runner of its architecture; each builds and smoke-tests its image and
@@ -176,6 +214,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 80
     # Builds, smoke-tests and uploads; nothing here writes to the repository or a registry.
     permissions:
@@ -211,15 +250,37 @@ jobs:
           # The amd64 leg keeps its module cache; an arm64 entry (setup-go-Linux-arm64) would add
           # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
           cache: ${{ matrix.arch == 'amd64' }}
+      # 2 x 1708 = 3416 s, setup-bun's two `ci_tools_fetch` calls -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Fits: other work 515 s (run 47250732426) leaves 71 min.
+        timeout-minutes: 57
+      # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
+      - name: Install dependencies
+        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 514 s (run 47250732426) leaves 71 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
+      # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
+      - name: Download the Go modules the smoke test compiles
+        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 520 s (run 47250732426) leaves 71 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
       # its layers.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
       - name: Build the listener image the smoke test runs against
+        # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
+        # 234 + 3150 = 3384 s -> 57 min.
+        # Fits: other work 289 s (run 47212996092) leaves 75 min.
+        timeout-minutes: 57
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # This build never pushes, so it publishes no attestation; the metadata-file's copy of the
@@ -241,6 +302,10 @@ jobs:
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
+        # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
+        # 25 + 3150 = 3175 s -> 53 min.
+        # Fits: other work 518 s (run 47250732426) leaves 71 min.
+        timeout-minutes: 53
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # mode=min attaches the SLSA provenance the deployment reads to map a digest to its
@@ -294,6 +359,12 @@ jobs:
           if-no-files-found: error
       - &image_credential_tripwire
         name: Check this job holds no credential (tripwire)
+        # Shared by docker (other work 520 s, run 47250732426, leaves 71 min) and
+        # merge_window_docker (cut to fit: other work 95 s, run 47470383279, leaves 18 min; floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 18
+        env:
+          STEP_TIMEOUT_MINUTES: 18
         run: .github/scripts/release-push.sh no-credential
 
   # Pushes each leg's archive by its digest, with no tag, on main alone: the legs that built it ran
@@ -379,6 +450,7 @@ jobs:
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     permissions:
       contents: read
@@ -454,8 +526,8 @@ jobs:
       - name: Create the image index
         id: index
         run: |
-          shopt -s nullglob
           files=("$RUNNER_TEMP"/digests/*)
+          [ -e "${files[0]}" ] || files=()
           sources=()
           if [ "${#files[@]}" -ne 2 ]; then
             echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}"
@@ -538,6 +610,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     permissions:
       contents: read
@@ -553,18 +626,31 @@ jobs:
       # First, before setup-go: no dependency code has run when the tags are read.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
+        # Its floor: 7-day max 1 s (job 140919911113) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
+        env:
+          STEP_TIMEOUT_MINUTES: 3
         id: version
         run: |
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version legion-envoy-v $LEGION_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        # 1708 s, install-changie's one `ci_tools_fetch` -> 29 min.
+        # Its floor: 7-day max 1 s (job 140979367723) + ladder 128.0 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
       # This release's own changelog entries, for the GitHub release's body.
       # why: .github/ci-notes/release-envoy-listener.md#which-changelog-entries-the-release-renders
       - name: Render this release's changelog entries
+        # Its floor: 7-day max 71 s (job 145253983849) + ladder 151.2 s -> 4 min, above the 3 min
+        # other work 369 s (run 47460342079) leaves.
+        timeout-minutes: 4
         id: notes
         if: steps.version.outputs.skip != 'true'
         env:
+          STEP_TIMEOUT_MINUTES: 4
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
@@ -583,11 +669,26 @@ jobs:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
+      # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
+      - name: Download the Go modules this job builds
+        if: steps.version.outputs.skip != 'true'
+        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 436 s (run 47460342079) leaves 2 min; no run has measured the step,
+        # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 2
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # CGO_ENABLED=0 for a static binary; each archive is wrapped in one agent-secrets directory,
       # which mise strips.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
       - name: Build agent-secrets binaries
         if: steps.version.outputs.skip != 'true'
+        # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
+        # 172 + 1050 = 1222 s -> 21 min.
+        # Its floor: 7-day max 186 s (job 142308611795) + ladder 188.9 s -> 7 min, above the 5 min
+        # other work 271 s (run 47460342079) leaves.
+        timeout-minutes: 7
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -638,6 +739,11 @@ jobs:
           path: agent-secrets-assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
+        # Its floor: 7-day max 1 s (job 140961386691) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
+        env:
+          STEP_TIMEOUT_MINUTES: 3
         run: .github/scripts/release-push.sh no-credential
 
   # The private-name check of the changelog entries release_publish writes into the release body.
@@ -683,6 +789,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:
@@ -854,9 +961,13 @@ jobs:
       # and on exit 4 release-push.sh restart sees to it that a run releases this commit.
       # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
+        # Cut to fit: other work 215 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
         id: confirm
         if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success'
         env:
+          STEP_TIMEOUT_MINUTES: 6
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           LOST_RACES: ${{ inputs.lost_races || 0 }}
@@ -889,9 +1000,13 @@ jobs:
       # SHA256SUMS.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-hand-over-check-names-and-writes
       - name: Check the hand-over and write SHA256SUMS
+        # Cut to fit: other work 216 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
         id: assets
         if: steps.confirm.outputs.release == 'true'
         env:
+          STEP_TIMEOUT_MINUTES: 6
           VERSION: ${{ needs.release_build.outputs.version }}
         run: |
           archives=()
@@ -925,8 +1040,12 @@ jobs:
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       # A lightweight tag has no tagger, so no git user is configured.
       - name: Tag release
+        # Cut to fit: other work 207 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
         if: steps.confirm.outputs.release == 'true'
         env:
+          STEP_TIMEOUT_MINUTES: 6
           VERSION: ${{ needs.release_build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -950,9 +1069,13 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create or update GitHub release
+        # Cut to fit: other work 208 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
         id: release
         if: steps.confirm.outputs.release == 'true'
         env:
+          STEP_TIMEOUT_MINUTES: 6
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
           FILES: ${{ steps.assets.outputs.files }}
@@ -977,8 +1100,12 @@ jobs:
       # release_build's entries become the release body's one "## Changelog" section.
       # why: .github/ci-notes/release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
       - name: Write the changelog into the release body
+        # Cut to fit: other work 214 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 6
         if: steps.notes.outcome == 'success'
         env:
+          STEP_TIMEOUT_MINUTES: 6
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
         run: |

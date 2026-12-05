@@ -27,6 +27,8 @@ the files a case writes to <state dir>, read at each request:
   reply        `<status> <message>`: every route request is answered that status and message,
                with the `Name: value` lines of reply-headers as its headers (none where that file
                is absent: a gateway's 504, say).
+  reply-calls  N: `reply` answers the route's first N requests alone (counted in reply-made), and
+               each request after them is answered as if no `reply` were written.
   hold-secondary  a token (fresh per case): a request about to take the secondary refusal holds
                until a second request has made the same check, 2 s at most.
   hold-spend-read  a token (fresh per case): a rate_limit request holds its read of spent-until
@@ -204,6 +206,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if secondary:
                 write("secondary-done", "1")
                 write("refused", f"{path}\n", "a")
+            replying = path != "/rate_limit" and read("reply") != ""
+            if replying and read("reply-calls"):
+                made = int(read("reply-made", "0")) + 1
+                write("reply-made", str(made))
+                replying = made <= int(read("reply-calls"))
         spent = now < spent_until or os.path.exists(os.path.join(state, "always-spent"))
         if path != "/rate_limit":
             time.sleep(float(read("route-delay", "0")))
@@ -224,7 +231,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
-        elif read("reply"):
+        elif replying:
             status, message = read("reply").split(" ", 1)
             self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
                                       "status": status},

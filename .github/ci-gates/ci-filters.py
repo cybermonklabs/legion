@@ -65,10 +65,12 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                      "workflow's restores"),
     (".github/workflows/**", "ci_workflow_rules.py reads every workflow of the directory: "
                              "check_one_merge_group_workflow, which refuses a new one and so has to run on the change "
-                             "that adds it, check_cache_round_trip, which holds every restore of a filled family to "
-                             "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls; so does "
-                             "ci_report_rule.py's check_report_steps, which holds a job of any of them that runs the "
-                             "results action to its list of go test lines"),
+                             "that adds it, check_workflow_size, which refuses one grown past the size GitHub starts a "
+                             "run from and so has to run on the change that makes it, check_cache_round_trip, which "
+                             "holds every restore of a filled family to the fill's key, and ci_only_documents, which "
+                             "finds the files only ci.yaml calls; so does ci_report_rule.py's check_report_steps, "
+                             "which holds a job of any of them that runs the results action to its list of go test "
+                             "lines"),
     # Rule 27 (m) reads the spec files directly in .dispatch/spec, which holds no file on main; the
     # read names .dispatch whole because a read that matches no file is refused, as envoy-go-build's
     # read of the same directory does.
@@ -84,7 +86,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                      "this check's own answer"),
 ) + reads(*((path, f"check-ci-filters.sh holds its on.push.paths equal to the {name} filter (PUSH_WORKFLOWS)")
             for name, path in PUSH_WORKFLOWS.items()))
-  + setup_go("ci-filters", f"{DAEMON}/go.mod"))
+  + setup_go("ci-filters", f"{DAEMON}/go.mod") + go_modules("ci-filters"))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter ci_filters held **/*.go by hand before the filters were computed: it selected 78 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('**/go.mod', "filter ci_filters held **/go.mod by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),

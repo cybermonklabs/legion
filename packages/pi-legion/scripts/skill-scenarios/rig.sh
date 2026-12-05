@@ -914,8 +914,17 @@ pinned_omp() {
 # the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
 # is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
 # a concurrent launch never reads half of it, and a later call answers from it with no fetch.
+# The fetch carries curl's own ladder in cybermonklabs/legion#7157's shape (dispatch://INFRA-1545,
+# R1): no -f, so `--retry 7 --retry-all-errors` repeats a drop, a timeout, a 408, a 429 and a 500,
+# 502, 503 or 504, eight attempts the last 127 s after the first, and with `--retry-max-time 300`
+# five attempts of a host that holds each one to its 60 s bound (.github/scripts/ci-tools.sh,
+# above ci_tools_curl, derives both); a 404 or a 403 is one request. `-w '%{http_code}'` prints
+# the status, and any status but a 2xx, a 503 that outlasted the ladder among them, removes what
+# curl wrote and fails naming it. A file:// base, which the harness writes, answers no HTTP
+# status: 000 with curl's exit 0 is its file read whole. 60 s an attempt is install-omp's bound
+# for the same archive.
 pinned_omp_sha256() {
-  local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
+  local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary code
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
     fail "the label's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
   fi
@@ -930,10 +939,19 @@ pinned_omp_sha256() {
   mkdir -p -- "$dir" && fetch=$(mktemp -d "$dir/.fetch.XXXXXX") ||
     fail "cannot make a directory under $dir to fetch the archive of $pin in"
   archive=$fetch/omp-v$version-linux-x64.tar.gz
-  if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" "$url"; then
-    rm -rf -- "$fetch"
-    fail "the release archive of $pin did not download from $url"
-  fi
+  code=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time 60 -w '%{http_code}' -o "$archive" "$url") ||
+    code="curl exit $?"
+  case $code in
+    2?? | 000) ;;
+    curl*)
+      rm -rf -- "$fetch"
+      fail "the release archive of $pin did not download from $url ($code)"
+      ;;
+    *)
+      rm -rf -- "$fetch"
+      fail "the release archive of $pin did not download from $url: it answered HTTP $code"
+      ;;
+  esac
   got=$(sha256sum <"$archive")
   got=${got%% *}
   if [ "$got" != "$digest" ]; then

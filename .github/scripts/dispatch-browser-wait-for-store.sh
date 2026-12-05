@@ -24,6 +24,11 @@
 # server", whose working directory is the repository's root.
 set -eu
 
+# Every address here is written out at its call rather than held in a variable. This is a
+# readiness poll of a process the step before this one started and no download, which is what
+# .github/scripts/check-download-retry.sh's first scoping says; that check tells the two apart by
+# the loopback address in the word it reads, so a `"$store/readiness"` hides the host and the poll
+# reads as an unretried fetch and as a loop around one.
 # s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
 s3() {
   seconds=$1 what=$2
@@ -48,17 +53,16 @@ until s3 10 "the S3 port's first request" -o /dev/null http://127.0.0.1:18333/; 
   sleep 1
 done
 packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
-store=http://127.0.0.1:18333/dispatch-e2e-files
-s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || { echo "::error::the file store made no bucket"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+s3 10 "the bucket" -X PUT -o /dev/null -- http://127.0.0.1:18333/dispatch-e2e-files || { echo "::error::the file store made no bucket"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 deadline=$(( $(date +%s) + 60 ))
-until s3 15 "the readiness object" -X PUT --data-binary ready -o /dev/null -- "$store/readiness"; do
+until s3 15 "the readiness object" -X PUT --data-binary ready -o /dev/null -- http://127.0.0.1:18333/dispatch-e2e-files/readiness; do
   [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store took no object"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1
 done
 # Read into a file, not a command substitution, whose subshell would keep s3's exit from
 # ending the step.
-s3 10 "the readiness object's read" -o "$RUNNER_TEMP/readiness" -- "$store/readiness" && [ "$(cat "$RUNNER_TEMP/readiness")" = ready ] ||
+s3 10 "the readiness object's read" -o "$RUNNER_TEMP/readiness" -- http://127.0.0.1:18333/dispatch-e2e-files/readiness && [ "$(cat "$RUNNER_TEMP/readiness")" = ready ] ||
   { echo "::error::the file store did not serve back what it stored"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
-s3 10 "the readiness object's delete" -X DELETE -o /dev/null -- "$store/readiness" ||
+s3 10 "the readiness object's delete" -X DELETE -o /dev/null -- http://127.0.0.1:18333/dispatch-e2e-files/readiness ||
   { echo "::error::the file store did not delete the readiness object"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"

@@ -94,6 +94,7 @@ permissions: {}
 jobs:
   pr-title:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -124,8 +125,21 @@ jobs:
       # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
       # directory.
       - name: Check the title, body, branch name, commits, comments and reviews
+        # Its own retry arithmetic: each `gh api` read of check-pr-text.sh is 5 x 30 + 150 = 300 s.
+        # Its GraphQL read (main's #4956), which the rounds' `while :` calls once a round and the
+        # `while` over a review thread's later comments once a page, is 900 s, three of its
+        # ladders, the figure .github/scripts/check-download-retry.sh's DECLARED_LOOPS writes for
+        # it; the compare route, read when GitHub's GraphQL comparison comes back short, is one.
+        # The issue-key rule's (main's #4256) are the pull request's files, one, the releases'
+        # loop at 600 s and the new commits' files loop at 7200 s, the figures DECLARED_LOOPS
+        # derives for those two. 900 + 300 + 300 + 600 + 7200 = 9300 s, a whole number of minutes,
+        # so the budget is the next one strictly above it -> 156 min.
+        # Cut to fit: other work 26 s (run 47242417155) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"

@@ -252,7 +252,15 @@ class Gate:
     step) it gates reads. `workflow` is the file that holds that job's steps: ci.yaml, or a
     workflow ci.yaml calls, since a job that calls a reusable workflow keeps its id, its
     `needs: changes` and the whole `if:` that tests the filter in ci.yaml and holds its steps in
-    the called file under the same id."""
+    the called file under the same id.
+
+    `called_job`, where it is set, names one job of that called file which an `if:` of its own
+    gates on this filter through an input, as ci-job-download-retry.yaml's two lanes are gated:
+    the gate is that called job's, and `job` is still the ci.yaml job that calls the file. Such a
+    called job runs only when its caller does, so the filter of the gate on its caller's own `if:`
+    is computed from this gate's reads too (gate_read_sets), as it is from a step gate's, and that
+    `if:` must test this filter or that gate's, or a change only this filter matches would start
+    nothing."""
 
     filter: str
     job: str
@@ -261,10 +269,11 @@ class Gate:
     step: str = ""
     exact: tuple = ()
     workflow: str = WORKFLOW
+    called_job: str = ""
 
 
-def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=WORKFLOW):
-    return Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow)
+def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=WORKFLOW, called_job=""):
+    return Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow, called_job)
 
 
 def gate_runs(g: Gate) -> list:
@@ -1242,6 +1251,17 @@ EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 TWO_BUILDS_OUTPUT = "two_builds_alone"
 TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
 TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+# The three outputs that select the four fault-lane jobs, ci.yaml's download-retry job and its two
+# lanes: each is 'true' only in a hand-started run given ci.yaml's workflow_dispatch input
+# HAND_RUN_INPUT, and 'false' on every other run, whatever a filter or a label says
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+# Each must be exactly HAND_RUN_TEXT, which reads no filter's verdict: rule 19 holds the three to
+# it and check_table accepts their three gates without an output that hands their filters on. No
+# other output or gate is excused. ci-router-outputs.test.sh holds what the text selects.
+HAND_RUN_INPUT = "download-retry"
+HAND_RUN_OUTPUTS = ("download_retry", "download_retry_sites", "download_retry_images")
+HAND_RUN_TEXT = (f"{EVERY_JOB_TERM}inputs.{HAND_RUN_INPUT} && 'true' || inputs.{HAND_RUN_INPUT} && 'true' || "
+                 f"'false' }}}}")
 
 
 def handed_on(document: dict) -> set:
@@ -1269,6 +1289,12 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
     them with, and any other read of it is refused, since it would select another job on a
     dispatch that runs the two-build job alone.
+
+    The outputs HAND_RUN_OUTPUTS read no filter's verdict: each is held instead to exactly
+    HAND_RUN_TEXT, 'true' only in a hand-started run given HAND_RUN_INPUT, and any other text in
+    any of them is refused, since a filter, a label, a full dispatch or `every-job` would then
+    start the four fault-lane jobs, which run for hours. Every other output still reads a
+    filter's verdict beside the every-job term.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1345,6 +1371,14 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         if output == REF_OUTPUT:
             continue
         text = str(expression).strip()
+        if output in HAND_RUN_OUTPUTS:
+            if " ".join(text.split()) != HAND_RUN_TEXT:
+                problems.append(error(WORKFLOW, f"the changes job's output {output} is {' '.join(text.split())}, and "
+                                                f"it must be exactly {HAND_RUN_TEXT}: {' and '.join(HAND_RUN_OUTPUTS)} "
+                                                f"are 'true' only in a hand-started run given the {HAND_RUN_INPUT} "
+                                                f"input, so that no filter, label, full dispatch or every-job starts "
+                                                f"the four fault-lane jobs"))
+            continue
         if not text.startswith(EVERY_JOB_TERM):
             problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with the every-job "
                                             f"term `{EVERY_JOB_TERM}`, so a run that should select every job does not "
@@ -2098,6 +2132,9 @@ ENV_ALLOWED = frozenset({
     # and that step uses it only to name its output directory.
     "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
+    # A directory of binaries a live test runs rather than installing its own: it names no
+    # package and changes nothing a go command compiles (dispatch://INFRA-1545).
+    "LEGION_LIVE_TOOL_DIR",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
     # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
@@ -2107,6 +2144,11 @@ ENV_ALLOWED = frozenset({
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",
     "ROUND_TRIPS_MODE",
+    # A step's own timeout-minutes, which gh-read.sh's wait stays within as it does the job's:
+    # every step with a limit of its own that reaches that file sets it, the ci-ok report step
+    # that ends every job among them since that report's tip read waits through gh-read.sh
+    # (dispatch://INFRA-1545, round 55). go reads it nowhere.
+    "STEP_TIMEOUT_MINUTES",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
     # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
@@ -2484,14 +2526,18 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     problems.extend(carrier_text_refusals(documents, units))
     # A step that reads its filter out of the list of matched filters has it handed on by that
     # list, which names every filter of the generated file that matched (rule 19 holds the output
-    # to its one value): only a gate read as an output of its own needs that output.
+    # to its one value): only a gate read as an output of its own needs that output. The three
+    # gates of HAND_RUN_OUTPUTS, by name alone, need an output of their name and no more: rule 19
+    # holds each such output to HAND_RUN_TEXT, which hands no filter on, and the gates still list
+    # what their jobs read for every other rule here.
     list_output = LIST_OUTPUT in (((caller_jobs.get("changes") or {}).get("outputs")) or {})
     for g in data.GATES:
         via_list = list_output and bool(g.step) and any(
             step_matches(s, g.step) and g.filter in LIST_GATE.findall(
                 resolve_condition(str(s.get("if", "")), inputs_of.get((g.workflow, g.job), {})))
             for s in (((documents.get(g.workflow) or {}).get("jobs") or {}).get(g.job) or {}).get("steps") or [])
-        if g.filter not in outputs and not via_list:
+        hand_run = g.filter in HAND_RUN_OUTPUTS and g.filter in changes_outputs
+        if g.filter not in outputs and not via_list and not hand_run:
             problems.append(error(WORKFLOW, f"{g.job} has no filter {g.filter} in the changes job: no output of it "
                                             f"hands on the paths-filter step's {g.filter}, so the job's if: reads an "
                                             f"empty output"))
@@ -2505,9 +2551,24 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             problems.append(error(declared(g), f"gate {g.filter} holds job {g.job}'s steps in {g.workflow}, which "
                                                f"{WORKFLOW} neither is nor calls"))
             continue
-        job = (steps_document.get("jobs") or {}).get(g.job)
+        # A gate on a job of a called file names that job, and holds the caller's `if:` to a
+        # filter computed from its reads too, since the called job runs only inside a run of its
+        # caller; a gate on a step names none, and its job is the caller's own id there.
+        if g.called_job:
+            if g.step or g.workflow == WORKFLOW:
+                problems.append(error(declared(g), f"gate {g.filter} names called job {g.called_job} with "
+                                                   + (f"step \"{g.step}\"" if g.step else f"no file but {WORKFLOW}")
+                                                   + f", and a called job's gate is a whole job of a file job {g.job} "
+                                                   f"calls: drop the step, or name the file"))
+                continue
+            if str((caller_jobs.get(g.job) or {}).get("uses", "")).removeprefix("./") != g.workflow:
+                problems.append(error(declared(g), f"gate {g.filter} names job {g.called_job} of {g.workflow}, but "
+                                                   f"job {g.job} of {WORKFLOW} does not call that file"))
+                continue
+        holder = g.called_job or g.job
+        job = (steps_document.get("jobs") or {}).get(holder)
         if job is None:
-            problems.append(error(declared(g), f"gate {g.filter} names job {g.job}, which {g.workflow} does not have"))
+            problems.append(error(declared(g), f"gate {g.filter} names job {holder}, which {g.workflow} does not have"))
             continue
         if g.step:
             steps = [s for s in job.get("steps") or [] if step_matches(s, g.step)]
@@ -2517,6 +2578,24 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                   f"no single step of that name has an if: on "
                                                   f"needs.changes.outputs.{g.filter}, nor one reading "
                                                   f"{g.filter} out of needs.changes.outputs.{LIST_OUTPUT}"))
+        elif g.called_job:
+            if g.filter not in gated[(g.workflow, g.called_job)]:
+                problems.append(error(g.workflow, f"gate {g.filter} names job {g.called_job} of {g.workflow}, "
+                                                  f"which job {g.job} calls, but that job's own if: does not test "
+                                                  f"needs.changes.outputs.{g.filter} through an input its caller passes"))
+            # gate_read_sets folds this gate's reads into the filter of the gate on the caller's
+            # own if:, so that if: holds them when it tests this filter or that gate's.
+            tested = sorted(gated[(WORKFLOW, g.job)])
+            folded = {o.filter for o in data.GATES
+                      if (o.workflow, o.job) == (g.workflow, g.job) and not o.step and not o.called_job}
+            if g.filter not in tested and not folded & set(tested):
+                problems.append(error(WORKFLOW, f"gate {g.filter} gates job {g.called_job} of {g.workflow}, which "
+                                                f"runs only inside a run of job {g.job}, but job {g.job}'s if: tests "
+                                                + (", ".join(f"needs.changes.outputs.{name}" for name in tested)
+                                                   or "no output of changes")
+                                                + f", and no filter of those is computed from what {g.filter} reads, "
+                                                f"so a change only {g.filter} matches starts neither job; declare a "
+                                                f"gate on job {g.job}'s own if:"))
         elif g.filter not in gated[(WORKFLOW, g.job)]:
             problems.append(error(WORKFLOW, f"job {g.job}'s if: does not test needs.changes.outputs.{g.filter}"))
     for name, kept in excluded.items():
@@ -3879,7 +3958,9 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     its own that it neither runs in nor names (module_trees_and_go_files), which the report names.
     A gate on a job's own `if:` reads what each gate on one of that job's steps reads too: a step
     runs only in a run its job's filter selected, so a change only the step reads must start the
-    job, which is why the test job's filter holds every harness its steps test."""
+    job, which is why the test job's filter holds every harness its steps test. A gate on a job of
+    a called file (Gate.called_job) is folded in the same way, since that job runs only in a run
+    of its caller."""
     gate_files: dict = defaultdict(GateFiles)
     own: dict = defaultdict(set)  # id of a gate -> the files it reads
     report = []
@@ -3922,10 +4003,10 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         note = (f"; every Go file and every file under a Go module's directory, since {'; '.join(widened)}"
                 if widened else "")
         report.append(f"{where}: {len(reads)} files (filter {g.filter}){note}")
-    jobs = {(g.workflow, g.job): g.filter for g in data.GATES if not g.step}
+    jobs = {(g.workflow, g.job): g.filter for g in data.GATES if not g.step and not g.called_job}
     for g in data.GATES:
         name = jobs.get((g.workflow, g.job))
-        if g.step and name and name != g.filter:
+        if (g.step or g.called_job) and name and name != g.filter:
             gate_files[name].reads.update(own[id(g)])
             gate_files[name].globs.update(verbatim_globs(g, own_modules))
     return gate_files, report
@@ -4218,7 +4299,7 @@ def check() -> int:
         # merges main; nothing reads it, so what the branch added there selects nothing.
         if (REPO / ".github/ci-filters.yaml").exists():
             problems.append(error(".github/ci-filters.yaml", "no job reads this file any more: the changes job "
-                                                             "computes the filters. Run .github/scripts/ci-reads-convert, "
+                                                             "computes the filters. Run .github/scripts/ci-reads-convert.py, "
                                                              "which moves what a branch added here into its gates and "
                                                              "deletes it"))
         if mode == "generate":
@@ -4275,6 +4356,7 @@ def check() -> int:
     rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
+    rules.check_workflow_size(problems)
     # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
     # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)

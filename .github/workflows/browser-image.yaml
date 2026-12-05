@@ -45,17 +45,17 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the three builds measured, each cold — no cache
-    # entry to read, the full apt and the Playwright base fetched: job 128574128282 of run
-    # 42429205771, 77 s whole; job 138418899577 of run 45386202309, 92 s; and job 139474506781
-    # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
-    # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
-    # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
-    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
-    # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
-    # skips the buildx, login and build steps and their post steps, and is left with 28 s of
-    # work at those maxima.
+    # Three cold builds — no cache entry to read, the full apt and the Playwright base fetched —
+    # were read step by step: job 128574128282 of run 42429205771, 77 s whole; job 138418899577 of
+    # run 45386202309, 92 s; and job 139474506781 of run 45689869465, 126 s, the recipe with
+    # build-essential. Each step's maximum over the three: 2 s set-up, 17 s checkout, 1 s crane,
+    # 0 s row, 1 s decide, 14 s buildx, 1 s login, 71 s build and push, 2 s tag and record, 5 s
+    # the second checkout, 0 s the ci-ok report and 6 s the post steps. Over the 33 runs of this
+    # job that built in cybermonklabs/legion#2938 (run 42404494974 to run 42579935203), the job
+    # took 55 to 134 s (longest: job 128712821367 of run 42468221940), and its build step 33 to
+    # 66 s. A run whose row already names a served digest skips the buildx, login and build steps
+    # and their post steps, and is left with 28 s of work at those maxima.
+    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
@@ -107,7 +107,12 @@ jobs:
 
       # crane reads the published image's label for the publish decision below and writes the
       # pushed image's tag.
+      # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s
+      # (the Budgets note of .github/ci-budgets.md) -> 29 min.
       - uses: ./.github/actions/install-crane
+        # Its floor: 7-day max 2 s (job 144457411665) + ladder 128.0 s -> 3 min, above the 2 min
+        # other work 34 s (run 47242151038) leaves.
+        timeout-minutes: 3
 
       # Where this image lives and what the package already holds for it, read from
       # .github/ci-images.yaml at run time rather than written here: that file is where this
@@ -199,8 +204,12 @@ jobs:
       # (.github/ci-images.yaml says why). Any failure of that read — a digest the package does
       # not hold, an image with no such label, a registry that answered with an error — leaves
       # publish=true, so a read that did not happen builds and pushes rather than deciding.
+      # Its own retry arithmetic: the `crane config` read below, 5 x 60 + 150 = 450 s -> 8 min.
       - name: Decide whether to publish
         id: decide
+        # Its floor: 7-day max 27 s (job 144197862305) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -210,11 +219,25 @@ jobs:
           why="no row of .github/ci-images.yaml is built from this Dockerfile yet, so the package holds no image this build can leave alone"
           if [ -n "$ROW_DIGEST" ]; then
             # crane's own stderr goes to the log, not into jq, so a failed read says why it
-            # failed; the pipeline's failure then leaves `carried` empty and publish true.
+            # failed; a read that did not happen leaves `carried` empty and publish true.
+            # The read is a command of its own rather than the left half of a pipeline: this
+            # step names no shell, so it runs under GitHub's `/usr/bin/bash -e {0}`, where a
+            # pipeline's status is its last command's alone and `crane config | jq` would exit
+            # 0 on a crane that read nothing (.github/scripts/check-download-retry.sh's rule
+            # 9). It retries through the one helper every download of this repository's CI
+            # uses, at the 60 s per attempt .github/scripts/mirror-ci-images.sh derives for
+            # this same `crane config` read of a config blob. The row names a digest the
+            # package serves, checked by .github/scripts/check-ci-images.sh, so what the
+            # retry answers is a registry that would not answer; the run where the package
+            # really holds nothing for this row pays the ladder's sleeps once and then
+            # publishes, which is what it would have done at once.
             # --platform is named for the reason rule 10 of .github/scripts/check-ci-images.sh
             # names it on this same read: a config belongs to one platform, this build pushes
             # linux/amd64 alone, and the three readers of this label must read the same image.
-            carried=$(crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
+            . .github/scripts/ci-retry.sh
+            config=$(retry_fetch "the config of $REGISTRY@$ROW_DIGEST" 60 -- \
+              crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST") || config=""
+            carried=$(printf '%s' "$config" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
             if [ "$carried" = "$SOURCE" ]; then
               publish=false
               why="$REGISTRY@$ROW_DIGEST, the digest this row names, was built from this recipe ($SOURCE), so there is nothing to push"
@@ -276,11 +299,19 @@ jobs:
       - name: Build and push
         id: build
         if: steps.decide.outputs.publish == 'true'
-        # 71 s at most over the three builds the job's comment names, cold: no cache entry to
-        # read, the whole apt set and the Playwright base fetched. 71 s x 1.15 = 82 s -> 2 min,
-        # the floor. A mirror slower than that fails this step by name, which
-        # .github/docker/browser.Dockerfile's header accepts of a stalled mirror. A run at the
-        # next head, or `gh run rerun --failed`, builds the image again.
+        # Its measured build plus the longest single ladder of the Dockerfile it builds
+        # (.github/scripts/check-download-retry.sh, rule 10). The build: 71 s, the slowest of the
+        # cold builds the job's comment names, at most over its three builds read step by step and
+        # above the 66 s of the 33, no cache entry read, the whole apt set and the Playwright base
+        # fetched. The ladder: the installing RUN's fetches run one after another, so a fault
+        # window is paid once, through the first fetch that meets it, and the longest of the three
+        # is the package set's `apt-get install`, 5 x 300 + 150 = 1650 s, above the signing key's
+        # and the index read's 5 x 120 + 150 = 750 s each. 71 + 1650 = 1721 s -> 29 min. A mirror
+        # slower than that fails this step by name, which .github/docker/browser.Dockerfile's
+        # header accepts of a stalled mirror. A run at the next head, or `gh run rerun --failed`,
+        # builds the image again.
+        # Cut to fit: other work 35 s (run 47242151038) leaves 2 min; no run has measured the step,
+        # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -348,14 +379,27 @@ jobs:
       # else reads the image. The docker/login-action step above wrote the docker config crane
       # reads, so this push needs no login of its own, and it runs only where this run pushed:
       # the image the row names already carries its tag.
+      # Its own retry arithmetic: the two `crane manifest` reads below, 2 x (5 x 60 + 150) =
+      # 900 s -> 16 min.
       - name: Tag and record the image this run leaves
         id: record
+        # Its floor: 7-day max 10 s (job 143637472282) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
           PUBLISH: ${{ steps.decide.outputs.publish }}
         run: |
+          # The two `crane manifest` reads below retry through the one helper every download
+          # of this repository's CI uses: five attempts, the last starting 150 s after the
+          # first, each under `timeout 60`. 60 s per attempt is the bound
+          # .github/scripts/mirror-ci-images.sh derives for a read of image metadata, which a
+          # manifest is — a few kilobytes against the smallest download this repository
+          # measures, install-changie's tarball, at most 1 s. `crane tag` below writes rather
+          # than reads and is this run's own push, which the push step already retried.
+          . .github/scripts/ci-retry.sh
           digest=$BUILT_DIGEST
           if [ "$PUBLISH" != "true" ]; then
             digest=$ROW_DIGEST
@@ -377,12 +421,13 @@ jobs:
             crane tag "$ref" "$tag"
             echo "tagged $ref as $REGISTRY:$tag"
           fi
-          manifest=$(crane manifest "$ref")
+          manifest=$(retry_fetch "the manifest of $ref" 60 -- crane manifest "$ref")
           # An index names one manifest per platform and holds no layers of its own, so where the
           # push left one, the amd64 child is the manifest whose layers this image is.
           child=$(jq -r 'first(.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest) // ""' <<<"$manifest")
           if [ -n "$child" ]; then
-            manifest=$(crane manifest "$REGISTRY@$child")
+            manifest=$(retry_fetch "the manifest of $REGISTRY@$child" 60 -- \
+              crane manifest "$REGISTRY@$child")
           fi
           layers=$(jq '.layers | length' <<<"$manifest")
           size=$(jq '[.layers[].size] | add' <<<"$manifest")
@@ -422,8 +467,15 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
+      # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the report's
+      # 2460 s once for every step that runs it.
       - name: Report ci-ok when this is the run's last job
         if: always()
+        # Its floor: 7-day max 1 s (job 141296916309) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
+        env:
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image

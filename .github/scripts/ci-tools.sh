@@ -122,20 +122,47 @@
 #   ci_tools_source_name <row>
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
-#   ci_tools_rows [<second source>]       every row's name, in the manifest's own order, and
-#                                         only the rows whose second source is that word where
-#                                         the argument is given.
+#   ci_tools_rows                         every row's name, in the manifest's own order.
+#   ci_tools_mirror_rows <machine> [<part>]
+#                                         the names of the `ghcr-mirror` rows built for that
+#                                         machine, x86_64 or aarch64, in the manifest's own
+#                                         order: all of them with no part (the tool-fallback
+#                                         job's blob checks), or that part's contiguous chunk
+#                                         with a part in 1..3 (mirror-ci-tools.sh). A row
+#                                         whose name is no `-aarch64` row's and whose asset
+#                                         names no machine is machine-neutral, and x86_64's
+#                                         alone: its one copy serves both. It refuses by name
+#                                         a ghcr-mirror row whose name and asset disagree or
+#                                         that names a third machine, a machine no such row
+#                                         is built for, and a part outside its range or whose
+#                                         chunk is empty.
 #   ci_tools_github_url <url>             that URL with the CI_TOOLS_GITHUB_BASE seam in place
 #                                         of its https://github.com prefix.
 #   ci_tools_curl <file> <max_time>
 #                 <url> [argument…]       the one fetch this file makes of a request that carries
 #                                         no credential: <url> into <file>, under the retry
 #                                         ladder and the bounds every source is read with, and
-#                                         following redirects. .github/scripts/mirror-ci-tools.sh
+#                                         following redirects: a transient fault retried at
+#                                         R1's floor, an answer no retry changes (a 404, a 403)
+#                                         one request, and a persistent 5xx a failure, each
+#                                         failure exit 22 with <file> removed (the block above
+#                                         the function). .github/scripts/mirror-ci-tools.sh
 #                                         fetches the asset it pushes with it, so the copy is
 #                                         filled with the same ladder an install reads it under.
 #                                         A request that carries a credential follows no
-#                                         redirect (ci_tools__curl_held, ci_tools_registry_head).
+#                                         redirect (ci_tools__curl_held, ci_tools_curl_status,
+#                                         ci_tools_registry_head), under that same ladder.
+#   ci_tools_curl_status <max_time>
+#                 <url> [argument…]       that same ladder, less `-L`, for a request of the
+#                                         package whose answer is the HTTP status and not a
+#                                         file: it writes no body anywhere, prints the status
+#                                         the request ends on, 404 included, so the caller
+#                                         reads the status itself, and follows no redirect, so
+#                                         a bearer the
+#                                         caller hands it on standard input (`-H @-`) reaches
+#                                         the package alone. .github/scripts/mirror-ci-tools.sh
+#                                         opens and closes every upload and puts every manifest
+#                                         with it.
 #   ci_tools_extract <archive> <member>
 #                    <destination> <url>  that member of that archive at <destination>, read by
 #                                         the suffix of the address it came from rather than by
@@ -159,13 +186,18 @@
 #                                         owner of that address: ci_tools_blob_url and every
 #                                         URL .github/scripts/mirror-ci-tools.sh pushes to and
 #                                         reads back are built from it.
-#   ci_tools_registry_head <token>
-#                  <headers> <url> [arg…] the HTTP status of one HEAD of the package with <token>
-#                                         as its bearer, the answer's headers in <headers>. The
-#                                         bearer goes with the first request alone, and a
-#                                         redirect to an https store is followed with none.
-#                                         .github/scripts/mirror-ci-tools.sh and the
-#                                         tool-fallback job read the package with it.
+#   ci_tools_registry_head [--follow]
+#                  <token> <headers>
+#                  <url> [arg…]           the HTTP status of one HEAD of the package with
+#                                         <token> as its bearer, the answer's headers in
+#                                         <headers>, at 30 s an attempt under the ladder of
+#                                         ci_tools_curl. The bearer goes with that request
+#                                         alone, which follows no redirect: without `--follow`
+#                                         a redirect is printed as its own status, and with it
+#                                         a redirect to an https store is read in a request of
+#                                         its own, handed none, under that same ladder.
+#                                         .github/scripts/mirror-ci-tools.sh reads the package
+#                                         with it, and the tool-fallback job with `--follow`.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
 #                                         ci_tools_ghcr_token below reads every token with it.
@@ -493,24 +525,22 @@ ci_tools_digest() {
   ci_tools_field "$1" digest
 }
 
-# ci_tools_rows [<second source>]: every row's name, in the manifest's own order, and only the
-# rows whose `second_source` is that word where the argument is given. One reader of the
-# manifest's row list, so a job's step names neither the file nor its shape.
+# ci_tools_rows: every row's name, in the manifest's own order. One reader of the manifest's row
+# list, so a job's step names neither the file nor its shape.
 ci_tools_rows() {
-  if [ "$#" -gt 1 ]; then
-    ci_tools__error "ci_tools_rows takes an optional second source, and this call gave $#"
+  if [ "$#" -ne 0 ]; then
+    ci_tools__error "ci_tools_rows takes no argument, and this call gave $#"
     return 1
   fi
   local manifest names
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  names=$(CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
 import sys
 
 import yaml
 
 path = os.environ["CI_TOOLS_FILE"]
-want = os.environ["CI_TOOLS_SECOND"]
 try:
     with open(path) as handle:
         document = yaml.safe_load(handle) or {}
@@ -519,14 +549,175 @@ except OSError as error:
     raise SystemExit(1)
 for row in document.get("tools") or []:
     name = row.get("name")
-    if not name:
-        continue
-    if want and row.get("second_source") != want:
-        continue
-    print(name)
+    if name:
+        print(name)
 PY
   ) || return 1
   [ -z "$names" ] || printf '%s\n' "$names"
+}
+
+# ci_tools_mirror_rows <x86_64|aarch64> [<part>]: the names of the `ghcr-mirror` rows built for
+# that machine, in the manifest's own order — all of them when no part is given, or that part's
+# contiguous chunk when a part is given.
+# The tool-fallback job's two blob checks call it with no part, reading a machine's whole list.
+# ci.yaml's ci-images job fills each machine in PARTS = 3 parts
+# (.github/scripts/mirror-ci-tools.sh), because a cold fill of all of a machine's rows in one step
+# would put that job past the 360 minutes a GitHub-hosted job may run (.github/ci-budgets.md,
+# "The ci-images job's ceiling and the tool copy"). With n rows for a machine and N = PARTS
+# parts, part p (1..N) takes rows (p - 1) * ceil(n / N) .. p * ceil(n / N) - 1, so no part holds
+# more than ceil(n / N) rows and the parts together cover every row once. A part outside 1..N,
+# or whose chunk is empty, is refused by name, so no step reads nothing in silence. This is the
+# one reading of both splits, so the filler and the check cannot split the manifest two ways.
+# A row's machine is read twice. Its name is the first: `<tool>-aarch64` is the arm64 build of
+# the `<tool>` row (.github/scripts/check-ci-tools.sh's rule 2 holds the pair to one version),
+# and every install action reads the one or the other from `uname -m`, so an `-aarch64` row is
+# aarch64's and any other row x86_64's. The file name of its `mirror_from`, the asset its copy is
+# filled from, is the second: release assets name a machine with a word between `-`, `_` or `.`
+# — x86_64, amd64 or x64 for x86_64, aarch64 or arm64 for aarch64 — and an asset that names a
+# machine must name the one the row's name reads and not the other one.
+# An asset may name no machine at all, where both machines run the same bytes (a Java archive,
+# say). A row whose name is no `-aarch64` row's and whose asset names neither machine's words nor
+# a third machine's is machine-neutral: it goes to x86_64 alone, in the whole list and in a part,
+# so one copy and one digest serve both machines and an aarch64 call does not pick it. An
+# `-aarch64` row whose asset names no machine is refused, since its name reads aarch64 and its
+# asset does not.
+# The name alone cannot see a third machine: a `<tool>-riscv64` row reads as x86_64 by it, and
+# its asset names neither x86_64's words nor aarch64's, as a machine-neutral row's asset does. So
+# a third machine's word (THIRD below), read in the name and in the asset as the two machines'
+# words are read in the asset, refuses the row whatever else either names. A row these readings
+# refuse is filled and checked by no step of either machine. Every call reads every ghcr-mirror
+# row, and refuses each such row by name whichever machine it asked for, so neither machine's
+# step can pass while a row is read by none; and a machine no row is built for is refused too,
+# since a step that reads nothing proves nothing about the copy.
+ci_tools_mirror_rows() {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    ci_tools__error "ci_tools_mirror_rows takes a machine, x86_64 or aarch64, and an optional part, and this call gave $#"
+    return 1
+  fi
+  local manifest names has_part=0 part=""
+  if [ "$#" -eq 2 ]; then
+    has_part=1
+    part=$2
+  fi
+  manifest=$(ci_tools__manifest) || return 1
+  names=$(CI_TOOLS_MACHINE="$1" CI_TOOLS_HAS_PART="$has_part" CI_TOOLS_PART="$part" \
+    CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import os
+import re
+import sys
+
+import yaml
+
+# The words a release asset names each machine with, and the suffix of a row built for it.
+WORDS = {"x86_64": ("x86_64", "amd64", "x64"), "aarch64": ("aarch64", "arm64")}
+ARM64_SUFFIX = "-aarch64"
+# The words of every other machine a row's name or its asset may name. No step reads such a
+# machine's rows, so a row that names one is refused whichever machine a call asks for.
+THIRD = (
+    "riscv64", "riscv64gc", "s390x", "ppc64le", "ppc64el", "ppc64", "powerpc64le",
+    "i386", "i586", "i686", "386", "armv5", "armv6", "armv7", "armhf", "armel", "arm",
+    "loong64", "loongarch64", "mips", "mipsle", "mips64", "mips64le", "mips64el",
+    "sparc64", "wasm",
+)
+# The one count of parts per machine for the tool copy (.github/ci-budgets.md, "The ci-images
+# job's ceiling and the tool copy").
+PARTS = 3
+
+path = os.environ["CI_TOOLS_FILE"]
+want = os.environ["CI_TOOLS_MACHINE"]
+has_part = os.environ["CI_TOOLS_HAS_PART"] == "1"
+part_raw = os.environ["CI_TOOLS_PART"]
+if want not in WORDS:
+    sys.stderr.write(
+        f"::error::ci-tools: ci_tools_mirror_rows reads the ghcr-mirror rows of x86_64 or aarch64, "
+        f"and this call asked for '{want}'\n"
+    )
+    raise SystemExit(1)
+part_index = None
+if has_part:
+    if not part_raw.isascii() or not part_raw.isdigit() or not 1 <= int(part_raw) <= PARTS:
+        sys.stderr.write(
+            f"::error::ci-tools: ci_tools_mirror_rows takes a part in 1..{PARTS}, "
+            f"and this call asked for '{part_raw}'\n"
+        )
+        raise SystemExit(1)
+    part_index = int(part_raw)
+try:
+    with open(path) as handle:
+        document = yaml.safe_load(handle) or {}
+except OSError as error:
+    sys.stderr.write(f"::error::ci-tools: this run cannot read {path} ({error})\n")
+    raise SystemExit(1)
+
+
+def word_in(text, word):
+    return re.search(rf"(?:^|[-_.]){re.escape(word)}(?:[-_.]|$)", text) is not None
+
+
+def named(asset, machine):
+    return any(word_in(asset, word) for word in WORDS[machine])
+
+
+picked = []
+refused = False
+for row in document.get("tools") or []:
+    name = row.get("name")
+    if not name or row.get("second_source") != "ghcr-mirror":
+        continue
+    name = str(name)
+    by_name = "aarch64" if name.endswith(ARM64_SUFFIX) else "x86_64"
+    asset = str(row.get("mirror_from") or "").rsplit("/", 1)[-1]
+    by_asset = [machine for machine in WORDS if named(asset, machine)]
+    in_name = [word for word in THIRD if word_in(name, word)]
+    in_asset = [word for word in THIRD if word_in(asset, word)]
+    third = list(dict.fromkeys(in_name + in_asset))
+    # The machine-neutral row: a name that reads x86_64 and names no third machine, and an
+    # asset that names no machine.
+    neutral = by_name == "x86_64" and not by_asset and not third
+    if not third and (neutral or by_asset == [by_name]):
+        if by_name == want:
+            picked.append(name)
+        continue
+    refused = True
+    read = " and ".join(by_asset) or "neither x86_64 nor aarch64"
+    if third:
+        where = " and ".join(
+            place for place, hit in (("the row's name", in_name), ("that asset", in_asset)) if hit
+        )
+        verb = "name" if in_name and in_asset else "names"
+        kind = "a third machine" if len(third) == 1 else "third machines"
+        read += f", and {where} {verb} {' and '.join(third)}, {kind}"
+    sys.stderr.write(
+        f"::error::ci-tools: {name}: this ghcr-mirror row is filled and checked by no machine's "
+        f"step. Its name reads {by_name} (an `{ARM64_SUFFIX}` row is aarch64's and any other "
+        f"x86_64's, as the install actions read it from `uname -m`), and the asset its copy is "
+        f"filled from, '{asset}', names {read}. Name the row and its asset for one of the two "
+        f"machines, or give this reading and the ci-images and tool-fallback jobs a step for "
+        f"the machine it is built for\n"
+    )
+if refused:
+    raise SystemExit(1)
+if not picked:
+    sys.stderr.write(
+        f"::error::ci-tools: {path} holds no ghcr-mirror row built for {want}, so the step that "
+        f"reads that machine's rows would read nothing: add the rows, or take the step out\n"
+    )
+    raise SystemExit(1)
+if part_index is not None:
+    total = len(picked)
+    chunk = (total + PARTS - 1) // PARTS
+    picked = picked[(part_index - 1) * chunk : part_index * chunk]
+    if not picked:
+        sys.stderr.write(
+            f"::error::ci-tools: {path} leaves part '{part_raw}' of 1..{PARTS} for {want} empty "
+            f"({total} row(s) in {PARTS} parts of at most {chunk}), so the step that reads it "
+            f"would read nothing: add rows, or take the part out\n"
+        )
+        raise SystemExit(1)
+print("\n".join(picked))
+PY
+  ) || return 1
+  printf '%s\n' "$names"
 }
 
 # ci_tools__hold <row> <file> <source> <digest> <what that digest is of>: holds <file> to that
@@ -585,43 +776,225 @@ ci_tools__tempfile() {
 # the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
 # reads them under. A request that carries one goes through ci_tools__curl_held below, this same
 # ladder less `-L`.
-# `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
-# flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
-# code that sends the caller to the second source. Exit 23 is the one exit that sends it
-# nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
-# refuses where it stands.
+# THE RULE (dispatch://INFRA-1545, R1; cybermonklabs/legion#7157's shape, dispatch://INFRA-7846):
+# a transient fault is retried at R1's floor, an answer no retry changes is one request, and a
+# persistent 5xx still fails the fetch. No `--fail`: under `--fail --retry-all-errors` curl
+# repeats a 404 or a 403 as it repeats a drop, eight requests for an answer that cannot change.
+# Without it, `--retry 7 --retry-all-errors` makes curl try again after a drop, a timeout, a 408,
+# a 429 or a 500, 502, 503 or 504, and a 404 or a 403 is one request whose status `-w
+# '%{http_code}'` prints. After curl ends:
+#   * a 2xx is the fetch (and a 3xx in ci_tools__curl_held's form, which follows no redirect and
+#     prints `<status> <redirect address>`);
+#   * any other 5xx (501, 505, ...), which curl does not repeat once it holds the whole answer, is
+#     asked again here after 10, 20, 40 and 80 s, retry_fetch's waits, so its fifth request
+#     starts 150 s after its first, and no request starts after the 300 s below;
+#   * every other status — a 4xx but a 408 or a 429, or a 5xx, 408 or 429 still answered when
+#     curl's ladder or the waits above are spent — removes what curl wrote to <file>, says the
+#     status on standard error, and returns 22, curl's own status for an HTTP error, so each
+#     caller keeps the handling it has: a primary's 404 still sends ci_tools_fetch to the second
+#     source, which is another source and no retry;
+#   * a non-zero exit of curl itself is returned as it is, `--max-time` making a hung attempt the
+#     exit that sends the caller to the second source. Exit 23 is the one exit that sends it
+#     nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
+#     refuses where it stands.
+# A caller that judges the status itself (ci_tools_curl_status and ci_tools_registry_head below)
+# sets `_ci_tools_judge`: curl's ladder still rides out the transient statuses, and whatever
+# status the request ends on is printed and returns 0.
 #
-# `--retry-max-time 60` bounds the ladder as a whole, and it is the bound on when a new attempt
-# may start: an attempt already running when the minute is over still finishes under
-# `--max-time`, and curl starts no attempt after it.
+# `--retry-max-time 300` bounds the ladder as a whole, and it is the bound on when a new attempt
+# may start: an attempt already running when the timer reset at the first attempt reaches five
+# minutes still finishes under `--max-time`, and curl starts no attempt after it.
 # What it buys is the hang. Without it a host that accepts and sends nothing costs the whole
-# ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
-# which is about ten minutes for one row, while many jobs of .github/workflows/ci.yaml carry
-# `timeout-minutes: 10`.
-# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
-# nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
-# This issue's tester measured both shapes at the manifest's `max_time` of 60. Against a source
-# that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
-# 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
-# which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408 of
-# .github/workflows/ci.yaml the two kinds of step are apart by a factor of two: seven of the
-# eight negative controls each drive two ladders, because their primary meets the fault and
-# their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
-# installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
-# The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
-# through this function: its negative control drives one ladder, against the dead port, after
-# that action's own failed download, and measured 104 s, while its head install and its
-# second-source case drive none, because npm answers, and measured 23 s and 30 s.
-# The hang is the other shape. It costs 124 s with the bound, where the ladder without the
-# bound costs about ten minutes. So a row's primary costs about one minute before the second
-# source is read against a source that refuses at once, and about two minutes against a host
-# that hangs. Both are inside every ci.yaml budget.
+# ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s,
+# 8 x 60 + 127 = 607 s — which is about ten minutes for one row, while many jobs of
+# .github/workflows/ci.yaml carry `timeout-minutes: 10`.
+#
+# WHAT ONE LADDER COSTS UNDER IT, derived once here for any per-attempt bound. The budget
+# comments of the workflows write the sum a `ci_tools_fetch` comes to and cite it through the
+# Budgets note of .github/ci-budgets.md, which points here; none of them derives
+# the per-ladder term again. The worst case is not the host that stalls throughout and not the
+# host that
+# fails fast: it is the mixture of the two. A pure staller spends the whole bound on each
+# attempt, so the timer passes this limit inside the fifth attempt and curl starts none
+# after it — measured against a host that accepts and never
+# answers, at the `max_time: 60` every row carries: at the 120 s this file bounded the ladder
+# with before dispatch://INFRA-1545 raised it, two attempts at 0 s and 61 s, exit 28 at about
+# 121 s, so the last attempt began at 61 s; AT THE 300 s IT WRITES NOW, FIVE ATTEMPTS AT 0 s,
+# 62 s, 124 s, 188 s AND 256 s, EXIT 28 AT ABOUT 315 s. That is what R1's floor asks of a
+# staller - at least five attempts, the last beginning at least 120 s after the first - and the
+# 120 s bound met neither half of it. The gaps widen from 62 s to 64 s and then 68 s because the
+# ladder's own waits ride on top of each stalled attempt once more than two are made. A host that fails at once spends nothing on
+# its attempts, so all eight are made and the ladder is its waits alone,
+# 1 + 2 + 4 + 8 + 16 + 32 + 64 = 127 s. The expensive shape is a host that does both: the quick
+# failures carry the timer to just under five minutes, the last wait of 64 s is taken, and the
+# attempt it then starts stalls for its whole bound.
+#
+#   ONE LADDER'S CEILING IS 300 + 64 + <the per-attempt bound>, rounded up by the seconds a
+#   second's rounding in each of those three terms can add.
+#
+# At the `max_time: 60` every row of .github/ci-tools.yaml carries that is 424 s, written as
+# 427 s; at the 30 s bound a request of the package that carries no asset bytes is given — each
+# request of ci_tools_registry_head, and the uploads .github/scripts/mirror-ci-tools.sh opens
+# and the documents it puts with ci_tools_curl_status — it is 394 s, written as 397 s. Both
+# halves of the 30 s
+# shape were driven on this issue's pod against curl 8.14.1 and a loopback server: answering
+# seven delayed 503s and then accepting a connection it never answers gives eight requests,
+# the seventh failing at 119 s, the eighth starting 64 s later at 183 s and spending its whole
+# bound, exit 28 at 213 s; refusing every connection instead gives the waits alone, eight
+# requests and exit 7 at 127 s. THAT 30 s DRIVE WAS MADE AT THE 120 s BOUND, so its 213 s is the
+# ceiling that bound gave and is kept here as the shape rather than as this file's figure: the
+# retry after the seventh was made because the timer stood at 119 s when that attempt ended and
+# the next retry was decided, which is what "just under the limit" means at whatever the limit
+# is. At the 300 s this file writes, the same shape ends at 394 s, written as 397 s above.
+#
+# Main's #3470 measured this ladder at the `--retry-max-time 60` this file carried before
+# dispatch://INFRA-1545 raised it: 7 attempts and 63 s against a source that refuses at once,
+# where at 120 the eighth attempt is made and the ladder is 127 s. Its figures are of that
+# bound and are kept here as history rather than as the ladder this file now writes.
+#
+# A failing fetch of a ghcr-mirror row runs four of these — the asset, the pull token, the
+# blob request to the package and the read of the store that request's redirect points at,
+# since the blob request carries the pull token and follows no redirect (ci_tools__fetch_ghcr)
+# — which .github/scripts/check-download-retry.sh's DECLARED_LOOPS entry for this file
+# sums into the one figure rule 8 prices, reading this block for the per-ladder term rather
+# than deriving it again. Every budget comment that holds that sum names it as a
+# `ci_tools_fetch` rather than as a ladder, since four ladders are what it buys.
+# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it costs
+# nothing at all: the timer stands at 63 s when the last retry is decided, which is inside this
+# limit, so the ladder is the eight attempts it would make with no such bound, where at 60 it
+# was seven.
+#
+# THE FIGURE IS 300, AND WHAT DECIDES IT IS THE STALLING HOST RATHER THAN THE REFUSING ONE,
+# because R1's floor is the ladder itself (dispatch://INFRA-1545): at least five attempts, the
+# last starting at least 120 s after the first. curl's rule is that a retry is made only while
+# the timer reset at the first attempt has not reached this limit (curl 8.14.1), and against a
+# host that spends every attempt's whole bound the timer is the attempts themselves.
+# At 60 the ladder ends with one attempt. At 120 it makes two, at 0 s and 61 s, so it meets
+# NEITHER half of the floor. At 180 it makes three, the last at 123 s, which clears the time
+# half and not the count. At 300 it makes five, at 0, 62, 124, 188 and 256 s, which is both
+# halves, and that is why this file writes 300 and .github/scripts/check-download-retry.sh
+# refuses a smaller one with that figure.
+# Against a host that REFUSES at once the ladder is its waits alone and every bound above 63 s
+# gives the same eight attempts in about 127 s — measured against a refused port on curl 8.14.1
+# at 128.1 s — which is why that shape decides nothing here.
+#
+# Two figures above are this issue's tester's, and both were measured at `--retry-max-time 60`:
+# a source that answers 504 at once cost 7 attempts in 126 s with the bound and 8 attempts in
+# 127 s without it, and a host that hangs cost 124 s with the bound where the ladder without it
+# costs about ten minutes. Neither is restated here as a measurement of this value; what 300
+# makes of each shape is the derivation above, and the five attempts at 0, 62, 124, 188 and
+# 256 s are this issue's own measurement of it, made twice on curl 8.14.1 and read again in
+# run 43202546798's job 131129681795, where each `ci_tools_curl` ladder made five.
+#
+# THE ATTEMPT LOG. Where CI_RETRY_ATTEMPT_LOG names a file, each attempt this curl makes appends
+# one line there as .github/scripts/ci-retry.sh's retry_fetch writes it, `attempt <n> exit
+# <status>`, 0 for the attempt that succeeded: the download-retry job's recover runs of
+# install-changie read from it which attempt passed (that file's header). curl makes the attempts
+# itself and says nothing of one that succeeds. Under `-sS` it prints one `curl: (<exit>) …` line
+# on standard error for each attempt that fails short of an answer, a refused or dropped
+# connection or a CONNECT a proxy refused, that attempt's own exit status in the parentheses, as
+# the eight attempts of run 45383555145's recover-changie printed seven such lines for the seven
+# its proxy refused; an attempt answered with an HTTP status it prints nothing for, now that no
+# `--fail` is given, and its status line is in the answer's headers. So under that variable
+# curl's standard error goes to a file of its own for the call (`--stderr`), copied to standard
+# error once the call ends, and the headers of every answer to another (`-D`, with
+# `--suppress-connect-headers`, so a proxy's answer to a CONNECT is the `curl: (56)` line alone),
+# both given before the caller's words, so a caller's own `-D` wins. Each `curl: (N)` line is one
+# failed attempt, exit N, and each status line of 400 or above one more, exit 22, then one line
+# more, exit 0, where the call succeeded; the attempts are numbered across the requests the 5xx
+# waits above add. Unset or empty, curl is handed the words above and nothing more.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+  local held=${_ci_tools_held:-} judge=${_ci_tools_judge:-} input='' errors='' heads=''
+  local window=300 left=300 elapsed=0 request=0 failed=0 before status answer code origin lines
+  local -a waits=(10 20 40 80) logging=()
+  # The request's standard input (a curl config or a header) is read once and handed to each
+  # request this function makes.
+  if [ -n "$held" ]; then
+    IFS= read -r -d '' input || true
+  fi
+  if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
+    errors=$(ci_tools__tempfile attempts) || errors=''
+    heads=$(ci_tools__tempfile headers) || heads=''
+    if [ -n "$errors" ] && [ -n "$heads" ]; then
+      logging=(--stderr "$errors" -D "$heads" --suppress-connect-headers)
+    else
+      rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+      errors='' heads=''
+    fi
+  fi
+  origin=${url#*://}
+  origin=${origin%%[/?#]*}
+  origin="${url%%://*}://${origin##*@}"
+  while :; do
+    before=$SECONDS
+    status=0
+    if [ -n "$held" ]; then
+      answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code} %{redirect_url}' -o "$file" ${logging[@]+"${logging[@]}"} "$@" "$url" <<<"$input") ||
+        status=$?
+    else
+      answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code}' -o "$file" ${logging[@]+"${logging[@]}"} "$@" "$url") || status=$?
+    fi
+    elapsed=$((elapsed + SECONDS - before))
+    request=$((request + 1))
+    code=${answer%% *}
+    if [ -n "$errors" ]; then
+      cat -- "$errors" >&2 || true
+      lines=$(awk -v errors="$errors" -v status="$status" -v code="$code" -v held="$held" -v failed="$failed" '
+        FILENAME == errors && /^curl: \([0-9]+\)/ { n = $2; gsub(/[()]/, "", n); printf "attempt %d exit %s\n", ++failed, n; next }
+        FILENAME != errors && /^HTTP\/[0-9.]+ [0-9][0-9][0-9]/ && $2 + 0 >= 400 { printf "attempt %d exit 22\n", ++failed }
+        END { if (status == 0 && (code ~ /^2/ || (held != "" && code ~ /^3/))) printf "attempt %d exit 0\n", failed + 1 }
+      ' "$errors" "$heads") || lines=''
+      if [ -n "$lines" ]; then
+        printf '%s\n' "$lines" >> "$CI_RETRY_ATTEMPT_LOG" || true
+        failed=$((failed + $(awk '$4 != "0" { n++ } END { print n + 0 }' <<<"$lines")))
+      fi
+    fi
+    if [ -n "$judge" ] || [ "$status" -ne 0 ]; then
+      rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+      [ -z "$judge" ] || printf '%s' "$answer"
+      return "$status"
+    fi
+    case $code in
+      2?? | 3??)
+        if [ -n "$held" ]; then
+          printf '%s' "$answer"
+        elif [ "${code#3}" != "$code" ]; then
+          # A redirect `-L` did not follow is no answer of the bytes.
+          break
+        fi
+        rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+        return 0
+        ;;
+      408 | 429 | 500 | 502 | 503 | 504)
+        break
+        ;;
+      5??)
+        if [ "$request" -ge 5 ] || [ $((elapsed + waits[request - 1])) -ge "$window" ]; then
+          break
+        fi
+        sleep "${waits[request - 1]}"
+        elapsed=$((elapsed + waits[request - 1]))
+        left=$((window - elapsed))
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+  case $file in
+    /dev/*) ;;
+    *) rm -f -- "$file" ;;
+  esac
+  case $code in
+    408 | 429 | 5??) printf 'ci-tools: %s still answered HTTP %s when its retries ended (request %s)\n' "$origin" "$code" "$request" >&2 ;;
+    *) printf 'ci-tools: %s answered HTTP %s, an answer no retry changes\n' "$origin" "$code" >&2 ;;
+  esac
+  return 22
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
@@ -630,24 +1003,67 @@ ci_tools_curl() {
 # `Authorization` header and a `-u` password on a redirect to another host, port or scheme, but a
 # fetch that leans on it still hands the other origin a request, takes that origin's answer as
 # the package's, and is only as safe as the curl a runner has.
+# The ladder is ci_tools_curl's to the word, `--retry-max-time 300` included, so a request that
+# carries a credential rides out the flap a request that carries none rides out, and the block
+# above that function is what one of these ladders costs too (dispatch://INFRA-1545, R1 and R2).
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
-# is no redirect. `--fail` makes a 4xx or 5xx curl exit 22 as before, so exit 0 is a 2xx or a 3xx,
-# and a 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token
-# request refuses a redirect, and the blob request follows it in a request handed no credential.
+# is no redirect. Any other status than a 2xx or a 3xx removes <file> and returns 22, as
+# ci_tools_curl's rule says, so exit 0 is a 2xx or a 3xx, and a 3xx is one answer, which no
+# `--retry` repeats. The caller reads that line: the token request refuses a redirect; the blob
+# request and ci_tools_registry_head follow it in a request handed no credential; and
+# ci_tools_curl_status below, which judges the status itself, prints the status alone.
+# Its standard input (a curl config or a header) is read once and handed to each request.
 # For a `Location` that is a path, curl writes the address against the request's own, and with a
 # `-u` credential it writes that user and password into it (curl 8.5.0, measured 2026-11-17), so
 # the token request's line can hold the push credential. That is no leak: the token request
 # refuses every 3xx and prints the address through ci_tools__redirect_target, which keeps its
-# scheme, host and port and drops the user part, and the line goes nowhere else. The blob request
-# carries its bearer as a header, which no address holds.
+# scheme, host and port and drops the user part, and the line goes nowhere else. Every other
+# caller carries its bearer as a header, which no address holds.
 # `-q` comes first because curl reads ~/.curlrc before its command line and `-q` there is the one
 # way to read none: a .curlrc that names `location` or `location-trusted` would make this call
 # follow the redirect, and location-trusted would send it the credential.
 ci_tools__curl_held() {
-  local file=$1 max_time=$2 url=$3
-  shift 3
-  curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" \
-    -w '%{http_code} %{redirect_url}' "$@" "$url"
+  local _ci_tools_held=1
+  ci_tools_curl "$@"
+}
+
+# ci_tools_curl_status <max_time> <url> [curl argument…]: the HTTP status of one request of the
+# package whose answer the caller judges itself, printed, with no body written anywhere and no
+# redirect followed.
+# It is ci_tools__curl_held above with `/dev/null` for its file and `_ci_tools_judge` set, so the
+# attempts, the waits and the per-attempt bound are the one ladder ci_tools_curl writes and this
+# file holds no second copy of them (dispatch://INFRA-1545, R2). `/dev/null` is the file because
+# what a caller of this reads is the status and not the bytes; the status is the first word of
+# the line that function writes, and this prints it alone.
+#
+# The judge's form is what makes the status the answer rather than an exit code, and the callers
+# are the ones asking a question whose answer is a status a fetch would call a failure: the 202
+# that opens an upload, the 201 that closed one, and the 404 ci_tools_registry_head reads as a
+# package that holds no such blob. In it ci_tools_curl removes nothing and returns 0 for any
+# status the request ends on, so a 404 is one answer at once (measured on curl 8.14.1 against a
+# 404: `--fail --retry-all-errors` makes eight attempts in 127.1 s, a call without `--fail` one).
+# What curl still retries is the transient error it retries with no `--fail` at all: a timeout, a
+# connection it could not make or lost, and an HTTP 408, 429, 500, 502, 503 or 504 answer. So the
+# flap this ladder exists for is ridden out, and the statuses these callers read are answered at
+# once.
+#
+# Its callers carry the push token, and each hands it to curl on standard input from printf, a
+# shell builtin (`printf 'Authorization: Bearer %s' "$token" | ci_tools_curl_status … -H @-`), so
+# it is in no process's command line; curl reads that header once, before the first attempt, and
+# sends it with each. Since no redirect is followed the token reaches the package alone, and a
+# 3xx is printed as its own status, which no caller admits, so it is refused like any other.
+# A request the service did not answer at all prints 000 and returns curl's own status, which
+# is no status a caller here admits, so it is refused like any other.
+ci_tools_curl_status() {
+  if [ "$#" -lt 2 ]; then
+    ci_tools__error "ci_tools_curl_status takes a per-attempt bound and a URL, and this call gave $#"
+    return 1
+  fi
+  local max_time=$1 url=$2 answer status=0 _ci_tools_judge=1
+  shift 2
+  answer=$(ci_tools__curl_held /dev/null "$max_time" "$url" "$@") || status=$?
+  printf '%s\n' "${answer%% *}"
+  return "$status"
 }
 
 # ci_tools__redirect_target <address>: what a line names of the address a redirect points at, its
@@ -889,43 +1305,60 @@ ci_tools_blob_url() {
   printf '%s/blobs/sha256:%s\n' "$registry_url" "$digest"
 }
 
-# ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
-# the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
-# the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
-# arguments, an `Accept` header for a manifest, carry no credential.
+# ci_tools_registry_head [--follow] <token> <headers> <url> [curl argument…]: the HTTP status of
+# one HEAD of the package, with <token> as its bearer and the answer's headers in the file
+# <headers>. It is the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and
+# the one the tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy
+# with. The curl arguments, an `Accept` header for a manifest, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.
 # ghcr.io answers a HEAD of a blob and of a manifest itself (200, measured 2026-11-17 for every
 # ghcr-mirror row), but a registry may answer a HEAD of a blob with a redirect to the store that
-# holds it, as ghcr.io answers a GET. Such a redirect is followed in a request of its own, handed
-# no bearer, and the status printed is that of its last answer, whose headers are the ones
-# <headers> then holds. That request reads a store at an https address alone
-# (ci_tools__store_address and ci_tools__store_proto above). A redirect that names no address,
-# or an address of another scheme, is printed as its own status, which no caller reads as a
-# copy, beside a refusal that names it. A request the service did not answer at all reads 000.
+# holds it, as ghcr.io answers a GET. Without `--follow` such a redirect is printed as its own
+# status, which the caller refuses as one it does not admit. With `--follow`, the tool-fallback
+# job's choice, it is followed in a request of its own, handed no bearer, and the status printed
+# is that of its last answer, whose headers are the ones <headers> then holds. That request
+# reads a store at an https address alone (ci_tools__store_address and ci_tools__store_proto
+# above). A redirect that names no address, or an address of another scheme, is printed as its
+# own status, which no caller reads as a copy, beside a refusal that names it. A request the
+# service did not answer at all reads 000.
 # The first request puts `-q` first, for the reason ci_tools__curl_held gives.
+# Each request rides the one ladder (dispatch://INFRA-1545, R2) in the judge's form
+# ci_tools_curl_status uses, so the 404 of a blob the package lacks is an answer and not a
+# failure: the first is ci_tools__curl_held's and the store's read is ci_tools_curl's. The `-D`
+# file holds the headers of every attempt
+# of the request that wrote it last, and a reader that takes a header's last value, as
+# mirror-ci-tools.sh's header_value does, reads the answer this prints.
+# 30 s per attempt: a HEAD carries no body in either direction, so what an attempt waits for is
+# the package's own answer, and 30 s is the bound this repository gives such a request (the
+# ci-ok report's `gh api` reads). So a HEAD costs one ladder at that bound, the 397 s the block
+# above ci_tools_curl derives, and with `--follow` two where the package redirects it,
+# 2 x 397 = 794 s, which is what a caller's budget charges for one.
 ci_tools_registry_head() {
+  local follow=''
+  if [ "${1:-}" = --follow ]; then
+    follow=1
+    shift
+  fi
   if [ "$#" -lt 3 ]; then
-    ci_tools__error "ci_tools_registry_head takes a token, a headers file and a URL, and this call gave $#"
+    ci_tools__error "ci_tools_registry_head takes an optional --follow, then a token, a headers file and a URL, and this call gave $# of those"
     return 1
   fi
-  local token=$1 headers=$2 url=$3 answer status location
+  local token=$1 headers=$2 url=$3 answer status location _ci_tools_judge=1
   shift 3
   answer=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -q -sS -o /dev/null -D "$headers" -w '%{http_code} %{redirect_url}' -I -H @- "$@" "$url") ||
-    answer=000
+    ci_tools__curl_held /dev/null 30 "$url" -D "$headers" -I -H @- "$@") || answer=000
   status=${answer%% *}
-  case $status in
-    3*)
+  case $follow$status in
+    13*)
       location=${answer#* }
       if [ -z "$location" ]; then
         ci_tools__error "a HEAD of $url answered $status, a redirect that names no address"
       elif ! ci_tools__store_address "$location"; then
         ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location"), which this run does not follow: it reads a store at an https address alone"
       else
-        status=$(curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
-          -I -L "$@" "$location") || status=000
+        status=$(ci_tools_curl /dev/null 30 "$location" -D "$headers" -I \
+          --proto "$(ci_tools__store_proto)" "$@") || status=000
       fi
       ;;
   esac

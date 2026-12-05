@@ -76,6 +76,7 @@ jobs:
     name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)' }}
     if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') }}
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 180
     env:
       JOB_TIMEOUT_MINUTES: 180 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -88,7 +89,13 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Wait for the approval-time run's verdict and conclude as it did
+        # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
+        # 10800 + 300 = 11100 s -> 186 min.
+        # Cut to fit: other work 7 s (run 47450933848) leaves 179 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 179
         env:
+          STEP_TIMEOUT_MINUTES: 179 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CALLER: approval
@@ -111,6 +118,7 @@ jobs:
     name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)' }}
     if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') }}
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -126,7 +134,13 @@ jobs:
           persist-credentials: false
       - name: Run the suites, or follow the approval-time run already at this head
         id: lead
+        # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
+        # 300 + 32 x 300 = 9900 s -> 166 min.
+        # Cut to fit: other work 5 s (run 47450933848) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: .github/scripts/large-pr-lanes.sh lead

@@ -21,11 +21,16 @@
 #            line has not started, which is an error, unless --first-npm names
 #            the npm package whose published version stands in for the tag,
 #            over the whole history: 0.0.0 when the error code of npm's JSON
-#            answer (`npm view --json`) is E404, that it has no such package,
-#            and an ::error:: when npm fails any other way, or when no jq is
-#            on PATH to read that answer, which npm is then not asked for.
-#            `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
-#            commit: a ::notice and a job-summary line) both give skip=true.
+#            answer (`npm view --json`) is E404, that it has no such package.
+#            npm-published-version.sh, beside this script, reads it through
+#            retry_fetch: an E404 is read once and never retried, and any
+#            other failure is retried and, once it outlasts the retries, is an
+#            ::error:: naming the package, exit 1, after the helper's line
+#            naming npm's error code. No jq on PATH to read that answer is an
+#            ::error:: too, and npm is then not asked.
+#            `.github/scripts/release-bump.sh#empty` (no commit in the paths)
+#            and `none` (no version-bumping commit: a ::notice and a
+#            job-summary line) both give skip=true.
 #            --expect <X.Y.Z> is for a publish job checking what its build job
 #            handed it. When the tags now give another version, or nothing to
 #            release, another run took the tag first: a ::notice says so, and
@@ -456,7 +461,18 @@ leak_guard() {
           fail_error "$setup the job's scanner archive could not be read"
         reused=true
       else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+        # The leak engine is a release asset like any other this repository fetches, so it
+        # comes down through the one helper at the release-asset bound of .github/ci-budgets.md,
+        # 5 x 60 + 150 = 450 s, and every step that runs this script carries that once for each
+        # call site of leak_guard, as rule 8 of check-download-retry.sh charges it.
+        # Sourced here rather than at the top of this file: the helper is what the fetch needs,
+        # and a copy of this script that never fetches - the $RELEASE_PUSH_LEAK_ENGINE seam
+        # above, which every case of release-push.test.sh fills - needs no copy of the helper
+        # beside it.
+        # shellcheck source=.github/scripts/ci-retry.sh
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-retry.sh"
+        retry_fetch "the leak engine" 60 -- \
+          curl --fail --silent --show-error --location \
           --output "$archive" "$leak_engine_url" ||
           fail_error "$setup $leak_engine_url could not be fetched"
       fi
@@ -1056,36 +1072,35 @@ case "$command" in
         prev_version=${prev_tag#"$prefix"}
         range="$prev_tag..HEAD"
       elif [ -n "$first_npm" ]; then
-        # npm's JSON answer carries its own error code: E404 says it has no
-        # such package, whose line starts at 0.0.0. Its log lines are not read,
-        # since its loglevel and colour settings hide or change them. Any other
-        # failure, or none it names, gave no version and is refused: read as
-        # none, the release would number itself from 0.0.0 over a package npm
-        # may carry. jq reads that answer, so a missing jq is one refusal
-        # naming it, before npm is asked: read without it, a version npm gave
-        # would be refused as no version string, and E404 as no error code.
+        # npm's published version stands in for the tag. The read goes through
+        # retry_fetch: npm-published-version.sh, beside this script, reads
+        # the error code of npm's JSON answer (`npm view --json`), never npm's
+        # log lines, which its loglevel and colour settings hide or change. It
+        # answers E404 (no such package, a first release) with 0.0.0 and exit
+        # 0, so an E404 is read once and never retried, and every other
+        # failure, or none it names, is retried and, once the attempts are
+        # spent, fails this command with nothing on stdout, after the helper's
+        # line naming npm's code.
+        # The bound: `npm view @sjawhar/claude-envoy version` took 1.6 to 3.6 s
+        # over nine runs in an issue pod (npm 11.19.1, 2026-11-21), so 30 s is
+        # over eight times the slowest, and the call's ladder is
+        # 5 x 30 + 150 = 300 s. check-download-retry.sh reads no fetch here,
+        # `npm view` being none of its verbs, and its exception (d) says which
+        # keys hold those 300 s.
+        # jq reads that answer, so a missing jq is one refusal naming it,
+        # before npm is asked: read without it, a version npm gave would be
+        # refused as no version, and E404 as no error code, each after the
+        # whole ladder.
         command -v jq >/dev/null ||
           fail_error "jq is not on PATH, and this command reads npm's JSON answer with it, so npm was not asked for $first_npm's version"
-        npm_out=$(mktemp)
-        on_exit_remove "$npm_out"
-        npm_err=$(mktemp)
-        on_exit_remove "$npm_err"
-        if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
-          prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
-            echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
-            cat "$npm_out" >&2
-            exit 1
-          }
-        else
-          npm_code=$(jq -r '.error.code // empty' "$npm_out" 2>/dev/null) || npm_code=''
-          if [ "$npm_code" = E404 ]; then
-            prev_version=0.0.0
-          else
-            echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
-            cat "$npm_out" "$npm_err" >&2
-            exit 1
-          fi
-        fi
+        # Sourced in this branch rather than at the top of this file, as
+        # leak_guard sources it: a copy of this script that never reads npm
+        # needs no copy of the helper beside it.
+        # shellcheck source=.github/scripts/ci-retry.sh
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-retry.sh"
+        prev_version=$(retry_fetch "npm's published version of $first_npm" 30 -- \
+          "$(dirname "${BASH_SOURCE[0]}")/npm-published-version.sh" "$first_npm") ||
+          fail_error "npm did not give the published version of $first_npm, so no release version is computed from it; npm's own error is above"
         range=HEAD
       else
         echo "::error::release-push.sh version: no $prefix* tag; a release line starts from a tag (push ${prefix}0.0.0 on the first release's parent commit)" >&2
@@ -1266,19 +1281,19 @@ case "$command" in
       true)
         leak_guard 'the asset upload to the draft release' "$@" --
         gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
-          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
+          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished." >&2
           exit 1
         }
         # The draft as GitHub holds it now, which publishing it makes public: an
         # earlier attempt wrote that title and body, and this run has not read
         # them before.
         draft=$(gh_wait_reset gh release view "$tag" --repo "$repo" --json name,body -q '.name, .body') || {
-          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished."
+          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished." >&2
           exit 1
         }
         leak_guard 'the draft release publish' -- "$draft"
         gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false || {
-          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
+          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft." >&2
           exit 1
         }
         echo "Published the draft release $tag with this run's assets"
@@ -1287,7 +1302,7 @@ case "$command" in
         if [ "$upload_to_published" = true ]; then
           leak_guard 'the asset upload to the published release' "$@" --
           gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
-            echo "::error::Uploading this run's assets to the published release $tag failed."
+            echo "::error::Uploading this run's assets to the published release $tag failed." >&2
             exit 1
           }
           echo "Release $tag already exists; uploaded this run's assets over its own"
@@ -1297,7 +1312,7 @@ case "$command" in
         ;;
       *)
         printf -v shown '%q' "$is_draft"
-        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false"
+        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false" >&2
         exit 1
         ;;
     esac

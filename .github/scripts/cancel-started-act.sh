@@ -10,10 +10,20 @@
 #                 it with DRY_RUN=1 for a dry run, which makes no write.
 #   report        `report <since>`, which a person runs: the proof of the removal act.
 # The two acts hand their run list to .github/scripts/merge-group-cancels.sh, which decides and
-# prints one `cancel <run id>` line per run in the order to act on them, and every GitHub call
-# goes through .github/scripts/gh-read.sh. Both workflows check out with `sparse-checkout:
-# .github`, so this script and the ones it runs are in the checkout when the step runs. The runner
-# sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
+# prints one `cancel <run id>` line per run in the order to act on them. Every GitHub call, and
+# every `git ls-remote` of the repository's refs, is retry_fetch's ladder
+# (.github/scripts/ci-retry.sh, the one retry every download and every API call of this
+# repository's CI makes) run through
+# .github/scripts/gh-read.sh's gh_wait_reset: five attempts, the last starting 150 s after the
+# first, each bounded at the 30 s the Retries note of .github/ci-budgets.md gives one page of a
+# GitHub API route (the report's run lists, up to ten pages, at 300 s). gh_wait_reset waits out a
+# spent API budget only when the wait and one more ladder fit within the job's
+# JOB_TIMEOUT_MINUTES and the step's STEP_TIMEOUT_MINUTES, and fails by name otherwise. No second
+# ladder wraps a call. Each `::error::` and `::warning::` goes to standard error, where
+# retry_fetch writes each attempt's stop-commands block (the third limit ci-retry.sh's header
+# states). Both workflows check out with `sparse-checkout: .github`, so this script and the ones
+# it runs and sources are in the checkout when the step runs. The runner sets
+# $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
 # Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
 #
 # Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
@@ -23,6 +33,9 @@
 set -euo pipefail
 # shellcheck source=.github/scripts/gh-read.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
+
+# shellcheck source=.github/scripts/ci-retry.sh
+. .github/scripts/ci-retry.sh
 
 # remote_url: the repository's git URL, which the removal act and the report read refs from.
 remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git"; }
@@ -34,27 +47,32 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
 # merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
 # line names the notes section that says what this act is for and the rules the job follows. The
-# list goes through gh-read.sh's gh_read, its three-attempt ladder over gh_wait_reset, so one
-# refusal GitHub lifts by itself is read again rather than failing the merge group: merge-group run
-# 45467602844 (pull request #5331's second group) went red whole when the list answered HTTP 500
-# once, in job 138706588845. A list still refused after the three attempts fails the step. Each
-# cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
-# JOB_TIMEOUT_MINUTES and fails by name past it, and a cancel that fails leaves a warning and not a
-# red job: the run it names may have completed between the list and the call.
+# list and each cancel are one ladder each (the header): a list still refused after the ladder
+# fails the step, and a cancel that fails leaves a warning and not a red job, since the run it
+# names may have completed between the list and the call. The list retries, retry_fetch's five
+# attempts under gh_wait_reset, so one refusal GitHub lifts by itself is read again rather than
+# failing the merge group: merge-group run 45467602844 went red whole when the list answered HTTP
+# 500 once, in job 138706588845.
 started_act() {
   local acts act id
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and
   # this pull request's own groups are among those: gh's default of 20 runs could leave an older
-  # group of it out of the list, and so out of the act.
-  RUNS=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
-    --event merge_group --limit 100 --json databaseId,headBranch,status,createdAt)
+  # group of it out of the list, and so out of the act. It retries at the same 30 s an attempt as
+  # the force-cancel below: a refused list names no group at all, and every removed group's run
+  # then keeps its runners.
+  RUNS=$(gh_wait_reset retry_fetch "the merge-group runs of this repository" 30 -- \
+    gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
+    --limit 100 --json databaseId,headBranch,status,createdAt)
   export RUNS
   acts=$(.github/scripts/merge-group-cancels.sh)
+  # 30 s an attempt, the bound every `gh api` read of this repository's CI carries, which is ten
+  # times the about 3 s one takes (.github/ci-budgets.md's Retries note). The loop is over the
+  # groups to cancel, not over the attempts: the attempts are the helper's.
   while read -r act id; do
     [ "$act" = cancel ] || continue
-    gh_wait_reset gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
-      echo "::warning::force-cancel of run $id failed; it may have completed already"
+    gh_wait_reset retry_fetch "the force-cancel of run $id" 30 -- \
+      gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
+      echo "::warning::force-cancel of run $id failed; it may have completed already" >&2
   done <<<"$acts"
 }
 
@@ -71,30 +89,51 @@ started_act() {
 # merge-group-cancels.sh's removal mode. Before each force-cancel it writes `cancel <run id>` on a
 # line of its own, and after GitHub accepted it `cancelled <run id>`, which is how the report tells
 # this act's cancels from other ones; DRY_RUN=1 prints `would cancel <run id>` instead and makes no
-# write. It stops on a read it could not make, cancelling nothing, with an `::error::` line that
-# starts with `UNKNOWN:`: a list or a read GitHub still refuses after gh-read.sh's ladder
+# write. Each list, ref read, comparison and force-cancel is one ladder (the header). The list
+# holds at most 20 runs (`--limit 20`, below), so the comparisons, one for each head of an
+# unfinished run, and the force-cancels, one for each run the decision names, are at most 20
+# each. It stops on a read it could not make, cancelling nothing, with an `::error::` line that
+# starts with `UNKNOWN:`: a list or a read GitHub still refuses after retry_fetch's ladder
 # (`UNKNOWN: read refused: <the read>`, after gh-read.sh's own line when the API budget is spent
-# past the job's limit), or a read of the refs that listed no base branch. A force-cancel answered
-# 409 warns (the run completed between the list and the call); any other refusal, a 403 for a
-# missing scope above all, fails the job naming the run. .github/ci-notes/merge-group-removed.md
-# says why this act runs on the `delete` event.
+# past the job's or the step's limit), or a read of the refs that listed no base branch. A
+# force-cancel whose last attempt GitHub answered 409 warns (the run completed between the list
+# and the call); any other refusal, a 403 for a missing scope above all, fails the job naming the
+# run and gh's words. .github/ci-notes/merge-group-removed.md says why this act runs on the
+# `delete` event, and derives the step's limit from these calls.
 
 # read_refused <the read>: ends the removal act red with nothing cancelled, for a list or a read
-# GitHub still refused after gh-read.sh's ladder.
+# GitHub still refused after retry_fetch's ladder.
 read_refused() {
-  echo "::error::UNKNOWN: read refused: $1, at every attempt gh-read.sh made, so no run of $REMOVED_REF is cancelled" >&2
+  echo "::error::UNKNOWN: read refused: $1, at every attempt retry_fetch made, so no run of $REMOVED_REF is cancelled" >&2
   exit 1
 }
 
+# ladder_words <what> <file>: the lines the command of the last attempt in that file wrote on
+# stderr, the blank ones left out. The file holds the stderr of `gh_wait_reset retry_fetch <what>
+# ...`, where each attempt's words sit inside a stop-commands block of their own, from
+# `::stop-commands::<token>` to `::<token>::` (the block ci-log-guard.sh writes), with
+# retry_fetch's own lines after it, and gh-read.sh puts a run it repeated inside a block of its
+# own too. So the words are the last block's lines, up to the line retry_fetch writes there
+# before a last attempt's stdout.
+ladder_words() {
+  awk -v stdout="$1: the last attempt wrote " '
+    /^::stop-commands::/ { token = substr($0, 18); open = 1; copy = 0; n = 0; next }
+    open && $0 == "::" token "::" { open = 0; next }
+    open && index($0, stdout) == 1 { copy = 1; next }
+    open && !copy && $0 !~ /^[[:space:]]*$/ { words[++n] = $0 }
+    END { for (i = 1; i <= n; i++) print words[i] }' "$2"
+}
+
 removal_act() {
-  local runs heads remote base first second tip head answer acts act id words status=0 refused failed=''
+  local runs heads remote base first second tip head answer acts act id words said status=0 refused failed=''
   local -a merged=()
   # merge-group-cancels.sh parses the branch name and the ref lines for the act and the decision
   # alike, and refuses a name that is no queue branch before any call.
   base=$(.github/scripts/merge-group-cancels.sh base)
   # The `--limit` is 20: one branch names one group, and the queue builds a group again under the
   # same name only after it removed the last one.
-  runs=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
+  runs=$(gh_wait_reset retry_fetch "the merge-group runs of $REMOVED_REF" 30 -- \
+    gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
     --branch "$REMOVED_REF" --limit 20 --json databaseId,headBranch,headSha,status,createdAt) ||
     read_refused "the list of ci.yaml merge-group runs of $REMOVED_REF"
   heads=$(jq -r '[.[] | select(.status != "completed") | .headSha] | unique | .[]' <<<"$runs")
@@ -103,19 +142,22 @@ removal_act() {
     return
   fi
   remote=$(remote_url)
-  # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
-  # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
-  first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+  # retry_fetch bounds each attempt at 30 s and writes `<what>: attempt <n> of 5 reached its 30s
+  # bound (exit 124)` when one hangs, which is the cause the report prints for a slow cancel.
+  first=$(gh_wait_reset retry_fetch "the first read of refs/heads/$REMOVED_REF and refs/heads/$base" 30 -- \
+    git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
     read_refused "the first read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
   # Two reads, so a branch the queue deletes and makes again within seconds is not read as gone.
   sleep 10
-  second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+  second=$(gh_wait_reset retry_fetch "the second read of refs/heads/$REMOVED_REF and refs/heads/$base" 30 -- \
+    git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
     read_refused "the second read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
   tip=$(READ_SECOND=$second .github/scripts/merge-group-cancels.sh tip)
   # With no base tip there is nothing to compare with: merge-group-cancels.sh says UNKNOWN for it.
   if [ -n "$tip" ]; then
     for head in $heads; do
-      answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/compare/$head...$tip" --jq .status) ||
+      answer=$(gh_wait_reset retry_fetch "the comparison of $head with $base's tip $tip" 30 -- \
+        gh api "repos/$GITHUB_REPOSITORY/compare/$head...$tip" --jq .status) ||
         read_refused "the comparison of $head with $base's tip $tip"
       case $answer in
         identical | ahead) merged+=("$head") ;;
@@ -141,16 +183,19 @@ removal_act() {
     # <id>`, after GitHub accepted it, is the line the report attributes this act's cancels by.
     echo "cancel $id"
     refused=0
-    gh_wait_reset --stderr "$words" gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null || refused=$?
+    gh_wait_reset --stderr "$words" retry_fetch "the force-cancel of run $id" 30 -- \
+      gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" \
+      < /dev/null || refused=$?
     cat "$words" >&2
     if [ "$refused" = 0 ]; then
       echo "cancelled $id"
       continue
-    elif grep -q 'HTTP 409' "$words"; then
-      echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call"
+    fi
+    said=$(ladder_words "the force-cancel of run $id" "$words")
+    if grep -q 'HTTP 409' <<<"$said"; then
+      echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call" >&2
     else
-      echo "::error::force-cancel of run $id failed: $(head -n 1 "$words")" >&2
+      echo "::error::force-cancel of run $id failed: $(head -n 1 <<<"$said")" >&2
       failed=1
     fi
   done <<<"$acts"
@@ -186,8 +231,9 @@ removal_act() {
 #           newest X-RateLimit-Remaining, less the calls made since, must reach the smaller of
 #           5,000 and half its X-RateLimit-Limit, or the report stops UNKNOWN: the installation's
 #           budget is shared with every other session.
-# A read GitHub still refuses after the ladder is UNKNOWN, naming the read and gh's words: a read
-# 3 of a workflow that is not on the default branch is GitHub's 404, never a list of no runs.
+# A read GitHub still refuses after retry_fetch's ladder is UNKNOWN, naming the read and gh's
+# words: a read 3 of a workflow that is not on the default branch is GitHub's 404, never a list of
+# no runs.
 #
 # It prints `deleted <n>` (the queue branches of read 2's runs that read 1 does not list),
 # `judged <j>` (those whose runs were last updated 600 s or more before read 3 began, and whose
@@ -199,23 +245,26 @@ removal_act() {
 # otherwise or reached 1,800 s with no conclusion, with each conclusion (or status and age) and,
 # for a `failure`, what the job's log says: `stopped on a read` with its first
 # `##[error]UNKNOWN:` line (the runner's form of the removal act's `::error::UNKNOWN:`), a stop
-# the act is built for, or `a defect` with its first `##[error]` line. Then a `missing` line for
-# each judged branch with no canceller run, `non-queue deletions: <s> skipped, <o> other` over
-# the canceller runs created 600 s or more before read 3 (a job the canceller's `if:` skipped
-# concludes within seconds), with each run of the other kind, one not concluded included (the
-# `if:` must skip a branch that is no queue branch), and one row per cancel
-# the act made, found by the act's `cancelled <run id>` line in the canceller's log: `<branch>
-# run=<id> acquisition=<s> processing=<s> latency=<s>` (acquisition: job started minus canceller
-# run created; processing: the cancelled run's updatedAt minus job started). A row whose
+# the act is built for, or `a defect` with its first `##[error]` line but a ladder's own `<what>
+# failed to download after 5 attempts`, which comes just before the act's line on the same
+# failure and holds none of gh's words (that line where the log holds no other). Then a
+# `missing` line for each judged branch with no canceller run, `non-queue deletions: <s>
+# skipped, <o> other` over the canceller runs created 600 s or more before read 3 (a job the
+# canceller's `if:` skipped concludes within seconds), with each run of the other kind, one not
+# concluded included (the `if:` must skip a branch that is no queue branch), and one row per
+# cancel the act made, found by the act's `cancelled <run id>` line in the canceller's log:
+# `<branch> run=<id> acquisition=<s> processing=<s> latency=<s>` (acquisition: job started minus
+# canceller run created; processing: the cancelled run's updatedAt minus job started). A row whose
 # processing is above 45 s also names its cause, the log's first `##[warning]` line (gh-read.sh's
-# wait for a budget) or first line naming a timeout, or says NO CAUSE. Then `cancels <k>` and the
-# median latency, the median processing and the maximum processing; with no cancel, `UNKNOWN: no
-# removal since <since> cancelled a run`. Its exit, the first that applies: 3 when a read is
-# refused, the budget is below its floor, read 1 lists no refs/heads/main, a window returns 1,000
-# runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged, none has
-# a canceller run and none is pending (the delete trigger starts no run); 2 when a judged branch
-# is not acted or missing, a non-queue deletion's run did not conclude `skipped`, or a row says
-# NO CAUSE; 0 otherwise.
+# wait for a budget) or the first line of a ladder's attempt that failed, retry_fetch's `<what>:
+# attempt 1 of 5 failed (exit <n>)` or `… reached its 30s bound (exit 124)` for one that hung, or
+# says NO CAUSE. Then `cancels <k>` and the median latency, the median processing and the maximum
+# processing; with no cancel, `UNKNOWN: no removal since <since> cancelled a run`. Its exit, the
+# first that applies: 3 when a read is refused, the budget is below its floor, read 1 lists no
+# refs/heads/main, a window returns 1,000 runs, read 2 is empty, or no deletion can be judged yet;
+# 1 when deletions were judged, none has a canceller run and none is pending (the delete trigger
+# starts no run); 2 when a judged branch is not acted or missing, a non-queue deletion's run did
+# not conclude `skipped`, or a row says NO CAUSE; 0 otherwise.
 
 # utc <epoch>: that second as an RFC3339 UTC time.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -226,18 +275,19 @@ report_unknown() {
   exit 3
 }
 
-# report_read <what it reads> <file> <command>...: the command through gh_read, its stdout in the
-# file. A command GitHub still refused after the ladder ends the report UNKNOWN, naming the read
-# and gh's last words.
+# report_read <what it reads> <file> <bound> <command>...: the command as retry_fetch's ladder,
+# each attempt bounded at <bound> seconds, run through gh_wait_reset, its stdout in the file. A
+# command GitHub still refused after the ladder ends the report UNKNOWN, naming the read and gh's
+# last words in the last attempt (ladder_words).
 report_read() {
-  local what=$1 file=$2 words
-  shift 2
-  if gh_read "$@" > "$file" 2> "$report_dir/words"; then
+  local what=$1 file=$2 bound=$3 words
+  shift 3
+  if gh_wait_reset retry_fetch "$what" "$bound" -- "$@" > "$file" 2> "$report_dir/words"; then
     cat "$report_dir/words" >&2
     return 0
   fi
   cat "$report_dir/words" >&2
-  words=$(grep -v '^[[:space:]]*$' "$report_dir/words" | tail -n 1) || true
+  words=$(ladder_words "$what" "$report_dir/words" | tail -n 1) || true
   report_unknown "$what refused: ${words:-gh printed nothing}"
 }
 
@@ -264,7 +314,7 @@ report_api() {
       report_unknown "GitHub API budget at $left of $budget_limit, below $floor; run the report again after $when"
     fi
   fi
-  report_read "$what" "$report_dir/answer" gh api -i "$@"
+  report_read "$what" "$report_dir/answer" 30 gh api -i "$@"
   budget_spent=$((budget_spent + 1))
   {
     while IFS= read -r header; do
@@ -317,14 +367,15 @@ report_canceller() {
 # report_runs <read> <what it lists> <file> <gh run list argument>...: one run list of this
 # repository in the report's windows, each refused as UNKNOWN when it returns GitHub's cap of 1,000
 # results for a filtered list, the runs counted once by databaseId (a range includes both its
-# ends), into the file.
+# ends), into the file. Each list is bounded at 300 s an attempt: its 1,000 runs are up to ten
+# pages of 100, at the 30 s a page the Retries note of .github/ci-budgets.md gives.
 report_runs() {
   local read=$1 what=$2 file=$3 window n=0
   shift 3
   echo '[]' > "$file.0"
   for window in "${windows[@]}"; do
     n=$((n + 1))
-    report_read "$read ($what created $window)" "$file.$n" \
+    report_read "$read ($what created $window)" "$file.$n" 300 \
       gh run list --repo "$GITHUB_REPOSITORY" "$@" --created "$window" --limit 1000
     [ "$(jq length "$file.$n")" -lt 1000 ] ||
       report_unknown "$read returned 1,000 runs for $window, the most GitHub returns for a filtered run list, so it may hold only part of that window"
@@ -339,6 +390,16 @@ first_line() {
   grep -m 1 -F -- "$1" "$2" |
     sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' \
       -e 's/\x1b//g' || true
+}
+
+# error_line <log>: the log's first `##[error]` line, as first_line gives it, but a ladder's own
+# `<what> failed to download after 5 attempts (last exit <n>)`, which retry_fetch writes just
+# before the act's own line on the same failure; that line where the log holds no other.
+error_line() {
+  local line
+  line=$(grep -v -F -- ' failed to download after 5 attempts (last exit ' "$1" | first_line '##[error]' -) || true
+  [ -n "$line" ] || line=$(first_line '##[error]' "$1")
+  printf '%s' "$line"
 }
 
 # median: the median of the numbers on stdin, one a line.
@@ -432,8 +493,8 @@ report() {
   [ "$(jq length "$report_dir/ci.json")" -gt 0 ] ||
     report_unknown "read 2 holds no ci.yaml merge-group run created since $since, so it names no branch to count"
 
-  report_read "read 1 (the refs of $remote)" "$report_dir/refs" \
-    timeout 30 git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
+  report_read "read 1 (the refs of $remote)" "$report_dir/refs" 30 \
+    git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
   read1=$(date -u +%s)
   grep -q $'\trefs/heads/main$' "$report_dir/refs" ||
     report_unknown "read 1 (the refs of $remote) listed no refs/heads/main, so it saw nothing, and every branch the queue holds would count as deleted"
@@ -469,7 +530,7 @@ report() {
       if [ -n "$cause" ]; then
         echo "  run $id failure, stopped on a read: $cause"
       else
-        cause=$(first_line '##[error]' "$log_file")
+        cause=$(error_line "$log_file")
         echo "  run $id failure, a defect: ${cause:-its job log holds no ##[error] line}"
       fi
     done
@@ -491,7 +552,7 @@ report() {
       row="$branch run=$run_id acquisition=$acquisition processing=$processing latency=$((acquisition + processing))"
       if [ "$processing" -gt 45 ]; then
         cause=$(first_line '##[warning]' "$log_file")
-        [ -n "$cause" ] || cause=$(first_line timeout "$log_file")
+        [ -n "$cause" ] || cause=$(first_line ': attempt 1 of 5 ' "$log_file")
         if [ -n "$cause" ]; then
           row+=" cause: $cause"
         else

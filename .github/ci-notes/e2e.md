@@ -1,0 +1,48 @@
+# Notes for the E2E proofs workflow
+
+The derivations behind the budgets of `.github/workflows/e2e.yaml` that point into this file with
+`# why:` lines, as `.github/ci-notes/README.md` says. Each value's own arithmetic stays on its line
+in the workflow file, or, for a value the proof job's matrix carries, in the comment of
+`.github/e2e-scripts.json`.
+
+## The proof step's own limit
+
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`. Each hosted row in `.github/e2e-scripts.json`
+keeps `main`'s `timeout_minutes` as its job ceiling (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), and sets `run_timeout_minutes` to fit the proof step
+below `timeout_minutes` less the job's other measured work (or `timeout_minutes - 1` where no
+run in the measurement sample ran that row). `.github/scripts/select-e2e-proofs.sh` refuses any
+row whose `run_timeout_minutes` is missing, is no whole number, or is not strictly below its
+`timeout_minutes`.
+
+Where a hosted script retries downloads of its own, its full step retry arithmetic is:
+
+- Scripts sourcing `scripts/e2e/lib/live-daemon-proof.sh` (directly or through `lib/live-rig.sh`):
+  one retried `go install` of `nats-server` at the 180 s module bound (`5 x 180 + 150 = 1050 s`)
+  beside the script's own work (`dispatch-session-settings.sh` retries the same install and is not
+  a hosted row).
+- shared-clone-kind.sh runs scripts/e2e/lib/kind-sandbox.sh, which retries three 60 s downloads
+  (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball), `3 x (5 x 60 + 150) = 1350 s`,
+  beside its work. Its ghcr.io reads of `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault
+  in this repository's own package is seen rather than retried over.
+- issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, and cache-remake-kind.sh run
+  scripts/e2e/lib/kind-sandbox.sh and make five 60 s downloads (kind once plus Agent Sandbox's
+  manifest and gVisor's tarball in each of two arms), `5 x (5 x 60 + 150) = 2250 s`, beside
+  their work. Their ghcr.io reads, GitHub compare reads, and git fetches stay bare.
+- Every other hosted script carries no retry of its own and gets its `run_timeout_minutes` fitted
+  inside `timeout_minutes` less the job's other measured work so a hang ends on the proof step.
+
+Each retried setup step of .github/workflows/e2e.yaml (Install this proof's packages, setup-bun,
+Install the workspace's dependencies, install-jj, install-omp, and Download the Go modules this
+job builds) carries its own `timeout-minutes` fitted to the tightest leg that runs it; each step's
+comment in .github/workflows/e2e.yaml states its arithmetic, the tightest leg, and the run that
+measured the job's other work.
+
+## The Kind row's job limit
+
+The four `dispatch_only` Kind rows (shared-clone-kind.sh, cache-remake-kind.sh,
+issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh) keep `main`'s job limits
+(75 minutes for shared-clone-kind.sh and 120 minutes for the other three). None ran in the
+14 main runs read for the Round 94 measurement sample, so they are reported as unmeasured; their
+`run_timeout_minutes` stand one minute below `timeout_minutes` (74 and 119 minutes) as
+`.github/scripts/select-e2e-proofs.sh` requires.

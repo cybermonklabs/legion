@@ -1,0 +1,4 @@
+WARNING: fetching http://127.0.0.1:48405/alpine/v3.24/main/x86_64/APKINDEX.tar.gz: HTTP 404: Not Found
+ERROR: unable to select packages:
+  git (no such package):
+    required by: world[git]

@@ -1,0 +1,15 @@
+/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13177
+    throw new Error(
+          ^
+
+Error: Server answered with HTTP 404 when performing the request to http://127.0.0.1:48405/pnpm/11.24.0; for troubleshooting help, see https://github.com/nodejs/corepack#troubleshooting
+    at fetch (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13177:11)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async fetchAsJson (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13184:20)
+    at async fetchTarballURLAndSignature (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13133:27)
+    at async installVersion (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13445:52)
+    at async Engine.ensurePackageManager (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:13994:32)
+    at async Engine.executePackageManagerRequest (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:14111:25)
+    at async Object.runMain (/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs:14838:7)
+
+Node.js v24.22.1

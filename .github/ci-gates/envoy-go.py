@@ -120,6 +120,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
+    # pull-test-images sources .github/scripts/ci-retry.sh, which go_modules already lists.
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
@@ -141,7 +142,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
 ) + CI_SELF + job_self("envoy-go") + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
-  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE)
+  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + go_modules(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + [read for job in (ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)

@@ -14,4 +14,6 @@ GATE = harness("go_work_sum", "Check that every checksum a download in the root 
                              f"command run in {ENVOY} in workspace mode that needs it, such as the release "
                              "builds of envoy-listener and agent-secrets, to sum.golang.org, and Go writes "
                              "the hash into the tracked file"),
+    *ci_retry("check-go-work-sum.sh sources it from its own directory for the retry each workspace's go mod "
+              "download all in its copy goes through"),
 ], lib=False)

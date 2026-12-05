@@ -85,15 +85,15 @@ def gate_files(root: Path = REPO) -> list:
 
 # The names ci_job_reads.py held as one table each before each entry moved beside its owner, and the
 # script that moves what a branch made before added to one: GATES, RULES and EXCLUDED went to the
-# gate files and the //ci: lines (ci-reads-convert), TAG_RUNS to the gate file of each entry's
+# gate files and the //ci: lines (ci-reads-convert.py), TAG_RUNS to the gate file of each entry's
 # filter and SHARED_FILE to each job's own `.github/workflows/ci.yaml#uses:` (ci-router-carry).
 OLD_TABLES = {
-    "GATES": "ci-reads-convert", "RULES": "ci-reads-convert", "EXCLUDED": "ci-reads-convert",
-    "SCRIPT_TEST_GATES": "ci-reads-convert", "SCRIPT_TEST_READS": "ci-reads-convert",
+    "GATES": "ci-reads-convert.py", "RULES": "ci-reads-convert.py", "EXCLUDED": "ci-reads-convert.py",
+    "SCRIPT_TEST_GATES": "ci-reads-convert.py", "SCRIPT_TEST_READS": "ci-reads-convert.py",
     "TAG_RUNS": "ci-router-carry", "SHARED_FILE": "ci-router-carry",
 }
 OLD_TABLE_HOMES = {
-    "ci-reads-convert": f"each gate is a file of {GATES_DIR} and each RULES row the //ci: lines of its test file",
+    "ci-reads-convert.py": f"each gate is a file of {GATES_DIR} and each RULES row the //ci: lines of its test file",
     "ci-router-carry": (f"each TAG_RUNS entry is bound in the file of {GATES_DIR} of its tag step's filter, and the "
                         f"file that holds a job's steps is the one the job's `uses:` names in the router's workflow"),
 }

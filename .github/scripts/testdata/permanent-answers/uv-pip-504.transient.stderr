@@ -1,0 +1,4 @@
+Using Python 3.13.5 environment at: env
+error: Request failed after 3 retries in 7.6s
+  cause: Failed to fetch: http://127.0.0.1:49819/simple/six/
+  cause: HTTP status server error (504 Gateway Timeout) for url (http://127.0.0.1:49819/simple/six/)

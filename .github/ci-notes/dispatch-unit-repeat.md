@@ -23,7 +23,8 @@ measurement beside the budgets:
 - `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves the tool to report, and
   60 s of slack for the step's own start around `timeout`, up to the next whole minute. The slack
   rests on no reading: it sits behind the deadline and the kill-after, so it decides nothing;
-- `job_minutes`: `step_minutes`, and twice `other_steps_seconds` up to the next whole minute.
+- `job_minutes`: `step_minutes` and twice `other_steps_seconds`, up to the next whole minute
+  (`main`'s per-lane limits: 70, 10, and 140 minutes; `.github/ci-budgets.md#the-budgets-note`).
 
 The job's rule is this file's own. `.github/ci-notes/dispatch-browser.md`'s rule for
 `dispatch-browser.yaml` adds the measured maximum of the steps without a budget once; this one
@@ -33,6 +34,11 @@ web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2
 times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
+Each retried step carries a per-lane limit by the step rule of `.github/ci-budgets.md#the-budgets-note`
+(`setup_bun_minutes`, `bun_install_minutes`, and `Install zsh`'s 24 minutes on the `harness` lane).
+`bun install --frozen-lockfile` takes its floor, above the most that fits, on two lanes: its 7-day
+maximum plus the 429.5 s ladder of a Bun install, 191 s (job 143671493389) -> 11 minutes on `web`,
+and 164 s (job 143671493131) -> 10 minutes on `web-cold`, which is that lane's whole `job_minutes`.
 `packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts`, which the dashboard job of
 `ci.yaml` runs on every change to the workflow, holds each lane's three budgets to exactly those
 rules, and holds the job and the step to the matrix's values. So a budget raised or cut with no

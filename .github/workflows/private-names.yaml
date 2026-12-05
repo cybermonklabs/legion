@@ -21,6 +21,7 @@ jobs:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
     environment:
@@ -57,8 +58,15 @@ jobs:
 
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
+        # why: .github/ci-budgets.md#the-budgets-note
+        # check-pr-text.sh's retry arithmetic, 9300 s, as pr-title.yaml's step of this name sums
+        # it, a whole number of minutes, so the budget is the next one strictly above it -> 156 min.
+        # Cut to fit: other work 57 s (run 46673190039) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

@@ -7,7 +7,8 @@
 # answers a `name=` query with the artifacts of that name, as the REST API does; the artifact's
 # API address, which redirects to a blob address on another host name (localhost); and the blob,
 # which serves a fixture zip and honours a byte range. A case's mode makes the blob stall partway
-# through its first answer, or end that answer short of the length it gave; serve bytes whose
+# through its first answer, end that answer short of the length it gave, or stall and then answer
+# the resumed read with the whole object, as a host that ignores a range does; serve bytes whose
 # digest is not the artifact's; the list hold only the run's other artifacts, hold the one read
 # three times as a re-run does (out of id order, the lower ids serving an older build), hold it
 # expired, hold it with no digest, or answer with every artifact of the run whatever the query
@@ -16,6 +17,12 @@
 #
 # The stall case has a control: the same stall with a low-speed bound longer than the case's
 # limit never completes, which shows the stand-in really stalls and the bound is what ends it.
+#
+# The script reads through retry_fetch (.github/scripts/ci-retry.sh), which sleeps 10, 20, 40 and
+# 80 seconds between its five attempts. Those waits are ci-retry.test.sh's to prove, by measuring
+# them; here they would add up to 150 s to a case. So the script runs with a `sleep` on its PATH
+# that writes its argument down and returns at once, and a case reads the waits the ladder asked
+# for from what it wrote.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-binaries.test.sh
 # CI runs it in ci.yaml's test job.
@@ -155,21 +162,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/blob":
             self.note("blob")
             blob_reads += 1
+            # gone: the blob answers 404, an answer no retry changes; busy: 503 every time.
+            if mode == "gone":
+                return self.send_error(404)
+            if mode == "busy":
+                return self.send_error(503)
             start = 0
             ranged = self.headers.get("Range", "")
-            if ranged.startswith("bytes="):
+            # norange: a host that ignores a range and answers with the whole object.
+            if ranged.startswith("bytes=") and mode != "norange":
                 start = int(ranged[len("bytes="):].split("-")[0])
-            body = served[start:]
+            data = served
+            # resumecorrupt: the read that resumes after the stall gets zeros past the stall's
+            # byte, so the zip it completes fails the digest; every read after it is whole.
+            if mode == "resumecorrupt" and blob_reads == 2:
+                data = blob[:STALL_AT] + bytes(len(blob) - STALL_AT)
+            body = data[start:]
             self.send_response(206 if start else 200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Length", str(len(body)))
             if start:
                 self.send_header("Content-Range", f"bytes {start}-{len(served) - 1}/{len(served)}")
             self.end_headers()
-            if mode in ("stall", "short") and blob_reads == 1:
+            if mode in ("stall", "short", "norange", "resumecorrupt") and blob_reads == 1:
                 self.wfile.write(body[:STALL_AT])
                 self.wfile.flush()
-                if mode == "stall":
+                if mode in ("stall", "norange", "resumecorrupt"):
                     time.sleep(30)  # the stall: the connection stays open and sends nothing
                 # short: the answer ends here, below the Content-Length it gave, and the
                 # connection closes (an HTTP/1.0 server closes after each answer).
@@ -186,14 +204,26 @@ os.rename(port_file + ".tmp", port_file)
 httpd.serve_forever()
 PY
 
+# The `sleep` retry_fetch finds on the script's PATH: it writes its argument to $work/sleeps,
+# which each case starts empty, and returns at once.
+mkdir "$work/bin"
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$work/sleeps"
+SH
+chmod +x "$work/bin/sleep"
+sleeps() { paste -sd ' ' "$work/sleeps"; }
+
 # start <kind> <mode>: starts the stand-in for one case of the artifact <kind>, and sets $port,
-# $server, $log and $out.
+# $server, $log, $out and $output_file, and empties $work/sleeps.
 start() {
   local case_dir
   case_dir=$(mktemp -d "$work/case.XXXXXX")
   log="$case_dir/requests.log"
   out="$case_dir/out"
+  output_file="$case_dir/output"
   : > "$log"
+  : > "$work/sleeps"
   python3 "$work/server.py" "$2" "$1" "$work" "$case_dir/port" "$log" &
   server=$!
   for _ in $(seq 1 100); do
@@ -210,20 +240,28 @@ stop() {
 }
 
 # fetch_as_step [timeout] [env...]: runs the script as a step of the caller dispatch-browser-pr
-# runs it, for the artifact named $artifact, against this case's stand-in; prints its output and
-# sets $status.
+# runs it, for the artifact named $artifact, against this case's stand-in, with the `sleep` above
+# on its PATH; sets $output to what it printed and $status. Its output goes to a file and not to a
+# capture. Where the case's limit ends the script, the attempt retry_fetch was running goes on,
+# since `timeout` runs it in a process group of its own, and a capture would wait for that attempt
+# to close its standard error.
 fetch_as_step() {
   local limit=$1
   shift
   status=0
-  output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+  env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
     GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
-    "$@" timeout "$limit" "$fetch" "$out" "$artifact" 2>&1) || status=$?
+    PATH="$work/bin:$PATH" "$@" timeout "$limit" "$fetch" "$out" "$artifact" \
+    > "$output_file" 2>&1 || status=$?
+  output=$(cat "$output_file")
 }
 
 # same_tree: true when the case's out-dir holds the newer build of $kind's files, byte for byte,
 # and no file beside them.
 same_tree() { diff -r "$work/$kind/new" "$out" > /dev/null 2>&1 && echo true || echo false; }
+
+# attempts: how many attempt lines the script printed, one for each run of its curl.
+attempts() { grep -c '^attempt [0-9]*: curl exit' <<<"$output" || true; }
 
 # cases <kind>: every case of a read of this caller's artifact dispatch-browser-pr-<kind>.
 cases() {
@@ -235,7 +273,9 @@ cases() {
   fetch_as_step 30
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips its own caller's artifact, byte for byte, and nothing beside it" "$(same_tree)"
-  check "reads in one attempt" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"
+  check "reads in one attempt" "$(is "$(attempts)" 1)"
+  check "waits for nothing, since retry_fetch sleeps only after a failed attempt" \
+    "$(is "$(sleeps)" '')"
   check "asks the run's artifact list for this artifact's exact name" \
     "$(is "$(grep '^query' "$log")" "query name=$artifact")"
   check "sends the token to the artifact list and to the artifact's API address" \
@@ -249,8 +289,10 @@ cases() {
   fetch_as_step 30
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
-  check "reads in two attempts" "$(is "$(grep -c '^attempt ' <<<"$output")" 2)"
-  check "the first attempt says where it stopped" "$(contains "$output" '^attempt 1: curl exit 28, HTTP 200, 65536 bytes')"
+  check "reads in two attempts" "$(is "$(attempts)" 2)"
+  check "the first attempt says where it stopped, on the standard error retry_fetch passes on" \
+    "$(contains "$output" '^attempt 1: curl exit 28, HTTP 200, 65536 bytes')"
+  check "retry_fetch waits its first 10 s before the attempt that resumes" "$(is "$(sleeps)" 10)"
   check "the second attempt asks for the bytes after the stall" \
     "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=bytes=65536-')"
   check "each attempt names the TCP segments retransmitted during it" "$(contains "$output" 'TCP segments retransmitted')"
@@ -268,21 +310,81 @@ cases() {
   fetch_as_step 30
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
-  check "reads in two attempts" "$(is "$(grep -c '^attempt ' <<<"$output")" 2)"
+  check "reads in two attempts" "$(is "$(attempts)" 2)"
   check "the first attempt says the answer ended short, and where" \
     "$(contains "$output" '^attempt 1: curl exit 18, HTTP 200, 65536 bytes')"
+  check "retry_fetch waits its first 10 s before the attempt that resumes" "$(is "$(sleeps)" 10)"
   check "the second attempt asks for the bytes after those" \
     "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=bytes=65536-')"
   stop
 
-  echo "The $kind: a blob whose bytes are not the artifact's digest: refused, and read again from byte 0"
+  echo "The $kind: a blob host that answers the resumed read with the whole object: that attempt" \
+    "cannot be continued, and the next reads from byte 0"
+  start "$kind" norange
+  fetch_as_step 30
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
+  check "reads in three attempts" "$(is "$(attempts)" 3)"
+  check "the second attempt is curl's exit 33, with the first attempt's 65536 bytes on disk" \
+    "$(contains "$output" '^attempt 2: curl exit 33, .* 65536 of [0-9]* bytes on disk')"
+  check "and says the next attempt starts again from byte 0" \
+    "$(contains "$output" \
+      '^attempt 2 cannot be continued from byte 65536; the next attempt starts again from byte 0$')"
+  check "the second attempt asks for the bytes after the stall, and the third for no range" \
+    "$(is "$(grep '^blob' "$log" | sed -n 2,3p | paste -sd ' ')" \
+      'blob auth=no range=bytes=65536- blob auth=no range=none')"
+  check "retry_fetch waits 10 s before the second attempt and 20 s before the third" \
+    "$(is "$(sleeps)" '10 20')"
+  stop
+
+  echo "The $kind: a blob whose bytes, read whole from byte 0, are not the artifact's digest: refused after one download"
   start "$kind" corrupt
-  fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=2
+  fetch_as_step 30
   check "exits 1 ($status)" "$(is "$status" 1)"
-  check "says the sha256 is not the artifact's" "$(contains "$output" 'their sha256 is not the artifact')"
-  check "says the artifact was not read whole, and that no row failed" \
-    "$(contains "$output" 'was not read whole in 2 attempts.*not a failed browser row')"
-  check "starts the second attempt from byte 0" "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=none')"
+  check "says the sha256 is not the one the artifact names, read from byte 0, and that no attempt follows" \
+    "$(contains "$output" 'read all [0-9]* bytes from byte 0, and their sha256 is not the one the artifact names, .*: the artifact serves other bytes, so no attempt follows$')"
+  check "says retry_fetch's ladder ended at an answer no retry changes" \
+    "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 1): attempt 1 read all ")"
+  check "and that the artifact was not read whole in one attempt, and that no row failed" \
+    "$(contains "$output" 'was not read whole in 1 attempts.*not a failed browser row')"
+  check "reads the blob once" "$(is "$(grep -c '^blob' "$log")" 1)"
+  check "waits for nothing" "$(is "$(sleeps)" '')"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  echo "The $kind: a resumed read whose zip is not the artifact's digest: read again from byte 0"
+  start "$kind" resumecorrupt
+  fetch_as_step 30
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
+  check "reads in three attempts" "$(is "$(attempts)" 3)"
+  check "the second attempt says the next starts again from byte 0" \
+    "$(contains "$output" '^attempt 2 read all [0-9]* bytes, and their sha256 is not the one the artifact names, .*; the next attempt starts again from byte 0$')"
+  check "the third attempt asks for no range" "$(is "$(grep '^blob' "$log" | sed -n 3p)" 'blob auth=no range=none')"
+  check "retry_fetch waits 10 s before the second attempt and 20 s before the third" "$(is "$(sleeps)" '10 20')"
+  stop
+
+  echo "The $kind: a blob that answers 404: one request, refused naming the status"
+  start "$kind" gone
+  fetch_as_step 30
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "reads the blob once" "$(is "$(grep -c '^blob' "$log")" 1)"
+  check "its attempt line names the 404" "$(contains "$output" '^attempt 1: curl exit 22, HTTP 404, ')"
+  check "says retry_fetch's ladder ended at an answer no retry changes" \
+    "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 22): attempt 1: curl exit 22, HTTP 404, ")"
+  check "waits for nothing" "$(is "$(sleeps)" '')"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  echo "The $kind: a blob that answers 503 on every request: five attempts, then refused"
+  start "$kind" busy
+  fetch_as_step 30
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "reads the blob five times" "$(is "$(grep -c '^blob' "$log")" 5)"
+  check "each attempt line names the 503" "$(is "$(grep -c '^attempt [1-5]: curl exit 22, HTTP 503, ' <<<"$output")" 5)"
+  check "retry_fetch waits 10, 20, 40 and 80 s between the five attempts" "$(is "$(sleeps)" '10 20 40 80')"
+  check "says the artifact was not read whole in retry_fetch's five attempts" \
+    "$(contains "$output" 'was not read whole in 5 attempts.*not a failed browser row')"
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
   stop
 
@@ -307,7 +409,7 @@ cases() {
     "$(contains "$output" "^artifact $artifact, id 1003, the highest of the 3 the run holds under that name")"
   check "reads the highest id's address alone, never an older attempt's" \
     "$(is "$(grep -c '^zip auth=yes' "$log"):$(grep -c '^old-zip' "$log")" '1:0')"
-  check "reads in one attempt, held to that artifact's own size and digest" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"
+  check "reads in one attempt, held to that artifact's own size and digest" "$(is "$(attempts)" 1)"
   stop
 
   echo "The $kind: a run whose only artifact of the name has expired: refused, naming it"

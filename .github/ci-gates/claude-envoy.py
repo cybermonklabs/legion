@@ -2,6 +2,7 @@
 BUN_INSTALL_STEP = "Run bun install --frozen-lockfile"
 
 GATE = gate("claude_envoy", "claude-envoy", reads=CLAUDE_ENVOY_JOB + reads(
+    # pull-test-images and install-frozen-bun.sh source .github/scripts/ci-retry.sh, which bun_job already lists.
     (".github/actions/pull-test-images/**", at("claude-envoy", "Pre-pull the NATS image the reply-grant row runs")),
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("claude-envoy", "Install zsh")),

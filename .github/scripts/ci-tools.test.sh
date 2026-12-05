@@ -20,7 +20,10 @@
 # before its `primary_member` is taken out, and
 # ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
 # runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
-# parse fails here rather than in a job.
+# parse fails here rather than in a job. Its last cases count requests (dispatch://INFRA-1545,
+# R1): a 404 or a 403 is one request, a file of another sha256 one download, a 503 or a reset is
+# retried and a 503 that lasts still fails, a 501 is asked again after retry_fetch's waits, and
+# .github/actions/install-zsh's run text holds its packages to the same rule.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
@@ -43,8 +46,9 @@
 # has, because the file under test is sourced into such a shell and carries no `set` of its own.
 #
 # THE CURL ON THESE CASES' PATH: the helper pins `--retry 7 --retry-all-errors` with
-# `--retry-max-time 60`, so each case where a source refuses would sleep up to a minute before
-# curl gave up. The cases put a curl of their own first on PATH, a two-line script that runs the
+# `--retry-max-time 300`, so each case where a source refuses would sleep the whole of curl's
+# ladder - 127 s of waits, which is what reaching this repository's 120 s floor costs
+# (dispatch://INFRA-1545, R1) - before curl gave up. The cases put a curl of their own first on PATH, a two-line script that runs the
 # real curl with `--retry-max-time 1` appended after the helper's own arguments, which curl reads
 # as the last word on that option. It bounds the sleep and changes nothing else. A .curlrc cannot
 # do it, because curl reads its configuration file before the command line and the helper's own
@@ -485,13 +489,22 @@ YAML
 # `<status> <location>`, as ghcr.io answers a blob's GET with a 307 to the store that holds it and
 # github.com a release asset with a 302; a file that writes the status alone is answered with no
 # Location. A HEAD is logged and answered the same way as a GET.
+# A path with `<path>.mode` beside it is answered as that file says, ported from the origin of
+# cybermonklabs/legion#7157's ci-tools.test.sh (its special_mode): `status <code>` answers every
+# request that status, and `plan <step>…` answers the path's n-th request with its n-th step, the
+# last step again after them, a step being `serve` (the file as it is), `reset` (the connection
+# dropped with no answer) or a status. So a case counts its requests in the log, as the cases
+# under "an answer no retry changes" do.
 cat > "$work/origin.py" <<'PY'
 import http.server
 import os
+import socket
 import socketserver
+import struct
 import sys
 
 root, portfile, logfile = sys.argv[1:4]
+plan_count = {}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -503,6 +516,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log.write(self.path + "\n")
         with open(logfile + ".auth", "a") as log:
             log.write(self.path + " " + (self.headers.get("Authorization") or "none") + "\n")
+
+    def special_mode(self):
+        """Answers what `<path>.mode` says, where there is one, and says whether it answered."""
+        mode_file = self.translate_path(self.path) + ".mode"
+        if not os.path.isfile(mode_file):
+            return False
+        with open(mode_file) as handle:
+            parts = handle.read().split()
+        if not parts:
+            return False
+        if parts[0] == "status":
+            step = parts[1]
+        elif parts[0] == "plan":
+            index = plan_count.get(self.path, 0)
+            plan_count[self.path] = index + 1
+            step = parts[1 + min(index, len(parts) - 2)]
+        else:
+            return False
+        if step == "serve":
+            return False
+        if step == "reset":
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.connection.close()
+            self.close_connection = True
+            return True
+        code = int(step)
+        body = f"HTTP {code}\n".encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return True
 
     def redirected(self):
         """Answers the redirect `<file>.redirect` writes, where there is one, and says whether it did."""
@@ -520,12 +566,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         self.record()
-        if not self.redirected():
+        if not self.special_mode() and not self.redirected():
             super().do_GET()
 
     def do_HEAD(self):
         self.record()
-        if not self.redirected():
+        if not self.special_mode() and not self.redirected():
             super().do_HEAD()
 
     def log_message(self, *args):
@@ -632,13 +678,13 @@ nothing_at() { [ -e "$1" ] && echo false || echo true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
-# What `recorded_ladder` writes in place of the tenth argument, which is the file this run's own
+# What `recorded_ladder` writes in place of the twelfth argument, which is the file this run's own
 # mktemp named. That one word is the only word of the record this file cannot write down, since
 # it is another on every run; every other word is pinned by the helper, the manifest or the seam.
 RECORDED_TEMPORARY_FILE='<the temporary file this run named>'
 
 # recorded_ladder: every argument the stand-in curl was handed by the call that ran last, one per
-# line, with the tenth replaced by that placeholder. The whole record is held, and so is its
+# line, with the twelfth replaced by that placeholder. The whole record is held, and so is its
 # length, which is what catches a word appended anywhere, after the URL included: curl reads the
 # last word on --retry-max-time, so one appended word there takes the bound off every fetch this
 # repository makes. It is read inside `is` and never printed, so a credential that ever reached
@@ -647,19 +693,31 @@ recorded_ladder() {
   local argument number=0
   while IFS= read -r argument; do
     number=$((number + 1))
-    [ "$number" -ne 10 ] || argument=$RECORDED_TEMPORARY_FILE
+    [ "$number" -ne 12 ] || argument=$RECORDED_TEMPORARY_FILE
     printf '%s\n' "$argument"
   done < "$curl_arguments"
 }
 
-# pinned_ladder <max_time>: the nine words ci_tools_curl pins before the file it writes, with
+# pinned_ladder <max_time>: the eleven words ci_tools_curl pins before the file it writes, with
 # that row's own bound in place.
 pinned_ladder() {
-  printf -- '%s\n' -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$1" -o
+  # `--retry-max-time 300`, and the figure is measured rather than chosen: R1's floor of
+  # dispatch://INFRA-1545 is the ladder itself - at least five attempts with the last starting at
+  # least 120 s after the first - and against a host that ACCEPTS AND NEVER ANSWERS the bound is
+  # what decides how many attempts are made at all. Driven on this issue's pod against curl
+  # 8.14.1 and a loopback server, at the `max_time: 60` every row carries: at 120 s two attempts,
+  # at 0 s and 61 s, exit 28 at about 121 s, so NEITHER half of the floor was met; at 180 s three,
+  # the last at 123 s, which meets the time half alone; at 300 s FIVE, at 0 s, 62 s, 124 s, 188 s
+  # and 256 s, exit 28 at about 315 s, which meets both. A source that refuses at once is
+  # unaffected either way, since its ladder is the back-off alone (127 s). No `--fail`, and
+  # `-w '%{http_code}'` in its place: curl repeats a drop, a timeout, a 408, a 429 and a 500, 502,
+  # 503 or 504, and a 404 or a 403 is one request whose status the helper reads (the cases
+  # under "an answer no retry changes" below count them).
+  printf -- '%s\n' -sSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$1" -w '%{http_code}' -o
 }
 
-# whole_record <max_time> <url>: the eleven words ci_tools_curl hands curl for a row whose fetch
-# carries no argument of its own — those nine, then the temporary file the placeholder above
+# whole_record <max_time> <url>: the thirteen words ci_tools_curl hands curl for a row whose fetch
+# carries no argument of its own — those eleven, then the temporary file the placeholder above
 # stands in for, then the URL the seam built.
 whole_record() {
   pinned_ladder "$1"
@@ -709,6 +767,50 @@ check "that row's bound is another than the first row's" \
 check "and its record carries that bound and that row's own URL, so --max-time follows the row" \
   "$(is "$other_ladder" "$(whole_record "$other_bound" "$base/$PLUGIN_ASSET_PATH")")"
 check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_curl's attempt log, where CI_RETRY_ATTEMPT_LOG names one"
+# The download-retry job's recover runs of install-changie name a file in CI_RETRY_ATTEMPT_LOG and
+# read from it which attempt passed (`.github/scripts/download-retry-proof.sh#report`). A fetch
+# the origin serves is one attempt, exit 0. A fetch of a path the origin does not hold is one
+# request, a 404 no retry changes, and one line, exit 22. A 503 and then the file is two
+# requests, the 503's line read off its status line in the answer's headers, exit 22, and then
+# exit 0. A connection refused on every attempt prints one `curl: (7)` line for each, the
+# stand-in's `--retry-max-time 1` letting curl make one or two of them, and each is one line,
+# exit 7. The case above runs with the variable unset, and its whole record is what holds the
+# call to the pinned words alone there.
+origin attempt-log
+export CI_RETRY_ATTEMPT_LOG="$work/attempt-log.served"
+run ci_tools_curl "$work/dest/attempt-log-served" 30 "$base/$ASSET_PATH"
+check "a fetch the origin serves exits 0" "$(is "$status" 0)"
+check "and writes one line, attempt 1 exit 0" \
+  "$(is "$(cat "$work/attempt-log.served" 2> /dev/null || true)" 'attempt 1 exit 0')"
+CI_RETRY_ATTEMPT_LOG="$work/attempt-log.refused"
+run ci_tools_curl "$work/dest/attempt-log-refused" 30 "$base/github/no-such-asset"
+check "a fetch of a path the origin does not hold exits 22" "$(is "$status" 22)"
+check "after one request" "$(is "$(grep -cxF /github/no-such-asset "$log" || true)" 1)"
+check "naming the 404 on standard error" \
+  "$(contains "$out" "^ci-tools: $base answered HTTP 404, an answer no retry changes\$")"
+check "and it writes one line, attempt 1 exit 22" \
+  "$(is "$(cat "$work/attempt-log.refused" 2> /dev/null || true)" 'attempt 1 exit 22')"
+CI_RETRY_ATTEMPT_LOG="$work/attempt-log.recovered"
+printf 'plan 503 serve\n' > "$root/$ASSET_PATH.mode"
+run ci_tools_curl "$work/dest/attempt-log-recovered" 30 "$base/$ASSET_PATH"
+rm -f -- "$root/$ASSET_PATH.mode"
+check "a 503 and then the file exits 0" "$(is "$status" 0)"
+check "and writes the 503's line and then the passing one" \
+  "$(is "$(cat "$work/attempt-log.recovered" 2> /dev/null || true)" "$(printf 'attempt 1 exit 22\nattempt 2 exit 0')")"
+CI_RETRY_ATTEMPT_LOG="$work/attempt-log.dead"
+run ci_tools_curl "$work/dest/attempt-log-dead" 30 "http://127.0.0.1:1/no-one-listens"
+unset CI_RETRY_ATTEMPT_LOG
+dead_log=$(cat "$work/attempt-log.dead" 2> /dev/null || true)
+dead_lines=$(grep -c '^curl: (7) ' <<<"$out" || true)
+indent "$dead_log"
+check "a port no one listens on exits 7" "$(is "$status" 7)"
+check "and its curl: (7) lines still reach standard error, at least one of them" \
+  "$([ "${dead_lines:-0}" -ge 1 ] && echo true || echo false)"
+check "and it writes one line per such line, numbered from 1, each exit 7" \
+  "$(is "$dead_log" "$(for ((n = 1; n <= dead_lines; n++)); do echo "attempt $n exit 7"; done)")"
+check "and no call left a temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses
@@ -844,10 +946,12 @@ check "the other origin was asked nothing" "$(is "$(cat "$elsewhere_log")" "")"
 
 echo "case: ci_tools_registry_head — a HEAD the package answers, and one it redirects to the store"
 # The HEAD .github/scripts/mirror-ci-tools.sh and the tool-fallback job read the package with. A
-# registry may answer a HEAD of a blob with a redirect to the store that holds it, so the HEAD
+# registry may answer a HEAD of a blob with a redirect to the store that holds it. Without
+# `--follow` the HEAD prints that redirect's status and asks nothing more; with it, the HEAD
 # follows it, and the bearer goes with the first request alone: the store is read in a call of its
 # own, handed no header, which the forwarding curl the redirect runs under would otherwise pass
-# on. A redirect that names no address is refused, naming its status.
+# on. A redirect that names no address is refused, naming its status. Each of the two requests
+# rides the one ladder at 30 s an attempt, which the two records below hold whole.
 origin head-store
 store_base=$base
 store_log=$log
@@ -859,34 +963,51 @@ check "to a HEAD that carried the token as its bearer" \
   "$(is "$(cat "$log.auth")" "$blob_path Bearer fixture-token")"
 check "and the answer's headers are in the file it was given" \
   "$(is "$(grep -ci '^content-length:' "$work/head-headers" || true)" 1)"
+# The ladder of a request that carries a credential is ci_tools_curl's less `-L`, with `-q` first,
+# in the judge's form, so a 404 is an answer; the bearer is read on standard input, so `-H @-` is
+# the one header word, and the per-attempt bound is the 30 s ci-tools.sh gives a HEAD.
+check "by a call handed the held ladder at 30 s an attempt, the bearer on standard input and no -L" \
+  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -q -sS --retry 7 --retry-all-errors --retry-max-time 300 --max-time 30 -w '%{http_code} %{redirect_url}' -o /dev/null -D "$work/head-headers" -I -H @- "$head_url")")"
 printf '302 %s\n' "$store_base$blob_path" > "$root$blob_path.redirect"
 : > "$forwarding_curl"
-run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+run ci_tools_registry_head --follow fixture-token "$work/head-headers" "$head_url"
 rm -f -- "$forwarding_curl"
 check "a redirect to the store that holds the blob reads the store's 200" "$(is "$out" 200)"
 check "the package was asked again with the token" \
   "$(is "$(tail -n 1 "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
-check "by a call handed the protocols it may use and the store's address, and no header" \
-  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -sS --proto =http,https -o /dev/null -D "$work/head-headers" -w '%{http_code}' -I -L "$store_base$blob_path")")"
+check "by a call handed the pinned ladder at 30 s, the protocols it may use and the store's address, and no header" \
+  "$(is "$(cat "$curl_arguments")" "$({ pinned_ladder 30; printf '%s\n' /dev/null -D "$work/head-headers" -I --proto =http,https "$store_base$blob_path"; })")"
 check "and the headers file holds the store's answer, the blob's own length" \
   "$(is "$(awk 'tolower($1) == "content-length:" { value = $2 } END { gsub(/\r/, "", value); print value }' "$work/head-headers")" "$(wc -c < "$work/payloads/tarred")")"
-printf '302\n' > "$root$blob_path.redirect"
+# The same redirect without `--follow`, under the forwarding curl and a .curlrc that names
+# location-trusted: the status is the answer, and nothing but the package is asked.
+: > "$forwarding_curl"
+curl_home="$work/curlrc-home"
 run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+curl_home=""
+rm -f -- "$forwarding_curl"
+check "without --follow, the redirect prints its own status alone and exits 0, so the caller refuses it" \
+  "$(is "$status $out" "0 302")"
+check "the package was asked with the token" \
+  "$(is "$(tail -n 1 "$log.auth")" "$blob_path Bearer fixture-token")"
+check "and the store was asked nothing more" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+printf '302\n' > "$root$blob_path.redirect"
+run ci_tools_registry_head --follow fixture-token "$work/head-headers" "$head_url"
 check "a redirect that names no address exits 0, so the caller reads its status" "$(is "$status" 0)"
 check "and prints that status beside a refusal that names it" \
   "$(is "$out" "::error::ci-tools: a HEAD of $head_url answered 302, a redirect that names no address"$'\n'"302")"
 check "and the store was asked nothing more" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
 check "and nothing is left under the runner's temporary directory" "$(is "$(temporary_files)" "")"
 printf '302 %s\n' "file:///etc/hostname" > "$root$blob_path.redirect"
-run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+run ci_tools_registry_head --follow fixture-token "$work/head-headers" "$head_url"
 check "a redirect to a file:// address prints its status beside a refusal that names it" \
   "$(is "$out" "::error::ci-tools: a HEAD of $head_url answered 302, a redirect to file://, which this run does not follow: it reads a store at an https address alone"$'\n'"302")"
 check "and the store was asked nothing more" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
 printf '302 %s\n' "$store_base$blob_path" > "$root$blob_path.redirect"
 curl_home="$work/curlrc-home"
-run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+run ci_tools_registry_head --follow fixture-token "$work/head-headers" "$head_url"
 curl_home=""
 check "under a .curlrc that names location-trusted, the redirect to the store reads its 200" "$(is "$out" 200)"
 check "and the store was asked once more, again with no Authorization header" \
@@ -1507,5 +1628,343 @@ for row in $real_rows; do
   check "$row prints a 64-character lower-case hex digest" \
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
+
+echo "case: ci_tools_mirror_rows — whole machine list, 8 rows split 3 + 3 + 2 with a machine-neutral row, and refused parts"
+# The `neutral` row's asset names no machine, as a Java archive both machines run does, so it is
+# x86_64's alone: in that machine's whole list and in the part its place falls in, and in no
+# list of aarch64's.
+parts_manifest="$work/mirror-parts.yaml"
+cat > "$parts_manifest" <<YAML
+registry: $REGISTRY
+
+tools:
+  - name: t1
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_amd64.tar.gz
+  - name: t2
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t2/releases/download/v1.0.0/t2_linux_amd64.tar.gz
+  - name: t3
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t3/releases/download/v1.0.0/t3_linux_amd64.tar.gz
+  - name: t4
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t4/releases/download/v1.0.0/t4_linux_amd64.tar.gz
+  - name: neutral
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/neutral/releases/download/v1.0.0/neutral.tgz
+  - name: t5
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t5/releases/download/v1.0.0/t5_linux_amd64.tar.gz
+  - name: t6
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t6/releases/download/v1.0.0/t6_linux_amd64.tar.gz
+  - name: t7
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t7/releases/download/v1.0.0/t7_linux_amd64.tar.gz
+  - name: t1-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_arm64.tar.gz
+  - name: packaged
+    second_source: npm
+YAML
+saved_manifest=$manifest
+manifest=$parts_manifest
+
+run ci_tools_mirror_rows x86_64
+check "no-part call exits 0" "$(is "$status" 0)"
+check "no-part call prints all eight x86_64 rows in manifest order, the machine-neutral row among them" \
+  "$(is "$out" $'t1\nt2\nt3\nt4\nneutral\nt5\nt6\nt7')"
+
+run ci_tools_mirror_rows x86_64 1
+check "part 1 exits 0" "$(is "$status" 0)"
+check "part 1 gets the first three rows" "$(is "$out" $'t1\nt2\nt3')"
+part1=$out
+
+run ci_tools_mirror_rows x86_64 2
+check "part 2 exits 0" "$(is "$status" 0)"
+check "part 2 gets the next three rows, the machine-neutral row among them" \
+  "$(is "$out" $'t4\nneutral\nt5')"
+part2=$out
+
+run ci_tools_mirror_rows x86_64 3
+check "part 3 exits 0" "$(is "$status" 0)"
+check "part 3 gets the last two rows" "$(is "$out" $'t6\nt7')"
+part3=$out
+check "the three parts together cover every x86_64 row once" \
+  "$(is "$(printf '%s\n%s\n%s\n' "$part1" "$part2" "$part3")" $'t1\nt2\nt3\nt4\nneutral\nt5\nt6\nt7')"
+
+run ci_tools_mirror_rows aarch64
+check "the aarch64 no-part call exits 0" "$(is "$status" 0)"
+check "and prints its own row alone, without the machine-neutral row" "$(is "$out" 't1-aarch64')"
+run ci_tools_mirror_rows aarch64 1
+check "aarch64 part 1 exits 0" "$(is "$status" 0)"
+check "and holds its own row alone, without the machine-neutral row" "$(is "$out" 't1-aarch64')"
+
+for bad in 0 4 nope ""; do
+  run ci_tools_mirror_rows x86_64 "$bad"
+  check "part '$bad' fails" "$(is "$status" 1)"
+  check "part '$bad' names the part and range" \
+    "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows takes a part in 1\.\.3, and this call asked for '$bad'\$")"
+done
+
+for empty in 2 3; do
+  run ci_tools_mirror_rows aarch64 "$empty"
+  check "empty part $empty for one-row aarch64 fails" "$(is "$status" 1)"
+  check "names part $empty and range" \
+    "$(contains "$out" "^::error::ci-tools: .* leaves part '$empty' of 1\.\.3 for aarch64 empty")"
+done
+
+manifest=$saved_manifest
+
+echo "case: ci_tools_mirror_rows — a row the two machine readings disagree on, or that names a third machine"
+# Each is refused by name on both machines' calls, whichever machine is asked: an `-aarch64` row
+# whose asset names no machine, a row whose name carries a third machine's word over an asset that
+# names no machine, and one whose asset names a third machine beside an x86_64 word.
+refused_manifest="$work/mirror-refused.yaml"
+cat > "$refused_manifest" <<YAML
+registry: $REGISTRY
+
+tools:
+  - name: t1
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_amd64.tar.gz
+  - name: t1-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_arm64.tar.gz
+  - name: neutral-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/neutral/releases/download/v1.0.0/neutral.tgz
+  - name: tool-s390x
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/tool/releases/download/v1.0.0/tool.tgz
+  - name: mixed
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/mixed/releases/download/v1.0.0/mixed_linux_amd64_i386.tar.gz
+YAML
+saved_manifest=$manifest
+manifest=$refused_manifest
+for arch in x86_64 aarch64; do
+  run ci_tools_mirror_rows "$arch"
+  check "the $arch call fails" "$(is "$status" 1)"
+  check "and prints no row" "$(is "$(contains "$out" '^t1')" false)"
+  check "refusing the -aarch64 row whose asset names no machine" \
+    "$(contains "$out" "^::error::ci-tools: neutral-aarch64: this ghcr-mirror row is filled and checked by no machine's step. Its name reads aarch64 .* and the asset its copy is filled from, 'neutral.tgz', names neither x86_64 nor aarch64\. ")"
+  check "refusing the row whose name names a third machine" \
+    "$(contains "$out" "^::error::ci-tools: tool-s390x: this ghcr-mirror row is filled and checked by no machine's step. Its name reads x86_64 .* 'tool.tgz', names neither x86_64 nor aarch64, and the row's name names s390x, a third machine\. ")"
+  check "refusing the row whose asset names a third machine beside x86_64" \
+    "$(contains "$out" "^::error::ci-tools: mixed: this ghcr-mirror row is filled and checked by no machine's step. Its name reads x86_64 .* 'mixed_linux_amd64_i386.tar.gz', names x86_64, and that asset names i386, a third machine\. ")"
+done
+manifest=$saved_manifest
+
+# Confirm the real repository manifest's whole list matches its three parts on both machines.
+for arch in x86_64 aarch64; do
+  run_real ci_tools_mirror_rows "$arch"
+  check "real $arch no-part call exits 0" "$(is "$status" 0)"
+  whole_arch=$out
+  parts=()
+  for part in 1 2 3; do
+    run_real ci_tools_mirror_rows "$arch" "$part"
+    check "real $arch part $part exits 0" "$(is "$status" 0)"
+    parts+=("$out")
+  done
+  check "real $arch parts 1, 2 and 3 together match the no-part list" \
+    "$(is "$(printf '%s\n' "${parts[@]}")" "$whole_arch")"
+done
+
+# AN ANSWER NO RETRY CHANGES, AND A FAULT THAT IS RETRIED (dispatch://INFRA-1545, R1, check
+# c-permanent-one-attempt). Each case counts the requests its origin logged for the path: a 404
+# or a 403 is one request, a file of another sha256 one download with no second source read, and
+# a 503 or a dropped connection is retried, a 503 that lasts still failing once curl's retries
+# are spent. The cases marked "ported" are cybermonklabs/legion#7157's (dispatch://INFRA-7846)
+# ci-tools.test.sh cases of the same name, run here against this branch's ladder: its 501 waits
+# are retry_fetch's 10, 20, 40 and 80 s rather than #7157's, and its window is the 300 s above
+# ci_tools_curl. The stand-in curl's `--retry-max-time 1` cuts curl's own ladder to a second, so
+# a 503 that lasts is two requests here where a runner's curl makes eight in 127 s (the ladder
+# record above holds the pinned flags).
+request_count() { grep -cxF "$2" "$1" || true; }
+
+echo "case: a 404 makes one request and installs nothing (ported)"
+origin r1-404
+rm -- "$root/$ASSET_PATH"
+dest="$work/dest/r1-404"
+run ci_tools_fetch_primary tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request to the 404 path" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "names the 404" "$(contains "$out" "^ci-tools: $base answered HTTP 404, an answer no retry changes\$")"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a 403 makes one request (ported)"
+origin r1-403
+printf 'status 403\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-403"
+run ci_tools_fetch_primary tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request to the 403 path" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "names the 403" "$(contains "$out" "^ci-tools: $base answered HTTP 403, an answer no retry changes\$")"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a file of another sha256 is refused after one download (ported)"
+origin r1-wrong-sha
+cp "$work/payloads/tarred.changed" "$root/$ASSET_PATH"
+dest="$work/dest/r1-wrong-sha"
+run ci_tools_fetch tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "downloads the primary only once" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "does not read the second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a 404 of the pull token request, which carries ci_tools__curl_held's ladder, is one request"
+origin r1-token-404
+rm -- "$root/ghcr/token"
+run ci_tools_ghcr_token
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request for the token" \
+  "$(is "$(grep -c '^/ghcr/token?' "$log" || true)" 1)"
+check "names the 404" "$(contains "$out" "^ci-tools: $base answered HTTP 404, an answer no retry changes\$")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_curl_status reads a 404 as its answer, in one request"
+origin r1-status-404
+# As its callers call it: the bearer on standard input, read once.
+set +e
+out=$(printf 'Authorization: Bearer fixture-token' | env RUNNER_TEMP="$runner_temp" PATH="$work/bin:$PATH" \
+  bash -euo pipefail -c 'source "$1"; ci_tools_curl_status 30 "$2" -H @-' bash "$helper" "$base/github/no-such-asset" 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+check "prints 404" "$(is "$out" 404)"
+check "after one request" "$(is "$(request_count "$log" /github/no-such-asset)" 1)"
+check "carrying the bearer it read on standard input" \
+  "$(is "$(cat "$log.auth")" "/github/no-such-asset Bearer fixture-token")"
+
+echo "case: a 503 and then the file is fetched on curl's own retry"
+origin r1-503-then-200
+printf 'plan 503 serve\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-503-then-200"
+run ci_tools_fetch_primary tarred "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "makes two requests, the 503 and the one served" "$(is "$(request_count "$log" "/$ASSET_PATH")" 2)"
+check "installs the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a 503 on every request still fails once curl's retries are spent"
+origin r1-503-always
+printf 'status 503\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-503-always"
+run ci_tools_fetch_primary tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "after more than one request" \
+  "$([ "$(request_count "$log" "/$ASSET_PATH")" -ge 2 ] && echo true || echo false)"
+check "names the 503 it still got" "$(contains "$out" "^ci-tools: $base still answered HTTP 503 when its retries ended")"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a reset is tried again (ported)"
+origin r1-reset
+printf 'plan reset serve\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-reset"
+run ci_tools_fetch_primary tarred "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "makes two requests (reset then served)" "$(is "$(request_count "$log" "/$ASSET_PATH")" 2)"
+check "installs the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a 501 is asked again after retry_fetch's waits (ported)"
+# curl does not repeat a 501 once it holds the whole answer, so ci_tools_curl asks again after
+# 10, 20, 40 and 80 s, five requests at most, the fifth 150 s after the first: R1's floor. `sleep`
+# is a stand-in that writes down what it was asked to sleep and returns at once.
+origin r1-501
+mkdir -p "$work/sleep501"
+sleep_log="$work/sleep501/slept"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$sleep_log" > "$work/sleep501/sleep"
+chmod 0755 "$work/sleep501/sleep"
+run_slept() {
+  set +e
+  out=$(env CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GITHUB_BASE="$base/github" \
+    CI_TOOLS_GHCR_BASE="$base/ghcr" CI_TOOLS_NPM_BASE="$base/npm" CI_TOOLS_URL_BASE="$base/url" \
+    CI_TOOLS_REDIRECT_HTTP=1 PATH="$work/sleep501:$work/bin:$PATH" RUNNER_TEMP="$runner_temp" \
+    bash -euo pipefail -c 'source "$1"; "$2" "${@:3}"' bash "$helper" "$@" 2>&1)
+  status=$?
+  set -e
+}
+: > "$sleep_log"
+printf 'plan 501 501 serve\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-501-ok"
+run_slept ci_tools_fetch_primary tarred "$dest"
+check "recovers when the 501 clears on the third request" "$(is "$status" 0)"
+check "made three requests" "$(is "$(request_count "$log" "/$ASSET_PATH")" 3)"
+check "slept the waits 10 and 20 s" "$(is "$(tr '\n' ' ' < "$sleep_log")" '10 20 ')"
+check "installed the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+: > "$sleep_log"
+: > "$log"
+printf 'status 501\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-501-exhaust"
+run_slept ci_tools_fetch_primary tarred "$dest"
+check "a 501 that lasts fails" "$(is "$status" 1)"
+check "after five requests and the waits 10, 20, 40 and 80 s" \
+  "$(is "$(request_count "$log" "/$ASSET_PATH")|$(tr '\n' ' ' < "$sleep_log")" '5|10 20 40 80 ')"
+check "naming the 501 it still got" "$(contains "$out" "^ci-tools: $base still answered HTTP 501 when its retries ended (request 5)\$")"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+# .github/actions/install-zsh fetches each pinned package through ci_tools_curl and holds it to
+# its sha256 after, outside the ladder. The action's own `run:` text is read off its action.yml
+# and driven here with three words of it put on this origin: its pool's address, and the
+# `=https` of its two protocol options, since the origin is http. On PATH it meets a zsh that
+# cannot report its version, a uname that answers aarch64, and a sudo that runs nothing.
+zsh_run="$work/install-zsh.sh"
+PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+with open(sys.argv[1]) as handle:
+    print(yaml.safe_load(handle)["runs"]["steps"][0]["run"])
+' "$repository/.github/actions/install-zsh/action.yml" |
+  sed -e 's|^pool=https://ports\.ubuntu\.com/ubuntu-ports/pool/main/z/zsh$|pool=$ZSH_POOL|' \
+    -e "s|--proto '=https' --proto-redir '=https'|--proto '=http' --proto-redir '=http'|" > "$zsh_run"
+check "install-zsh's run text names the pool and the protocols this case puts on its origin" \
+  "$(is "$(grep -c -e '^pool=\$ZSH_POOL$' -e "--proto '=http' --proto-redir '=http'" "$zsh_run")" 2)"
+mkdir -p "$work/zsh-bin"
+printf '#!/bin/sh\nexit 127\n' > "$work/zsh-bin/zsh"
+printf '#!/bin/sh\necho aarch64\n' > "$work/zsh-bin/uname"
+printf '#!/bin/sh\nexit 0\n' > "$work/zsh-bin/sudo"
+chmod 0755 "$work/zsh-bin/zsh" "$work/zsh-bin/uname" "$work/zsh-bin/sudo"
+run_zsh() {
+  set +e
+  out=$(env ZSH_POOL="$base/pool" GITHUB_ACTION_PATH="$repository/.github/actions/install-zsh" \
+    RUNNER_TEMP="$runner_temp" PATH="$work/zsh-bin:$work/bin:$PATH" bash -e "$zsh_run" 2>&1)
+  status=$?
+  set -e
+}
+zsh_first=$(awk '/^PINS$/ { exit } found { print $1; exit } /<<.PINS.$/ { found = 1 }' "$zsh_run")
+
+echo "case: install-zsh: a 404 of a package makes one request and installs nothing"
+origin r1-zsh-404
+run_zsh
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request for the first package" "$(is "$(request_count "$log" "/pool/$zsh_first")" 1)"
+check "names the 404" "$(contains "$out" "^ci-tools: $base answered HTTP 404, an answer no retry changes\$")"
+check "and the action's own refusal" "$(contains "$out" "^::error::Could not download $zsh_first ")"
+
+echo "case: install-zsh: a package of another sha256 is refused after one download"
+origin r1-zsh-wrong-sha
+mkdir -p "$root/pool"
+cp "$work/payloads/tarred" "$root/pool/$zsh_first"
+run_zsh
+check "fails" "$(is "$status" 1)"
+check "downloads the first package once" "$(is "$(request_count "$log" "/pool/$zsh_first")" 1)"
+check "naming the digest it refused" "$(contains "$out" "^::error::SHA-256 verification failed for $zsh_first\. ")"
+
+echo "case: install-zsh: a package answered 503 on every request still fails once curl's retries are spent"
+origin r1-zsh-503
+mkdir -p "$root/pool"
+printf 'status 503\n' > "$root/pool/$zsh_first.mode"
+run_zsh
+check "fails" "$(is "$status" 1)"
+check "after more than one request" \
+  "$([ "$(request_count "$log" "/pool/$zsh_first")" -ge 2 ] && echo true || echo false)"
+check "naming the 503" "$(contains "$out" "^ci-tools: $base still answered HTTP 503 when its retries ended")"
 
 summary "ci-tools.sh"

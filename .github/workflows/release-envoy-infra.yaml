@@ -74,6 +74,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 40
     permissions:
       contents: read
@@ -101,7 +102,42 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
+      # The modules this job's Go commands read, downloaded once and retried before the first of
+      # them (dispatch://INFRA-1545, R1 and its D1: the retried unit is the download, never the
+      # build — a retried `go test` would run a failing test five times and call it a download).
+      # Five bounded attempts through .github/scripts/ci-retry.sh, the last starting 150 s after
+      # the first.
+      #
+      # Before "Determine next version", and the order is the point: that step's `go list -deps`
+      # reads the whole module graph, so with the download after it a cold run fetched every
+      # module there unretried and the retry protected nothing. The step carries no `if:` for
+      # the same reason — the output such a condition would read is written by the step below it
+      # — and it needs none: the version step compiles the module graph whether or not a version
+      # is cut.
+      #
+      # 180 s per attempt: a cold `go mod download` over this module's workspace — an empty
+      # module cache, this repository at this commit — measured 113 s on 2026-11-07, the slowest
+      # cold run measured anywhere in this repository (packages/daemon 81 s, packages/envoy
+      # 77 s), so the bound is 1.6 times it. It can be that tight where a tarball fetch's could
+      # not: an attempt the bound kills leaves what it fetched in the module cache, and the next
+      # attempt resumes from there. The restore above reads the go-envoy-infra family that
+      # .github/workflows/ci-caches.yaml fills on a push to main, so that cold figure is what a
+      # run whose restore misses pays, and a run that hits pays less.
+      - name: Download the Go modules this job compiles
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 17
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "envoy-infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Determine next version
+        # Cut to fit: other work 1330 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 17
+        env:
+          STEP_TIMEOUT_MINUTES: 17
         id: version
         run: |
           # The paths a version is cut from, as the build defines them: every directory of the
@@ -205,6 +241,11 @@ jobs:
       # runs in the module's own go.work, which binds it and packages/envoy.
       - name: Build pulumi-resource-envoy-infra and envoy-infra
         if: steps.version.outputs.skip != 'true'
+        # why: .github/ci-notes/release-envoy-infra.md#the-build-step-whose-notices-script-the-gate-does-not-read
+        # 1057 + 1050 = 2107 s -> 36 min.
+        # Cut to fit: other work 311 s (run 47314124608) leaves 34 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 34
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -236,6 +277,11 @@ jobs:
       # is unpacked (.github/actions/install-pulumi).
       - name: Install the Pulumi CLI
         if: steps.version.outputs.skip != 'true'
+        # install-pulumi's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
+        # 1708 s (the Budgets note of .github/ci-budgets.md) -> 29 min.
+        # Cut to fit: other work 1329 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 17
         uses: ./.github/actions/install-pulumi
       # The schema the linux/amd64 plugin serves carries the version it was built with and names
       # the release this job creates as the place Pulumi downloads the plugin from: the download
@@ -267,6 +313,11 @@ jobs:
           path: assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 17
+        env:
+          STEP_TIMEOUT_MINUTES: 17
         run: .github/scripts/release-push.sh no-credential
 
   # Checks what build hands over, writes SHA256SUMS, tags the commit, attests build's archives and
@@ -280,6 +331,7 @@ jobs:
     # says; a skipped build gives `result == 'skipped'`, false.
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:
@@ -314,8 +366,12 @@ jobs:
       # tag. publish then writes SHA256SUMS over them, for a consumer that pins an archive by digest,
       # and hands the tag and the explicit lists to the steps below.
       - name: Check build's archives and write SHA256SUMS
+        # Cut to fit: other work 270 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         id: assets
         env:
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           archives=()
@@ -341,7 +397,11 @@ jobs:
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       - name: Tag release
+        # Cut to fit: other work 258 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         env:
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -359,7 +419,11 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create GitHub release
+        # Cut to fit: other work 250 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.assets.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}

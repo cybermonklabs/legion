@@ -41,6 +41,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # One Bun suite over a local Postgres: the measured run is seconds, and ten minutes fails a
     # hung connection rather than waiting out the runner's own limit.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     services:
       postgres:
@@ -72,7 +73,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - name: Setup Bun
+        # Cut to fit: other work 27 s (run 47450933848) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         uses: ./.github/actions/setup-bun
 
       # The settings the service's command: line asks for, read back from the server; why each one
@@ -95,6 +101,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 29 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: sessions-script

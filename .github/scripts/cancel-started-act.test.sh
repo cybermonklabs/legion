@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests for cancel-started-act.sh in each of its uses. For ci.yaml's cancel-started job, which
 # runs it over the merge-group runs the queue has replaced: what it does with a run list GitHub
-# refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past
-# leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
-# run 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845. For
+# refuses. It reads the list through retry_fetch's ladder (.github/scripts/ci-retry.sh), run
+# through gh-read.sh's gh_wait_reset, so a refusal the next attempt gets past leaves it doing its
+# work, and a list refused at every attempt still fails the step. Merge-group run 45467602844
+# went red whole for one HTTP 500 of that list, in job 138706588845. For
 # merge-group-removed.yaml, which runs it with REMOVED_REF when the queue deletes a group's branch:
 # which runs of that branch it force-cancels, and what a refused read or cancel does.
 #
@@ -14,9 +15,10 @@
 # refused and with which of gh's own words. The removal act's `git ls-remote` reads a real bare
 # repository served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git, whose refs a
 # case sets, through a `git` that logs each call, and a stand-in `sleep` moves those refs at the
-# act's pause between its two reads, as a case says. GH_RETRY_SECONDS is 0, so the attempts are
-# made without the waits between them, and every case runs under `timeout`, so an act that hung
-# would fail its case instead of hanging the job.
+# act's pause between its two reads, as a case says. That `sleep` sleeps for none, so retry_fetch's
+# waits of 10, 20, 40 and 80 s between its attempts, which ci-retry.test.sh measures, cost a case
+# nothing; and every case runs under `timeout`, so an act that hung would fail its case instead of
+# hanging the job.
 #
 # Run from anywhere: .github/scripts/cancel-started-act.test.sh
 # CI runs it in ci.yaml's test job.
@@ -138,9 +140,11 @@ SETREFS
 set_refs() { "$work/bin/set-refs" "$@"; }
 # The stand-in pause: at the removal act's 10-second pause between its two reads it sets the
 # bare repository's refs as <work>/pause.refs says, one `<branch> <sha|->` a line, so a case
-# can change what the second read sees. At any pause it makes <work>/pause.cancellers.body the
-# canceller list the next read gets, so a case can have a canceller run appear while the report
-# waits. It logs every call and sleeps for none.
+# can change what the second read sees. At any pause, a wait of retry_fetch's included, it makes
+# <work>/pause.cancellers.body the canceller list the next read gets, so a case can have a
+# canceller run appear while the report waits. It logs every call and sleeps for none,
+# retry_fetch's waits between attempts included. retry_fetch's first wait is a `sleep 10` too, so
+# a case that writes pause.refs refuses no call before the act's pause.
 cat > "$work/bin/sleep" <<SLEEP
 #!/usr/bin/env bash
 echo "sleep \$*" >> "$work/calls"
@@ -195,7 +199,7 @@ merge_group_runs=$(jq -nc --arg newer "$queue_branch" --arg older "gh-readonly-q
 run_started() {
   set +e
   out=$(cd "$repo_root" && PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
-    GH_RETRY_SECONDS=0 HEAD_BRANCH="$queue_branch" RUN_ID="$asking_run" \
+    HEAD_BRANCH="$queue_branch" RUN_ID="$asking_run" \
     timeout 60 "$script_dir/cancel-started-act.sh" 2>&1)
   status=$?
   set -e
@@ -228,7 +232,7 @@ answers runs "$merge_group_runs"
 refuses runs always "$runs_500"
 run_started
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
-check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
+check "retry_fetch made its five attempts" "$(is "$(reads runs)" 5)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
 # The removal act: merge-group-removed.yaml runs it with the deleted branch in REMOVED_REF. The
@@ -254,7 +258,7 @@ removal_runs() {
 run_removed() {
   set +e
   (cd "$repo_root" && env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
-    GITHUB_SERVER_URL="file://$server" GH_RETRY_SECONDS=0 REMOVED_REF="$removed_ref" "$@" \
+    GITHUB_SERVER_URL="file://$server" REMOVED_REF="$removed_ref" "$@" \
     timeout 60 "$script_dir/cancel-started-act.sh") > "$work/out" 2>&1
   status=$?
   set -e
@@ -320,7 +324,7 @@ cp "$work/out" "$work/act.refs-unread"
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
 check "it says UNKNOWN: read refused, naming the read and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: .*refs/heads/$removed_ref")"
-check "it read the refs at each of gh-read.sh's three attempts" "$(is "$(calls 'git ls-remote')" 3)"
+check "it read the refs at each of retry_fetch's five attempts" "$(is "$(calls 'git ls-remote')" 5)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
 echo "case: removed: a read lists no main"
@@ -375,6 +379,8 @@ run_removed
 cp "$work/out" "$work/act.cancel-403"
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
 check "it names the run" "$(contains "$out" '^::error::.*run 45500000100')"
+check "with gh's words from the ladder's last attempt, not a marker of its block" \
+  "$(contains "$out" '^::error::force-cancel of run 45500000100 failed: gh: Resource not accessible by integration (HTTP 403)$')"
 
 echo "case: removed: merged"
 fresh
@@ -469,7 +475,7 @@ run_report() {
   shift
   set +e
   out=$(cd "$repo_root" && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$server" \
-    GH_RETRY_SECONDS=0 XDG_CACHE_HOME="$work/cache" "$@" \
+    XDG_CACHE_HOME="$work/cache" "$@" \
     timeout 60 "$script_dir/cancel-started-act.sh" report "$from" 2>&1)
   status=$?
   set -e
@@ -585,7 +591,7 @@ echo "case: report: canceller stopped on a spent budget"
 one_cancel
 answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
 printf '%s\n' "::error::the API budget is spent until 2026-11-28T10:10:00Z, past this job's limit at 2026-11-28T10:05:00Z; re-run the job after that time" \
-  "::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref, at every attempt gh-read.sh made, so no run of $removed_ref is cancelled" \
+  "::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref, at every attempt retry_fetch made, so no run of $removed_ref is cancelled" \
   > "$work/act.budget"
 job_log "$work/act.budget" > "$work/logs.body"
 run_report "$since"
@@ -698,14 +704,16 @@ check "it ends green" "$(is "$status" 0)"
 check "the row names the warning as its cause" \
   "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: ##\[warning\]the API budget is spent")"
 
-echo "case: report: slow row with a timeout"
-# The act reads refs under `timeout --verbose 30`, which says so in the log when a read hangs.
+echo "case: report: slow row with an attempt that reached its bound"
+# retry_fetch bounds each attempt of the act's ref reads at 30 s, and says so in the log when one
+# hangs there.
 one_cancel 50
-job_log "$work/act.one-cancel" "timeout: sending signal TERM to command 'git'" > "$work/logs.body"
+hung="the first read of refs/heads/$removed_ref and refs/heads/main: attempt 1 of 5 reached its 30s bound (exit 124); 4 attempts left"
+job_log "$work/act.one-cancel" "$hung" > "$work/logs.body"
 run_report "$since"
 check "it ends green" "$(is "$status" 0)"
-check "the row names the timeout as its cause" \
-  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: timeout: sending signal TERM to command 'git'\$")"
+check "the row names the attempt that reached its bound as its cause" \
+  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: the first read of refs/heads/$removed_ref and refs/heads/main: attempt 1 of 5 reached its 30s bound")"
 
 echo "case: report: slow row without a cause"
 one_cancel 50

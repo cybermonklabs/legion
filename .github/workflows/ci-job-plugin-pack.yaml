@@ -85,6 +85,7 @@ jobs:
     # the Bun install, the Oh My Pi install and the Go build of internal/daemon's test binary,
     # which the cache restore above makes incremental; 30 minutes leaves that setup room on a
     # slow runner and still fails inside the hour.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -96,11 +97,22 @@ jobs:
 
       # The pack: `bun pm pack` runs each plugin's prepack, which builds its bundle from the
       # installed workspace and t.Fatal rather than skips when the pack fails.
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - name: Setup Bun
+        # Cut to fit: other work 165 s (run 47450933848) leaves 27 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 27
         uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 159 s (run 47450933848) leaves 27 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -110,6 +122,11 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        # Cut to fit: other work 167 s (run 47450933848) leaves 27 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 27
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
@@ -124,10 +141,28 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      # The modules the test binary compiles, downloaded once and retried before it
+      # (ci-budgets.md's Retries note; the retried unit is the download, never the build and
+      # never the test). One call: the root go.work binds packages/daemon and packages/envoy, so
+      # a download in packages/daemon reads the root workspace's requirements. 180 s per attempt,
+      # as that note derives; the restore above makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 157 s (run 47450933848) leaves 27 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the Go workspace's modules" 180 -- go -C packages/daemon mod download
+
       # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
       # it (.github/actions/install-omp).
+      # install-omp's own retry arithmetic: its fetch of the release archive,
+      # 5 x 60 + 150 = 450 s -> 8 min.
       - uses: ./.github/actions/install-omp
+        # Fits: other work 164 s (run 47450933848) leaves 27 min.
+        timeout-minutes: 8
 
       # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
       # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
@@ -146,6 +181,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 166 s (run 47450933848) leaves 27 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 27
+        env:
+          STEP_TIMEOUT_MINUTES: 27 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: plugin-pack
@@ -221,6 +262,11 @@ jobs:
       # * The packs of the two Oh My Pi plugins each implementer pane loads.
       # * The claude-envoy build each tester pane loads.
       - name: Setup Bun
+        # Its own retry arithmetic: setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s (the
+        # Budgets note of .github/ci-budgets.md) -> 57 min.
+        # Cut to fit: other work 281 s (run 47450933848) leaves 55 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 55
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
@@ -249,18 +295,36 @@ jobs:
 
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
+        # Its own retry arithmetic: install-jj's two `ci_tools_fetch` calls and its `mise install`
+        # of the jj release, 3416 + 450 = 3866 s (the Budgets note of .github/ci-budgets.md) -> 65
+        # min.
+        # Cut to fit: other work 280 s (run 47450933848) leaves 55 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 55
 
       # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.
       - uses: ./.github/actions/install-omp
+        # Its own retry arithmetic: install-omp's fetch of the release archive, 5 x 60 + 150 = 450 s
+        # -> 8 min.
+        # Fits: other work 280 s (run 47450933848) leaves 55 min.
+        timeout-minutes: 8
 
       # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
+        # Its own retry arithmetic: install-claude-code's `bun add`, 5 x 180 + 150 = 1050 s -> 18
+        # min.
+        # Fits: other work 281 s (run 47450933848) leaves 55 min.
+        timeout-minutes: 18
 
       # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
       # for the reason the action gives.
       - name: Pull the NATS test container images
+        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # (.github/actions/pull-test-images) -> 8 min.
+        # Fits: other work 290 s (run 47470207851) leaves 55 min.
+        timeout-minutes: 8
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -309,6 +373,12 @@ jobs:
           if-no-files-found: warn
 
       - name: Report ci-ok when this job decides a merge-group run
+        # Its own retry arithmetic: the ci-ok report's 2460 s, at the Budgets note's 43 minutes
+        # (.github/ci-budgets.md, "The ci-ok report") -> 43 min.
+        # Fits: other work 283 s (run 47450933848) leaves 55 min.
+        timeout-minutes: 43
+        env:
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         if: always()
         uses: ./.github/actions/ci-ok-report
         with:

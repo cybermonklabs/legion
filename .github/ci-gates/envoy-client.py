@@ -1,5 +1,6 @@
 # The envoy_client filter's gate: what job envoy-client reads.
 GATE = gate("envoy_client", "envoy-client", reads=reads(
+    # pull-test-images sources .github/scripts/ci-retry.sh, which bun_job already lists.
     (".github/actions/pull-test-images/**", at("envoy-client", "Pre-pull the NATS image the credential tests run")),
     ("packages/envoy-client/**", f"{at('envoy-client', 'Typecheck Envoy client')}, test and build in packages/envoy-client"),
     (f"{ENVOY}/scripts/approve/**", at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)") + ": packages/envoy/scripts/approve/tsconfig.json compiles session.ts, scan.ts and dispatch-env.ts"),

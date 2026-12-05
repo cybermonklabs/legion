@@ -1,0 +1,2 @@
+E: Failed to fetch http://127.0.0.1:19124/debian/dists/bookworm/InRelease  503  Service Unavailable [IP: 127.0.0.1 19124]
+E: Some index files failed to download. They have been ignored, or old ones used instead.

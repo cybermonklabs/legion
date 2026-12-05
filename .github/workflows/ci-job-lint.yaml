@@ -45,6 +45,7 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -141,6 +142,11 @@ jobs:
       # which this check reads: a fragment of any other package is rendered nowhere and nothing
       # would report it, so it is refused here, on every pull request.
       - name: Check every changelog fragment belongs to a listed package
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
@@ -208,11 +214,25 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
+      - uses: ./.github/actions/setup-bun
+        # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      # Retried like every install in this workflow (ci-budgets.md's Retries note); 180 s per
+      # attempt, the bound every Bun install of this repository's CI carries
+      # (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod, against at most
+      # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its floor: 7-day max 10 s (job 141806039396) + ladder 429.5 s -> 8 min, above the 5 min
+        # other work 1446 s (run 46694859222) leaves.
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
@@ -231,10 +251,18 @@ jobs:
       # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
       # difference here is what a reader's own `bun install` would write.
       - name: Check bun.lock agrees with the workspace manifests
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its floor: 7-day max 5 s (job 143139091468) + ladder 429.5 s -> 8 min, above the 5 min
+        # other work 1454 s (run 46694859222) leaves.
+        timeout-minutes: 8
         run: |
-          bun install --lockfile-only
+          . .github/scripts/ci-retry.sh
+          # Retried as the frozen install above is, and bounded by the same measurement: this
+          # resolve-only run reads the same manifests and installs nothing, so it cannot cost
+          # more than that install's 20.70 s cold reading.
+          retry_fetch "the lockfile the manifests imply" 180 -- bun install --lockfile-only >&2
           if ! git diff --exit-code bun.lock; then
-            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing" >&2
             exit 1
           fi
 
@@ -268,6 +296,23 @@ jobs:
       # packages/dispatch's `bun run lint` does.
       - name: Refuse an editor library imported in the dashboard outside its editor widget module
         run: bun packages/dispatch/web/scripts/check-editor-imports.ts
+
+      # The modules the step below builds from: its test runs `go build ./natsversion/cmd/natsfloor`
+      # in packages/envoy, and natsversion imports nats.go. Downloaded once and retried before that
+      # build (ci-budgets.md's Retries note; the retried unit is the download, never the build), on
+      # every change, as that step runs: the download further down runs only on the notices step's
+      # condition, as the go-notices restore above does, so a run without it restores no module
+      # cache before this. One call in packages/envoy for packages/envoy's own go.work, which is
+      # the workspace `natsfloor` builds in.
+      # 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: Download the Go modules the NATS floor's command builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 1445 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
 
       # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
       # floor, so a live proof that starts one, and a script or page that installs one, must name
@@ -305,6 +350,28 @@ jobs:
       - name: Check each image stage copies every file its Bun builds read
         run: .github/scripts/check-image-build-inputs.sh
 
+      # The modules the release-paths check and the notices step load for every release target,
+      # downloaded once and retried before both (ci-budgets.md's Retries note; the retried unit is
+      # the download, never the build). It runs on the two steps' own condition, so a run that
+      # skips them downloads nothing. Three calls, one for each workspace the notices step builds
+      # in: the root go.work (packages/daemon), packages/envoy's own go.work and
+      # packages/envoy/infra's own go.work.
+      #
+      # 180 s per attempt, as ci-budgets.md's Retries note derives. The cache restored above
+      # makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
+        # Cut to fit: other work 1441 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+          retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
+
       # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
       # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
       # legion, and holds release.yaml's LEGION_VERSION_ARGS to every package of this repository
@@ -325,6 +392,13 @@ jobs:
       # the notices step.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        # why: .github/ci-notes/ci-job-lint.md#the-version-path-check-and-its-two-runs-of-release-pushsh
+        # 2 x 2700 = 5400 s -> 91 min.
+        # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/check-legion-release-paths.sh
 
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
@@ -347,6 +421,13 @@ jobs:
       # step restores: one script, so the fill cannot warm anything but what this step builds.
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
+        # 132 + 1050 + 2700 = 3882 s -> 65 min.
+        # Its floor: 7-day max 721 s (job 145092780015) + ladder 188.9 s -> 16 min, above the 7 min
+        # other work 1348 s (run 46694859222) leaves.
+        timeout-minutes: 16
+        env:
+          STEP_TIMEOUT_MINUTES: 16 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
@@ -412,7 +493,12 @@ jobs:
       - name: Post the quality-report check on the pull request's head
         if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
+        # 5 x 30 + 150 = 300 s -> 6 min.
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_NAME: quality-report
@@ -432,6 +518,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 1454 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint
@@ -444,6 +536,7 @@ jobs:
   # deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -460,6 +553,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 31 s (run 47321750565) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint

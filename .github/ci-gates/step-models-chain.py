@@ -32,6 +32,7 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     (".github/actions/install-claude-code/**", at(STEP_MODELS_CHAIN_JOB, "./.github/actions/install-claude-code")),
     (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
                          "the chain's tester panes run"),
+    # pull-test-images sources .github/scripts/ci-retry.sh, which bun_job already lists.
     (".github/actions/pull-test-images/**", at(STEP_MODELS_CHAIN_JOB, "Pull the NATS test container images")),
     (f"{DAEMON}/internal/testnats/nats.go", f"{at(STEP_MODELS_CHAIN_JOB, 'Pull the NATS test container images')} "
                                             f"const Image, the image of the package's own broker"),

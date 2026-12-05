@@ -44,6 +44,7 @@ env:
 jobs:
   dispatch-ui:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 17
     env:
       JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -51,8 +52,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 431 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 427 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -126,6 +140,12 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 433 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-ui
@@ -138,15 +158,29 @@ jobs:
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
     # This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 273 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 10
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 270 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 10
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       # The suites below read some of contracts' values through plain Node resolution rather than
       # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts
       # spawns Playwright, whose own resolution reads contracts' built dist/. Without this step
@@ -199,7 +233,10 @@ jobs:
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        timeout-minutes: 1
+        # Its own retry arithmetic: two `ci_tools_curl` packages at 8 x 10 + 127 = 207 s each, 414 s
+        # (.github/actions/install-zsh) -> 7 min.
+        # Fits: other work 257 s (run 47450933848) leaves 10 min.
+        timeout-minutes: 7
         uses: ./.github/actions/install-zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
@@ -236,6 +273,12 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 275 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 10
+        env:
+          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-ui

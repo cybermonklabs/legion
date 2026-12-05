@@ -27,9 +27,11 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
-# The forced-order steps of plain leg 2.
+# The forced-order steps of plain leg 2. Each go test cites the step that reads the hooked
+# nats-server trees first (forced-order.sh -download), which starts no go test of its own.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
-    DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE)
+    DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE,
+    download=DAEMON_FORCED_ORDER_DOWNLOAD_STEP)
 GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
@@ -107,6 +109,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ("packages/pi-envoy/package.json", "`scripts/e2e/stage1-skeleton.sh#jq '{name, version}'` copies its name and version "
                                        "into the pi-envoy plugin the proof's home holds"),
     (".github/actions/install-uv/**", at(DAEMON_PLAIN_LEGS_JOB, "./.github/actions/install-uv", DAEMON_FILE)),
+    # install-tmux and pull-test-images source .github/scripts/ci-retry.sh, which go_modules already lists.
     (".github/actions/install-tmux/**",
      f"{at(DAEMON_PLAIN_LEGS_JOB, 'Install tmux', DAEMON_FILE)} and "
      f"{at(DAEMON_RACE_LEGS_JOB, 'Install tmux', DAEMON_FILE)}"),
@@ -128,7 +131,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
-  + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE)
+  + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE) + go_modules(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + install_gotestsum(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE))
 GATE = with_reads(GATE, [

@@ -5,7 +5,9 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
     (f"{SCRIPTS}/runner-shutdown.sh",
      "`.github/scripts/ci-ok.sh#$script_dir/runner-shutdown.sh` sources it, and the harness drives it with a stand-in gh: it is what reads "
      "a failure the platform caused off this run's check runs"),
-    (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it for its bounded gh reads"),
+    *ci_retry("runner-shutdown.sh sources it from its own directory for the retry its gh reads go through"),
+    (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it from its own directory for "
+                              "the wait for a rate limit its composed reads run through"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok.test.sh#ci-ok-classes.sh` reads ci-ok's classes off ci.yaml through it "
      "for the cases of the jobs split into legs"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),

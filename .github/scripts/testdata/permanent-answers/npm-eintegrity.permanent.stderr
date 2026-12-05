@@ -1,0 +1,4 @@
+npm warn tarball tarball data for is-number@http://127.0.0.1:47077/is-number/-/is-number-7.0.0.tgz (sha512-ZeFrHZ68aOi2Lxmq1J347fULAMQmdZv1IXnPUJqdeyohmNzsQxY+627sOvKqry/OgAE+6kinOCjN+vtOH6ZeMw==) seems to be corrupted. Trying again.
+npm warn tarball tarball data for is-number@http://127.0.0.1:47077/is-number/-/is-number-7.0.0.tgz (sha512-ZeFrHZ68aOi2Lxmq1J347fULAMQmdZv1IXnPUJqdeyohmNzsQxY+627sOvKqry/OgAE+6kinOCjN+vtOH6ZeMw==) seems to be corrupted. Trying again.
+npm error code EINTEGRITY
+npm error sha512-ZeFrHZ68aOi2Lxmq1J347fULAMQmdZv1IXnPUJqdeyohmNzsQxY+627sOvKqry/OgAE+6kinOCjN+vtOH6ZeMw== integrity checksum failed when using sha512: wanted sha512-ZeFrHZ68aOi2Lxmq1J347fULAMQmdZv1IXnPUJqdeyohmNzsQxY+627sOvKqry/OgAE+6kinOCjN+vtOH6ZeMw== but got sha512-EtdQkbHD0uF6zZMGLyHxGLY6dnOGbdZSwXpCMIVYZV/4o938Egm4ippFADRFeNfLunj6eQWEUrRhTZLZNLX/cA==. (242 bytes)

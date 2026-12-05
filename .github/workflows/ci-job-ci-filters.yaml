@@ -32,6 +32,7 @@ env:
 jobs:
   ci-filters:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -48,12 +49,29 @@ jobs:
       - name: Check every CI filter matches every file its job reads
         run: .github/scripts/check-ci-filters.sh
 
+      # The Go modules that testcontainers_links.py lists in packages/daemon (root go.work) and
+      # packages/envoy (packages/envoy's own go.work), downloaded once and retried before it
+      # (ci-budgets.md's Retries note). Here rather than before the filter check above, whose go
+      # list runs with GOPROXY=off over an empty module cache of its own and reads none of them.
+      # 180 s per attempt, as that note derives.
+      - name: Download the Go modules this job builds
+        if: ${{ !cancelled() }}
+        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
+        # -> 36 min.
+        # Cut to fit: other work 100 s (run 47321750565) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the root workspace's Go modules" 180 -- go mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+
       # testcontainers-go's package init reads every process on the machine at each start of a
       # binary that links it, so no command and no test binary that starts itself may link it
       # (the script's header says which binaries those are and why). Here because this job runs
       # on every change to Go code or a module file and already lists both modules. Unlike the
-      # check above it lists with the module cache go fills as it needs, since a chain through a
-      # third-party package is part of what it reads.
+      # filter check above it lists with the module cache go fills as it needs, since a chain
+      # through a third-party package is part of what it reads.
       - name: Check no command or self-starting test binary links testcontainers-go
         if: ${{ !cancelled() }}
         run: .github/scripts/testcontainers_links.py
@@ -79,6 +97,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 122 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 7
+        env:
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: ci-filters

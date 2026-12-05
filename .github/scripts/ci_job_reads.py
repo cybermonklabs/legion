@@ -68,7 +68,7 @@ covers them, not that they are complete.
 Until the change that moved them, GATES, RULES and EXCLUDED were literal lists in this module and
 the filters a committed file, .github/ci-filters.yaml; until a later change, TAG_RUNS was a list
 here too and SHARED_FILE mapped each job that calls another job's file. A branch made before keeps
-them in its copy of this module when it merges main; .github/scripts/ci-reads-convert moves what
+them in its copy of this module when it merges main; .github/scripts/ci-reads-convert.py moves what
 the branch added to the first three into the gate files and //ci: lines,
 .github/scripts/ci-router-carry its TAG_RUNS entries into their gate files, and this module
 refuses to load while it still binds one of those names.
@@ -105,6 +105,47 @@ CI = ".github/workflows/ci.yaml"
 DOCS_SITE = ".github/workflows/docs-site.yaml"
 BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
 BROWSER_NIGHTLY = ".github/workflows/dispatch-browser-nightly.yaml"
+# The one retry every download of this repository's CI goes through (dispatch://INFRA-1545, R1):
+# a workflow step sources it and calls its retry_fetch, and so does
+# .github/scripts/mirror-ci-images.sh. A job that fetches anything reads it, so its gate declares
+# it and the changes job's filter for that gate names it.
+CI_RETRY = ".github/scripts/ci-retry.sh"
+# The stop-commands library ci-retry.sh sources, or that a caller under sh sources just before it:
+# retry_fetch runs each attempt inside its block (dispatch://INFRA-1545, round 54). Whatever reads
+# the helper reads the library too, so a gate declares the two together through ci_retry below,
+# and each filter that names the helper names the library beside it.
+CI_LOG_GUARD = ".github/scripts/ci-log-guard.sh"
+
+
+def ci_retry(why):
+    """The reads of a site that reads CI_RETRY, for `why`: the helper, and CI_LOG_GUARD with it."""
+    return ((CI_RETRY, why),
+            (CI_LOG_GUARD, f"{CI_RETRY} sources it from its own directory where ci_log_block_open is not yet defined, "
+                           "or a caller under sh just before it: retry_fetch runs each attempt inside its stop-commands block"))
+
+
+# The step every ci.yaml job that runs a go command carries, after its Go module cache restore
+# and before its first Go step: `go mod download` of the module directories it builds in, through
+# the helper above, so the retried unit is the download and never the build or the test.
+# `mod` is not one of the verbs ci_filter_coverage.py's GO_COMMAND matches, so the step claims no
+# Run of its own.
+GO_DOWNLOAD_STEP = "Download the Go modules this job builds"
+# The jobs that prove the retry against the fault it answers (dispatch://INFRA-1545, T7): the
+# fault, the rig that puts one in front of one step or one image build at a time, and the steps
+# their gates cite. The worker image's build and the Envoy and held-port images' apk runs each have
+# a matrix job of their own beside download-retry-images (together the builds exceed a hosted
+# runner's 360 minutes), and all three read the one images input.
+FAULT_PROXY = ".github/scripts/ci-fault-proxy.py"
+RETRY_RIG = ".github/scripts/download-retry-proof.sh"
+RETRY_JOB = "download-retry"
+IMAGES_JOB = "download-retry-images"
+IMAGES_APK_JOB = "download-retry-images-apk"
+IMAGES_WORKER_JOB = "download-retry-images-worker"
+RETRY_FIRST_PROXY = "Start the recovering fault for install-changie on github.com"
+RETRY_FIRST_REPORT = "What install-changie's curl did under the recovering fault on github.com"
+RETRY_GO_STEP = "Download packages/envoy's Go modules under the recovering fault on proxy.golang.org"
+IMAGES_WORKER_STEP = "Build the worker image under the recovering fault"
+IMAGES_WORKER_STAMP_STEP = "Read the contract entries' merge order"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
 
 
@@ -141,10 +182,11 @@ def at(job, step, workflow=""):
     return at_in(job, step, workflow or job_file(job))
 
 
-def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
+def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow="", called_job=""):
     """A gate, whose job holds its steps in its own called file unless another file is named.
     The job is ci.yaml's, which keeps the `if:` the filter gates whichever file holds the
-    steps.
+    steps; `called_job` names the one job of that file a gate on a lane of it gates, which an
+    `if:` of its own tests through an input (ci-job-download-retry.yaml's two lanes).
 
     Every such gate reads three files: ci.yaml, where every job's `if:` is (CI_SELF), the file
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
@@ -156,7 +198,7 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
-    return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
+    return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job), called_job)
 
 
 def targets(path: str, key: str) -> list:
@@ -335,9 +377,10 @@ def setup_bun(job, workflow=""):
     sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
-        (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
-                         "oven-sh/setup-bun installs the version bun-version-file names, and the steps bun-already-here "
-                         "and bun-second-source read the version it pins to tell a Bun of that version from any other"),
+        (".bun-version", "`.github/actions/setup-bun/action.yml#bun-pin`, `.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
+                         "the bun-pin step reads it into the bun cache key, oven-sh/setup-bun installs the version "
+                         "bun-version-file names, and the steps bun-already-here and bun-second-source read the "
+                         "version it pins to tell a Bun of that version from any other"),
         (".github/ci-tools.yaml", "`.github/actions/setup-bun/action.yml#bun-second-source`, `.github/actions/setup-bun/action.yml#ci_tools_fetch_fallback` and `.github/actions/setup-bun/action.yml#ci_tools_verify`: "
                                   "the bun-second-source step chooses the bun row of this runner's build variant, "
                                   "ci_tools_fetch_fallback fetches that row's second source where no Bun of the pinned "
@@ -355,6 +398,7 @@ def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
     Pass the step's name if its run text is not the bare install command."""
     install = at(job, install_step, workflow)
     return setup_bun(job, workflow) + reads(
+        *ci_retry(f"{install} sources it: the install retries through retry_fetch"),
         ("package.json", f"{install} reads the root manifest, `package.json#workspaces` and `package.json#patchedDependencies`"),
         ("bun.lock", f"{install} reads the lockfile to install the versions it records"),
         ("patches/**", f"{install} applies the patches `package.json#patchedDependencies` names"),
@@ -363,6 +407,12 @@ def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
         *[(f"{w}/package.json", f"{install}: `package.json#workspaces` lists {w}; a frozen install reads every workspace manifest")
           for w in WORKSPACES],
     )
+
+
+def go_modules(job, workflow=""):
+    """The retry helper, read by the step that downloads a job's Go modules before its first Go
+    step. A job whose bun_job already declares it needs no second entry."""
+    return reads(*ci_retry(f"{at(job, GO_DOWNLOAD_STEP, workflow)} sources it"))
 
 
 # The module that defines the record and checks whether a run's record is whole.
@@ -397,11 +447,13 @@ def install_jj(job, workflow=""):
         (f"{DAEMON}/docker/worker.Dockerfile", "`.github/actions/install-jj/action.yml#jj_tool` reads ARG JJ_TOOL, the tool spec mise installs"),
         (".github/ci-tools.yaml", "`.github/actions/install-jj/action.yml#ci_tools_fetch` and `.github/actions/install-jj/action.yml#ci_tools_verify`: ci_tools_fetch "
                                   "installs the archive of the mise row, or of mise-aarch64 on an arm64 runner, and "
-                                  "ci_tools_verify holds the jj binary to the digest of the jj row or of jj-aarch64, "
-                                  "whichever source served it"),
+                                  "its two ci_tools_verify calls hold the jj binary to the digest of the jj row or of "
+                                  "jj-aarch64, whichever source served it"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-jj/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "source it: ci_tools_fetch installs mise, ci_tools_fetch_fallback reads the jj row's "
                                         "second source and ci_tools_verify checks the binary"),
+        *ci_retry("`.github/actions/install-jj/action.yml#Install the worker image's jj` sources it and retries `mise install` "
+                  "through it in front of that second source, since a release asset that fails one fetch is a flap and not the outage a copy answers"),
     )
 
 
@@ -760,6 +812,24 @@ grant=$(../../{TAGGED_TESTS} natslive ./natsgrant)
 {gotestsum_prefix('natslive-natsgrant', verbose=True)} -count=1 -timeout 5m -tags natslive -run "$grant" -v ./natsgrant/
 edge=$(../../{TAGGED_TESTS} natslive ./cmd/listener)
 {gotestsum_prefix('natslive-listener', verbose=True)} -count=1 -timeout 10m -tags natslive -run "$edge" -v ./cmd/listener/"""
+INFRA_LIVE_TOOLS_STEP = "Download the tools envoy-infra's live tests run"
+# The four tools those live tests run, each a `go install module@version`: that form builds
+# from the named module's own go.mod and compiles nothing of this repository, so the entry
+# claims the step's every go line and gives the job no read of its own. The step is pinned as
+# text, so an edit of it comes back here. Each `\\` is the step's own backslash continuation: a
+# lone `\` ending a line of this string is Python's, which joins the two lines, and the pin is
+# compared line by line with the step's script (pin_difference in ci_filter_coverage.py).
+INFRA_LIVE_TOOLS_SCRIPT = """\
+. .github/scripts/ci-retry.sh
+mkdir -p "$RUNNER_TEMP/live-tools"
+cd packages/envoy/infra
+export GOBIN="$RUNNER_TEMP/live-tools" GOWORK=off
+retry_fetch "helm v3.20.2" 180 -- go install helm.sh/helm/v3/cmd/helm@v3.20.2
+retry_fetch "nats-server v2.15.1" 180 -- go install github.com/nats-io/nats-server/v2@v2.15.1
+retry_fetch "the config reloader v0.24.0" 180 -- \\
+  go install github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0
+retry_fetch "the nats exporter v0.20.2" 180 -- \\
+  go install github.com/nats-io/prometheus-nats-exporter@v0.20.2"""
 # One call per package, never one union -run over the three: a name an untagged test of one
 # package shares with a natslive test of another would then run a second time unremarked. The
 # step runs the three at once through scripts/natslive.sh, which takes them as its arguments, so
@@ -818,6 +888,7 @@ AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fu
 AIRLOCK_BUILD_STEP = "Build the Lean model"
 AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
 AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
+AIRLOCK_TOOLCHAIN_STEP = "Install the Lean toolchain lean-toolchain names"
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and
@@ -938,8 +1009,12 @@ ENVOY_FORCED_ORDER_PKGS = {
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
-# case, and three interleaved streams. The summary case runs go test -race in a temporary module
+# The step before each job's forced-order steps that runs forced-order.sh -download, under the
+# retry, for every nats-server version those steps hook.
+DAEMON_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
+ENVOY_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
+# The harness runs thirteen cases before envoy-go-race's forced-order steps: five refusals, four
+# -download cases, a summary case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
 # The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
 FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
@@ -953,11 +1028,19 @@ def forced_order_step(server, of=""):
     return f"Forced-order tests {of}on the hooked nats-server " + (f"v{server}" if server else "the module links")
 
 
-def forced_order_run(job, step, workdir, pkgs, workflow=""):
+def forced_order_run(job, step, workdir, pkgs, workflow="", download=""):
     """The go test forced-order.sh starts in `job`'s `step`, over `pkgs` of the module at `workdir`,
     in `workflow` when the job's steps are not in its own called file (daemon-go-legs', in
-    ci-job-daemon-go.yaml)."""
-    return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, f"run by {at(job, step, workflow)}", workdir, pkgs,
+    ci-job-daemon-go.yaml). `download` names the step of that job that runs the script with
+    -download first: that run makes the script's checks, reads the hooked nats-server's tree,
+    hooks a copy, replaces nats-server with it and downloads every module of that build with
+    go mod download all, and starts no go test, so
+    the go test the tree serves is the Run that cites it (rule 4's script half)."""
+    started_by = f"run by {at(job, step, workflow)}"
+    if download:
+        started_by += (f", on the nats-server tree {at(job, download, workflow)} reads with "
+                       f"forced-order.sh -download, which starts no go test")
+    return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, started_by, workdir, pkgs,
                       tags="odatrace", race=True)
 
 
@@ -966,12 +1049,13 @@ def forced_order_reads(job, step, workflow=""):
                  (FORCED_ORDER_HOOKS, f"{FORCED_ORDER}, run by {at(job, step, workflow)}, patches nats-server with them"))
 
 
-def forced_order_steps(job, pkgs_by_server, workdir, of="", workflow=""):
+def forced_order_steps(job, pkgs_by_server, workdir, of="", workflow="", download=""):
     """The runs and the reads of `job`'s forced-order steps, one per nats-server key of
     `pkgs_by_server` (forced_order_step, with `of`), each over that key's packages of the module
-    at `workdir`, in `workflow` when the job's steps are not in its own called file."""
+    at `workdir`, in `workflow` when the job's steps are not in its own called file. `download`
+    names the step that runs the script with -download first (forced_order_run says what it reads)."""
     steps = {forced_order_step(server, of): pkgs for server, pkgs in pkgs_by_server.items()}
-    return ([forced_order_run(job, step, workdir, pkgs, workflow) for step, pkgs in steps.items()],
+    return ([forced_order_run(job, step, workdir, pkgs, workflow, download) for step, pkgs in steps.items()],
             [read for step in steps for read in forced_order_reads(job, step, workflow)])
 
 
@@ -2755,10 +2839,20 @@ BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first atte
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
+# The visual job's build of the four commands its stack starts, outside its browser step's
+# budget (dispatch://INFRA-1545, round 37): the server as e2e/run-server.sh builds it and the
+# broker's three as e2e/run-broker.sh builds them, to the paths those scripts write, so each
+# script's own build inside the browser step finds its binary current. Pinned whole, since the
+# lines carry an `-o`, which the simple form does not reduce.
+BROWSER_VISUAL_BUILD = "Build the visual stack's Dispatch server and broker"
+BROWSER_VISUAL_BUILD_SCRIPT = """\
+mkdir -p out/dispatch-e2e-broker
+go build -o ./dispatch-e2e ./cmd/dispatch
+go build -o out/dispatch-e2e-broker/ ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+go build -o out/dispatch-e2e-broker/broker ./cmd/cipherd"""
 # The visual job's own step, which runs e2e/visual-run.sh: that script seeds on the host, where
-# `packages/dispatch/e2e/run-server.sh#go build` of the Dispatch server has already run, and then runs Playwright
-# in the pinned container. That build compiles ./cmd/dispatch, which the multiprocess job's
-# pinned build step in the gate below names already, so this job adds no command of its own.
+# e2e/run-server.sh's and e2e/run-broker.sh's builds find the binaries the build step above made
+# current, and then runs Playwright in the pinned container.
 BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
 # The steps that run the browser suite, named together wherever a Run or a read cites the
 # whole suite: one list, so a step renamed above reaches every citation of it. It is declared
@@ -2819,12 +2913,23 @@ CHECK_STEP = "Check every CI filter matches every file its job reads"
 TC_LINKS_STEP = "Check no command or self-starting test binary links testcontainers-go"
 ACTIONLINT_STEP = "Check every workflow file with actionlint"
 GUIDES_STEP = "Check the guides' semantic line breaks"
-COPY_STEP = "Copy every image the package does not hold"
+# Both copies split their rows into parts (.github/ci-budgets.md, "The ci-images job's ceiling
+# and the tool copy"): three parts for the image copy, and three parts per machine for the tool
+# copy; the blob check below stays one step per machine.
+COPY_STEPS = tuple(
+    f"Copy every image the package does not hold (part {part} of 3)"
+    for part in (1, 2, 3)
+)
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
-TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
+TOOL_COPY_STEPS = tuple(
+    f"Fill the copy of every {machine} tool asset the package does not hold (part {part} of 3)"
+    for machine in ("x86_64", "aarch64")
+    for part in (1, 2, 3)
+)
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
-TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
+TOOL_BLOB_STEP = "Check the package holds the blob of every x86_64 mirrored row"
+TOOL_BLOB_ARM_STEP = "Check the package holds the blob of every aarch64 mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
@@ -2913,6 +3018,41 @@ GUIDE_LAYOUT_READS = reads(
 # so its on.push.paths stands in for the docs filter on main.
 PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
 
+# The two lanes of ci.yaml's download-retry job, each in .github/workflows/ci-job-download-retry.yaml
+# and gated by an input of its own (dispatch://INFRA-1545, T7; the gates below say why each declares
+# the machinery alone). download-retry runs each real site under .github/scripts/ci-fault-proxy.py,
+# and download-retry-images, download-retry-images-apk and download-retry-images-worker build the
+# four Dockerfiles under the same fault: the Envoy, held-port, `browser` and `browser-apt` runs in
+# the first, Envoy's and held-port's alpinelinux.org runs in the second as the legs of its matrix,
+# and the worker image in the third once for each leg of its matrix.
+RETRY_FILE = job_file(RETRY_JOB)
+RETRY_SITE_READS = reads(
+    *ci_retry(f"{at(RETRY_JOB, RETRY_GO_STEP)} and every other faulted site written as a run: step "
+              f"source it and call retry_fetch"),
+    (FAULT_PROXY, f"{at(RETRY_JOB, RETRY_FIRST_PROXY)} and every other proxy step of the job run it"),
+    (RETRY_RIG, f"{at(RETRY_JOB, RETRY_FIRST_PROXY)} starts the proxy with it and "
+                f"{at(RETRY_JOB, RETRY_FIRST_REPORT)} reads its log with it"),
+    (".github/scripts/ci-tools.sh", "install-changie sources it, and under the CI_RETRY_ATTEMPT_LOG its two recover runs set, "
+                                    f"ci_tools_curl writes the attempt log {at(RETRY_JOB, RETRY_FIRST_REPORT)} and its twin "
+                                    "read which attempt passed from"),
+    (".github/actions/setup-bun/**", at(RETRY_JOB, "./.github/actions/setup-bun")),
+    (".github/actions/install-changie/**", at(RETRY_JOB, "./.github/actions/install-changie")),
+    (".github/actions/install-claude-code/**", at(RETRY_JOB, "./.github/actions/install-claude-code")),
+    (".github/actions/install-omp/**", at(RETRY_JOB, "./.github/actions/install-omp")),
+)
+RETRY_IMAGE_READS = reads(
+    (f"{DAEMON}/docker/worker.Dockerfile", f"{at(IMAGES_WORKER_JOB, IMAGES_WORKER_STEP, RETRY_FILE)} builds it"),
+    (f"{ENVOY}/docker/Dockerfile", f"{at(IMAGES_JOB, 'Build the Envoy image under the recovering fault', RETRY_FILE)} builds it, and "
+                                   f"{at(IMAGES_JOB, 'Build the smoke image the held-port wrapper takes as its base, with no proxy', RETRY_FILE)} builds it unfaulted first"),
+    (f"{ENVOY}/infra/host/heldportwrapper/Dockerfile", f"{at(IMAGES_JOB, 'Build the held-port image under the recovering fault', RETRY_FILE)} builds it"),
+    (".github/docker/browser.Dockerfile", f"{at(IMAGES_JOB, 'Build the browser image under the recovering fault', RETRY_FILE)} builds it"),
+    (FAULT_PROXY, f"{at(IMAGES_WORKER_JOB, 'Start the recovering fault for the worker image build', RETRY_FILE)} and every "
+                  f"other image build's proxy step run it, bound to the docker bridge"),
+    (RETRY_RIG, f"{at(IMAGES_WORKER_JOB, IMAGES_WORKER_STEP, RETRY_FILE)} builds through it"),
+    ("scripts/daemon-contract-order.sh", f"{at(IMAGES_WORKER_JOB, IMAGES_WORKER_STAMP_STEP, RETRY_FILE)} runs it for the "
+                                         f"stamp the worker image's build refuses to build without"),
+)
+
 
 def browser_gate(filter, job):
     """The gate of ci.yaml's dispatch-browser or dispatch-browser-pr job, two of ci.yaml's three
@@ -2943,11 +3083,11 @@ def browser_gate(filter, job):
     # container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so a
     # script Run here would fall to reading every Go file of the repository. It costs this
     # filter nothing. Those two jobs run no go command at all - run-server.sh and run-broker.sh
-    # execute the binaries the first entry below builds - and the scripts the multiprocess job
-    # and the visual job still start compile closures this filter already carries:
-    # run-server.sh, which both of them start, builds ./cmd/dispatch, which the multiprocess
-    # job's own pinned build step below names, and run-signin-issuer.sh builds
-    # ./cmd/dev-oidc-issuer, which that first entry names. No job's e2e/harness-postgres.ts runs
+    # execute the binaries the first entry below builds - and the scripts the multiprocess job,
+    # the embedder job and the visual job still start compile closures this filter already
+    # carries: run-server.sh, which each of them starts, builds ./cmd/dispatch, which each job's
+    # own pinned build step below names, and run-signin-issuer.sh builds ./cmd/dev-oidc-issuer,
+    # which that first entry names. No job's e2e/harness-postgres.ts runs
     # a go command in CI: each job that starts stacks there hands it the connection limit that
     # a pinned step below reads.
     gate_ = gate(filter, job, exact=[
@@ -2987,6 +3127,16 @@ def browser_gate(filter, job):
         # lane because this check looks a step up by name across the workflow.
         pinned_step(BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
             (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+        ], workflow=BROWSER_SITE),
+        # The visual job builds the server and the broker's three commands once, before its
+        # timed browser step, so e2e/run-server.sh's and e2e/run-broker.sh's builds inside that
+        # step find all four current (dispatch://INFRA-1545, round 37). Two go commands, each
+        # named by the closure it compiles.
+        pinned_step(BROWSER_VISUAL, BROWSER_VISUAL_BUILD, ENVOY, BROWSER_VISUAL_BUILD_SCRIPT, [
+            (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+            (ENVOY, BROKER_PKGS,
+             "go build -o out/dispatch-e2e-broker/ of the real broker, its dev OIDC issuer and the seeding step",
+             {"mode": "build"}),
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
@@ -3082,9 +3232,19 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_VERDICT_STEP, BROWSER_MERGE)} runs it to fail the job on an "
          "upstream result that is neither success nor skipped and on a failed row in the "
          "merged report"),
-        (".github/scripts/gh-read.sh",
-         "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the merge job's read of its own attempt's "
-         "jobs takes its retry ladder, and the blobs-refused mode makes no request"),
+        *ci_retry(
+            "dispatch-browser-run-reads.sh sources it from its own directory, so the merge job's read "
+            "of its own attempt's jobs retries, and the blobs-refused mode makes no request; and "
+            "dispatch-browser-fetch-artifact.sh sources it from its own directory, so "
+            f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} "
+            "retry the binaries' artifact list and zip, and "
+            + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
+                        (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
+            + " the dashboard's"),
+        (f"{SCRIPTS}/gh-read.sh",
+         "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it from its own directory and "
+         "runs the merge job's read of its own attempt's jobs through its gh_wait_reset, and "
+         f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} prices its margin for that read"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),

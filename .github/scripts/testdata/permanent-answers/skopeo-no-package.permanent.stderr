@@ -1,0 +1,1 @@
+time="2026-12-04T15:44:22Z" level=fatal msg="Error parsing image name \"docker://ghcr.io/cybermonklabs/no-such-package-infra-7846@sha256:0000000000000000000000000000000000000000000000000000000000000000\": Requesting bearer token: invalid status code from registry 403 (Forbidden)"

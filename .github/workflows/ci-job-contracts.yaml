@@ -23,6 +23,7 @@ on:
 jobs:
   contracts:
     runs-on: ubuntu-24.04-arm
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -30,14 +31,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 108 s (run 46657309286) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 54 s (run 47450933848) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - name: Typecheck contracts
         run: bun run typecheck
         working-directory: packages/contracts
       # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Cut to fit: other work 107 s (run 46657309286) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
       - name: Test contracts
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/contracts
@@ -53,6 +72,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 110 s (run 46657309286) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        env:
+          STEP_TIMEOUT_MINUTES: 8 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: contracts

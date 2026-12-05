@@ -1,5 +1,5 @@
 """The two text steps both carries of an old table of .github/scripts/ci_job_reads.py take
-(ci-reads-convert, which moves GATES, RULES and EXCLUDED, and ci-router-carry, which moves TAG_RUNS
+(ci-reads-convert.py, which moves GATES, RULES and EXCLUDED, and ci-router-carry, which moves TAG_RUNS
 and SHARED_FILE): the module's text without the old tables, and a merge of the branch's text with
 main's over the merge base's, through `git merge-file`.
 """

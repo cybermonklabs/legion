@@ -10,10 +10,20 @@
 # labels (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 #
 # The held-back set is read, not listed here, and read apart from the label terms it tests: the
-# outputs a merge group turns on and an unlabelled pull request holds false, every paths filter
-# saying yes in both. A read that finds none fails, since every case below would then pass over
-# nothing. Two copies of ci.yaml, each with one label literal broken, show that a broken term
-# fails its case rather than leaving the set.
+# outputs a pull request holds back without a label, each found by the label read in its
+# expression's text, every paths filter saying yes. A read that finds none fails, since every case
+# below would then pass over nothing. Each of them is on in a merge group. Two copies of ci.yaml,
+# each with one label literal broken, show that a broken term fails its case rather than leaving
+# the set.
+#
+# The three outputs that select the four fault-lane jobs, download_retry, download_retry_sites and
+# download_retry_images, read no label and no filter: each is true on a dispatch given
+# `download-retry=true`, of a branch, of main and beside every-job, and false on every other run,
+# whatever its paths or its labels say: a pull request labelled lane:download_retry, an approval's
+# run, a merge group, a push, a scheduled run, and a dispatch without that input, every-job alone
+# among them
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+# Copies of ci.yaml with one of them written another way show that each case fails without it.
 #
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
 # changes job's own steps and the workflow's own `concurrency:`
@@ -27,8 +37,9 @@
 # never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
 # step alone, at a tag or a branch, and is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-# A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
-# its run id, never cancelled
+# A scheduled run selects every job a merge group can run (every selecting output but the three
+# hand-run ones) whatever the filters say, and is a group of its own, keyed on its run id, never
+# cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 # Copies of ci.yaml with one of those terms broken, or the two steps swapped, show
 # that each case fails without it.
@@ -158,7 +169,7 @@ got=$(outputs --event pull_request --label "lane:${held[0]}" --verdict "${held[0
 check "${held[0]} stays false when its filter says no" "$(is "$(value "$got" "${held[0]}")" false)"
 
 echo "case: a label that names no held-back output turns on nothing"
-for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci; do
+for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci lane:download_retry; do
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
@@ -363,7 +374,8 @@ check "a pull request with no label: the script exits 0" "$(is "$said_status" 0)
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
 check "  and all ${#held[@]} say their paths matched and that they do not run on this head" \
   "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
-check "  in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
+check "  all ${#held[@]} in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
+check "  and none for download-retry, which no label holds back" "$(is "$(lines_with 'download-retry')" 0)"
 check "  naming full-ci nowhere, since it runs nothing" "$(is "$(lines_with 'full-ci')" 0)"
 check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race
@@ -378,8 +390,16 @@ check "  and all ${#held[@]} say they do not run on this head, as without it" \
   "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
 check "  naming full-ci nowhere" "$(is "$(lines_with 'full-ci')" 0)"
 statement_of "$ci_yaml" merge_group
-check "a merge group: every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  and all ${#held[@]} run there" "$(is "$(lines_with ': runs on this merge_group run: its paths matched')" "${#held[@]}")"
+check "a merge group: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
+check "  and all ${#held[@]} run there" \
+  "$(is "$(lines_with ': runs on this merge_group run: its paths matched')" "${#held[@]}")"
+check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
+statement_of "$ci_yaml" pull_request_review
+check "an approval's run: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" "$(is "$(lines_hold "$(outputs --event pull_request_review)")" "")"
+check "  and all ${#held[@]} run there" \
+  "$(is "$(lines_with ': runs on this pull_request_review run: its paths matched')" "${#held[@]}")"
 statement_of "$ci_yaml" pull_request --verdicts false
 check "a pull request whose filters say no: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --verdicts false)")" "")"
@@ -390,10 +410,12 @@ check "a dispatch of main: every line is its output" \
 check "  and all ${#held[@]} run since the run selects every job" \
   "$(is "$(lines_with ': runs, since this run selects every job')" "${#held[@]}")"
 statement_of "$ci_yaml" schedule --verdicts false
-check "a scheduled run: every line is its output" \
+check "a scheduled run: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" \
   "$(is "$(lines_hold "$(outputs --event schedule --verdicts false)")" "")"
-check "  and all ${#held[@]} run since the run selects every job" \
+check "  all ${#held[@]} run since the run selects every job" \
   "$(is "$(lines_with ': runs, since this run selects every job')" "${#held[@]}")"
+check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false
 check "a dispatch of a branch given every-job: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)")" "")"
@@ -461,6 +483,22 @@ statement_of "$broken" pull_request --label lane:envoy_smoke
 check "an output whose label term is misspelt: the line its label then cannot turn on is an ::error::" \
   "$(contains "$said" '^::error::envoy-smoke: its paths matched and the pull request carries lane:envoy_smoke, and output envoy_smoke is false')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
+# On an event that reads no label an output false where its paths matched contradicts its line, as
+# one false on a run that selects every job does: a copy whose pi_legion filter read is misspelt,
+# on a merge group, and one whose every-job term yields 'false', on a scheduled run.
+broken=$(copy_with "$work/statement-misspelt-filter" ci.yaml \
+  "steps.filter.outputs.pi_legion || 'false'" "steps.filter.outputs.pi_legio || 'false'")
+statement_of "$broken" merge_group
+check "an output false on a merge group whose paths matched: its line is an ::error::" \
+  "$(contains "$said" '^::error::pi-legion: its paths matched, and output pi_legion is false on this merge_group run$')"
+check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
+broken=$(copy_with "$work/statement-every-job-false-on-schedule" ci.yaml \
+  "pi_legion: \${{ steps.scope.outputs.every_job && 'true'" \
+  "pi_legion: \${{ steps.scope.outputs.every_job && 'false'")
+statement_of "$broken" schedule --verdicts false
+check "an output false on a scheduled run, which selects every job: its line is an ::error::" \
+  "$(contains "$said" '^::error::pi-legion: this run selects every job and output pi_legion is false$')"
+check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 printf 'not json' > "$work/bad-labels"
 said_by=script
 set +e
@@ -524,22 +562,32 @@ off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true
 # How many outputs select a job, read from the file itself, so a case that reads fewer fails.
 n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 3)' "$ci")
 mapfile -t names < <(python3 -c 'import sys, yaml; print("\n".join(yaml.safe_load(open(sys.argv[1]))))' "$filters")
+# The three outputs only a dispatch given download-retry=true turns on, whatever the filters say:
+# the download-retry job and its two lanes
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+# hand_run is them as one pattern, and hand_run_off as off_of names them.
+hand_run='download_retry|download_retry_sites|download_retry_images'
+hand_run_off='download_retry download_retry_images download_retry_sites '
 old=1111111111111111111111111111111111111111
 new=2222222222222222222222222222222222222222
 
-echo "case: a dispatch of main selects every job, whatever each filter says"
+echo "case: a dispatch of main selects every job but the fault lanes, whatever each filter says"
 got=$(outputs --event workflow_dispatch --ref refs/heads/main --verdicts false)
 check "it reads all $n_selecting outputs that select a job" "$(is "$(selecting "$got" | wc -l)" "$n_selecting")"
-check "every one of them is true" "$(is "$(off_of "$got")" "")"
+check "every one of them is true but the three hand-run outputs" "$(is "$(off_of "$got")" "$hand_run_off")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 check "filter_verdicts is {}, the filter step skipped" "$(is "$(value "$got" filter_verdicts)" "{}")"
 
-echo "case: a scheduled run selects every job, whatever each filter says"
+echo "case: a scheduled run selects every job a merge group can run, whatever each filter says"
 # GitHub starts it at main's tip with no input
-# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), so the
+# three hand-run outputs stay off.
 got=$(outputs --event schedule --verdicts false)
 check "it reads all $n_selecting outputs that select a job" "$(is "$(selecting "$got" | wc -l)" "$n_selecting")"
-check "every one of them is true" "$(is "$(off_of "$got")" "")"
+check "every one of them is true except the three hand-run outputs, which are false" \
+  "$(is "$(off_of "$got")" "$hand_run_off")"
+check "  each of those three is explicitly false" \
+  "$(is "$(value "$got" download_retry):$(value "$got" download_retry_sites):$(value "$got" download_retry_images)" "false:false:false")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 check "filter_verdicts is {}, the filter step skipped" "$(is "$(value "$got" filter_verdicts)" "{}")"
 
@@ -565,7 +613,9 @@ for parity in 0 1 all none; do
     0 | 1) check "filters $parity: some jobs selected and some left off" \
       "$(is "$([ -n "$(on_of "$dispatched")" ] && [ -n "$(off_of "$dispatched")" ] && echo both)" both)" ;;
     # Equality alone would pass an output that lost its filter on both events at once.
-    all) check "filters all: every output that selects a job is true on the branch" "$(is "$(off_of "$dispatched")" "")" ;;
+    # The three hand-run outputs are off on both whatever the filters say.
+    all) check "filters all: every output that selects a job is true on the branch but the three hand-run ones" \
+      "$(is "$(off_of "$dispatched" | tr ' ' '\n' | { grep -v -x -E "$hand_run" || true; } | tr '\n' ' ')" "")" ;;
   esac
 done
 
@@ -584,20 +634,44 @@ for mode in default plain delay-0.5ms delay-1ms sample-alone; do
   done
 done
 
-echo "case: every-job selects every job on a branch"
+echo "case: every-job selects every job on a branch but the fault lanes"
 got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)
-check "every one of them is true" "$(is "$(off_of "$got")" "")"
+check "every one of them is true but the three hand-run outputs" "$(is "$(off_of "$got")" "$hand_run_off")"
 check "ref_is_main stays false" "$(is "$(value "$got" ref_is_main)" false)"
 got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=false --verdicts false)
 check "every-job=false selects by the diff" "$(is "$(on_of "$got")" "")"
 
-echo "case: a dispatch of a ref that is no branch selects every job"
+echo "case: a dispatch of a ref that is no branch selects every job but the fault lanes"
 # Its checkout can hold a tag named main, which paths-filter would read as its base.
 got=$(outputs --event workflow_dispatch --ref refs/tags/main --verdicts false)
-check "a tag named main: every one of them is true" "$(is "$(off_of "$got")" "")"
+check "a tag named main: every one of them is true but the three hand-run outputs" "$(is "$(off_of "$got")" "$hand_run_off")"
 check "  and ref_is_main is false" "$(is "$(value "$got" ref_is_main)" false)"
 got=$(outputs --event workflow_dispatch --ref refs/tags/v1 --verdicts false)
-check "another tag: every one of them is true" "$(is "$(off_of "$got")" "")"
+check "another tag: every one of them is true but the three hand-run outputs" "$(is "$(off_of "$got")" "$hand_run_off")"
+
+# hand_run_of <outputs>: the three hand-run outputs' values, download_retry's first.
+hand_run_of() { echo "$(value "$1" download_retry):$(value "$1" download_retry_sites):$(value "$1" download_retry_images)"; }
+echo "case: the three hand-run outputs are true on a dispatch given download-retry=true, whatever each filter says"
+for start in "--ref refs/heads/feature" "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
+  for verdicts in true false; do
+    # shellcheck disable=SC2086 # $start is the argument list, split on purpose
+    got=$(outputs --event workflow_dispatch $start --input download-retry=true --verdicts "$verdicts")
+    check "$start, filters $verdicts: all three true" "$(is "$(hand_run_of "$got")" "true:true:true")"
+    # shellcheck disable=SC2086 # as above
+    check "$start, filters $verdicts: and every other output as the same dispatch without the input has it" \
+      "$(others_equal "$got" "$(outputs --event workflow_dispatch $start --verdicts "$verdicts")" download_retry download_retry_sites download_retry_images)"
+  done
+done
+
+echo "case: the three hand-run outputs are false on every other run, whatever its paths and labels say"
+for run in "--event pull_request" "--event pull_request --label lane:download_retry" \
+  "--event pull_request_review --label lane:download_retry" "--event merge_group" "--event push" "--event schedule" \
+  "--event workflow_dispatch --ref refs/heads/feature" "--event workflow_dispatch --ref refs/heads/feature --input download-retry=false" \
+  "--event workflow_dispatch --ref refs/heads/feature --input every-job=true" "--event workflow_dispatch --ref refs/heads/main" \
+  "--event workflow_dispatch --ref refs/tags/v1"; do
+  # shellcheck disable=SC2086 # $run is the argument list, split on purpose
+  check "$run, every filter yes: all three false" "$(is "$(hand_run_of "$(outputs $run --verdicts true)")" "false:false:false")"
+done
 
 # filter_step <argument>...: whether the filter step runs, and the base and ref it is handed (the
 # filters file it reads is held by the statement cases, through statement_of).
@@ -630,7 +704,7 @@ check "the filter step is skipped" \
 got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous= --verdicts false)
 check "an empty two-builds-previous selects by the diff" "$(is "$(on_of "$got")" "")"
 got=$(outputs --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous= --verdicts false)
-check "  and a tag then still selects every job" "$(is "$(off_of "$got")" "")"
+check "  and a tag then still selects every job but the three hand-run outputs" "$(is "$(off_of "$got")" "$hand_run_off")"
 for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
@@ -648,12 +722,15 @@ got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envo
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
 broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
-check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
+check "a scope step that selects every job beside it: a release's tag then selects every job but the three hand-run outputs" \
+  "$(is "$(off_of "$got")" "$hand_run_off")"
 broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
   "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}" "if: \${{ !steps.scope.outputs.every_job }}")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
-check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
-  "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
+# A dispatch without download-retry=true leaves the three hand-run outputs off whatever the
+# filters say, so the copy selects every other output.
+check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting but the three hand-run ones" \
+  "$(is "$(off_of "$got")" "$hand_run_off")"
 
 # generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
 # its env as the runner evaluates it when that step starts.
@@ -744,23 +821,50 @@ broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          [ "$GITHUB_EV
 got=$(outputs_of "$broken" --event schedule --verdicts false)
 check "a scheduled run then selects nothing" "$(is "$(on_of "$got")" "")"
 
+echo "case: a hand-run output that every-job turns on, that falls through to its filter, or that misspells the input fails the hand-run cases"
+# Each copy writes download_retry another way than the one text rule 19 holds the three to.
+hand_text="download_retry: \${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}"
+broken=$(copy_with "$work/hand-run-every-job" ci.yaml "$hand_text" \
+  "download_retry: \${{ steps.scope.outputs.every_job && 'true' || inputs.download-retry && 'true' || 'false' }}")
+check "every-job alone turning it on: a scheduled run then turns download_retry on" \
+  "$(is "$(hand_run_of "$(outputs_of "$broken" --event schedule --verdicts false)")" "true:false:false")"
+check "  and so does a dispatch of main without the input" \
+  "$(is "$(hand_run_of "$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)")" "true:false:false")"
+broken=$(copy_with "$work/hand-run-filter" ci.yaml "$hand_text" \
+  "download_retry: \${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || steps.filter.outputs.download_retry }}")
+check "its filter after it: a pull request whose paths matched then turns download_retry on" \
+  "$(is "$(hand_run_of "$(outputs_of "$broken" --event pull_request --verdicts true)")" "true:false:false")"
+check "  and so does a merge group" \
+  "$(is "$(hand_run_of "$(outputs_of "$broken" --event merge_group --verdicts true)")" "true:false:false")"
+broken=$(copy_with "$work/hand-run-misspelt" ci.yaml "$hand_text" "${hand_text//download-retry/download_retry}")
+set +e
+err=$("$script_dir/ci_router_outputs.py" "$broken" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature \
+  --input download-retry=true 2>&1 >/dev/null)
+status=$?
+set -e
+check "the input misspelt: a dispatch given download-retry=true is refused, never read as false" "$(is "$status" 2)"
+check "  naming the output and the read" \
+  "$(contains "$err" 'output download_retry: context inputs.download_retry is outside the modelled contexts')"
+
 echo "case: a scope step that reads no branch test fails the tag case"
 broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/main --verdicts false)
 check "a dispatch of a tag named main then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step that writes every_job=false fails the branch case"
-# 'false' is a non-empty string, which an expression reads as true, so every output would turn on.
+# 'false' is a non-empty string, which an expression reads as true, so every output would turn on
+# but the three hand-run ones, which the input alone turns on.
 broken=$(copy_with "$work/scope-writes-false" ci.yaml '&& v=true || v=' '&& v=true || v=false')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts false)
-check "a dispatch of a branch then selects every job" "$(is "$(off_of "$got")" "")"
+check "a dispatch of a branch then selects every job but the fault lanes" "$(is "$(off_of "$got")" "$hand_run_off")"
 got=$(outputs_of "$broken" --event pull_request --verdicts false)
 check "  and so does a pull request with every filter saying no" "$(is "$(on_of "$got" | grep -c typecheck)" 1)"
 
 echo "case: an output that lost its filter fails the all-filters case, which equality alone misses"
 broken=$(copy_with "$work/output-no-filter" ci.yaml "typecheck: \${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.typecheck }}" "typecheck: \${{ steps.scope.outputs.every_job }}")
 dispatched=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts true)
-check "every filter true: the branch then leaves exactly typecheck off" "$(is "$(off_of "$dispatched")" "typecheck ")"
+check "every filter true: the branch then leaves exactly typecheck off, beside the three hand-run outputs" \
+  "$(is "$(off_of "$dispatched" | tr ' ' '\n' | { grep -v -x -E "$hand_run" || true; } | tr '\n' ' ')" "typecheck ")"
 check "  while a merge group leaves it off too, so the two still agree" \
   "$(is "$(selecting "$dispatched")" "$(selecting "$(outputs_of "$broken" --event merge_group --verdicts true)")")"
 
@@ -1104,7 +1208,9 @@ review_differs() {
 echo "case: an approval's run selects, value for value, what a merge group selects"
 # .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head: the
 # approval-time run of a large pull request is ci.yaml called on pull_request_review, and it
-# must run exactly the slow suites the change's paths select, beside every fast job.
+# must run exactly the slow suites the change's paths select, beside every fast job. The three
+# hand-run outputs are false on both
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 check "every filter yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts true)" "")"
 check "every filter no" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts false)" "")"
 mapfile -t half0 < <(verdicts_half 0)
@@ -1126,7 +1232,8 @@ broken=$(copy_with "$work/merge-group-only" ci.yaml \
   "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
   "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
-check "a merge group still turns it on" "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
+check "a merge group still turns it on, and leaves none off" \
+  "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
@@ -1139,6 +1246,8 @@ statement_of "$ci_yaml" merge_group --filters-file "$work/fallback.yaml"
 check "filters that fell open (the generator's fail-open file): the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  and all ${#held[@]} say their filter was widened" \
+  "$(is "$(lines_with 'merge_group run: its filter was widened to every path')" "${#held[@]}")"
+check "  and all ${#held[@]} run there" \
   "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "${#held[@]}")"
 
 echo "case: an engine that does not import still has its fail-open file read, and its header is refused"
@@ -1170,6 +1279,8 @@ statement_of "$engine/.github/workflows/ci.yaml" merge_group --filters-file "$wo
 check "  on its fail-open file the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  and all ${#held[@]} say their filter was widened" \
+  "$(is "$(lines_with 'merge_group run: its filter was widened to every path')" "${#held[@]}")"
+check "  and all ${#held[@]} run there" \
   "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "${#held[@]}")"
 statement_of "$engine/.github/workflows/ci.yaml" pull_request
 check "  on the computed header, which it cannot check, the script exits 1" "$(is "$said_status" 1)"
@@ -1229,4 +1340,4 @@ check "  the race suite's line says its filter was widened" \
   "$(contains "$said" '^envoy-go-race: does not run on this head: its filter was widened to every path')"
 check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(lines_with ': does not run on this head: its paths matched')" "$((${#held[@]} - 1))")"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the fault lanes only on a dispatch given download-retry=true, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"

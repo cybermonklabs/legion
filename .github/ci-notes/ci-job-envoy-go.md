@@ -112,3 +112,11 @@ so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names
 source at run time, and no test name is spelled here.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
+
+## The module download before each job's tests
+
+The module the steps below test and build, downloaded once and retried before the
+first of them (ci-budgets.md's Retries note; the retried unit is the download, never the
+build and never the test). 180 s per attempt, as that note derives. Each other job of this file
+downloads it the same way, before the first of the steps that test and build it, as
+envoy-go-legs' step of this name says (ci-budgets.md's Retries note).

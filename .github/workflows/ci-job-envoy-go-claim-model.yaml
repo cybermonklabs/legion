@@ -36,6 +36,7 @@ jobs:
     # dump that names it: the job's limit is the step's and ten minutes of checkout, setup, cache
     # restore and the package's test build. The step's -timeout is twice the 19 min 18 s the step
     # took on this runner (CLAIM_MODEL_TIMEOUT in .github/scripts/ci_job_reads.py).
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 50
     services:
       postgres:
@@ -73,6 +74,10 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        # Fits: other work 403 s (run 47450933848) leaves 43 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test, restored only: this job builds the test binary of internal/dispatch/api,
       # which the entry .github/workflows/ci-caches.yaml fills with the test binary of every
@@ -85,6 +90,16 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The module the step below tests, downloaded once and retried before it (ci-budgets.md's
+      # Retries note; the retried unit is the download, never the test). 180 s per attempt, as
+      # that note derives.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 395 s (run 47450933848) leaves 43 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -116,6 +131,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 403 s (run 47450933848) leaves 43 min.
+        timeout-minutes: 43
+        env:
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-claim-model

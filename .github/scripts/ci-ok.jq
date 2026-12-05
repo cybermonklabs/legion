@@ -24,6 +24,13 @@
 # whose run selects the full dispatch-browser lane, which runs the subset's rows on the same head.
 # `selection` reads that case first, from `$out.dispatch_browser`, so the subset's skip is not
 # marked `gated` and its `why` names the full lane's coverage, not the merge queue.
+#
+# `hand_run` is the three outputs of ci.yaml's changes job that are 'true' only in a run started by
+# hand with its download-retry input (ci_filter_coverage.py's HAND_RUN_OUTPUTS, which holds each to
+# one text): no filter and no label turns them on, so their filters' verdicts say nothing of what a
+# pull request held back. `selection` reads them before `gated` too, so a skip of the download-retry
+# job is never marked `gated`, and its `why` names the hand-started run.
+def hand_run: ["download_retry", "download_retry_sites", "download_retry_images"];
 
 # `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
 # why and ci-ok.sh's not-run line both give it.
@@ -37,6 +44,9 @@ def selection($job; $map; $out; $pr; $event):
   | if $value != "true" then
       if $event == "pull_request" and $job == "dispatch-browser-pr" and $out.dispatch_browser == "true" then
         {selected: false, why: "the full dispatch-browser lane covers its rows on this head"}
+      elif hand_run | any(. == $output) then
+        {selected: false,
+         why: "needs.changes.outputs.\($output) is \($value): only a run started by hand with download-retry=true selects it"}
       elif $event == "pull_request" and $verdicts[$output] == "true" then
         {selected: false, gated: true,
          why: "selected by paths, held back on a pull request: \(queue_runs)"}

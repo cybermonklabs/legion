@@ -51,44 +51,8 @@ jobs:
   pi-legion:
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
-    # The budget, added up part by part from slow runs of this job rather than
-    # copied from another job, includes the typecheck and pack that pi-legion-build
-    # runs: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
-    # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
-    # workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
-    # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
-    # steps with the containers stopped (5), and the seconds the job's own clock holds over the
-    # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
-    # ceiling: the longest pi-legion job of the record that package.json's test:score note names
-    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
-    # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
-    # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
-    # The test step's first command, the package's `test:main` script, runs the package's files but
-    # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
-    # "Development", says why the count is fixed and why the slowest files start first), one per
-    # CPU of this runner, so it lasts as long as its slowest worker. That is the one that runs
-    # scripts/skill-scenarios/rig.test.ts, whose row "a notice kept before the launch reaches a
-    # child owner's RPC session as a card and starts its turn, and one kept for another role does
-    # not" runs a child owner's whole run, the label's build included, and then its control's one
-    # run, which waits out its 60 s bound: the row took 243 s to 328 s, and the file ended 306 s to
-    # 398 s into steps of 308 s to 398 s, in the five runs of probe run 46049571159 (2026-11-27,
-    # jobs 140677236784, 140677236930, 140677236584, 140677236787 and 140677236872); 500 of the 520
-    # above is over the slowest of them. The earlier single Test pi-legion command took 442 s
-    # (run 46871977679, job 143429515410), also under 500 s. Before the control's three runs became one,
-    # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
-    # The row's own limit is 1,200 s, so a row that reaches it still
-    # leaves the job under the 40 minutes below. Run one after another, the files took a median
-    # 774 s on 2026-11-22. The step's second command, `test:score`, runs score.test.ts alone,
-    # which gives the other 20: in main's merge-group runs 45723571545, 45721434343 and
-    # 45721301880 the file took at most 20 s inside the single `--parallel` run of main's test
-    # step, which had no second command.
-    # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
-    # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
-    # concluded `success`, when the files still ran one after another under a 10-minute limit.
-    # 40 minutes leaves test:score's guard its room (package.json's test:score note).
-    # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
-    # pull request's run and a merge group's both download the 34 MB release asset rather than
-    # restore it, and that download is the 2 s above.
+    # Measured parts and test:score guard: .github/ci-budgets.md#the-pi-legion-jobs-ceiling.
+    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -104,13 +68,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
+        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 28
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 28
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
+      # install-omp's own retry arithmetic: its fetch of the release archive,
+      # 5 x 60 + 150 = 450 s -> 8 min.
       - uses: ./.github/actions/install-omp
+        # Fits: other work 667 s (run 47450933848) leaves 28 min.
+        timeout-minutes: 8
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
@@ -131,7 +109,25 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      - run: bun install --frozen-lockfile
+      # The module daemon-pane.test.ts runs `go run -overlay` in, downloaded once and retried
+      # before the test step that starts it (ci-budgets.md's Retries note; the retried unit is the
+      # download, never the run). 180 s per attempt, as that note derives. The restore above
+      # makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 656 s (run 47450933848) leaves 29 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 663 s (run 47450933848) leaves 28 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
@@ -159,6 +155,12 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 670 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 28
+        env:
+          STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-legion
@@ -178,6 +180,7 @@ jobs:
     # report (4), the post steps (5) and the job's own clock over its steps (5): 61 s, measured on
     # ubuntu-24.04. Ten minutes is about ten times that, room for a slow runner and a cold Bun
     # download, and it still cuts off a hung pack long before pi-legion's 40.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -185,8 +188,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        # Cut to fit: other work 38 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Cut to fit: other work 34 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
@@ -241,6 +257,12 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 40 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-legion-build
