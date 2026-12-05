@@ -75,6 +75,11 @@ jobs:
       - name: Check the gitleaks the release lane fetches is the one the daemon links
         run: .github/scripts/check-gitleaks-version.sh
 
+      # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
+      - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
+        timeout-minutes: 1
+        run: .github/scripts/check-azure-cli-lock.sh
+
       # The filters ci.yaml's changes job computed and selected this run's jobs by, which no file
       # of the repository holds: the two checks below hold them to the image builds and to the tsc
       # programs, so they read the very file the paths-filter step read.

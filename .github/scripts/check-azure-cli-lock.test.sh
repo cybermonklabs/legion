@@ -7,11 +7,11 @@
 # Each case builds a miniature repository under a temporary directory, copies the two real files
 # into it and symlinks the real script into it, so the script under test is the file CI runs and
 # the first case passes over the lock this repository holds. The other cases change one thing in
-# their copies: a version, a name, the form of a requirement, the lock's compile command or the
-# runs of spaces in it, a header line taken out. The last case runs the check over the real files
-# with every proxy and package index pointing at a port that refuses connections, and with
-# stand-ins for uv, pip, pip3, curl and wget first on PATH that record each call: the check
-# resolves nothing and starts none of them.
+# their copies: a version, a name, an indented second pin of one name in the lock, the form of a
+# requirement, the lock's compile command or the runs of spaces in it, a header line taken out.
+# The last case runs the check over the real files with every proxy and package index pointing at
+# a port that refuses connections, and with stand-ins for uv, pip, pip3, curl and wget first on
+# PATH that record each call: the check resolves nothing and starts none of them.
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.test.sh
 # CI runs it in ci.yaml's test job.
@@ -119,6 +119,17 @@ run_check "$root"
 check "Azure_CLI==<the lock's version> passes" "$(is "$status" 0)"
 check "  with no ::error line" "$(is "$(error_lines)" 0)"
 
+echo "case: a second pin of one name in the lock, indented, at another version"
+root=$(fixture indented-pin)
+sed -i 's/^azure-cli==.*/azure-cli==2.93.0/' "$root/$lock_dir/requirements.in"
+sed -i 's/^azure-cli==[^ ]*/azure-cli==2.93.0/' "$root/$lock_dir/requirements.txt"
+printf '    Azure_CLI==2.94.0\n' >> "$root/$lock_dir/requirements.txt"
+run_check "$root"
+errors=$(grep '^::error file=' <<<"$out" || true)
+check "exits 1" "$(is "$status" 1)"
+check "names requirements.in's pin in an ::error line" "$(holds "$errors" 'azure-cli==2.93.0')"
+check "and the indented pin of the same name" "$(holds "$errors" 'Azure_CLI==2.94.0')"
+
 echo "case: a requirement in another form than <name>==<version>"
 root=$(fixture other-form)
 sed -i 's/^azure-cli==.*/azure-cli>=2.93/' "$root/$lock_dir/requirements.in"
@@ -139,6 +150,7 @@ check "and the lock's" "$(holds "$out" "$lock_command")"
 check "in one ::error file= line" "$(is "$(error_lines)" 1)"
 root=$(fixture two-problems)
 sed -i 's/^azure-cli==.*/azure-cli==2.94.0/' "$root/$lock_dir/requirements.in"
+sed -i 's/^azure-cli==[^ ]*/azure-cli==2.93.0/' "$root/$lock_dir/requirements.txt"
 edit_lock_command "$root" 'command.replace("uv pip compile requirements.in", "uv pip compile other.in")'
 run_check "$root"
 check "a version and a command that differ are two ::error file= lines" "$(is "$(error_lines)" 2)"
