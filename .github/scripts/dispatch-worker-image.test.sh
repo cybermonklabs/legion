@@ -6,9 +6,15 @@
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers from GitHub's
 # own answers kept in testdata/dispatch-worker-image (its README gives the command that captured
-# each one and the fields kept). The stand-in answers the dispatch of worker-image.yaml, and the
-# read of the run that dispatch named, `repos/cybermonklabs/legion/actions/runs/47550988866`: the
-# n-th read gets the n-th run answer the case gives, and the last one answers every read after it.
+# each one and the fields kept). The stand-in answers the dispatch of worker-image.yaml as GitHub
+# does, by the fields the call carries (gh's `-f` or `-F`, then key=value as one word): a dispatch
+# of the case's ref with return_run_details=true gets the case's answer, one of that ref without
+# return_run_details=true gets GitHub's 204 (exit 0 and no output), and one of any other ref is
+# refused and recorded as a call the case did not expect. A case whose dispatch answer is refused
+# or empty gets it whatever the fields. So the success case, which exits 0 and makes no other
+# call, proves that the script sends both fields. The stand-in also answers the read of the run
+# that dispatch named, `repos/cybermonklabs/legion/actions/runs/47550988866`: the n-th read gets
+# the n-th run answer the case gives, and the last one answers every read after it.
 # A read of any other run is GitHub's 404, and any other call is refused and recorded, so a case
 # can say the script made none. A call's --jq filter is applied to the answer with jq, as gh
 # applies it, and a refused dispatch prints what gh printed: the error body on stdout, gh's words
@@ -59,17 +65,24 @@ cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 # The stand-in GitHub. <work>/stage/dispatch says how it answers the dispatch: accepted
 # (dispatch.json), no-run-id (dispatch-no-run-id.hand-made.json), empty (no answer at all) or
-# refused (dispatch-refused.*). <work>/stage/runs lists the run answers, one fixture a line, and
-# <work>/stage/refuse how many of the first reads of the run it refuses with GitHub's 502 first.
+# refused (dispatch-refused.*), and <work>/stage/ref is the ref an accepted or no-run-id dispatch
+# must name. <work>/stage/runs lists the run answers, one fixture a line, and <work>/stage/refuse
+# how many of the first reads of the run it refuses with GitHub's 502 first.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   printf '%s\n' "\$*" >> "$work/rate-calls"
   echo 0
   exit 0
 fi
-filter='' previous='' route=''
+filter='' previous='' route='' sent_ref='' run_details=''
 for argument in "\$@"; do
   [ "\$previous" != --jq ] || filter=\$argument
+  if [ "\$previous" = -f ] || [ "\$previous" = -F ]; then
+    case \$argument in
+      ref=*) sent_ref=\${argument#ref=} ;;
+      return_run_details=*) run_details=\${argument#return_run_details=} ;;
+    esac
+  fi
   case \$argument in
     repos/*) [ -n "\$route" ] || route=\${argument%%\?*} ;;
   esac
@@ -82,10 +95,25 @@ answer() {
     cat "\$1"
   fi
 }
+# refuse <gh argument>...: records the call as one the case did not expect, and refuses it.
+refuse() {
+  printf '%s\n' "\$*" >> "$work/unexpected"
+  echo "the stand-in gh answers no such call: gh \$*" >&2
+  exit 2
+}
 case \$route in
   repos/$repo/actions/workflows/worker-image.yaml/dispatches)
     printf '%s\n' "\$*" >> "$work/dispatch-calls"
-    case \$(cat "$work/stage/dispatch") in
+    stage=\$(cat "$work/stage/dispatch")
+    # GitHub dispatches the ref the call names, and names the run in its answer only when the call
+    # carries return_run_details=true; otherwise it answers 204, with no body.
+    case \$stage in
+      accepted|no-run-id)
+        [ "\$sent_ref" = "\$(cat "$work/stage/ref")" ] || refuse "\$@"
+        [ "\$run_details" = true ] || exit 0
+        ;;
+    esac
+    case \$stage in
       accepted) answer "$fixtures/dispatch.json" ;;
       no-run-id) answer "$fixtures/dispatch-no-run-id.hand-made.json" ;;
       empty) ;;
@@ -115,20 +143,20 @@ case \$route in
     exit 1
     ;;
   *)
-    printf '%s\n' "\$*" >> "$work/unexpected"
-    echo "the stand-in gh answers no such call: gh \$*" >&2
-    exit 2
+    refuse "\$@"
     ;;
 esac
 GH
 chmod +x "$work/bin/gh"
 
-# drive <ref> <sha> <dispatch answer> <run answer>...: stages the stand-in's answers and runs the
-# real script with it first on PATH, in the environment e2e.yaml's head-worker-image step gives it
-# (its job's and its step's limits for gh-read.sh). REFUSE_READS, 0 unless the case sets it, is how
-# many of the first reads of the run GitHub refuses. Sets out and status.
+# drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref and the stand-in's answers,
+# and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
+# head-worker-image step gives it (its job's and its step's limits for gh-read.sh). REFUSE_READS,
+# 0 unless the case sets it, is how many of the first reads of the run GitHub refuses. Sets out
+# and status.
 drive() {
   local ref=$1 sha=$2
+  printf '%s\n' "$ref" > "$work/stage/ref"
   printf '%s\n' "$3" > "$work/stage/dispatch"
   shift 3
   printf '%s\n' "$@" > "$work/stage/runs"
