@@ -108,10 +108,13 @@ func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 // TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration stops two sessions
 // that follow the same topics. Deleting a session entry again must leave its stopped row.
 // Unsubscribing must leave the remaining topics stopped and delete the row when none are left.
-// Deleting the other interest row must remove all its topics at once.
+// Deleting the other interest row must remove all its topics at once. The routes and the session
+// delivery's consumer calls arm their bounds on a clock nothing moves (holdRouteBounds), as the
+// other rigs of this file do, so each request is answered by the bus and the code under test.
 func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	const (
 		unsub      = "ses_stopped_unsubscribe"
 		deregister = "ses_stopped_deregister"
@@ -340,7 +343,7 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 
 	// A stopped interest row is enough even without a known-session record.
 	const stoppedFollower = "ses_stopped_interest_only"
-	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("write %s's interest: %v", stoppedFollower, err)
 	}
 	reapFollowedSession(t, rig.sessionConsumerRig, stoppedFollower)

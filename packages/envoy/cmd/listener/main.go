@@ -155,6 +155,16 @@ func (d *listenerDeps) clk() clock.Clock {
 	return d.clock
 }
 
+// routesTimeouts is d's routes' clock (clk) read at each call, for a handler that takes its clock
+// when the routes are registered (adminInterestsHandler): a rig that holds its routes' bounds
+// after it registered them (holdRouteBounds) holds that handler's bounds too. In production it is
+// clock.Real, as clk is.
+type routesTimeouts struct{ d *listenerDeps }
+
+func (c routesTimeouts) WithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return c.d.clk().WithTimeout(ctx, timeout)
+}
+
 // kvCache is what the listener asks of each KV-backed cache it keeps.
 type kvCache interface {
 	Rewatch(context.Context, *nats.Conn) error
