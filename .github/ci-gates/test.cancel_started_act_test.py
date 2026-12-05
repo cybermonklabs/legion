@@ -6,7 +6,7 @@ GATE = harness("cancel_started_act_test", "Test the merge queue's cancel acts an
     (f"{SCRIPTS}/merge-group-cancels.sh", "the act runs it for the decision it acts on"),
     (".github/merge-group-cancels.cases.json", "the table of cases the decision the act runs is held to: the act reads "
      "nothing of it, but a changed case is a changed rule of the decision whose lines the act acts on"),
-    (CI, "its job that runs the started act sets the HEAD_BRANCH and RUN_ID the harness's started cases stand in for"),
-    (".github/workflows/merge-group-removed.yaml", "it runs the removal act with the REMOVED_REF the harness's removal "
-     "cases stand in for"),
+    (CI, "the harness's workflow: row runs the step of it that runs the started act, as GitHub's runner runs it"),
+    (".github/workflows/merge-group-removed.yaml", "the harness's workflow: row runs the step of it that runs the "
+     "removal act, as GitHub's runner runs it"),
 ])

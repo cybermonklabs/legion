@@ -12,8 +12,10 @@
 # contains. Its answer is the run ids to force-cancel, in the order to act on them, and in the
 # removal mode whether a read listed no base branch (`unknown`, the decision's exit 3). The
 # fixtures carry the real shapes: `gh-readonly-queue/main/pr-<n>-<parent sha>` branches, 40-hex
-# heads, `<sha>\t<ref>` ref lines and gh's RFC3339 times. The table holds no reason a run is kept:
-# the stderr lines this decision writes are its own, and `says` below holds the ones a case checks.
+# heads, `<sha>\t<ref>` ref lines and gh's RFC3339 times. A case is judged by what an act reads of
+# the decision: its stdout, one `cancel <id>` line for each run to force-cancel, and its exit
+# status, with no `::error::` line on stderr. The reasons it writes to stderr are for a person
+# reading the job's log, and a case prints them only when its answer differs from the table's.
 #
 # The cases of the decision's environment stay here alone, each printed as `environment: <name>`:
 # an input the decision refuses, a run without fields the table's runs always carry, and the
@@ -139,44 +141,16 @@ if [ -n "$shape" ]; then
   printf '    %s\n' "${problems[@]}"
 fi
 
-# says: for a case of the table, regexes each of which a line of the decision's stderr must
-# match, one a line. They hold the decision's own reasons, which the table does not.
-gh_main=gh-readonly-queue/main
-declare -A says=(
-  ["started: an older group of the same pull request is cancelled by the newer group's start"]="^run 41871000100 ($gh_main/pr-2700-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c) is a group of pull request 2700 created at 2026-11-04T19:00:00Z, before this run's 2026-11-04T19:05:00Z, and is in_progress"
-  ["started: the list does not hold the asking run yet"]="^the run list does not hold the asking run 41999999999 yet, so no group of pull request 2700 can be shown to be older than this one and none is cancelled: the next merge-group run of this pull request cancels them when it starts\$"
-  ["started: a replacement of an older group is cancelled with it"]="^run 47540400200 ($gh_main/pr-6905-cd9f12a503ffb64f58df4d6d26c97621c92c7422), a replacement of run 47540400100, is a group of pull request 6905 created at 2026-12-05T17:33:00Z, before this run's 2026-12-05T17:35:00Z, and is in_progress"
-  ["started: a dispatch on the older group's branch whose title names no run of it is kept"]="^run 47540600200 ($gh_main/pr-6907-cd9f12a503ffb64f58df4d6d26c97621c92c7422) is a workflow_dispatch run whose title names run 1, which is no merge-group run of the list on $gh_main/pr-6907-cd9f12a503ffb64f58df4d6d26c97621c92c7422 at 4dd842cd159b88ec4f556c2c9cb13bafc3d7e4e5: it is kept\$"
-  ["started: a replacement title from another actor is kept"]="^run 47540700200 ($gh_main/pr-6908-cd9f12a503ffb64f58df4d6d26c97621c92c7422) is a workflow_dispatch run by octocat, not by github-actions.bot., so it is no replacement: it is kept\$"
-  ["started: a replacement title whose head is not the run's head is kept"]="^run 47540800200 ($gh_main/pr-6909-cd9f12a503ffb64f58df4d6d26c97621c92c7422) is a workflow_dispatch run whose title names head bd1c1567cfdf14436b87a72683e7a8bedafd0e9e, not its own head 36225b59f9faafbad4eb2c9cd502ffb14ccfdfbb: it is kept\$"
-  ["removal: branch gone in both reads, run in progress"]="^run 41880000100 ($gh_main/pr-2702-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c) tested 5b0e6c1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c"
-  ["removal: at the run's head at the first read, gone at the second"]="^run 41880000100 ($gh_main/pr-2702-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c) tested 5b0e6c1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c, and a read names the branch at that head (first read: at 5b0e6c1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c, second: gone)"
-  ["removal: merged head"]="^run 41880000100 ($gh_main/pr-2702-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c) tested 5b0e6c1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c, which main contains: the group merged"
-  ["removal: a read lists no base"]="^UNKNOWN: READ_SECOND listed no refs/heads/main"
-  ["removal: reason merged cancels nothing"]="^REASON is merged: the group of $gh_main/pr-6920-5dd555e24c2140da83a43326739fb3ebde95372b landed, so its runs tested the tree that landed, no read is judged and nothing is cancelled\$"
-  ["removal: an unknown reason is judged by the keep rules"]="^REASON is unknownword, none of merged, dequeued and invalidated"
-  ["removal: a reused branch name whose run has another head is kept"]="^run 47541000500 ($gh_main/pr-6920-5dd555e24c2140da83a43326739fb3ebde95372b) tested 289d8df4a5c140d0f1e0d8828ab3e62031d13ba8, another head of the branch than the removed group's 372301db36ad2dd1fde0f6189ba0d5d0c710c812"
-  ["removal: a replacement of the removed group is cancelled with its run"]="^run 47541000300 ($gh_main/pr-6920-5dd555e24c2140da83a43326739fb3ebde95372b), a replacement of run 47541000100, tested 372301db36ad2dd1fde0f6189ba0d5d0c710c812 and is in_progress, and neither read names the branch at that head"
-  ["removal: a dispatch on the branch that is no replacement is kept"]="^run 47541000400 ($gh_main/pr-6920-5dd555e24c2140da83a43326739fb3ebde95372b) is a workflow_dispatch run whose title names run 47541000900, which is no merge-group run of the list on $gh_main/pr-6920-5dd555e24c2140da83a43326739fb3ebde95372b at 372301db36ad2dd1fde0f6189ba0d5d0c710c812: it is kept\$"
-)
-declare -A said=()
-
 # judge <case JSON>: the decision's answer against the case's. Each case decides, with no
 # `::error::` line: every removal case runs with REMOVED_REF alone, beside no RUN_ID.
 judge() {
-  local want_status want_out pattern
+  local want_status want_out
   want_status=$(jq -r 'if .unknown then 3 else 0 end' <<<"$1")
   want_out=$(jq -r '.cancels[] | "cancel \(.)"' <<<"$1")
   check "it decides, exit $want_status" "$(is "$status" "$want_status")"
   check "it cancels $(jq -r 'if .cancels == [] then "nothing" else .cancels | map(tostring) | join(", then ") end' <<<"$1")" \
     "$(is "$out" "$want_out")"
   check "it refuses no input" "$(is "$(contains "$err" '::error::')" false)"
-  if [ -n "${says[$name]+set}" ]; then
-    said[$name]=1
-    while IFS= read -r pattern; do
-      check "it says: $pattern" "$(contains "$err" "$pattern")"
-    done <<<"${says[$name]}"
-  fi
   if [ "$status" != "$want_status" ] || [ "$out" != "$want_out" ]; then
     printf '    stdout: %s\n' "$out"
     printf '    stderr: %s\n' "$err"
@@ -184,7 +158,7 @@ judge() {
 }
 
 table_loop() {
-  local count index case_json mode head reason
+  local count index case_json name mode head reason
   local -a inputs
   count=$(jq '.cases | length' "$table")
   for ((index = 0; index < count; index++)); do
@@ -210,12 +184,10 @@ table_loop() {
 
 if [ -z "$shape" ]; then
   table_loop
-  for name in "${!says[@]}"; do
-    check "says names a case of the table: $name" "$(is "${said[$name]:-}" 1)"
-  done
 fi
 
 # The environment's cases: inputs the decision refuses, each named, with nothing decided.
+gh_main=gh-readonly-queue/main
 main_tip=04cec161128c5a1cdada47ba40626f02b1fdbe38
 main_older=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
 group_head=5b0e6c1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c
@@ -270,8 +242,6 @@ decide '' RUN_ID=41860898444 HEAD_BRANCH="$gh_main/pr-2589-$main_tip" RUNS="$(jq
         (.[0] | .databaseId = 41860898500 | .event = "workflow_dispatch" | .createdAt = "2026-11-04T18:01:00Z")]' <<<"$started_runs")"
 check "it decides" "$(is "$status" 0)"
 check "it cancels the older group's run alone" "$(is "$out" 'cancel 41860898400')"
-check "it says why the dispatch is kept" \
-  "$(contains "$err" '^run 41860898500 (gh-readonly-queue/main/pr-2589-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c) is a workflow_dispatch run by no account, not by github-actions.bot., so it is no replacement: it is kept$')"
 
 echo "environment: REMOVED_REF beside RUN_ID"
 refuse_removed "REMOVED_REF beside RUN_ID" 'REMOVED_REF and RUN_ID' \
