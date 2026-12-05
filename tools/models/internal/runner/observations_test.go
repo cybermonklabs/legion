@@ -203,3 +203,18 @@ func TestSimulatedPrimaryHitDoesNotSettleAnExhaustiveObservation(t *testing.T) {
 		t.Fatalf("fault tree checks %q; exit %d; rows\n%s\nwant\n%s", faulted, s.results.ExitCode(), strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A fault the run does not run, as a --stage that leaves out every stage checking it, gives its own
+// NOTRUN row and no row for its observations, so such a run exits 3, not 1.
+func TestAFaultTheRunDoesNotRunGivesNoObservationRows(t *testing.T) {
+	s, m := observationFixture(t)
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("a checker ran: %v", c.Args)
+		return checker.Output{}
+	}
+	s.model(t.Context(), selected(*m, "go-tests"), nil)
+	got := rowsOf(s.results.Rows)
+	if want := []string{"mutex planted NOTRUN fault requires exhaustive"}; !slices.Equal(got, want) || s.results.ExitCode() != 3 {
+		t.Fatalf("exit %d; rows %q, want %q", s.results.ExitCode(), got, want)
+	}
+}
