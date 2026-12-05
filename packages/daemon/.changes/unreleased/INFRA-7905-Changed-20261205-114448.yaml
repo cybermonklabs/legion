@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merger merges on a merge-window success titled `Could not judge, holds nothing: <why>`:
+  Dispatch's merge window gives way when it has read nothing of a repository for 15 minutes, and
+  holds no head meanwhile.
+time: 2026-12-05T11:44:48Z
+custom:
+    Issue: INFRA-7905

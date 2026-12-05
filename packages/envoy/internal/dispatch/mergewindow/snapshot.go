@@ -6,8 +6,13 @@ import (
 )
 
 // GitHubReadBound is how long the facts the window reads from GitHub stand without a complete
-// read of the repository (three reconcile passes): past it, every verdict that needs a GitHub
-// fact is Not judged, and one lost pass holds no merge.
+// read of the repository (three reconcile passes). A repository read longer ago than that, or
+// never read since the window began reading it that long ago (GiveWayUnreadSince), is unread as a
+// whole (Snapshot.Unread) and the window gives way on it (Snapshot.GiveWay, GivesWay): every head
+// it would hold gets a success that says it could not judge and why, and no hold applies until a
+// complete read comes back, so neither one lost pass nor an outage of Dispatch or of its GitHub
+// reads stops a merge. A repository not read yet within the bound is Not judged, so a start of
+// Dispatch posts no success on a head it holds and takes none back at its first read.
 const GitHubReadBound = 15 * time.Minute
 
 // IssueFacts is what the window reads of one Dispatch issue: its project, its own board rank
@@ -47,7 +52,9 @@ type SnapshotInput struct {
 // read an issue link asked for is owed; an issue link no read has decided, a read a link change
 // still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
 // never no issue and never the issue of the overtaken read. A repository with no complete read
-// within GitHubReadBound of now is unread as a whole.
+// within GitHubReadBound of now is unread as a whole and gives way; one with no complete read at
+// all is unread as a whole, "GitHub not read yet", and gives way only once GiveWayUnreadSince
+// says the bound has passed since the window began reading it.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
@@ -56,14 +63,28 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	}
 	switch {
 	case in.ReadAt == nil:
-		s.Unread = "GitHub not read yet"
+		s.Unread = notReadYet
 	case now.Sub(*in.ReadAt) > GitHubReadBound:
-		s.Unread = "GitHub not read since " + in.ReadAt.UTC().Format(time.RFC3339)
+		s.Unread, s.GiveWay = "GitHub not read since "+in.ReadAt.UTC().Format(time.RFC3339), true
 	}
 	for i, p := range in.PullRequests {
 		pr := p.PullRequest
 		pr.Rank = rankOf(p, in.Issues)
 		s.PullRequests[i] = pr
+	}
+	return s
+}
+
+// notReadYet is Snapshot.Unread for a repository with no complete read.
+const notReadYet = "GitHub not read yet"
+
+// GiveWayUnreadSince is s with the 15-minute rule applied to a repository the window has never
+// read whole (Unread notReadYet): once GitHubReadBound has passed at now since watched, when the
+// window began reading the repository, it gives way as a repository read too long ago does, and
+// says since when it is unread. Before that, and for every other snapshot, s is as it was.
+func GiveWayUnreadSince(s Snapshot, watched, now time.Time) Snapshot {
+	if s.Unread == notReadYet && now.Sub(watched) > GitHubReadBound {
+		s.Unread, s.GiveWay = "GitHub not read since "+watched.UTC().Format(time.RFC3339), true
 	}
 	return s
 }

@@ -40,6 +40,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -301,24 +302,22 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // One deadline (windowPassTimeout), one pace and one log line cover the whole refresh. A due query
 // that fails, the selection of a repository's queue move and approvals, marks that repository's
 // unconfirmed approvals unread and the refresh goes on to the next repository; one the refresh's
-// end cuts short marks that repository's and every later repository's. A rate limit or the
-// deadline at a read ends it: the direct read marks each approval of its repository it did not
-// write, every unconfirmed approval of the repositories after it has its reviews marked unread,
-// and every link's read it did not end stays owed. Any other failure of one read leaves the other
-// reads to run. Run calls it under the lease; a caller that runs no Run, a test harness, may call
-// it directly.
+// end cuts short marks that repository's and every later repository's. A rate limit at a read
+// ends that repository's part of the refresh (refreshReads), as it ends a complete pass's read of
+// it (Pass), and the refresh goes on to the next repository: the direct read marks each approval
+// of its repository it did not write, and every link's read it did not end stays owed. The
+// deadline at a read ends the refresh: every unconfirmed approval of the repositories after it has
+// its reviews marked unread as well. Any other failure of one read leaves the other reads to run.
+// Every call it makes to GitHub is counted under the window's caller (mergewindow.GitHubCaller).
+// Run calls it under the lease; a caller that runs no Run, a test harness, may call it directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
+	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
-	ends := func(err error) bool {
-		_, limited := githubapp.AsRateLimit(err)
-		return limited || ctx.Err() != nil
-	}
 	var stopped []string
 	for i, full := range r.repos {
 		repo, err := settingRepo(full)
@@ -348,31 +347,10 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			}
 			continue
 		}
-		readCtx := cost.requests.Observe(ctx, repo.full)
-		if len(approvals) > 0 {
-			if err := r.readDirect(readCtx, repo, approvals, &cost); err != nil {
-				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
-				if ends(err) {
-					stopped = r.repos[i+1:]
-					break
-				}
-			}
-		}
-		if queueDue {
-			if _, err := r.readQueue(readCtx, repo, &cost); err != nil {
-				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
-				if ends(err) {
-					stopped = r.repos[i+1:]
-					break
-				}
-			}
-		}
-		if err := r.readLinkedHeads(readCtx, repo, &cost, false); err != nil {
-			errs = append(errs, fmt.Errorf("merge window linked pull requests %s: %w", full, err))
-			if ends(err) {
-				stopped = r.repos[i+1:]
-				break
-			}
+		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, approvals, queueDue, &cost)...)
+		if ctx.Err() != nil {
+			stopped = r.repos[i+1:]
+			break
 		}
 	}
 	if len(stopped) > 0 {
@@ -387,6 +365,33 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "requests", requests)
 	}
 	return errors.Join(errs...)
+}
+
+// refreshReads is one repository's reads of a refresh, in Refresh's order, and the errors they
+// met. A rate limit, or the end of ctx, at a read ends the repository's reads where they stand;
+// any other failure leaves the other reads to run.
+func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, approvals []int, queueDue bool, cost *windowPassCost) []error {
+	var errs []error
+	// failed keeps err, naming what failed to read, and answers whether it ends the reads.
+	failed := func(what string, err error) bool {
+		errs = append(errs, fmt.Errorf("merge window %s %s: %w", what, repo.full, err))
+		_, limited := githubapp.AsRateLimit(err)
+		return limited || ctx.Err() != nil
+	}
+	if len(approvals) > 0 {
+		if err := r.readDirect(ctx, repo, approvals, cost); err != nil && failed("approvals", err) {
+			return errs
+		}
+	}
+	if queueDue {
+		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+			return errs
+		}
+	}
+	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil {
+		failed("linked pull requests", err)
+	}
+	return errs
 }
 
 // markApprovalsUnread marks unread the reviews of each open pull request of repos that holds an
@@ -407,25 +412,28 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 	return err
 }
 
-// Pass reads every repository once, within windowPassTimeout. A repository whose read
-// fails does not stop the others, except on a rate limit, which ends the pass (githubapp's
-// ledger records it).
+// Pass reads every repository once, within windowPassTimeout. A failed read of one repository, a
+// rate limit's included, ends that repository's read alone, and the pass goes on to the next:
+// GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls
+// (githubapp.GraphQLInstallationScope), so a limit met on one repository's installation says
+// nothing of another installation's, and the reads of a repository whose installation the limit
+// does cover are held by githubapp's shared ledger before any is sent. Only the pass's deadline
+// ends the pass. Its error names each repository whose read failed. Every call it makes to
+// GitHub is counted under the window's caller (mergewindow.GitHubCaller).
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
+	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
 	start := r.now()
 	var cost windowPassCost
 	var errs []error
 	for _, full := range r.repos {
-		err := r.repository(ctx, full, &cost)
-		if err == nil {
-			continue
+		if err := r.repository(ctx, full, &cost); err != nil {
+			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		}
-		errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 	}

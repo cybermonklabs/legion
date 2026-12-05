@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -43,7 +44,7 @@ const (
 	// BuildSnapshot and the check run's copy. Raise it on any change to them. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 1
+	verdictRules = 2
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -71,6 +72,9 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
+	// watching is when this evaluator began reading each repository, its first pass of it: the
+	// start of the 15-minute rule for a repository never read whole (GiveWayUnreadSince).
+	watching map[string]time.Time
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -125,7 +129,10 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	return next
 }
 
+// pass judges and posts every repository once, with every call to GitHub counted under the
+// window's caller (GitHubCaller).
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
+	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	now := e.clock().Now()
 	next := now.Add(PassInterval)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
@@ -135,6 +142,19 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 	}
 	return next
+}
+
+// watched is when this evaluator began reading repo: its first pass of it, now where none was.
+func (e *Evaluator) watched(repo string, now time.Time) time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.watching == nil {
+		e.watching = map[string]time.Time{}
+	}
+	if _, ok := e.watching[repo]; !ok {
+		e.watching[repo] = now
+	}
+	return e.watching[repo]
 }
 
 // passCost is what one repository's pass did, for its log line.
@@ -158,6 +178,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return time.Time{}
 	}
+	s = GiveWayUnreadSince(s, e.watched(repo, now), now)
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
@@ -360,8 +381,8 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 
 // ask asks the worker every question the verdicts of s need, 64 to a request and four requests
 // at once, within askTimeout, and answers the answers it got and whether it got every one. A
-// repository whose GitHub facts are unread asks nothing: every verdict that needs an answer is
-// Not judged whatever it is. An answer of another method than conflicts.MethodVersion, a worker
+// repository whose GitHub facts are unread asks nothing: every subject gives way (GivesWay)
+// whatever an answer says. An answer of another method than conflicts.MethodVersion, a worker
 // of another release's, is no answer: it is neither used nor kept, and the pass is not complete.
 func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
@@ -444,17 +465,98 @@ type verdictRow struct {
 	confirmed                  bool
 }
 
-// post creates a check run for each head whose conclusion or title differs from its posted
-// verdict, and patches the summary of each whose summary alone differs, failures first, within
-// PostsPerMinute. A replacement is unconfirmed durably before HTTP, without losing the old
-// run's identity; only a successful response and journal commit confirm its replacement.
+// plannedPost is one post of planPosts' plan: the verdict to post at its head, its summary's
+// SHA-256, whether it creates a run or patches the summary of the posted run, and the head's
+// posted row.
+type plannedPost struct {
+	verdict HeadVerdict
+	summary string
+	create  bool
+	row     verdictRow
+}
+
+// planPosts is post's plan, which reads nothing and writes nothing: it compares each head's
+// verdict with the verdict posted there (posted), and answers the posts that bring GitHub's run up
+// to it, in the order post makes them, and how many heads a queue stay kept their published run
+// at and withheld one from.
 //
-// A head with a queue stay (stays) gets no new run of either conclusion: GitHub may still hold the
-// pull request in its queue, which its check admitted, and its queue place is unread, so no new
-// success can be made of it either. The run published there keeps its conclusion and title, and
-// only its summary is patched to say why; a head with no run published keeps none. A patch GitHub
-// answers 404 or 410 for forgets the run as any patch does, so the head then has none, and a stay
-// makes no new one in its place.
+// A head whose conclusion or title differs from its posted verdict, or whose posted run is not
+// confirmed, gets a new run, and one whose summary alone differs has its run's summary patched.
+// A head whose publication could not be observed (unread) gets no new success: a new create
+// intent already made its posted run unconfirmed durably, and a failed observation permits its
+// first conservative correction, a failure, but is no new evidence requiring the same confirmed
+// failure again. A head with a queue stay (stays) gets no new run of either conclusion: GitHub may
+// still hold the pull request in its queue, which its check admitted, and its queue place is
+// unread, so no new success can be made of it either. The run published there keeps its
+// conclusion and title, and only its summary is patched to say why; a head with no run published
+// keeps none.
+//
+// The order is a failure before a success, since a failure holds a merge, and a new run before a
+// patch, which changes only words; then a merge group's commit before every pull request's head,
+// since its entries are already in the queue, its verdict holds the queue, and its check has no
+// delivery rank of its own; then the higher delivery rank first (HeadVerdict.Rank, postOrder);
+// then the head, so every pass orders alike. When more verdicts change than post's bounds let
+// out (PostsPerMinute, PostsPerHour), a burst delays lower-ranked work only.
+func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (plan []plannedPost, kept, withheld int) {
+	for _, v := range verdicts {
+		row, ok := posted[v.Head]
+		if numbers := stays[v.Head]; len(numbers) > 0 {
+			if !ok {
+				withheld++
+				continue
+			}
+			kept++
+			stay := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers), Rank: v.Rank}
+			if sum := summarySHA(stay.Summary); sum != row.summary {
+				plan = append(plan, plannedPost{verdict: stay, summary: sum, row: row})
+			}
+			continue
+		}
+		if unread[v.Head] && v.Conclusion != "failure" {
+			continue
+		}
+		sum := summarySHA(v.Summary)
+		switch {
+		case !ok || !row.confirmed || row.conclusion != v.Conclusion || row.title != v.Title:
+			plan = append(plan, plannedPost{verdict: v, summary: sum, create: true, row: row})
+		case row.summary != sum:
+			plan = append(plan, plannedPost{verdict: v, summary: sum, row: row})
+		}
+	}
+	urgency := func(p plannedPost) int {
+		weight := 0
+		if p.verdict.Conclusion != "failure" {
+			weight += 2
+		}
+		if !p.create {
+			weight++
+		}
+		return weight
+	}
+	mergeGroup := func(p plannedPost) bool {
+		return len(p.verdict.PullRequests) == 1 && p.verdict.PullRequests[0].Kind == MergeGroup
+	}
+	slices.SortFunc(plan, func(a, b plannedPost) int {
+		if order := cmp.Compare(urgency(a), urgency(b)); order != 0 {
+			return order
+		}
+		if groupA, groupB := mergeGroup(a), mergeGroup(b); groupA != groupB {
+			if groupA {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(postOrder(a.verdict.Rank, b.verdict.Rank), strings.Compare(a.verdict.Head, b.verdict.Head))
+	})
+	return plan, kept, withheld
+}
+
+// post makes planPosts' plan of verdicts, within PostsPerMinute and PostsPerHour: it creates a
+// check run or patches its summary for each post, in the plan's order, and journals each. A
+// replacement is unconfirmed durably before HTTP, without losing the old run's identity; only a
+// successful response and journal commit confirm its replacement. A patch GitHub answers 404 or
+// 410 for forgets the run, so the head then has none, and a queue stay makes no new one in its
+// place.
 func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Logger, repo, owner, name, token string, verdicts []HeadVerdict, stays map[string][]int, now time.Time, cost *passCost, reads *publicationReadBudget) (time.Time, bool) {
 	rows, err := e.readVerdicts(ctx, lease, repo)
 	if err != nil {
@@ -466,64 +568,17 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		heads[k] = v.Head
 	}
 	unread, observed := e.observePublications(ctx, lease, repo, owner, name, token, heads, rows, now, reads)
-	type change struct {
-		verdict HeadVerdict
-		summary string
-		create  bool
-		row     verdictRow
-	}
-	var changes []change
-	for _, v := range verdicts {
-		row, ok := rows[v.Head]
-		if numbers := stays[v.Head]; len(numbers) > 0 {
-			if !ok {
-				cost.withheld++
-				continue
-			}
-			cost.kept++
-			kept := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers)}
-			if sum := summarySHA(kept.Summary); sum != row.summary {
-				changes = append(changes, change{verdict: kept, summary: sum, row: row})
-			}
-			continue
-		}
-		// A new CREATE intent already invalidated confirmation durably. A failed
-		// observation permits its first conservative correction, but is not itself
-		// new evidence requiring the same confirmed failure again.
-		if unread[v.Head] && v.Conclusion != "failure" {
-			continue
-		}
-		sum := summarySHA(v.Summary)
-		switch {
-		case !ok || !row.confirmed || row.conclusion != v.Conclusion || row.title != v.Title:
-			changes = append(changes, change{verdict: v, summary: sum, create: true, row: row})
-		case row.summary != sum:
-			changes = append(changes, change{verdict: v, summary: sum, row: row})
-		}
-	}
-	// A failure holds a merge, so a hold is posted before a pass, and a new run before a patch.
-	order := func(c change) int {
-		weight := 0
-		if c.verdict.Conclusion != "failure" {
-			weight += 2
-		}
-		if !c.create {
-			weight++
-		}
-		return weight
-	}
-	slices.SortStableFunc(changes, func(a, b change) int {
-		return cmp.Or(cmp.Compare(order(a), order(b)), strings.Compare(a.verdict.Head, b.verdict.Head))
-	})
+	plan, kept, withheld := planPosts(verdicts, rows, unread, stays)
+	cost.kept, cost.withheld = kept, withheld
 	all := observed
-	for k, c := range changes {
+	for k, c := range plan {
 		reservation, due, reserveErr := e.reservePost(ctx, e.GitHub.TokenScope(token), e.clock().Now())
 		if reserveErr != nil {
 			log.Error("dispatch: merge window: reserve a check-write attempt", "error", reserveErr)
 			return time.Time{}, false
 		}
 		if reservation == 0 {
-			cost.deferred = len(changes) - k
+			cost.deferred = len(plan) - k
 			return due, false
 		}
 		if err := beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create); err != nil {

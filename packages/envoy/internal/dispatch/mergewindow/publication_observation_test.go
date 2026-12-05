@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,10 +37,16 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			h.Settle(2, x.q)
 			if factsUnread {
+				// Q's checks unread: Q may hold P, so P is Not judged. A repository unread as a
+				// whole would give way instead (GivesWay), which is no failure.
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 					s, err := load(ctx, repo, now)
-					s.Unread = "base read failed"
+					for i := range s.PullRequests {
+						if s.PullRequests[i].Number == 2 {
+							s.PullRequests[i].Unread = append(slices.Clone(s.PullRequests[i].Unread), mergewindow.UnreadChecks)
+						}
+					}
 					return s, err
 				}
 			}

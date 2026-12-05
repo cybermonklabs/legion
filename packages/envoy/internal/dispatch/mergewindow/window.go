@@ -11,13 +11,16 @@ import (
 // Snapshot is one repository's window as Dispatch read it: its default branch and that branch's
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, and, in Unread, why its GitHub facts cannot be
-// trusted as a whole ("" when they can).
+// trusted as a whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no
+// complete read (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way
+// (GivesWay), and before it, every subject that needs a GitHub fact is Not judged.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
+	GiveWay                      bool
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -48,6 +51,10 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
+	// GivesWay: the window has read nothing of the repository's queue and approvals for
+	// GitHubReadBound (Snapshot.GiveWay), so it could not judge, and it holds nothing until it
+	// reads them again: a success, so an outage of Dispatch or of its GitHub reads stops no merge.
+	GivesWay
 )
 
 // Holder is a ready pull request of higher rank that a pull request's merge would add a conflict
@@ -69,10 +76,13 @@ type PullRequestVerdict struct {
 }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
-// requests that share a head share it.
+// requests that share a head share it. Rank is the delivery rank its post is ordered by
+// (planPosts): the highest effective rank of a pull request at the head that was read, by
+// postOrder, and a rank not read where none was read or the head is a merge group's.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	PullRequests                     []PullRequestVerdict
+	Rank                             DeliveryRank
 }
 
 // maxChain is the most layers a landing run may have: a longer chain is broken.
@@ -411,13 +421,19 @@ func (f *facts) add(fact string) {
 	}
 }
 
-// judge is subject i's verdict before subjects at a shared head are combined.
+// judge is subject i's verdict before subjects at a shared head are combined. A subject of a
+// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way before any rule that holds
+// it is read, so no hold applies then; one unread within the bound, a repository not read yet, is
+// Not judged; a queued one stays queued either way.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" {
+	switch {
+	case w.s.GiveWay:
+		return judgement{kind: GivesWay, unread: []string{w.s.Unread}, subjectUnread: true}
+	case w.s.Unread != "":
 		return judgement{kind: NotJudged, unread: []string{w.s.Unread}, subjectUnread: true}
 	}
 	if !w.trunkKnown[i] || w.chain[i] == nil {
@@ -567,7 +583,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) HeadVerdict {
 			}
 		}
 	}
-	verdict := HeadVerdict{Head: head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(members))}
+	verdict := HeadVerdict{Head: head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(members)), Rank: w.postRank(members)}
 	queuedAt := -1
 	for k, i := range members {
 		j := judged[k]
@@ -618,4 +634,18 @@ func (w *window) tops(members []int) []int {
 		}
 	}
 	return tops
+}
+
+// postRank is the rank a head's post is ordered by: the highest of the effective ranks of members
+// that was read, by postOrder, and a rank not read where none was.
+func (w *window) postRank(members []int) DeliveryRank {
+	var top DeliveryRank
+	for _, i := range members {
+		for _, s := range w.sources[i] {
+			if postOrder(w.prs[s].Rank, top) < 0 {
+				top = w.prs[s].Rank
+			}
+		}
+	}
+	return top
 }
