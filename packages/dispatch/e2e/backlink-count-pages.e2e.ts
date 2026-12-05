@@ -91,6 +91,7 @@ import {
   type WindowApiRequest,
   windowRequestLine,
 } from "./event-feed-flush";
+import { barAction } from "./filters";
 import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
@@ -1691,7 +1692,9 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const documents = `/issues/${target}/artifacts`;
       await loadIssue(page, "today", target, "artifacts");
       await clearMargin(page, phone);
-      await page.getByRole("button", { name: "New document" }).click();
+      // Main's #6908 put New document in the Artifacts tab's control bar, behind its **More**
+      // below 640 px (`filters.ts`'s `barAction`, as `create-document.e2e.ts` presses it).
+      await (await barAction(page, "New document")).click();
       const form = page.getByRole("form", { name: "New document" });
       await form.getByRole("textbox", { name: "Title" }).fill(`Awaited save ${tag}`);
       await form.getByRole("button", { name: "Create" }).click();
