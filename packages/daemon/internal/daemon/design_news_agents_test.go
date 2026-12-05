@@ -272,8 +272,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Implementing)
 
-	implToken := r.stepToken(claim.Agent(claim.RoleImplementer))
-	revToken := r.stepToken(claim.Agent(claim.RoleReviewer))
+	implToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleImplementer))
+	revToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleReviewer))
 	const taskBBranch = "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,

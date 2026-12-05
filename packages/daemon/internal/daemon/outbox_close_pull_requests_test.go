@@ -99,13 +99,11 @@ func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGit
 	}
 }
 
-// merge applies the merge of pull request number as GitHub sends it.
+// merge applies the merge of pull request number as GitHub sends it (applyFact).
 func (rig *taskBranchRig) merge(t *testing.T, number int) {
 	t.Helper()
-	fact := intake.PullRequestMerged{Repo: "acme/widgets", Number: number, MergeSHA: fmt.Sprintf("merge-%d", number)}
-	if _, err := intake.ApplyFact(context.Background(), rig.pool, "test", fmt.Sprintf("merged-%d", number), fact, rig.runner.handlers...); err != nil {
-		t.Fatalf("apply the merge of #%d: %v", number, err)
-	}
+	applyFact(t, rig.pool, "test", fmt.Sprintf("merged-%d", number),
+		intake.PullRequestMerged{Repo: "acme/widgets", Number: number, MergeSHA: fmt.Sprintf("merge-%d", number)}, rig.runner.handlers...)
 }
 
 // queuedPayloadsOf is the payload of each row of kind the outbox holds, in the order they were queued,
@@ -199,7 +197,7 @@ func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 
 	rig.merge(t, 1)
 
-	if closes := queuedPayloadsOf[record.TaskPullRequestsClose](t, rig, record.OutboxKindTaskPullRequestsClose); len(closes) != 0 {
-		t.Fatalf("the rows that close pull requests after the merge of a plan of one task = %+v, want none", closes)
+	if closes := outboxRowsOfKindAnywhere(t, rig.pool, record.OutboxKindTaskPullRequestsClose); closes != 0 {
+		t.Fatalf("the rows that close pull requests after the merge of a plan of one task = %d, want none", closes)
 	}
 }

@@ -164,12 +164,11 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
-	const token claim.Token = "legion-capture-capture-1-reviewer"
-	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", token); err != nil || head != "" {
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", captureReviewClaim); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
-	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", token); err != nil || head != "code" {
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", captureReviewClaim); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
 	}
 }

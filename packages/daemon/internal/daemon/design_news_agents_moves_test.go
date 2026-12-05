@@ -33,8 +33,9 @@ type agentStep struct {
 // agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
 // order, written as plan rows, so the rig needs no plan document,
 // every task waiting. Each agent the steps name has an idle claim of the root in its own name
-// (stepToken), of the role of its first step, in session "ses-<agent>", given entry 1. It answers
-// each agent's claim token.
+// (agentClaimToken: the claim the daemon gives the step of a plan of several tasks, record.StepToken,
+// which is its role's own token only for an agent named for its role), of the role of its first
+// step, in session "ses-<agent>", given entry 1. It answers each agent's claim token.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Step)
@@ -53,7 +54,7 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 				if _, named := tokens[step.agent]; named {
 					continue
 				}
-				token := r.stepToken(step.agent)
+				token := agentClaimToken(r.t, reconcileRoot, step.agent)
 				tokens[step.agent] = token
 				if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
@@ -66,18 +67,6 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 		return r.records.PutPlan(r.ctx, tx, v, planned, rows)
 	})
 	return tokens
-}
-
-// stepToken is the token the daemon gives the claim of a step of a plan of several tasks on the
-// rig's root whose agent is agent: the claim in that agent's own name (record.StepToken), which is
-// its role's own token only for an agent named for its role.
-func (r *newsReconcileRig) stepToken(agent claim.Agent) claim.Token {
-	r.t.Helper()
-	token, err := claim.AgentToken("legion", reconcileRoot, agent)
-	if err != nil {
-		r.t.Fatalf("the claim token of agent %s of %s: %v", agent, reconcileRoot, err)
-	}
-	return token
 }
 
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
