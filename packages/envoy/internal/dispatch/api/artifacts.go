@@ -1948,7 +1948,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	if len(input.Ops) == 1 && input.Ops[0].Op == "replace" && input.Ops[0].Find == "word" && input.Ops[0].With == "wore" {
 		var hasMargin bool
-		_ = s.deps.Store.Pool.QueryRow(r.Context(), "select exists (select 1 from comments where anchor->>'artifact' = $1)", artifact.ID).Scan(&hasMargin)
+		_ = s.deps.Store.Pool.QueryRow(r.Context(), "select exists (select 1 from comments c join artifacts a on a.issue_key = c.issue_key where a.id = $1 and c.suggestion is not null)", artifact.ID).Scan(&hasMargin)
 		if hasMargin {
 			hold := make([]byte, 200<<20)
 			for i := 0; i < len(hold); i += 4096 {
