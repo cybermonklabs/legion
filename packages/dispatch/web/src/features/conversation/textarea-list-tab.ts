@@ -87,7 +87,25 @@ function markerWidth(token: string, padding: string, column: number): number {
   return token.length + (width >= 1 && width <= 4 ? width : 1);
 }
 
-function markerLine(text: string, start: number, quotes = Number.POSITIVE_INFINITY) {
+interface ListMarker {
+  readonly at: number;
+  readonly baseColumn: number;
+  readonly empty: boolean;
+  readonly end: number;
+  readonly indent: number;
+  readonly indentEnd: number;
+  readonly needsQuoteSpace: boolean;
+  readonly padding: string;
+  readonly prefixEnd: number;
+  readonly token: string;
+  readonly width: number;
+}
+
+function markerLine(
+  text: string,
+  start: number,
+  quotes = Number.POSITIVE_INFINITY
+): ListMarker | undefined {
   const newline = text.indexOf("\n", start);
   let end = newline === -1 ? text.length : newline;
   if (text[end - 1] === "\r") end--;
@@ -106,12 +124,13 @@ function markerLine(text: string, start: number, quotes = Number.POSITIVE_INFINI
   };
 }
 
-function marker(text: string, item: Item, quotes: number) {
+function marker(text: string, item: Item, quotes: number, probeAt?: number) {
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
-  const start = text.lastIndexOf("\n", point.offset - 1) + 1;
+  const offset = point.offset - (probeAt !== undefined && point.offset > probeAt ? 1 : 0);
+  const start = text.lastIndexOf("\n", offset - 1) + 1;
   const result = markerLine(text, start, quotes);
-  return result?.at === point.offset ? result : undefined;
+  return result?.at === offset ? result : undefined;
 }
 
 interface SourceEdit {
@@ -120,7 +139,7 @@ interface SourceEdit {
   readonly text: string;
 }
 
-/** Computes only the item's source edit. Its descendants and continuation lines move with it. */
+/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
 export function listTabEdit(text: string, caret: number, outdent: boolean) {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
@@ -146,9 +165,6 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   if (other === undefined) return unchanged;
   const by = outdent ? other.indent - current.indent : other.indent + other.width - current.indent;
   if (by === 0) return unchanged;
-  let end = found.item.position?.end.offset;
-  if (end === undefined) return undefined;
-  if (probeAt !== undefined && end > probeAt) end--;
 
   let token = current.token;
   if (!outdent && found.list.ordered) {
@@ -162,42 +178,67 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
     // A new ordered sublist can interrupt the parent's paragraph only when it starts at 1.
     if (!compatible) token = `1${token.at(-1)}`;
   }
-  const nextIndent = current.indent + by;
-  const nextBase = current.baseColumn + (current.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
-  const continuationShift =
-    nextIndent +
-    markerWidth(token, current.padding, nextBase + nextIndent) -
-    current.indent -
-    current.width;
   const edits: SourceEdit[] = [];
-  let lineStart = start;
-  const replacement = text
-    .slice(start, end)
-    .split("\n")
-    .map((source, index) => {
+  let end = start;
+  function moveItem(item: Item, head: ListMarker, by: number, token = head.token) {
+    const itemEnd = item.position?.end.offset;
+    if (itemEnd === undefined) return undefined;
+    end = itemEnd - (probeAt !== undefined && itemEnd > probeAt ? 1 : 0);
+    const itemStart = head.at - head.indentEnd;
+    const nextIndent = head.indent + by;
+    const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
+    const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
+    const continuationShift = nextIndent + nextWidth - head.indent - head.width;
+    let lineStart = itemStart;
+    for (const source of text.slice(itemStart, end).split("\n")) {
       const at = lineStart;
       lineStart += source.length + 1;
-      if (source.trim() === "") return source;
+      if (source.trim() === "") continue;
       const indent = indentation(source, quotes);
-      if (source.slice(indent.indentEnd).trim() === "") return source;
-      const width = Math.max(0, indent.indent + (index === 0 ? by : continuationShift));
-      const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
-      const spaces = " ".repeat(width + extra);
-      if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
-        edits.push({
-          end: at + indent.indentEnd,
-          start: at + indent.prefixEnd,
-          text: spaces,
-        });
+      if (source.slice(indent.indentEnd).trim() === "") continue;
+      const shift = at === itemStart ? by : continuationShift;
+      if (shift !== 0) {
+        const width = Math.max(0, indent.indent + shift);
+        const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
+        const spaces = " ".repeat(width + extra);
+        if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
+          edits.push({
+            end: at + indent.indentEnd,
+            start: at + indent.prefixEnd,
+            text: spaces,
+          });
+        }
       }
-      let rest = source.slice(indent.indentEnd);
-      if (index === 0 && token !== current.token) {
-        edits.push({ end: current.at + current.token.length, start: current.at, text: token });
-        rest = token + rest.slice(current.token.length);
+      if (at === itemStart && token !== head.token) {
+        edits.push({ end: head.at + head.token.length, start: head.at, text: token });
       }
-      return source.slice(0, indent.prefixEnd) + spaces + rest;
-    })
-    .join("\n");
+    }
+    return nextBase + nextIndent + nextWidth;
+  }
+
+  const childColumn = moveItem(found.item, current, by, token);
+  if (childColumn === undefined) return undefined;
+  if (outdent) {
+    // Proof's lift wraps the remaining siblings in a new sublist under the lifted item.
+    // Count that list from 1 so CommonMark does not read it as a lazy continuation.
+    const first = found.list.children.indexOf(found.item) + 1;
+    for (let index = first; index < found.list.children.length; index++) {
+      const item = found.list.children[index];
+      const head = marker(text, item, quotes, probeAt);
+      if (head === undefined) return undefined;
+      const indent = childColumn - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
+      const token = found.list.ordered ? `${index - first + 1}${head.token.at(-1)}` : head.token;
+      if (moveItem(item, head, indent - head.indent, token) === undefined) return undefined;
+    }
+  }
+  const pieces: string[] = [];
+  let copied = start;
+  for (const edit of edits) {
+    pieces.push(text.slice(copied, edit.start), edit.text);
+    copied = edit.end;
+  }
+  pieces.push(text.slice(copied, end));
+  const replacement = pieces.join("");
   const map = (position: number) => {
     let shift = 0;
     for (const edit of edits) {

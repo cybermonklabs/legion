@@ -39,7 +39,7 @@ Other blocks that follow the nested list keep their indent and follow the moved 
 
 Bullet and numbered items keep their text and formatting.
 Numbered lists count on without gaps.
-A numbered sublist created by `Tab` starts at 1.
+A numbered sublist created by `Tab` or `Shift+Tab` starts at 1.
 If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
@@ -51,7 +51,9 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
-The item and its descendants move together, without changing other lines.
+The item and its descendants move together.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
