@@ -1003,6 +1003,15 @@ done
 # script, npm), each of that tool's permanent answers is one attempt and each transient one five.
 # A RUN whose commands run no such tool (apk, uv, playwright, corepack) carries an empty pattern,
 # and retries curl's 404 five times.
+#
+# The copy's sleeps are stubbed by a shell function, `sleep() { :; }`, written ahead of the RUN's
+# text, and not by a `sleep` on PATH as the cases above stub them: the BusyBox of GitHub's
+# ubuntu-24.04 runner is built to run its own applets before it searches PATH, so its sh never
+# runs a stub there, while dash and BusyBox's sh both find a function before any command of that
+# name. The copy's text itself stays as its Dockerfile has it. Every tool above has a transient
+# answer, which the real sleeps would hold for 10 + 20 + 40 + 80 = 150 s, so each run of a copy
+# must end within 10 s across its answers: a shell that sleeps for real fails a check that names
+# the copy and the shell at the first copy it runs.
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repository" "$work/copies" <<'PY'
 import os
 import re
@@ -1062,7 +1071,6 @@ for file in packages/daemon/docker/worker.Dockerfile packages/envoy/docker/Docke
 done
 mkdir -p "$work/busybox-bin"
 for applet in grep cat rm mktemp timeout; do ln -s "$(command -v busybox)" "$work/busybox-bin/$applet"; done
-ln -s "$work/stub/sleep" "$work/busybox-bin/sleep"
 for (( n = 1; n <= copies; n++ )); do
   where=$(cat "$work/copies/$n.where")
   check "$where: its retry() is the first copy's, word for word" \
@@ -1080,23 +1088,25 @@ for (( n = 1; n <= copies; n++ )); do
       "$(is "$pattern" '')"
     samples=("$answers/curl-404.permanent.stderr")
   fi
-  # The RUN's own start, its pattern and the function, then one call of it, as the RUN calls it.
+  # The stub sleep, then the RUN's own start, its pattern and the function, then one call of it,
+  # as the RUN calls it.
   {
+    printf 'sleep() { :; }\n'
     printf "permanent='%s'; " "$pattern"
     cat "$work/copies/$n.function"
     printf 'retry 5 "the stand-in" "$1" "$2" "$3"\n'
   } > "$work/copy.sh"
   for shell in dash busybox; do
     if [ "$shell" = dash ]; then
-      run=(dash "$work/copy.sh") bin="$work/stub"
+      run=(dash "$work/copy.sh") path=$PATH
     else
-      run=(busybox sh "$work/copy.sh") bin="$work/busybox-bin"
+      run=(busybox sh "$work/copy.sh") path="$work/busybox-bin:$PATH"
     fi
-    wrong=''
+    wrong='' began=$(date +%s)
     for sample in "${samples[@]}"; do
       : > "$work/answering.count"
       set +e
-      PATH="$bin:$PATH" "${run[@]}" "$work/answering" "$sample" "$work/answering.count" > /dev/null 2> "$work/copy.err"
+      PATH="$path" "${run[@]}" "$work/answering" "$sample" "$work/answering.count" > /dev/null 2> "$work/copy.err"
       copy_status=$?
       set -e
       made=$(grep -c . "$work/answering.count" || true)
@@ -1112,8 +1122,11 @@ for (( n = 1; n <= copies; n++ )); do
           ;;
       esac
     done
+    took=$(($(date +%s) - began))
     check "$where under $shell: ${ran[*]:-no tool}'s permanent answers one attempt each, its transient faults five (${#samples[@]} answers)" \
       "$(is "${wrong:-none}" none)"
+    check "$where under $shell: its sleeps are stubbed, so its ${#samples[@]} answers took ${took}s, under 10 s" \
+      "$([ "$took" -lt 10 ] && echo true || echo false)"
   done
 done
 
