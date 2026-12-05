@@ -1,0 +1,209 @@
+# Scratch controls of INFRA-7846 (plan W10 items 1 and 2). Not to be merged.
+# Generated from the branch's ci.yaml and ci-job-envoy-client.yaml.
+name: scratch INFRA-7846
+on: pull_request
+permissions:
+  contents: read
+  actions: read
+jobs:
+  changes-stall-both:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+    - name: Read whether this run's ref is exactly refs/heads/main
+      id: ref
+      timeout-minutes: 1
+      run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
+    - name: Read whether this run selects every job
+      id: scope
+      timeout-minutes: 1
+      env:
+        IS_MAIN: ${{ steps.ref.outputs.is_main }}
+        EVERY_JOB: ''
+        TWO_BUILDS_PREVIOUS: ''
+      run: |
+        [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+        if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+          echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+          exit 1
+        fi
+        [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+        [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
+        echo "every_job=$v" >> "$GITHUB_OUTPUT"
+        echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+        [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      timeout-minutes: 3
+      with:
+        path: .git
+        key: changes-git-${{ runner.os }}-${{ runner.arch }}
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      timeout-minutes: 3
+      with:
+        persist-credentials: false
+    - name: Install the Go packages/daemon/go.mod names
+      timeout-minutes: 3
+      run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
+    - name: Setup Bun
+      timeout-minutes: 3
+      uses: ./.github/actions/setup-bun
+    - name: Plant a stand-in bun that stalls every install
+      run: |-
+        real=$(command -v bun)
+        dir="$RUNNER_TEMP/standin"
+        mkdir -p "$dir"
+        {
+          echo '#!/usr/bin/env bash'
+          echo "state=$dir/stalled"
+          echo 'if [ "$1" = install ]; then echo "stand-in bun: $* stalls at $(date -u +%FT%T.%3NZ)"; exec sleep 600; fi'
+          echo "exec $real \"\$@\""
+        } > "$dir/bun"
+        chmod +x "$dir/bun"
+        cat "$dir/bun"
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: Install dependencies
+      timeout-minutes: 4
+      run: .github/scripts/install-frozen-bun.sh 90
+    - name: Find the commit this run's change is measured against
+      id: base
+      if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+      timeout-minutes: 3
+      env:
+        STEP_TIMEOUT_MINUTES: 3
+      run: |
+        sha=$(.github/scripts/edited-migrations-base.sh)
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+    - if: github.event.merge_group.base_sha || steps.base.outputs.sha
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      timeout-minutes: 3
+      with:
+        path: ${{ runner.temp }}/ci-filters-base
+        key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+    - name: Compute every filter from what each job reads
+      id: generate
+      timeout-minutes: 9
+      env:
+        STEP_TIMEOUT_MINUTES: 9
+        CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+        CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
+      run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
+    - &id001
+      name: Report what the job left
+      if: always()
+      run: |-
+        for f in "$RUNNER_TEMP/ci-filters.yaml" "$RUNNER_TEMP/ci-filters.computed.yaml"; do
+          if [ -e "$f" ]; then echo "present: $f, $(wc -c < "$f") bytes, FAIL-OPEN lines: $(grep -c FAIL-OPEN "$f" || true)"; else echo "absent: $f"; fi
+        done
+        if [ -x node_modules/.bin/tsgo ]; then echo "tsgo installed: $(node_modules/.bin/tsgo --version 2>&1 | head -1)"; else echo "tsgo not installed"; fi
+        date -u +"job ends at %FT%T.%3NZ"
+  changes-stall-first:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+    - name: Read whether this run's ref is exactly refs/heads/main
+      id: ref
+      timeout-minutes: 1
+      run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
+    - name: Read whether this run selects every job
+      id: scope
+      timeout-minutes: 1
+      env:
+        IS_MAIN: ${{ steps.ref.outputs.is_main }}
+        EVERY_JOB: ''
+        TWO_BUILDS_PREVIOUS: ''
+      run: |
+        [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+        if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+          echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+          exit 1
+        fi
+        [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+        [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
+        echo "every_job=$v" >> "$GITHUB_OUTPUT"
+        echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+        [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      timeout-minutes: 3
+      with:
+        path: .git
+        key: changes-git-${{ runner.os }}-${{ runner.arch }}
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      timeout-minutes: 3
+      with:
+        persist-credentials: false
+    - name: Install the Go packages/daemon/go.mod names
+      timeout-minutes: 3
+      run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
+    - name: Setup Bun
+      timeout-minutes: 3
+      uses: ./.github/actions/setup-bun
+    - name: Plant a stand-in bun that stalls the first install
+      run: |-
+        real=$(command -v bun)
+        dir="$RUNNER_TEMP/standin"
+        mkdir -p "$dir"
+        {
+          echo '#!/usr/bin/env bash'
+          echo "state=$dir/stalled"
+          echo 'if [ "$1" = install ] && [ ! -e "$state" ]; then touch "$state"; echo "stand-in bun: $* stalls at $(date -u +%FT%T.%3NZ)"; exec sleep 600; fi'
+          echo "exec $real \"\$@\""
+        } > "$dir/bun"
+        chmod +x "$dir/bun"
+        cat "$dir/bun"
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: Install dependencies
+      timeout-minutes: 4
+      run: .github/scripts/install-frozen-bun.sh 90
+    - name: Find the commit this run's change is measured against
+      id: base
+      if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+      timeout-minutes: 3
+      env:
+        STEP_TIMEOUT_MINUTES: 3
+      run: |
+        sha=$(.github/scripts/edited-migrations-base.sh)
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+    - if: github.event.merge_group.base_sha || steps.base.outputs.sha
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      timeout-minutes: 3
+      with:
+        path: ${{ runner.temp }}/ci-filters-base
+        key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+    - name: Compute every filter from what each job reads
+      id: generate
+      timeout-minutes: 9
+      env:
+        STEP_TIMEOUT_MINUTES: 9
+        CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+        CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
+      run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
+    - *id001
+  client-install-stall:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: ./.github/actions/setup-bun
+    - name: Plant a stand-in bun that stalls every install
+      run: |-
+        real=$(command -v bun)
+        dir="$RUNNER_TEMP/standin"
+        mkdir -p "$dir"
+        {
+          echo '#!/usr/bin/env bash'
+          echo "state=$dir/stalled"
+          echo 'if [ "$1" = install ]; then echo "stand-in bun: $* stalls at $(date -u +%FT%T.%3NZ)"; exec sleep 600; fi'
+          echo "exec $real \"\$@\""
+        } > "$dir/bun"
+        chmod +x "$dir/bun"
+        cat "$dir/bun"
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: Run bun install --frozen-lockfile
+      timeout-minutes: 4
+      run: .github/scripts/install-frozen-bun.sh 90
+    - *id001
+
