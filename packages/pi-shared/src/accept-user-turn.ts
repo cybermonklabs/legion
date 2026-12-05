@@ -217,7 +217,8 @@ export interface UserTurnReservations {
   settleNativeWrite(key: string, confirm: () => Promise<void>): Promise<void>;
 }
 
-/** Reconciles existing reservations only. Each host decides whether an unwritten turn may hand off. */
+/** Reconciles existing reservations only. Only a final refusal from the recovery call retires
+ *  one; configuration, persistence, confirmation and handoff failures leave it recoverable. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -240,9 +241,16 @@ export async function recoverReservations(options: {
     try {
       const client = await dispatch();
       if (client === undefined) continue;
-      const answer = await client.recoverMessageDelivery(messageId, attempt, {
-        actor: { id: actorId, kind: "session" },
-      });
+      let answer: AcceptedMessageDelivery;
+      try {
+        answer = await client.recoverMessageDelivery(messageId, attempt, {
+          actor: { id: actorId, kind: "session" },
+        });
+      } catch (error) {
+        if (!isFinalUserTurnRefusal(error, "recover")) throw error;
+        await state.receiptMode(key, false);
+        continue;
+      }
       if (answer.delivery !== "aside" && answer.delivery !== "steer")
         throw new Error("recovery answered with an invalid delivery mode");
       const accepted = acceptedDelivery(
@@ -275,8 +283,7 @@ export async function recoverReservations(options: {
           else if (options.recovery.kind === "handoff") await options.recovery.handoff(accepted);
       }
     } catch (error) {
-      if (isFinalUserTurnRefusal(error, "recover")) await state.receiptMode(key, false);
-      else options.warn(messageId, error);
+      options.warn(messageId, error);
     }
   }
 }
@@ -304,14 +311,21 @@ export async function acceptUserTurn(
     if (dispatch === undefined) return undefined;
     options.checkRecipient();
     const actor = { actor: { id: options.actorId, kind: "session" as const } };
-    const accepted = alreadyHandled
-      ? await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
-          beforeFirstSend: options.checkRecipient,
-        })
-      : await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, actor, {
-          beforeFirstSend: options.checkRecipient,
-          writeReceipt: "required",
-        });
+    let accepted: AcceptedMessageDelivery;
+    try {
+      accepted = alreadyHandled
+        ? await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
+            beforeFirstSend: options.checkRecipient,
+          })
+        : await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, actor, {
+            beforeFirstSend: options.checkRecipient,
+            writeReceipt: "required",
+          });
+    } catch (error) {
+      if (isFinalUserTurnRefusal(error, alreadyHandled ? "recover" : "accept"))
+        await options.receiptMode?.(key, false);
+      throw error;
+    }
     const result = acceptedDelivery(accepted, delivery, options.dispatch, options.actorId);
     if (result === undefined) {
       options.warn({ delivery, reason: "no-body" });
@@ -320,8 +334,6 @@ export async function acceptUserTurn(
     await options.receiptMode?.(key, accepted.write_receipt != null);
     return result;
   } catch (error) {
-    if (isFinalUserTurnRefusal(error, alreadyHandled ? "recover" : "accept"))
-      await options.receiptMode?.(key, false);
     options.warn(
       error instanceof DispatchWriteLandedError
         ? { delivery, error, reason: "landed" }

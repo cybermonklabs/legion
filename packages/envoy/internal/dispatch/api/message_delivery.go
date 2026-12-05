@@ -231,6 +231,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {
+		// Recovery can retire a missing reservation. A database failure proves no absence.
+		if mode == recoverAcceptedDelivery && !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
@@ -818,7 +823,9 @@ func messageDeliveryReceipt(
 }
 
 // completeMessageDelivery records what a targeted delivery did and appends its message.delivery
-// receipt.
+// receipt. Acceptance proves the session received the Send even when the listener's answer
+// fails; it does not prove a native write, so the receipt deadline remains. Only a pending
+// attempt under this sender's claim is changed: a host refusal or reply still wins.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -835,7 +842,9 @@ func (s *server) completeMessageDelivery(
 	return s.settleMessageDelivery(ctx, message, actor, pending, receipt,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
+				update message_deliveries set envelope_id = $4,
+					state = case when accepted_at is not null and $5 = 'failed' then 'sent' else $5 end,
+					error = case when accepted_at is null then $6 end, duplicate = $7
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
 				message.ID, pending.attempt, pending.claimedAt, outcome.envelopeID, state, failure, outcome.duplicate,

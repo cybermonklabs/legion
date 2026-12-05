@@ -845,10 +845,11 @@ func TestWriteReceiptLockedReconciliationCancelsOnlyItsObsoleteDeadline(t *testi
 }
 
 func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateSession(t *testing.T) {
-	for _, outcome := range []string{"sent", "duplicate", "expired"} {
+	for _, outcome := range []string{"sent", "duplicate", "expired", "listener failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			world := &writeReceiptWorld{}
 			received := make(chan string, 1)
+			var notify sync.Once
 			release := make(chan struct{})
 			releaseSend := sync.OnceFunc(func() { close(release) })
 			live, sent := true, []map[string]any{}
@@ -878,9 +879,13 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				received <- frame.Event.Payload.ID
+				notify.Do(func() { received <- frame.Event.Payload.ID })
 				select {
 				case <-release:
+					if outcome == "listener failure" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					WriteJSON(w, http.StatusOK, map[string]any{
 						"event_id": "receipt-envelope", "recipient": "s1", "duplicate": outcome == "duplicate",
 					})
@@ -889,9 +894,11 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 			}))
 			t.Cleanup(listener.Close)
 			t.Cleanup(releaseSend)
-			world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(),
-			})
+			options := testServerOptions{envoyURL: listener.URL}
+			if outcome != "listener failure" {
+				options.clock = clocktest.Held()
+			}
+			world.handler, world.database, _, world.server = newRegisteredTestServer(t, options)
 			finished := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				finished <- postAgentMessage(t, world.handler, "s1", map[string]any{"body": "Confirm before settle.", "delivery": "steer"}, "alice")
@@ -1000,5 +1007,110 @@ func TestWriteReceiptObsoleteAcceptModesCannotSpendANewReservation(t *testing.T)
 		if response.Code != http.StatusBadRequest || world.read(t).AcceptedAt != nil {
 			t.Fatalf("obsolete accept mode %s spent a reservation: %d %s", mode, response.Code, response.Body.String())
 		}
+	}
+}
+
+func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailableRead(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	request := func(id string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("{}"))
+		r.Header.Set("Content-Type", "application/json")
+		r.SetPathValue("id", id)
+		r.SetPathValue("attempt", "1")
+		return r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
+			actor: model.Actor{Kind: "session", ID: "s1"},
+		}))
+	}
+	missing := httptest.NewRecorder()
+	world.server.writtenDelivery(missing, request("11111111-1111-4111-8111-111111111111"))
+	if missing.Code != http.StatusNotFound || decodeBody[struct {
+		Code string `json:"code"`
+	}](t, missing).Code != "MESSAGE_NOT_FOUND" {
+		t.Fatalf("missing native confirmation message: %d %s", missing.Code, missing.Body.String())
+	}
+	r := request(world.message.ID)
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	unavailable := httptest.NewRecorder()
+	// Bypass the keyed middleware so the unavailable read is the confirmation's own.
+	world.server.writtenDelivery(unavailable, r.WithContext(ctx))
+	if unavailable.Code < http.StatusInternalServerError {
+		t.Fatalf("an unavailable native confirmation read became a final refusal: %d %s", unavailable.Code, unavailable.Body.String())
+	}
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil {
+		t.Fatalf("an unavailable confirmation changed the reservation: %+v", got)
+	}
+}
+
+func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutcome(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"late receipt", "gone", "host error before settle", "host error after settle"} {
+		t.Run(outcome, func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			var claimedAt time.Time
+			if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
+				set state = 'pending', envelope_id = null, claimed_at = now()
+				where message_id = $1 and attempt = 1 returning claimed_at`, world.message.ID).Scan(&claimedAt); err != nil {
+				t.Fatal(err)
+			}
+			world.accept(t, "required")
+			stale := world.due(t)
+			// The same text may describe a failed listener call or the session's own refusal.
+			const failure = "The input was not accepted."
+			refuse := func() {
+				response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/reply", map[string]any{
+					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": failure,
+				})
+				if response.Code != http.StatusOK {
+					t.Fatalf("host refusal: %d %s", response.Code, response.Body.String())
+				}
+			}
+			if outcome == "host error before settle" {
+				refuse()
+			}
+			if _, err := world.server.completeMessageDelivery(t.Context(), world.message, model.Actor{Kind: "user", ID: "alice"},
+				pendingMessageDelivery{
+					attemptClaim: attemptClaim{attempt: 1, claimedAt: claimedAt},
+					resolved:     ResolvedMention{Delivery: "steer", attemptSessionID: "s1"},
+				}, sendOutcome{failure: failure}); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "host error after settle" {
+				refuse()
+			}
+			if outcome == "host error before settle" || outcome == "host error after settle" {
+				if recovered := world.accept(t, "recover"); !recovered.Answered || deref(recovered.Error) != failure {
+					t.Fatalf("the listener answer replaced the host refusal: %+v", recovered)
+				}
+				written := world.accept(t, "written")
+				if !written.Answered || written.State != model.DeliveryStateFailed || deref(written.Error) != failure ||
+					deref(written.WriteReceipt) != model.WriteReceiptWritten || written.WrittenAt == nil {
+					t.Fatalf("native evidence replaced the host refusal: %+v", written)
+				}
+			} else {
+				if recovered := world.accept(t, "recover"); recovered.Answered || deref(recovered.WriteReceipt) != model.WriteReceiptPending {
+					t.Fatalf("the listener failure suppressed the unwritten Send: %+v", recovered)
+				}
+				if outcome == "gone" {
+					world.listener.Store(0)
+					if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
+						t.Fatalf("reconcile the listener failure: next %v, error %v", next, err)
+					}
+					if expired := world.read(t); deref(expired.WriteReceipt) != model.WriteReceiptUnconfirmed || deref(expired.Error) != unconfirmedWriteError {
+						t.Fatalf("the failed listener answer lost its receipt deadline: %+v", expired)
+					}
+				}
+				written := world.accept(t, "written")
+				if written.Answered || written.State != model.DeliveryStateSent || written.Error != nil ||
+					deref(written.WriteReceipt) != model.WriteReceiptWritten || written.WrittenAt == nil {
+					t.Fatalf("late native evidence did not confirm the accepted Send: %+v", written)
+				}
+			}
+			if err := world.server.reconcileWriteReceipt(t.Context(), stale); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

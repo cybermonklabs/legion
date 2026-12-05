@@ -24,8 +24,10 @@ const writeReceiptMinGap = 100 * time.Millisecond
 const writeReceiptLookupBound = 10 * time.Second
 const writeReceiptLookupWorkers = 4
 
-// Receipt evidence is independent of the outcome. Only Dispatch's own missing-write failure
-// may be corrected by a late receipt; a stored reply, host failure or withdrawal stays settled.
+// Receipt evidence is independent of the outcome. completeMessageDelivery keeps a listener
+// failure recoverable once the host accepted the Send; acceptance proves receipt, not a write.
+// Only Dispatch's own missing-write failure may be corrected by a late receipt; a stored reply,
+// host failure or withdrawal stays settled.
 const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
 	(state = 'failed' and error is distinct from '` + unconfirmedWriteError + `'))`
 
@@ -69,8 +71,12 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tx, err := s.begin(ctx)

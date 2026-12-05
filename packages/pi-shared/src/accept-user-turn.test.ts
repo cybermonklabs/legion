@@ -545,3 +545,197 @@ test("settled server outcomes outrank receipt evidence even for legacy accepts",
     expect(accepted?.receipt).toBe("settled");
   }
 });
+
+test("a confirmation refusal preserves its native reservation while a final recovery refusal retires only its own", async () => {
+  for (const [code, status] of [
+    ["MESSAGE_NOT_FOUND", 404],
+    ["ACCEPT_FORBIDDEN", 403],
+    ["ACCEPT_ALREADY_ACCEPTED", 409],
+  ] as const) {
+    const key = `${MESSAGE}#1`;
+    const missingMessage = "55555555-5555-4555-8555-555555555555";
+    const missingKey = `${missingMessage}#1`;
+    const reservations = new Set([key, missingKey]);
+    const native = new Set([key]);
+    const retired: string[] = [];
+    const warnings: unknown[] = [];
+    const recoveries: string[] = [];
+    const refusal = new DispatchServiceError(code, status, "the confirmation failed");
+    let failConfirmation = true;
+    let confirmations = 0;
+    let handoffs = 0;
+    const state: UserTurnReservations = {
+      receiptAttempts: () => [...reservations],
+      receiptMode: (attempt, supported) => {
+        if (!supported) {
+          retired.push(attempt);
+          reservations.delete(attempt);
+          native.delete(attempt);
+        }
+      },
+      confirmReceipt: async (attempt) => {
+        reservations.delete(attempt);
+        native.delete(attempt);
+      },
+      nativeWritten: (attempt) => native.has(attempt),
+      settleNativeWrite: async (attempt, confirm) => {
+        await confirm();
+        await state.confirmReceipt(attempt);
+      },
+    };
+    const client = {
+      recoverMessageDelivery: async (id: string) => {
+        recoveries.push(id);
+        if (id === missingMessage)
+          throw new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "the recovery proved absence");
+        return { message_id: id, body: "stored", delivery: "steer", write_receipt: "pending" };
+      },
+      confirmMessageDeliveryWritten: async () => {
+        confirmations++;
+        if (failConfirmation) throw refusal;
+      },
+    } as unknown as DispatchClient;
+    const input = {
+      state,
+      actorId: SESSION,
+      dispatch: async () => client,
+      recovery: {
+        kind: "handoff" as const,
+        handoff: async () => {
+          handoffs++;
+        },
+      },
+      warn: (id: string, error: unknown) => warnings.push([id, error]),
+    };
+    await recoverReservations(input);
+    expect([...reservations]).toEqual([key]);
+    expect(native.has(key)).toBe(true);
+    expect(retired).toEqual([missingKey]);
+    expect(warnings).toEqual([[MESSAGE, refusal]]);
+    expect(confirmations).toBe(1);
+    failConfirmation = false;
+    await recoverReservations(input);
+    await recoverReservations(input);
+    expect([...reservations]).toEqual([]);
+    expect(recoveries).toEqual([MESSAGE, missingMessage, MESSAGE]);
+    expect(confirmations).toBe(2);
+    expect(handoffs).toBe(0);
+    expect(retired).toEqual([missingKey]);
+  }
+});
+
+test("configuration, persistence and handoff failures cannot masquerade as final recovery refusals", async () => {
+  for (const stage of ["configuration", "receipt persistence", "native persistence", "handoff"]) {
+    const key = `${MESSAGE}#1`;
+    const failure = new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, stage);
+    const warnings: unknown[] = [];
+    let pending = true;
+    let native = stage !== "handoff";
+    let failing = true;
+    let confirmed = false;
+    let confirmations = 0;
+    let handoffs = 0;
+    let retirements = 0;
+    const state: UserTurnReservations = {
+      receiptAttempts: () => (pending ? [key] : []),
+      receiptMode: (_attempt, supported) => {
+        if (!supported) {
+          retirements++;
+          pending = false;
+        }
+      },
+      confirmReceipt: async () => {
+        if (stage === "receipt persistence" && failing) throw failure;
+        pending = false;
+      },
+      nativeWritten: () => native,
+      settleNativeWrite: async (attempt, confirm) => {
+        if (stage === "native persistence" && failing) throw failure;
+        await confirm();
+        await state.confirmReceipt(attempt);
+      },
+    };
+    const client = {
+      recoverMessageDelivery: async () => ({
+        message_id: MESSAGE,
+        body: "stored",
+        delivery: "steer",
+        write_receipt: confirmed ? "written" : "pending",
+      }),
+      confirmMessageDeliveryWritten: async () => {
+        confirmations++;
+        confirmed = true;
+      },
+    } as unknown as DispatchClient;
+    const input = {
+      state,
+      actorId: SESSION,
+      dispatch: async () => {
+        if (stage === "configuration" && failing) throw failure;
+        return client;
+      },
+      recovery: {
+        kind: "handoff" as const,
+        handoff: async () => {
+          handoffs++;
+          native = true;
+          throw failure;
+        },
+      },
+      warn: (_id: string, error: unknown) => warnings.push(error),
+    };
+    await recoverReservations(input);
+    expect(pending).toBe(true);
+    expect(retirements).toBe(0);
+    expect(warnings).toEqual([failure]);
+    failing = false;
+    await recoverReservations(input);
+    await recoverReservations(input);
+    expect(pending).toBe(false);
+    expect(retirements).toBe(0);
+    expect(confirmations).toBe(1);
+    expect(handoffs).toBe(stage === "handoff" ? 1 : 0);
+  }
+});
+
+test("local receipt persistence cannot turn an accepted or recovered turn into a final refusal", async () => {
+  for (const recoverHandled of [false, true]) {
+    const key = `${MESSAGE}#1`;
+    const session = host({ handledAlready: recoverHandled ? [key] : [] });
+    const rendered = renderInbound(personSends("frame"), SESSION, DIRECT);
+    if (rendered.delivery === undefined) throw new Error("the fixture has no direct delivery");
+    const failure = new DispatchServiceError("ACCEPT_NOT_DIRECT", 409, "local persistence failed");
+    const modes: boolean[] = [];
+    const answer = {
+      message_id: MESSAGE,
+      body: "stored",
+      delivery: "steer",
+      write_receipt: "pending",
+    };
+    const client = {
+      acceptMessageDelivery: async () => answer,
+      recoverMessageDelivery: async () => answer,
+    } as unknown as DispatchClient;
+    expect(
+      await acceptUserTurn({
+        ...session,
+        rendered,
+        recoverHandled,
+        dispatch: async () => client,
+        receiptMode: async (_attempt, supported) => {
+          modes.push(supported);
+          throw failure;
+        },
+      })
+    ).toBeUndefined();
+    expect(modes).toEqual([true]);
+    expect(session.recorded.has(key)).toBe(true);
+    expect(session.refusals).toEqual([
+      {
+        delivery: rendered.delivery,
+        error: failure,
+        reason: "failed",
+      },
+    ]);
+  }
+});
