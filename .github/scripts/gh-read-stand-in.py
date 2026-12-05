@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The stand-in GitHub .github/scripts/gh-read.test.sh runs the real gh against.
+"""The stand-in GitHub .github/scripts/gh-read.test.sh runs the real gh, and gh_read_conditional's
+curl, against.
 
     python3 .github/scripts/gh-read-stand-in.py <state dir> <port file>
 
@@ -43,29 +44,42 @@ the files a case writes to <state dir>, read at each request:
                after both requests opened.
   rate-limit-delay  seconds the rate_limit route holds its answer, read when it was asked.
   route-delay  seconds every other route holds its answer, read when it was asked.
+  hang         a path (`/rate_limit`, say): a request for it is answered nothing. The stand-in
+               holds its connection open, with no status line and no header, until the client
+               closes it (60 s at most), and then appends `<epoch> <path>` to hang-ended, so a
+               case reads whether the process that held the request has gone.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
                follows, before any refusal, with the text of redirect-body as its body.
+  etag         a version (`v1`, say): a route answered from `body` carries the ETag
+               `"<version>@<path>[?<query>]"`, its own for each route and each version, and a
+               request whose If-None-Match is that ETag is answered 304 Not Modified, with no body,
+               carrying that ETag, or the text of etag-on-304 while that file is present (an ETag
+               that changed while the answer did not). A case changes the version and the body
+               together, as GitHub's answer changes.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
-It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
-body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
+It appends `<epoch> <method> <path>` to `log` for every request it reads, the request's
+If-None-Match after it as a fourth field where the request carries one, and each request's body
+(gh sends one read from stdin chunked), a line of its own, to `bodies`.
 
 Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
 driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
-that waits one real second and then adds its seconds to clock-offset, and with a `date +%s` that
-answers the same clock. So a wait the helper sleeps takes a second, and the helper, the stand-in's
-spends and resets and the time logged for each request all read one clock: a call the helper makes
-before a reset, or before its sleep has ended, reaches the stand-in before that reset. The server
-answers each request in a thread of its own, and gh release view and edit send two at once, so the
-steps that read a state file and then write one (spent-until, secondary-done, refused-calls) run
-under one lock, and so does the read of spent-until each answer is made from. The two hold knobs
-make the interleavings that lock rules out certain, so a case can show each part of it is needed.
+that waits one real second and then adds its seconds to clock-offset, and with a `date +%s` (and
+`date +%s.%N`) that answers the same clock. So a wait the helper sleeps takes a second, and the
+helper, the stand-in's spends and resets and the time logged for each request all read one clock: a
+call the helper makes before a reset, or before its sleep has ended, reaches the stand-in before
+that reset. The server answers each request in a thread of its own, and gh release view and edit
+send two at once, so the steps that read a state file and then write one (spent-until,
+secondary-done, refused-calls) run under one lock, and so does the read of spent-until each answer
+is made from. The two hold knobs make the interleavings that lock rules out certain, so a case can
+show each part of it is needed.
 """
 import http.server
 import json
 import os
+import socket
 import socketserver
 import sys
 import threading
@@ -154,6 +168,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def hang(self, path):
+        # Nothing is written: the connection is read to its end, the client's close, which a
+        # process that is killed makes as well.
+        self.close_connection = True
+        self.connection.settimeout(60)
+        try:
+            while self.connection.recv(4096):
+                pass
+        except socket.timeout:
+            return
+        except ConnectionError:
+            pass
+        write("hang-ended", f"{clock():.3f} {path}\n", "a")
+
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = b""
@@ -169,14 +197,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = self.rfile.read(length) if length else b""
         if data:
             write("bodies", data.decode(errors="replace") + "\n", "a")
-        path = urllib.parse.urlsplit(self.path).path
+        target = urllib.parse.urlsplit(self.path)
+        path = target.path
         now = clock()
+        if_none_match = self.headers.get("If-None-Match")
         with open(os.path.join(state, "log"), "a") as log:
-            log.write(f"{now:.3f} {self.command} {path}\n")
+            log.write(f"{now:.3f} {self.command} {path}{' ' + if_none_match if if_none_match else ''}\n")
         with EVENTS:
             arrivals[0] += 1
             mine = arrivals[0]
             EVENTS.notify_all()
+        if read("hang") == path:
+            self.hang(path)
+            return
         with STATE_LOCK:
             if path != "/rate_limit" and read("spend-for") and not read("spent-until"):
                 with open(os.path.join(state, "spent-until"), "w") as handle:
@@ -275,6 +308,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif read("answer", "200") == "404":
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
+        elif read("etag"):
+            tag = f'"{read("etag")}@{path}{"?" + target.query if target.query else ""}"'
+            if if_none_match == tag:
+                self.send_response(304)
+                self.send_header("ETag", read("etag-on-304", tag))
+                self.end_headers()
+            else:
+                self.answer(200, json.loads(read("body", "{}")), [("ETag", tag)])
         else:
             self.answer(200, json.loads(read("body", "{}")))
 
