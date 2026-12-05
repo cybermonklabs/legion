@@ -2331,7 +2331,7 @@ export class DispatchClient {
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
    *  cut the answer can omit `items` and `total` together and names both in `read.absent`.
    *  `commandOutcomes` includes failed accepted commands; omit it for the legacy item set.
-   *  Older servers ignore this query option.
+   *  This read stays on v1: older Dispatch ignores `command_outcomes` there but rejects it on v2.
    *  A server older than the route answers 404. */
   async sessionAnswers(
     sessionID: string,

@@ -426,9 +426,9 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
-		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (
