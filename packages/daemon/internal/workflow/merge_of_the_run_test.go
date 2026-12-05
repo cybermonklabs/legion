@@ -101,11 +101,11 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 // and opens nothing. LEGION-209, a child of the running LEGION-208, starts its run and links
 // acme/deploy#6990, which GitHub merges during that run; the first read of the link records the
 // merge. A person moves LEGION-209 to the backlog, which opens no check, and back to todo: its next
-// run clears the merged row. The read of the link the clear queues records nothing of it (D3,
-// TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirstPhase), but every
-// other read of the link records what GitHub shows, as the boot's does after a restart, and that
-// read records the old merge once more. A person then sets LEGION-209 done with no merge in the new
-// run, once after the new run started its first phase and once before it did: no check opens.
+// run clears the merged row. This test applies an ordinary read before the clear's queued read
+// marks the link, so the ordinary read records the old merge again. A later read of a marked link
+// must leave that merge unrecorded; TestABootReadBringsBackNoClearedMerge covers that case.
+// A person then sets LEGION-209 done with no merge in the new run, once after the new run started
+// its first phase and once before it did: no check opens.
 //
 // The fault it catches: a leave that counts each merge of the set the record holds, under which a
 // read of the link after the re-entry that is not the clear's hands the leave the merge of the run
