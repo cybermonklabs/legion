@@ -21,7 +21,15 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
-import { copy, documentEditor, openSpec, paste, placeCaret, selectTextIn } from "./editor";
+import {
+  copy,
+  documentEditor,
+  openSpec,
+  paste,
+  pickVersion,
+  placeCaret,
+  selectTextIn,
+} from "./editor";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
@@ -295,8 +303,7 @@ test("pending picture: follows a peer's split and edit and draws in a saved vers
     const pending = await savedPending(page, document);
     expect(pending).not.toContain("dispatch://");
     const numbered = await latestVersion(document.id);
-    const version = peer.getByRole("combobox", { name: "Version" });
-    await version.selectOption(String(numbered));
+    await pickVersion(peer, numbered);
     const past = peer.getByTestId("version-view").getByRole("img", { name: pendingName });
     await expect(past).toBeVisible();
     await expect(past).toHaveAttribute("data-dispatch-pending-picture", "");
