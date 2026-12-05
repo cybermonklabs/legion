@@ -28,7 +28,10 @@ import (
 // it reads each item's row from the live tables (searchItemSources), writes it or deletes it, and
 // moves the statistics by what the item adds now less what search_items_counted says the
 // statistics counted of it (countSearchItems). The release before's queue drain writes
-// search_items and no statistics, so a delta never starts from search_items.
+// search_items and no statistics, so a delta never starts from search_items. The write and the
+// delete keep the measurement branch's O3 projection (search_items_bm25) with the table, its
+// counted read again from graph_nodes at each write (writeSearchItemsBM25), so a `keyword` mark of
+// a change of visibility alone moves it.
 
 // SearchItemsIndexHold is the duty hold the search table's worker runs under in a serving
 // process, one process at a time (duty.TryHold): each batch of a holder checks, in its own
@@ -451,13 +454,15 @@ const (
 	returning reach`
 )
 
-// searchItemsEmptyQuery empties the search table and its statistics for a log that was reset,
-// deleting rather than truncating so no read of them waits on an exclusive lock, deletes the
-// cursor row so it is written again at no event (searchItemsCreateCursorQuery follows it), and
-// sets the fill's record back to a pass no batch has moved, so every item stored is written again
-// (FillSearchItems). It is one string of statements, which takes no parameter, so the simple
-// protocol sends them in one round trip.
+// searchItemsEmptyQuery empties the search table, its O3 projection (search_items_bm25, every
+// partition, which stay) and its statistics for a log that was reset, deleting rather than
+// truncating so no read of them waits on an exclusive lock, deletes the cursor row so it is
+// written again at no event (searchItemsCreateCursorQuery follows it), and sets the fill's record
+// back to a pass no batch has moved, so every item stored is written again (FillSearchItems). It
+// is one string of statements, which takes no parameter, so the simple protocol sends them in one
+// round trip.
 const searchItemsEmptyQuery = `delete from public.search_items;
+delete from public.search_items_bm25;
 delete from public.search_items_counted;
 delete from public.search_items_terms;
 delete from public.search_items_term_totals;
