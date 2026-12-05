@@ -393,11 +393,18 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
-	// record holds it, and the reviewer's row.
+	// it from a read of its own (queuedRow, ReviewerTask): where claims go by task, the phase the
+	// copy of its step's task stands in and the reviewer's row where that task stands
+	// (taskReviewer), since the issue stands at the phase of whichever running task comes first in
+	// today's order; otherwise the phase the issue stands in, as the record holds it, and the
+	// reviewer's row.
 	named := role == claim.RoleReviewer
 	if named {
-		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
+		at := stood
+		if record.ClaimsByTask(stored) {
+			at, row = taskReviewer(scope, workers.rows)
+		}
+		resume = namingTheReviewRound(resume, claim.RoleReviewer, at, row)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
 	// of a phase worker's start (startRequest), so it names the plan task of its step as every
