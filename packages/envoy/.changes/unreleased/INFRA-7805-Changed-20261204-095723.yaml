@@ -9,8 +9,8 @@ body: |-
   the conflict worker, at any rank, about each queue entry and each pull request whose queue place
   is unread, where that pull request may land on the default branch, including both the pull
   request's head and the head the last queue read found it at where they differ and that head is
-  not the head of the asking pull request or of a layer it lands. A conflict with either, or an
-  unanswered question, about such a pull request whose queue place was not read gives no new
+  not the head of the asking pull request or of the layer asked about. A conflict with either, or
+  an unanswered question, about such a pull request whose queue place was not read gives no new
   success, and an entry with no head commit that may land on the default branch gives no new
   success to any pull request outside its stack.
 time: 2026-12-04T09:57:23Z
