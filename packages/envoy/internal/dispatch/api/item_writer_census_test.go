@@ -266,15 +266,16 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 // table), which is the shape this scan cannot read (unspelledTableWrites), and that table is
 // priority_members_fill or priority_members_fields_fill, no item row. The batch's other write is
 // the pass's own statement over its issues (priorityMembersPass's batch): the membership fill's
-// priority_members_recompute and the fields fill's update of priority_members' rows, which write
-// priority_members, no item row either, so there is no owner lock for the batch to take. The
-// locks it takes are priority_members_lock, the advisory lock the priority_members triggers take,
-// and its progress row's, for the length of the batch.
+// priority_members_recompute, and the fields fill's update of priority_members' rows and, in its
+// last batch, its delete of the rows whose issue is gone, which write priority_members, no item
+// row either, so there is no owner lock for the batch to take. The locks it takes are
+// priority_members_lock held exclusive, which the priority_members triggers take shared or
+// exclusive, and its progress row's, for the length of the batch.
 const priorityMembersFillException = "none, and none to take: its table is a boot fill of " +
 	"priority_members' progress row (priority_members_fill or priority_members_fields_fill), no " +
 	"item row, and the batch's other write is the pass's own statement (priority_members_recompute, " +
-	"or the fields fill's update of priority_members' rows), which writes priority_members, no item " +
-	"row either"
+	"or the fields fill's update of priority_members' rows and its last batch's delete of the rows " +
+	"whose issue is gone), which writes priority_members, no item row either"
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's

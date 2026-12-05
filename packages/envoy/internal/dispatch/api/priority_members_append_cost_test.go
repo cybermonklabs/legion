@@ -127,8 +127,9 @@ func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
 	}
 	fmt.Printf("append-cost: serial p90 difference %.2f ms\n", readMilliseconds(printAppendCostPair("serial", "", serial)))
 
-	// The trigger holds priority_members_lock from its run to the end of its commit, so appends
-	// that commit at once take it one after another, which a client alone does not show.
+	// The trigger holds priority_members_lock shared from its run to the end of its commit, so
+	// appends that commit at once do not wait on each other, but each waits behind a recompute or a
+	// fill batch that holds it exclusive, which a client alone does not show.
 	concurrentArms(t, database, appends, "concurrent", appendCostRate, appendCostSpan)
 	concurrentArms(t, database, appends, "concurrent5", appendCostBusiestRate, appendCostBusiestSpan)
 

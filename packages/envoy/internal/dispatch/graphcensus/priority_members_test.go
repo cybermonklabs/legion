@@ -477,15 +477,16 @@ func openBefore(t *testing.T, first int, caller string) *store.Store {
 // pair), and Tx E moving the status of issues under A and under Y and appending an event to the
 // same issues in one transaction, as PATCH /api/v1/issues/{key} does, whose rows the first two
 // recompute and insert — execute their DML before any commits, and then commit in five launch
-// orders, each of the five first. With the deferred constraint triggers serialized by the shared
-// advisory transaction lock, every round ends with zero census differences, the fields and the
-// pair each row stores included, so no append's pair is lost to a recompute that read its issue
-// before the append committed, and no commit deadlocks: the triggers of Tx C, Tx D and Tx E
-// (20261205102001) take the lock every other writer of priority_members takes, at their commit,
-// as theirs do, and Tx C, Tx D and Tx E hold the issues rows they moved, which no holder of the
-// lock locks. Tx E is the case where one transaction fires both of those triggers while Tx A's
-// recompute rewrites the same issues' rows: it holds no row of priority_members while it waits
-// for the lock, since both its triggers write those rows only once they hold it.
+// orders, each of the five first. With the recomputes of Tx A and Tx B taking the advisory
+// transaction lock exclusive and the deferred triggers of Tx C, Tx D and Tx E (20261205102001)
+// taking it shared, every round ends with zero census differences, the fields and the pair each
+// row stores included, so no append's pair is lost to a recompute that read its issue before the
+// append committed, and no commit deadlocks: Tx C, Tx D and Tx E write the rows of disjoint issues
+// beside each other, each after every recompute committed before it, and hold the issues rows they
+// moved, which no holder of the lock locks. Tx E is the case where one transaction fires both of
+// those triggers while Tx A's recompute rewrites the same issues' rows: it holds no row of
+// priority_members while it waits for the lock, since both its triggers write those rows only once
+// they hold it.
 //
 // Negative controls: removing the advisory lock from priority_members_recompute allows the
 // deferred triggers to read before the others commit, leaving Y and its subtree missing from

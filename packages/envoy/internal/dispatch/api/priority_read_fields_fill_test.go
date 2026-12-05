@@ -122,6 +122,88 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 }
 
+// TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill holds the read over
+// the stored fields to the walk's answer once the fill of the fields has run over a row of an issue
+// that is gone, as a deployment holds the rows of an issue deleted before 20261205102001 created
+// the trigger that deletes a deleted issue's rows. On the corpus of production's counts, both its
+// fills done, it sets the membership fill's record back to not done, so a new server walks the
+// issues (priorityReadWalkQuery, prioritySummaryWalkQuery), reads each form with no project and with
+// the largest project named, and sets the record done again. It then writes a row of a live
+// priority for an issue key no issue holds, with its fields null, as such a row holds them, and sets
+// the fill of the fields back to its start. The fill (store.FillPriorityMembersFields) runs and
+// leaves no row of an issue that is gone, and a new server, which reads both fills done, answers
+// every read over the stored fields with the walk's bytes.
+//
+// Negative control: the fill without its last statement leaves the row, which the read over the
+// stored fields counts under no status, and the read with no project named fails the comparison.
+func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill(t *testing.T) {
+	t.Parallel()
+	corpus := seedPrioritiesReadCorpus(t)
+	corpus.census.hold(t)
+	ctx := context.Background()
+	largest := readCorpusLargestProjects(t, corpus.database, 1)
+	type read struct {
+		target  string
+		summary bool
+	}
+	reads := []read{}
+	for _, form := range prioritiesReadForms {
+		for _, projects := range [][]string{{}, largest} {
+			reads = append(reads, read{form.target(projects), form.summary})
+		}
+	}
+	setMembershipDone := func(done bool) {
+		t.Helper()
+		if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, done); err != nil {
+			t.Fatalf("set the membership fill's record done = %t: %v", done, err)
+		}
+	}
+
+	setMembershipDone(false)
+	walking := newFieldsFillReader(t, corpus.database)
+	requirePriorityMembersRead(t, walking.server, false, false, "the corpus with the membership's record set back")
+	want := map[string][]byte{}
+	for _, r := range reads {
+		want[r.target] = walking.read(t, r.target, "")
+	}
+	setMembershipDone(true)
+
+	if _, err := corpus.database.Pool.Exec(ctx, `
+		insert into priority_members (priority_id, issue_key, own, inherited)
+		select m.priority_id, 'GONE-1', true, false
+		from priority_members m
+		join priority_nodes n on n.kind = 'priority' and n.id = m.priority_id and n.state = 'live'
+		group by m.priority_id
+		order by count(*) desc, m.priority_id
+		limit 1`); err != nil {
+		t.Fatalf("write a row of an issue that is gone: %v", err)
+	}
+	if _, err := corpus.database.Pool.Exec(ctx, `
+		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
+		t.Fatalf("set the fill's record back to its start: %v", err)
+	}
+	if _, err := corpus.database.FillPriorityMembersFields(ctx); err != nil {
+		t.Fatalf("FillPriorityMembersFields: %v", err)
+	}
+	var gone int
+	if err := corpus.database.Pool.QueryRow(ctx, `
+		select count(*) from priority_members m where not exists (select from issues i where i.key = m.issue_key)`).Scan(&gone); err != nil {
+		t.Fatalf("count the rows of issues that are gone: %v", err)
+	}
+	if gone != 0 {
+		t.Errorf("%d rows of priority_members are of issues that are gone after the fill of the fields, want 0", gone)
+	}
+
+	stored := newFieldsFillReader(t, corpus.database)
+	requirePriorityMembersRead(t, stored.server, true, true, "the corpus after the fill of the fields")
+	for _, r := range reads {
+		if got := stored.read(t, r.target, fieldsFillText(r.summary, true)); !bytes.Equal(got, want[r.target]) {
+			t.Errorf("GET %s over the stored fields after the fill answers %d bytes, want the walk's %d byte for byte: %s",
+				r.target, len(got), len(want[r.target]), firstJSONDifference(got, want[r.target]))
+		}
+	}
+}
+
 // fieldsFillReader is a server over a store, with the trace that sees what a counted request sends.
 type fieldsFillReader struct {
 	handler http.Handler

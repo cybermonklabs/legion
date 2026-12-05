@@ -447,3 +447,72 @@ func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
 	}
 	requirePriorityMembersEqual(t, database, "after the deletes")
 }
+
+// rowsOfGoneIssues counts the rows of priority_members whose issue is gone.
+func rowsOfGoneIssues(t *testing.T, database *store.Store, stage string) int {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from priority_members m where not exists (select from issues i where i.key = m.issue_key)`).Scan(&rows); err != nil {
+		t.Fatalf("%s: count the rows of issues that are gone: %v", stage, err)
+	}
+	return rows
+}
+
+// TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers seeds a database through the
+// membership's migrations but before the stored fields' (openBefore 20261205102000), with a
+// priority stated on one issue, inherited by its child and stated on a third issue, and deletes the
+// child and the third issue there, before 20261205102001 creates the trigger that deletes a
+// deleted issue's rows: their two rows stay, as a deployment holds the rows of an issue deleted
+// before this release. It then applies the fields' migrations, and the census names the two rows
+// as rows the walk lacks. The fill of the fields (FillPriorityMembersFields) runs; its last batch
+// deletes every row whose issue is gone, so no such row is left, the census reads no difference,
+// and the issue that stays has its one row with its fields. The read over the stored fields counts
+// the table with no join to issues, so a row left would be counted under no status
+// (TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill in
+// internal/dispatch/api holds the read's answer to the walk's).
+//
+// Negative control: the fill without its last statement leaves both rows, and the test fails with
+// `2 rows of priority_members are of issues that are gone after the fill of the fields, want 0`.
+func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers")
+	seedPriorityProject(t, database, "GONE")
+	createPriorityNode(t, database, "gone-p")
+	kept := insertPriorityIssue(t, database, "GONE", 1, nil)
+	child := insertPriorityIssue(t, database, "GONE", 2, &kept)
+	stating := insertPriorityIssue(t, database, "GONE", 3, nil)
+	writeAdvance(t, database, kept, "gone-p", true)
+	writeAdvance(t, database, stating, "gone-p", true)
+	execIssues(t, database, "delete the child and the issue that states the priority", `delete from issues where key = any($1)`, []string{child, stating})
+	if gone := rowsOfGoneIssues(t, database, "before the fields' migrations"); gone != 2 {
+		t.Fatalf("%d rows of priority_members are of issues that are gone before the fields' migrations, want 2", gone)
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the fields' migrations: %v", err)
+	}
+	before, err := CensusPriorityMembers(ctx, database)
+	if err != nil {
+		t.Fatalf("census before the fill: %v", err)
+	}
+	if before.OnlyInTable != 2 || before.OnlyInWalk != 0 {
+		var lines bytes.Buffer
+		before.Write(&lines)
+		t.Fatalf("before the fill the census reads %d rows the walk lacks and %d the table lacks, want 2 and 0:\n%s",
+			before.OnlyInTable, before.OnlyInWalk, lines.String())
+	}
+
+	if _, err := database.FillPriorityMembersFields(ctx); err != nil {
+		t.Fatalf("FillPriorityMembersFields: %v", err)
+	}
+	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
+		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
+	}
+	if gone := rowsOfGoneIssues(t, database, "after the fill"); gone != 0 {
+		t.Fatalf("%d rows of priority_members are of issues that are gone after the fill of the fields, want 0", gone)
+	}
+	requirePriorityMembersEqual(t, database, "after the fill of the fields")
+	requireStoredFields(t, database, kept, 1, "the issue that stays")
+}

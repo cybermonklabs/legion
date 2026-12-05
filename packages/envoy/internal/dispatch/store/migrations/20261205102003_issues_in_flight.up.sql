@@ -6,11 +6,9 @@
 -- work under no priority is those no live priority's member issue is. The read over the stored
 -- membership and its fields (priorityReadQuery, prioritySummaryQuery in
 -- internal/dispatch/api/priority_queries.go) reads those issues and nothing else of issues for the
--- first fault, so it reads them through this index rather than scanning every issue: on the corpus
--- of production's counts, about 1,900 rows of 17,646, and the summary took 12 to 14 ms through it
--- against 20 to 24 ms scanning issues (build Job infra-1098-cuta-measure2-nw6mr, EXPLAIN ANALYZE,
--- both plans). The walking reads write the same conditions (priorityReadWalkQuery,
--- prioritySummaryWalkQuery), so they read through it too.
+-- first fault, so it reads them through this index rather than scanning every issue: the open
+-- issues in flight are a small part of all issues. The walking reads write the same conditions
+-- (priorityReadWalkQuery, prioritySummaryWalkQuery), so they read through it too.
 --
 -- Postgres uses a partial index only where the query's conditions imply its predicate, so the
 -- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's

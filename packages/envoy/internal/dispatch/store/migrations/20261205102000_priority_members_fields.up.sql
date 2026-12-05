@@ -19,45 +19,19 @@
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
 -- a fill writes from now on carries them. A row written before this migration holds them null
 -- until the fill whose progress row 20261205102002 creates writes them, and the read reads them
--- only once that fill has recorded itself done (api/priority_queries.go,
--- priorityMembersFieldsFilled). The three functions below are those of the triggers 20261205102001
--- puts on `issues`. The first two update the values of the issue's existing rows in place, and the
--- third deletes a deleted issue's rows; none inserts a row, which `priority_members_recompute`
--- alone does:
---   - `issues_priority_members_fields`, after an update that changes one of the four fields: it
---     writes the issue's four fields onto that issue's rows, so they take its new fields at the
---     commit of the write. A change of these fields moves no membership. Each update that changes
---     a field queues a firing of its own, which runs at the commit in the order of the updates, so
---     the last firing writes the values the transaction leaves; a recompute in the same commit
---     reads the issue as the commit leaves it, and one in another transaction has committed before
---     this function is granted the lock, so the update reads the rows it wrote.
---   - `issues_priority_members_pair`, after an update that changes `last_seq` or the pair, which
---     every event append makes (events/broker.go, QueueAppendWithLogins): it writes the issue's
---     `last_seq` and pair onto that issue's rows, which `priority_members_recompute` writes no other
---     way between two recomputes of the issue. It is a trigger in the database rather than a
---     statement of the append, so it runs whichever build appends: a process of the release before
---     appends during a roll and after a rollback, and the rows still follow its appends.
---   - `issues_priority_members_delete`, after a delete of an issue: it deletes that issue's rows.
---     20261203101732 declares no foreign key to `issues`, and one now would scan the filled table
---     to validate it. Without this, a deleted issue's rows would stay: the full read over the
---     stored fields (priorityStoredFieldTerms) reads `priority_members` with no join to `issues`,
---     so it would count them, and the census would count them as rows the walk lacks.
+-- only once that fill has recorded itself done (api/priority_members_fill.go,
+-- priorityMembersFieldsFilled).
 --
--- The pair's trigger and the lock: an append is the hottest write there is, so the function writes
--- only the rows of its one issue, and only where they hold another pair, and it runs deferred, at
--- the append's commit, as every writer of the table runs. It takes `priority_members_lock` first,
--- the lock every recompute and every fill batch holds before it reads an issue, and reads the
--- issue's rows after it: a recompute that read the issue before the append committed, and wrote
--- its rows with the pair before it, has committed by then, and the update writes the append's pair
--- over those rows; one that runs after the append committed reads the append's pair itself. Without
--- the lock, an update that began before such a recompute committed would find the rows the
--- recompute replaced gone and write none of the new ones, and the pair the recompute read would
--- stand. The lock is held from the trigger to the end of the append's commit, as every holder holds
--- it, so appends that commit at once take it one after another for that span; the append holds no
--- lock a holder of it waits for, since no holder takes a lock on `issues`, so it adds no deadlock
--- (20261203101732 gives the rule). Like the recompute, it refuses to run outside READ COMMITTED,
--- whose fresh snapshot after the lock is what lets it see the rows a recompute wrote; every write
--- of the server runs under READ COMMITTED.
+-- The other functions here are those of the triggers 20261205102001 creates and of the lock they
+-- take: `issues_priority_members_fields`, `issues_priority_members_pair` and
+-- `issues_priority_members_delete`, which update the stored values of one issue's existing rows in
+-- place or delete a deleted issue's rows and insert none; `priority_members_trigger_lock`, which
+-- each of them and the recompute take the lock through, after a refusal of any isolation but
+-- READ COMMITTED; `priority_members_lock_shared`, the lock in shared mode unless the transaction
+-- set `dispatch.priority_members_exclusive`; and `priority_members_mark_exclusive`, the function
+-- of the immediate triggers that set it. What each trigger writes, which mode of the lock each
+-- writer takes and why no deadlock forms is written once, in cmd/dispatch/README.md, "Database
+-- migrations", the paragraphs of 20261205102000 to 20261205204952.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
@@ -82,28 +56,64 @@ alter table priority_members
   add column last_event_at timestamptz,
   add column last_event_at_seq bigint;
 
+-- priority_members_mark_exclusive is the function of the immediate triggers that twin each deferred
+-- trigger whose function takes priority_members_lock exclusive (20261205102001, 20261205204952): on
+-- the write that queues that trigger, it records for the rest of the transaction alone
+-- (set_config's is_local) that its commit takes the lock exclusive.
+create or replace function priority_members_mark_exclusive() returns trigger language plpgsql as $$
+begin
+  perform pg_catalog.set_config('dispatch.priority_members_exclusive', 'on', true);
+  return null;
+end $$;
+
+-- priority_members_lock_shared takes priority_members_lock's advisory transaction lock, on the key
+-- that function spells (20261203101732), in shared mode, or exclusive in a transaction a twin
+-- trigger marked (priority_members_mark_exclusive), whose later trigger takes it exclusive.
+create or replace function priority_members_lock_shared() returns void language plpgsql as $$
+begin
+  if pg_catalog.current_setting('dispatch.priority_members_exclusive', true) = 'on' then
+    perform public.priority_members_lock();
+  else
+    perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-priority-members'), 0);
+  end if;
+end $$;
+
+-- priority_members_trigger_lock is the lock as each function that writes priority_members from
+-- issues takes it: it refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait
+-- is what shows the function the rows a writer committed while it waited, and then takes the lock
+-- exclusive (p_exclusive) or as priority_members_lock_shared takes it. p_function names the caller
+-- in the refusal.
+create or replace function priority_members_trigger_lock(p_function text, p_exclusive boolean) returns void language plpgsql as $$
+declare
+  v_isolation text := pg_catalog.current_setting('transaction_isolation');
+begin
+  if v_isolation <> 'read committed' then
+    raise exception
+      '% requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss what a writer of priority_members committed while it waited on the advisory lock',
+      p_function, v_isolation
+      using errcode = 'object_not_in_prerequisite_state';
+  end if;
+  if p_exclusive then
+    perform public.priority_members_lock();
+  else
+    perform public.priority_members_lock_shared();
+  end if;
+end $$;
+
 -- priority_members_recompute is 20261203101732's, with the insert taking the seven values of each
--- row's issue: the membership it computes is the same, read the same way under the same lock.
+-- row's issue: the membership it computes is the same, read the same way under the same lock,
+-- which it takes exclusive.
 create or replace function priority_members_recompute(
   p_root_keys text[],
   p_priority_id text default null,
   p_include_descendants boolean default true
 ) returns void language plpgsql as $$
 declare
-  v_isolation text;
   v_targets text[];
 begin
-  v_isolation := pg_catalog.current_setting('transaction_isolation');
-  if v_isolation <> 'read committed' then
-    raise exception
-      'priority_members_recompute requires READ COMMITTED isolation (got %): under a fixed snapshot its reads would miss a concurrent write committed while waiting on the advisory lock',
-      v_isolation
-      using errcode = 'object_not_in_prerequisite_state';
-  end if;
-
   -- Serialize all writers of priority_members (triggers and fill batches) before any read so each
   -- recompute reads a state strictly after every writer that held this lock before it.
-  perform public.priority_members_lock();
+  perform public.priority_members_trigger_lock('priority_members_recompute', true);
 
   if p_root_keys is null or cardinality(p_root_keys) = 0 then
     return;
@@ -189,37 +199,21 @@ begin
 end $$;
 
 -- issues_priority_members_delete deletes the rows of the issue the delete that fired it removed,
--- under the table's lock, as the other functions of the triggers on issues write theirs.
+-- under the table's lock in shared mode, as the other functions of the triggers on issues write
+-- theirs.
 create or replace function issues_priority_members_delete() returns trigger language plpgsql as $$
-declare
-  v_isolation text;
 begin
-  v_isolation := pg_catalog.current_setting('transaction_isolation');
-  if v_isolation <> 'read committed' then
-    raise exception
-      'issues_priority_members_delete requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss the rows a recompute wrote while it waited on the advisory lock',
-      v_isolation
-      using errcode = 'object_not_in_prerequisite_state';
-  end if;
-  perform public.priority_members_lock();
+  perform public.priority_members_trigger_lock('issues_priority_members_delete', false);
   delete from public.priority_members where issue_key = old.key;
   return null;
 end $$;
 
 -- issues_priority_members_fields writes the issue's four fields, as the update that fired it left
--- them, onto its rows, under the table's lock, as issues_priority_members_pair writes the pair.
+-- them, onto its rows, under the table's lock in shared mode, as issues_priority_members_pair
+-- writes the pair.
 create or replace function issues_priority_members_fields() returns trigger language plpgsql as $$
-declare
-  v_isolation text;
 begin
-  v_isolation := pg_catalog.current_setting('transaction_isolation');
-  if v_isolation <> 'read committed' then
-    raise exception
-      'issues_priority_members_fields requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss the rows a recompute wrote while it waited on the advisory lock',
-      v_isolation
-      using errcode = 'object_not_in_prerequisite_state';
-  end if;
-  perform public.priority_members_lock();
+  perform public.priority_members_trigger_lock('issues_priority_members_fields', false);
   update public.priority_members
   set project_key = new.project_key,
       status = new.status,
@@ -232,19 +226,10 @@ begin
 end $$;
 
 -- issues_priority_members_pair writes the issue's last_seq and newest-event pair, as the update
--- that fired it left them, onto its rows, under the table's lock (the header says why).
+-- that fired it left them, onto its rows, under the table's lock in shared mode.
 create or replace function issues_priority_members_pair() returns trigger language plpgsql as $$
-declare
-  v_isolation text;
 begin
-  v_isolation := pg_catalog.current_setting('transaction_isolation');
-  if v_isolation <> 'read committed' then
-    raise exception
-      'issues_priority_members_pair requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss the rows a recompute wrote while it waited on the advisory lock',
-      v_isolation
-      using errcode = 'object_not_in_prerequisite_state';
-  end if;
-  perform public.priority_members_lock();
+  perform public.priority_members_trigger_lock('issues_priority_members_pair', false);
   update public.priority_members
   set last_seq = new.last_seq,
       last_event_at = new.last_event_at,

@@ -25,8 +25,9 @@ var ErrPriorityMembersProgressGone = errors.New("the priority_members fill has n
 var ErrPriorityMembersFieldsProgressGone = errors.New("the priority_members fields fill has no progress row to read")
 
 // PriorityMembersBatch is how many issues one transaction of FillPriorityMembers recomputes.
-// Each batch takes the shared advisory transaction lock, reads the cursor row for update,
-// recomputes priority_members for at most this many issues in key order, and advances the cursor.
+// Each batch takes the advisory transaction lock every writer of priority_members takes, exclusive,
+// reads the cursor row for update, recomputes priority_members for at most this many issues in key
+// order, and advances the cursor.
 // At 500 issues per batch, production's ~17,646 issues finish in ~36 short transactions, each
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
 // FillPriorityMembersFields takes batches of the same size.
@@ -58,10 +59,11 @@ const (
 	priorityMembersFieldsFillNothingLine  = "dispatch: the priority_members fields fill has nothing to do: every row stored before this release has its issue's fields"
 )
 
-// lockPriorityMembersQuery takes the one transaction-scoped advisory lock shared by the
-// priority_members triggers and the boot fills' batches, so every recompute runs serially after
-// every writer committed before it. Migration 20261203101732's priority_members_lock spells the
-// key, which priority_members_recompute takes through the same function.
+// lockPriorityMembersQuery takes the one transaction-scoped advisory lock every writer of
+// priority_members takes, exclusive, as every recompute takes it, so a batch runs after every
+// writer that held the lock before it and beside none (cmd/dispatch/README.md, "Database
+// migrations", says which writer takes it in which mode). Migration 20261203101732's
+// priority_members_lock spells the key.
 const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
 // fillPriorityMembersNextKeysQuery reads the next keyset page of issues above the cursor.
@@ -83,15 +85,24 @@ const fillPriorityMembersNextKeysQuery = `
 //   - the fill of the fields (priority_members_fields_fill, 20261205102002), which writes the seven
 //     issue values 20261205102000 stores on each row into the rows stored before the recompute
 //     wrote them and before 20261205102001's triggers kept them, updating each row of its issues
-//     in place where it holds other values, and inserting or deleting none.
+//     in place where it holds other values, and inserting none. Its last batch, the one that finds
+//     no issue left and records the pass done, deletes every row whose issue is gone: the rows of
+//     an issue deleted before 20261205102001 created the trigger that deletes a deleted issue's
+//     rows, which hold null values the update above never writes, since it writes rows from their
+//     issue. The read over the stored values counts priority_members with no join to issues
+//     (api/priority_queries.go, priorityStoredFieldTerms), so once the pass is done it would count
+//     such a row under no status, where the walk counts nothing of an issue that is gone.
 //
 // table is the progress table, gone the sentinel a missing row answers, name what an error calls
 // the fill, migration what the wait's error calls its migration, batch the statement each batch
-// runs over its keys ($1), batchDoes what a batch's error says it did, and the lines what it logs.
+// runs over its keys ($1), batchDoes what a batch's error says it did, last the statement the last
+// batch runs before it records the pass done (none where empty), lastDoes what its error says it
+// did, and the lines what it logs.
 type priorityMembersPass struct {
 	table, name, migration                     string
 	gone                                       error
 	batch, batchDoes                           string
+	last, lastDoes                             string
 	began, waiting, filling, finished, nothing string
 }
 
@@ -115,7 +126,11 @@ var (
 				and (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
 				    is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`,
 		batchDoes: "write the issue values onto priority_members",
-		began:     priorityMembersFieldsFillBeganLine, waiting: priorityMembersFieldsFillWaitingLine, filling: priorityMembersFieldsFillFillingLine,
+		last: `
+			delete from priority_members m
+			where not exists (select from issues i where i.key = m.issue_key)`,
+		lastDoes: "delete the rows of priority_members whose issue is gone",
+		began:    priorityMembersFieldsFillBeganLine, waiting: priorityMembersFieldsFillWaitingLine, filling: priorityMembersFieldsFillFillingLine,
 		finished: priorityMembersFieldsFillFinishedLine, nothing: priorityMembersFieldsFillNothingLine,
 	}
 )
@@ -242,7 +257,9 @@ func (s *Store) waitForPriorityMembersMigrationXid(ctx context.Context, pass pri
 // and commits it, answering how many issues it recomputed and whether the pass is finished. It
 // takes lockPriorityMembersQuery first and then locks the pass's progress row for update, so two
 // processes running the pass at once serialize cleanly and share the remaining keyset without
-// deadlocking.
+// deadlocking. The batch that finds no issue left runs the pass's last statement under the same
+// lock, in the transaction that records the pass done, so a read that reads the pass done reads
+// what that statement left.
 func (s *Store) fillPriorityMembersBatch(ctx context.Context, pass priorityMembersPass, batchSize int) (int64, bool, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -282,6 +299,11 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, pass priorityMembe
 			return 0, false, fmt.Errorf("%s for a batch of %d issues: %w", pass.batchDoes, len(keys), err)
 		}
 		nextCursor = keys[len(keys)-1]
+	}
+	if finished && pass.last != "" {
+		if _, err := tx.Exec(ctx, pass.last); err != nil {
+			return 0, false, fmt.Errorf("%s: %w", pass.lastDoes, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		update `+pass.table+`
