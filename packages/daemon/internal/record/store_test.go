@@ -740,7 +740,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !reflect.DeepEqual(phases, []PhaseRow{phase}) {
 			t.Fatalf("phases = %#v, want %#v", phases, []PhaseRow{phase})
 		}
-		gotPR, err := records.PullRequest(ctx, tx, issue.Key)
+		gotPR, err := records.MergePullRequest(ctx, tx, issue.Key)
 		must(t, err)
 		if !samePullRequest(*gotPR, pr) {
 			t.Fatalf("pull request = %#v, want %#v", gotPR, pr)
@@ -837,7 +837,7 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.MergePullRequest(ctx, tx, issue.Key)
 		must(t, err)
 		if want := []Move{{Before: "9f", SHA: "a0"}, {Before: "a0", SHA: "b1"}}; !reflect.DeepEqual(got.Moves, want) {
 			t.Fatalf("moves = %#v, want %#v", got.Moves, want)
@@ -877,7 +877,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.MergePullRequest(ctx, tx, issue.Key)
 		must(t, err)
 		if got == nil || !samePullRequest(*got, pr) {
 			t.Fatalf("pull request = %#v, want %#v: the skipped run and each word read back whole", got, pr)
@@ -892,7 +892,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.MergePullRequest(ctx, tx, issue.Key)
 		must(t, err)
 		want := pr
 		want.CheckRuns = []AttemptRun{{Name: "docs", ID: 117, Head: "b1", Conclusion: RunSucceeded}, {Name: "lint", ID: 110, Head: "b1", Conclusion: RunSucceeded}}
@@ -3019,8 +3019,8 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
-		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back"},
+		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers", "added"},
+		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "join_unmerged", "join_attempt", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation"},
@@ -3111,7 +3111,7 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 	must(t, err)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		pr, err := records.PullRequest(ctx, tx, "LEGION-208")
+		pr, err := records.MergePullRequest(ctx, tx, "LEGION-208")
 		must(t, err)
 		if pr == nil || pr.ReviewSeen.ID != 12 || !pr.ReviewSeen.SubmittedAt.IsZero() {
 			t.Fatalf("pull request after 0019 = %+v, want the reviewer's mark 12 with no submission time", pr)
@@ -3179,12 +3179,12 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 	_, err = st.Migrate(ctx)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
-		pr, err := NewStore().PullRequest(ctx, tx, "LEGION-208")
+		pr, err := NewStore().MergePullRequest(ctx, tx, "LEGION-208")
 		must(t, err)
 		if pr == nil || pr.CheckedHead != "head" || len(pr.CheckRuns) != 1 {
 			t.Fatalf("pull request after 0028 = %+v, want checked head \"head\" with its settlement", pr)
 		}
-		unsettled, err := NewStore().PullRequest(ctx, tx, "LEGION-209")
+		unsettled, err := NewStore().MergePullRequest(ctx, tx, "LEGION-209")
 		must(t, err)
 		if unsettled == nil || unsettled.CheckedHead != "" {
 			t.Fatalf("never-settled pull request after 0028 = %+v, want no checked head", unsettled)

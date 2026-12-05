@@ -48,7 +48,7 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.MergePullRequest(ctx, tx, key)
 		if err != nil {
 			return err
 		}

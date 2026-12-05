@@ -912,3 +912,26 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 		t.Errorf("the strip wrote through to the state the source answered: its capability rows are %+v", state.Capabilities)
 	}
 }
+
+func TestACallerBelowTheContractIsServedNoTasks(t *testing.T) {
+	const key = "LEGION-209" // The state fixture's one-task issue.
+	const dropped = "the issues' tasks"
+	at := entryNumber(tasksContract)
+	state := taskStateFixture(t)
+	latest, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at)
+	if tasks, ok := issueViews(t, latest)[key]["tasks"].([]any); !ok || len(tasks) != 1 {
+		t.Errorf("%s served at %d carries %v; want one task", key, at, tasks)
+	}
+	if slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
+		t.Errorf("a caller at %d was told the daemon dropped tasks: %+v", at, logs)
+	}
+	earlier, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at-1)
+	for key, issue := range issueViews(t, earlier) {
+		if tasks, present := issue["tasks"]; present {
+			t.Errorf("%s served at %d carries tasks %v", key, at-1, tasks)
+		}
+	}
+	if !slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
+		t.Errorf("a caller at %d was not told the daemon dropped tasks: %+v", at-1, logs)
+	}
+}

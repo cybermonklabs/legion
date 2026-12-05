@@ -1,7 +1,7 @@
 import type { LegionStepRole } from "@legion/contracts"
 import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReport } from "@legion/pi-shared/handoff-record"
+import type { HandoffReport, StepCopy } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -43,6 +43,7 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
+  readonly env?: NodeJS.ProcessEnv
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
@@ -50,10 +51,9 @@ export interface LegionToolRuntime {
    * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>
-  /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
-   * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
-  readonly branchHead: () => Promise<string>
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>
+  /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
+  readonly branchHead: (step: StepCopy) => Promise<string>
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -77,6 +77,7 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },
     input,

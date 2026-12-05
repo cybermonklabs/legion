@@ -15,27 +15,38 @@ import (
 )
 
 // Standing is the part of a start's task that names where the started worker's work stands, as
-// standingPart writes it, in three parts a task places apart. Its working copy line is the daemon's
+// standingPart writes it, in four parts a task places apart. Its working copy line is the daemon's
 // and every start's, and a task opens with it, ahead of the continue line and the issue's Dispatch
 // title (task, resumeText), so no words a person wrote stand before it (workingCopyLine). Its
 // lines are the daemon's too: for an issue with plan rows the task, the worker's step in it, the
 // task's steps and the report of each earlier step, which a task places right after its continue
-// line, each with the space before it. Its owners part is a step worker's and the retro's: the
-// text of the task's block, which the owner of the issue wrote in a version of the plan document
-// and which a task places last of what it composes, after every line of the daemon's, inside a
-// fence (ownersText), so a line of that text shaped like one of the daemon's labels is never read
-// as the daemon's; the queue adds the two sentences of a reviewer's round after the fence
-// (namingTheReviewRound, queuedRow). It has a type of its own, so a caller of task passes the one
-// writer's part and no other string in its place. A package outside this one gets a value of it
-// from WorkingCopy alone.
+// line, each with the space before it. Its pull request part is the daemon's too: the line that
+// names the pull request of the worker's own task (pullRequestPart), which a start places after
+// the report of the step before (taskReported) and a resume right after the lines (resumeText),
+// since a worker resumed in a fresh session has no earlier task to read it from; and after that
+// line what a start of the retro or the merge reads of that pull request (pullRequestNotes), which
+// a start alone tells. Its owners part is a step worker's and the retro's: the text of the task's
+// block, which the owner of the issue wrote in a version of the plan document and which a task
+// places last of what it composes, after every line of the daemon's, inside a fence (ownersText),
+// so a line of that text shaped like one of the daemon's labels is never read as the daemon's; the
+// queue adds the two sentences of a reviewer's round after the fence (namingTheReviewRound,
+// queuedRow). It has a type of its own, so a caller of task passes the one writer's part and no
+// other string in its place. A package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
+	// pull is the line that names the pull request of the worker's task, and pullNotes what a start
+	// is told of that pull request after it (standingText): each "" where the task has none.
+	pull, pullNotes string
+	// where is the directory the working copy line names, "" where it names none: only the
+	// standing workingCopyOf makes holds it, for the repair of a join that standingText tells in
+	// that working copy (joinToRepair).
+	where string
 }
 
-// String is the standing as one text, its working copy line, its lines, then its owners part: a
-// task places the three apart (task, resumeText), so this is for a reader that holds a standing
-// alone, such as a test of WorkingCopy.
-func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
+// String is the standing as one text, its working copy line, its lines, its pull request part,
+// then its owners part: a task places the four apart (task, resumeText), so this is for a reader
+// that holds a standing alone, such as a test of WorkingCopy.
+func (s Standing) String() string { return s.workingCopy + s.lines + s.pull + s.pullNotes + s.owners }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
 // alone: `Working copy: branch legion/<KEY>, directory <dir>.`, with the directory dir gives the
@@ -87,9 +98,13 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
+		return Standing{workingCopy: workingCopyLineOf(name, "")}
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
+	where := ""
+	if dir != nil {
+		where = dir(name, repo, RoleFor(issue.Phase))
+	}
+	return Standing{workingCopy: workingCopyLineOf(name, where), where: where}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -122,6 +137,12 @@ func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir Wor
 	if dir != nil {
 		where = dir(name, repo, role)
 	}
+	return workingCopyLineOf(name, where)
+}
+
+// workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
+// when where is empty: the one formatter shared by workingCopyOf and workingCopyAt.
+func workingCopyLineOf(name, where string) string {
 	if where == "" {
 		return workingCopyOpening(name) + "."
 	}
@@ -434,9 +455,10 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // start names its working copy: the issue's (WorkingCopy), and for a step, the retro or the merge
 // of a task on a branch of its own that task's (taskWorkingCopy, from Walk.Branch). An issue with
 // no plan rows names nothing else, so it is told today's task with that one line, and the prompts
-// read a task with no `Task:` line as such an issue's. An issue with plan rows names its one task:
-// a step's worker is told
-// ` Task: <id>. Step <i> of <n>: <role>.`, the task's steps (stepsLine) and the report of each step
+// read a task with no `Task:` line as such an issue's. An issue with plan rows names the task of
+// the worker's step, one of the tasks of its plan: a step's worker is told
+// ` Task: <id>. Step <i> of <n>: <role>.`, the task's steps (stepsLine), at the first step of a task
+// that needs other tasks the tasks whose work it starts from (startsFrom), the report of each step
 // before its own (reportsBefore), and, last of its task, the text of the task's block inside a
 // fence (ownersText). The retro and the merge run no step of the task, so their worker is told
 // ` Task: <id>.` and the task's steps: the merger reads from them whether the task has a review
@@ -445,6 +467,15 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
+// Every resume, and every start but the first start of a task (startReady), names the pull request
+// of s's task (Standing.pull): a task of a plan its own row, the issue's own for the one task of a
+// plan of one and for a run with no plan rows (scopePullRequestRow). A worker resumed in a fresh
+// session has no earlier task to read the number from, and with none it would read the pull
+// request on legion/<KEY>, which is another task's wherever that task holds the issue's own branch.
+// pull is that row as the start's caller has it (taskPull): the row it read in this transaction to
+// judge its move, which the standing names with no read of its own, so the transaction reads the
+// row once; or none read, which is read here.
+//
 // The phase the worker starts in is the phase of s's copy, which each caller has put there before
 // it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
@@ -452,7 +483,7 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // with no plan rows. workers is the issue's phases rows where the caller read them in this fact
 // (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
 // read here only where none were passed.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers, pull taskPull) (Standing, error) {
 	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
@@ -465,17 +496,94 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 			}
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	told, err := planToldOf(issue, s.plan, w.Task)
+	if err != nil {
+		return Standing{}, err
+	}
+	pr := pull.row
+	if !pull.read {
+		if pr, err = e.scopePullRequestRow(ctx, tx, s); err != nil {
+			return Standing{}, err
+		}
+	}
+	return standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
+}
+
+// taskPull is the pull request of a started step's task as the start's caller has it. A caller
+// that read that row in its transaction to judge its move hands its read on (readPull), and the
+// start's task names that row (standingPart) with no read of its own: a transition (whether the
+// move needs a pull request, the review round, whether GitHub merged it), the retry of a held phase
+// and the restart of a stopped task (the guard of open children, which holds no start once the
+// pull request merged), a hold on open children and the return from it. A task's first start
+// names none, as the move out of admitted never named one, and hands readPull(nil) (startReady).
+// Every other start has read none (the zero taskPull), and its standing reads the row: the start
+// after a wait for the join of its task's needs or for its agent, the start of a held retro, and
+// every resume.
+type taskPull struct {
+	row  *record.PullRequest
+	read bool
+}
+
+// readPull is the pull request of a step's task as its caller read it, nil where the task has
+// none (taskPull).
+func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
+
+// planTold is what a step's task is told from its issue's plan beside the walk of its task
+// (standingPart reads it): base, the base of the task's pull request where the plan gives one
+// other than the issue's default branch (record.StoredPlan.BaseOf), and "" where it gives that
+// branch; join, the task's join branch (claim.JoinBranchSuffix), the branch the join of its needs
+// is made on, and "" for a task with fewer than two needs; conflicts, each need whose join GitHub
+// refused as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the row
+// holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
+// branch into its branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
+type planTold struct {
+	base      string
+	join      string
+	conflicts []joinConflict
+	unmerged  bool
+}
+
+// joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
+type joinConflict struct {
+	task, branch string
+}
+
+// planToldOf is planTold of task of stored, the plan of issue's run, and nothing for no plan. A
+// task or a need the plan does not hold is an error (record.StoredPlan.BaseOf).
+func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
+	if stored == nil {
+		return planTold{}, nil
+	}
+	base, err := stored.BaseOf(issue, task)
+	if err != nil {
+		return planTold{}, err
+	}
+	of, _ := stored.TaskOf(task)
+	var told planTold
+	if base != issue.DefaultBranch {
+		told.base = base
+	}
+	if len(of.Needs) > 1 {
+		told.join = of.BranchOf(issue.Key) + claim.JoinBranchSuffix
+		told.unmerged = of.JoinUnmerged
+	}
+	for _, need := range of.JoinConflicts {
+		row, _ := stored.TaskOf(need)
+		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
+	}
+	return told, nil
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
-// run, the directory dir gives each working copy, and its phases rows, which only a step's text
-// reads.
-func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow) (Standing, error) {
+// run, the directory dir gives each working copy, its phases rows, what its plan tells its step
+// (told), which only a step's text reads, and pr, the pull request of its task, nil for none, which
+// every text names (pullRequestPart, pullRequestNotes).
+func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	at, err := taskWorkingCopy(issue, w.Branch, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, issue.Phase, w.Task, err)
 	}
+	at.pull, at.pullNotes = pullRequestPart(pr), pullRequestNotes(issue, pr)
 	if !w.Stored {
 		return at, nil
 	}
@@ -487,24 +595,135 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words)}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes,
+			owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words) + reportsBefore(rows, w, words, place.Position)
-	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
+	lines += stepsLine(words, w.Merges)
+	if place.Position == 1 {
+		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
+	}
+	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
+		lines += pullRequestBase(told.base)
+	}
+	lines += reportsBefore(rows, w, words, place.Position)
+	return Standing{workingCopy: at.workingCopy, lines: lines, pull: at.pull, pullNotes: at.pullNotes, owners: ownersText(strings.TrimSpace(w.Text))}, nil
 }
 
-// stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
-// task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them.
-func stepsLine(words []string) string {
+// joinToRepair is what the first step of a task is told where GitHub refused part of the join of its
+// needs as a conflict (planTold), so that its agent repairs it before its own work, at where, the
+// directory the runtime places the task's working copy at (`jj` with no `-R` where none is known),
+// each repair a merge commit that names what it joins, pushed with the commands that push it, and
+// the agent's own work then starts on a new commit, so no push of that work rewrites the pushed
+// repair.
+//
+// A task with several needs joins them on its join branch (planTold.join), whatever its base: the
+// conflicts of its needs are repaired on that join branch and pushed there. Where the join branch
+// is the base of the task's pull request (planTold.base), the pull request, against it, shows the
+// task's own work alone, and the sentence says so; the task that merges and a task none of whose
+// steps implements are based on the default branch and are told the repair alone. The task's own
+// work then starts on its branch, whose head the join made at the join branch's unrepaired head,
+// from the repaired join: a new commit on the heads of the task's branch and the join branch, which
+// is the repaired join alone at a first start and the merge of the two where the branch holds work
+// of its own. Where GitHub could not merge the join branch into the task's branch, for the task's
+// own work there (planTold.unmerged), the agent merges the join branch, repaired first where its
+// needs conflicted, into the task's branch, and the join branch takes none of it. A task with one
+// need joins it on its own branch, in its working copy, as its first commit. Nothing for a join
+// GitHub ended with no conflict.
+func joinToRepair(key, branch, where string, needs []string, told planTold) string {
+	if len(told.conflicts) == 0 && !told.unmerged {
+		return ""
+	}
+	jj := "jj"
+	if where != "" {
+		jj = "jj -R " + where
+	}
+	resolve := fmt.Sprintf("repair each path that `%s resolve --list` lists", jj)
+	push := func(to string) string {
+		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
+	}
+	var lines string
+	if len(told.conflicts) > 0 {
+		tasks := make([]string, len(told.conflicts))
+		heads := make([]string, len(told.conflicts))
+		for i, conflict := range told.conflicts {
+			tasks[i] = "task " + conflict.task
+			heads[i] = conflict.branch + "@origin"
+		}
+		named := strings.Join(tasks, ", ")
+		joins := fmt.Sprintf("%s: join the work of %s", key, named)
+		if told.join == "" {
+			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict."+
+				" Before your own work, join it in your working copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+
+				" That join is the first commit of your step: start your own work after it with `%s new`.",
+				named, jj, jj, strings.Join(heads, " "), joins, resolve, push(branch), jj)
+		}
+		base, alone := "", ""
+		if told.base == told.join {
+			base, alone = ", the base of this task's pull request", ", so the pull request shows this task's own work alone"
+		}
+		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
+			" Before your own work, repair that join on %s%s:"+
+			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s@origin %s -m \"%s\"`, %s, %s.",
+			named, told.join, base, told.join, alone, jj, jj, told.join, jj, told.join, strings.Join(heads, " "), joins, resolve, push(told.join))
+		if !told.unmerged {
+			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new 'heads(%s@origin | %s@origin)'`,"+
+				" and %s there; your first commit on %s is from that join.", branch, jj, branch, told.join, resolve, branch)
+		}
+		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
+	} else {
+		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
+			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
+	}
+	return lines + fmt.Sprintf(" `%s new %s@origin %s@origin -m \"%s: join the work of tasks %s\"`, %s, %s."+
+		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
+		jj, branch, told.join, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+}
+
+// pullRequestBase is what a step of the type implementation is told of the base of its task's
+// pull request, base, where the plan gives one other than the issue's default branch
+// (planTold.base): the branch to open it against, and the command that does, so the review of the
+// task reads its own work alone. Nothing where base is "", the issue's default branch.
+func pullRequestBase(base string) string {
+	if base == "" {
+		return ""
+	}
+	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
+}
+
+// stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps
+// as its plan writes them (plan.Words), in the order they run, each at its place from 1
+// (Walk.Steps). Where merges, the task is the one that merges (Walk.Merges), whose line ends with
+// Legion's retro and merge after its last step, and so does this line:
+// ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` Any other task is done when its
+// last step passes, and its line ends there.
+func stepsLine(words []string, merges bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
 	}
+	if !merges {
+		return fmt.Sprintf(" %s: %s.", stepsLabel, strings.Join(named, ", "))
+	}
 	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+}
+
+// startsFrom is what the first step of a task is told of the tasks the task needs (Walk.Needs),
+// each of which is done before the task starts and whose work its working copy starts from:
+// ` This task starts from the joined work of tasks <ids>, which are done.` for several, in the order
+// the task's block names them, ` This task starts from the work of task <id>, which is done.` for
+// one, and nothing for a task that needs none. It stands before what the step is told of a join
+// GitHub could not make (joinToRepair).
+func startsFrom(needs []string) string {
+	switch len(needs) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf(" This task starts from the work of task %s, which is done.", needs[0])
+	}
+	return fmt.Sprintf(" This task starts from the joined work of tasks %s, which are done.", strings.Join(needs, ", "))
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's

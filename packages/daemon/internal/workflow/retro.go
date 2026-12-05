@@ -260,7 +260,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
-	at, err := e.standingPart(ctx, tx, rs, nil)
+	at, err := e.standingPart(ctx, tx, rs, nil, readPull(pr))
 	if err != nil {
 		return err
 	}
@@ -273,17 +273,18 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent,
-		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, topic)})
 }
 
-// taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
-// task, which names it, and nil otherwise: what a root's leave, which reads no pull request of its
-// own, hands openRetroAfterClose.
+// taskPullRequest is the row of the issue's merge pull request, the one of the task that merges
+// (record.Store.MergePullRequestRow), nil for none, where plan hands the retro's agent its task,
+// which names it, and nil otherwise: what a root's leave, which reads no pull request of its own,
+// hands openRetroAfterClose.
 func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan) (*record.PullRequest, error) {
 	if !plan.handsTask() {
 		return nil, nil
 	}
-	return e.store.PullRequestRow(ctx, tx, issue.Key)
+	return e.store.MergePullRequestRow(ctx, tx, issue.Key)
 }
 
 // retroStood is issue as it stood in the retro of run: at that generation, in phase.Retro, with no
@@ -326,16 +327,14 @@ func findingsClause(topic string) string {
 // retroAfterCloseTask is the task of the retro after the close of stood's issue: it opens as every
 // retro task does (taskOpening: the working copy line, which every send writes again for the
 // process the task goes to, then the continue line), then the standing of its run's retro (for a
-// run with plan rows its task and its `Steps:` line), the pull request where the issue has one,
-// then what R2 says: the issue is closed, the retro moves it nowhere and the retro skill's steps
-// that move work back do not apply, and where a finding goes (findingsClause, the root architect's
-// topic), then how the retro is reported. The start that carries it names no phase.
-func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
-	text := taskOpening(stood, at) + at.lines
-	if pr != nil && pr.Number != 0 {
-		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
-	}
-	text += " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
+// run with plan rows its task and its `Steps:` line), the pull request where the issue has one
+// (Standing.pull, the row the close read), then what R2 says: the issue is closed, the retro moves
+// it nowhere and the retro skill's steps that move work back do not apply, and where a finding goes
+// (findingsClause, the root architect's topic), then how the retro is reported. The start that
+// carries it names no phase.
+func retroAfterCloseTask(stood record.Issue, at Standing, topic string) string {
+	text := taskOpening(stood, at) + at.lines + at.pull +
+		" This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
 		findingsClause(topic) +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
 	return text + at.owners

@@ -514,6 +514,37 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
+/** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
+const legionTaskView = z.object({
+  id: nonEmptyString.optional(),
+  state: nonEmptyString.optional(),
+  needs: z.array(nonEmptyString).optional(),
+  kind: nonEmptyString.optional(),
+  phase: nonEmptyString.optional(),
+  branch: nonEmptyString.optional(),
+  position: z.number().int().positive().optional(),
+  role: nonEmptyString.optional(),
+  agent: nonEmptyString.optional(),
+  holdReason: nonEmptyString.optional(),
+  stoppedReason: nonEmptyString.optional(),
+  wait: nonEmptyString.optional(),
+  waitsFor: z.object({
+    agent: nonEmptyString.optional(),
+    task: nonEmptyString.optional(),
+    position: z.number().int().positive().optional(),
+  }).optional(),
+  pullRequest: legionPullRequestView
+    .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
+    .optional(),
+  mergeWait: legionMergeWaitView
+    .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
+    .optional(),
+  counts: z.object({
+    pass: z.number().int().nonnegative().optional(),
+    rounds: z.number().int().nonnegative().optional(),
+  }).optional(),
+});
+
 /** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
  * Dispatch that sends no digest verdict the gate is open exactly when it equals `currentVersion`;
  * with one that does, the gate can stand open with `approvedVersion` below `currentVersion`, where
@@ -1252,6 +1283,8 @@ const legionIssue = z.object({
    * that entry is served every issue without it (the daemon's `withoutStartWaitsForPod`), which is
    * why a reader takes it as optional. */
   startWaitsForPod: z.array(nonEmptyString).optional(),
+  /** Current plan tasks in task ID order; absent before the tasks entry or without a plan. */
+  tasks: z.array(legionTaskView).optional(),
 });
 
 /** `api.DaemonInfo` — the running daemon: its project, its store's schema, its boot history, and
@@ -2771,7 +2804,13 @@ const legionAnsweredPause = z.object({
  * `retro` or `merge`), its `place` (from 1 for a step, 0 for the retro and the merge) and the
  * `role` whose agent works it. A later version can change only the text of a running task, and
  * that agent reads no new start of it, so it is the agent the owner sends a message to for a
- * decision about the act that runs now. A plan whose content the daemon does not take is answered
+ * decision about the act that runs now. From the contract entry 20261204223640 (several-tasks)
+ * the daemon takes a plan of several tasks, each task carries `needs`, the ids of the tasks it
+ * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
+ * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
+ * every task of a generation's first version, an empty list for a version that adds none, never
+ * null, and the same list for a registration of the version in force given again. A plan whose
+ * content the daemon does not take is answered
  * `409 PLAN_REFUSED`, whose `error` holds its reasons in order, the first reasons of each kind of
  * cause and one more that counts the rest of that kind; the body's `reasons` lists the same reasons
  * by task, which `LegionErrorResponse` strips. An issue whose experiment's group runs the project's
@@ -2784,11 +2823,13 @@ export const LegionPlanRegisterResponse = z.object({
   plan: z
     .object({
       version: z.number().int().positive().optional(),
+      added: z.array(nonEmptyString).optional(),
       tasks: z
         .array(
           z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
+            needs: z.array(nonEmptyString).optional(),
             running: z
               .array(
                 z.object({
@@ -2970,6 +3011,11 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * The daemon refuses the implementer's completion of implementing, and records nothing, when the
+ * open pull request on its task's branch is against another branch than the task's base, for a
+ * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
+ * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
+ * are held to no base.
  * `verdict` is `pass`
  * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
@@ -3322,6 +3368,12 @@ export const LegionTaskStopRequest = z.strictObject({
  * makes one of them required for the state makes it required on the record route too. */
 const ISSUE_RECORD_READS = [
   "phase",
+  "tasks",
+  "tasks[].agent",
+  "tasks[].state",
+  "tasks[].wait",
+  "tasks[].branch",
+  "tasks[].phase",
   "status",
   "holdReason",
   "architect",

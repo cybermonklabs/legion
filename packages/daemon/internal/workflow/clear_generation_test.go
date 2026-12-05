@@ -68,7 +68,7 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	var got *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key)
+		got, err = record.NewStore().MergePullRequest(t.Context(), tx, issue.Key)
 		return err
 	})
 	if got == nil {

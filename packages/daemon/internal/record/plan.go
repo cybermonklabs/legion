@@ -32,7 +32,9 @@ import (
 // A task's hold is a column of its row (store migration 20261204000100_task_held), and so are the
 // wait of the step at its place and the reason a start of that step that waits for its agent kept
 // (store migration 20261204000200_step_wait), and what else that start kept for after the wait
-// (store migration 20261204000201_waited_starts).
+// (store migration 20261204000201_waited_starts). So are the wait of that step for the join of its
+// task's needs, whether the join branch merged into the task's branch, and the attempt of the join
+// (store migration 20261204062900_join_wait).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -72,13 +74,18 @@ const (
 func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || state == TaskHeld }
 
 // StepWait is what the step at a running task's place waits for before its start is delivered
-// (PlanTask.StepWait): nothing, or its agent, which runs a step of another task of the issue. A step
-// that waits is no running step (Issue.Running): nothing of it has started.
+// (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
+// another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
+// has started.
 type StepWait string
 
 const (
 	// StepWaitNone is a step that waits for nothing.
 	StepWaitNone StepWait = ""
+	// StepWaitJoin is a step that waits for the join of its task's needs, which the task_branch row
+	// of its task makes on GitHub and whose end is the fact intake.TaskJoined (WaitForJoin writes
+	// it, PlanTask.JoinAttempt names the join waited for).
+	StepWaitJoin StepWait = "join"
 	// StepWaitAgent is a step that waits for its agent, which runs a step of another task.
 	StepWaitAgent StepWait = "agent"
 )
@@ -106,6 +113,14 @@ const (
 // version's givers are a set, and an owner's give of a version in force that names another giver
 // adds that owner (AddPlanGiver). A version is its owners' while one of its givers is an architect
 // of the issue's tree (GivenByOwner).
+//
+// Added is the ids of the tasks an owner's version added over the version in force when the
+// workflow took it, in the plan's order (workflow's addedTasks): every task of a generation's first
+// version, [] for a version that adds none. PutPlan records it (store migration
+// 20261204223521_plan_added) and CarryPlan copies it; register_plan reads it back once the fact of
+// a give is taken (PlanAdded) and answers it (`plan.added`). The plan reads (Plan, PlansOf,
+// PlansInForce, and OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners over it) leave it
+// nil, since nothing but that answer reads it.
 type PlanVersion struct {
 	Issue         string
 	Generation    uint64
@@ -115,6 +130,7 @@ type PlanVersion struct {
 	GivenBy       claim.Token
 	GivenAt       time.Time
 	EarlierGivers []claim.Token
+	Added         []string
 }
 
 // Givers is every owner that gave v, the giver the store added last (GivenBy) first, and none for a
@@ -237,15 +253,20 @@ type ReturnCounts struct {
 // writes (MoveTask, StopTask, PutReturnCounts), and a hold and its release (HoldTask, ReleaseTask):
 // HoldReason is why a held task is held, "" for one whose agent's claim failed and for every task
 // that is not held. Branch is the GitHub branch the task works on, "" until its first start gives
-// it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into that branch
-// GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil where they hold
-// none. HeldStart is the start of the task that the open Dispatch children of its issue hold, where
-// the plan holds several tasks (SetHeldStart), and the zero HeldStart for every other task.
-// StepWait and StepWaitSince are what the step at a running task's place waits for and since when,
-// StepWaitNone and nil where it waits for nothing (SetStepWait); a move and a stop of the task end
-// its wait. WaitedStart is what the start that found that step waiting for its agent kept for the
-// start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
-// any later move or stop.
+// it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into the branch
+// the join of its needs is made on GitHub refused as a conflict (SetJoinConflicts): the task's
+// branch, or its join branch (claim.JoinBranchSuffix) where it has several needs. JoinUnmerged says
+// GitHub refused as a conflict the merge of that join branch into the task's branch
+// (SetJoinUnmerged). Needs and JoinConflicts are nil where they hold none. HeldStart is the start of
+// the task that the open Dispatch children of its issue hold, where the plan holds several tasks
+// (SetHeldStart), and the zero HeldStart for every other task. StepWait and StepWaitSince are what
+// the step at a running task's place waits for and since when, StepWaitNone and nil where it waits
+// for nothing (SetStepWait, WaitForJoin); a move and a stop of the task end its wait. JoinAttempt is
+// the identity of the join the step waits for, or last waited for, which each write of the wait for
+// a join makes one more than the task's last (WaitForJoin) and no move or stop clears: 0 for a task
+// whose step never waited for a join. WaitedStart is what the start that found that step waiting
+// for its join or its agent kept for the start after the wait (KeepWaitedStart), the zero
+// WaitedStart where no start kept one and after any later move or stop.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -269,6 +290,8 @@ type PlanTask struct {
 	Counts         ReturnCounts
 	Branch         string
 	JoinConflicts  []string
+	JoinUnmerged   bool
+	JoinAttempt    int
 	HoldReason     HoldReason
 	HeldStart      HeldStart
 	StepWait       StepWait
@@ -277,13 +300,15 @@ type PlanTask struct {
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
-// it finds that step waiting for its agent (KeepWaitedStart, store migration
-// 20261204000201_waited_starts), so that the start after the wait, once the agent is free (the
-// workflow's hand-on), raises the entry and tells the task that start would have, had the step
-// waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
-// names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
+// it finds that step waiting for the join of its task's needs or for its agent (KeepWaitedStart,
+// store migration 20261204000201_waited_starts), so that the start after the wait, once the join
+// has ended (the workflow's taskJoined) or the agent is free (the workflow's hand-on), raises the
+// entry and tells the task that start would have, had the step waited for nothing. StepWaitFrom is
+// the phase the start moved the issue from, which its entry names (PhaseRow.EntryFrom), and
+// StartMovedBack whether that move was a move back
 // (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
-// its reason: the report of the step before it and the task's pull request, as the move read them;
+// the task's pull request: the report of the step before it, as the move read it, since the start
+// after the wait names the task's pull request as it reads it then (the workflow's standingPart);
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Each is empty, or false,
@@ -367,15 +392,6 @@ type StoredPlan struct {
 	Steps   map[string][]PlanStep
 }
 
-// Task is the plan's one task, the task its run is on whatever that task's state: this release's
-// plans hold one (plan.Supported). A plan that holds none, or more than one, is an error.
-func (p *StoredPlan) Task() (PlanTask, error) {
-	if len(p.Tasks) != 1 {
-		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, and this release walks one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
-	}
-	return p.Tasks[0], nil
-}
-
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
 func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
@@ -429,7 +445,7 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.implements(id):
+	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
 		return issue.DefaultBranch, nil
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
@@ -438,8 +454,10 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 }
 
-// implements reports whether the task has a step of type implementation.
-func (p StoredPlan) implements(id string) bool {
+// Implements reports whether the task has a step of type implementation: the step that opens the
+// task's pull request. A task with no such step gets its pull request from Legion (the daemon's
+// openTaskPullRequest).
+func (p StoredPlan) Implements(id string) bool {
 	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
@@ -724,15 +742,16 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 }
 
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
-// steps of those tasks. The same version given twice is refused, and so is a task or a step of
-// another issue or generation, or a step of a task v does not give, whose step the write would
-// leave beside a task that keeps its own; each refusal is made before anything is written, so the
-// transaction stays usable. A task the generation holds already takes v's text and attributes and
-// keeps where it stands, which the walk writes; a new task is written as given. The steps of each
-// task v gives are replaced by the steps v gives it, each with the name of its agent as it is given
-// (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
-// key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
-// the latest generation that gave it, which no write or deletion of a plan removes.
+// steps of those tasks, and the tasks v records it added (PlanVersion.Added, none for nil). The
+// same version given twice is refused, and so is a task or a step of another issue or generation,
+// or a step of a task v does not give, whose step the write would leave beside a task that keeps
+// its own; each refusal is made before anything is written, so the transaction stays usable. A
+// task the generation holds already takes v's text and attributes and keeps where it stands, which
+// the walk writes; a new task is written as given. The steps of each task v gives are replaced by
+// the steps v gives it, each with the name of its agent as it is given (NameAgents names them
+// before this write; PutPlan has no rule of its own). Each name a step of a key but the owner's
+// holds is kept in the lasting record of the names keys held (KeyNames), with the latest
+// generation that gave it, which no write or deletion of a plan removes.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -750,9 +769,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			return fmt.Errorf("%s: step %d names task %s, which the version does not give", describe, step.Position, step.Task)
 		}
 	}
-	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, $2, $3, $4, $5, $6, $7) on conflict (issue, generation, version) do nothing`,
-		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt)
+	added := v.Added
+	if added == nil {
+		added = []string{}
+	}
+	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, added)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (issue, generation, version) do nothing`,
+		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt, added)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -823,6 +846,22 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	}
 	noteRowsWritten(ctx, tag)
 	return tag.RowsAffected() > 0, nil
+}
+
+// PlanAdded is the tasks version of the document artifactID of the plan of issue at generation
+// recorded it added (PlanVersion.Added), in the plan's order: what register_plan answered when the
+// workflow took that version, read back after any give of it, the version in force given again
+// among them. It is [] where the version added none, where it was taken before its write recorded
+// what it added (store migration 20261204223521_plan_added), and where the store holds no such
+// version: one a first step passed over since (workflow's passOverEarlierOwners deletes it).
+func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
+	added := []string{}
+	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
+		issue, int64(generation), version, artifactID).Scan(&added)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the tasks version %d of the plan of %s at generation %d added: %w", version, issue, generation, err)
+	}
+	return added, nil
 }
 
 // Plan is the plan of issue at generation, or nil where that generation has no plan rows.
@@ -948,7 +987,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
 	plan_tasks.children_wait_start, plan_tasks.children_wait_task, plan_tasks.children_wait_reason,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
-	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back`
+	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back,
+	plan_tasks.join_unmerged, plan_tasks.join_attempt`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -963,7 +1003,7 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
 			&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason,
 			&task.StepWait, &task.StepWaitSince, &task.StartReason,
-			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack); err != nil {
+			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &task.JoinUnmerged, &task.JoinAttempt); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
@@ -1073,13 +1113,17 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
-// givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its hold's reason, its place, its counts, its
-// branch, the needs whose join conflicted, the start a wait on children holds of it (HeldStart),
-// since the carried run keeps its phase and its wait (Issue.ChildrenWait), whose return sends each
-// task's held start, and the wait of its step for its agent since when (StepWait, StepWaitSince)
-// with what the start that found it waiting kept for the start after the wait (WaitedStart), since
-// a step that waits goes on waiting for an agent that still runs another task's step; and to keeps
+// givers and the tasks it recorded it added, every task and every step. carried is a hand-over
+// that carries its run, whose tasks go on where they stood, so each task keeps its state, its
+// hold's reason, its place, its counts, its branch, the needs whose join conflicted, whether its
+// join branch merged into its branch and the attempt of its join (JoinConflicts, JoinUnmerged,
+// JoinAttempt), the start a wait on children holds of it (HeldStart), since the carried run keeps
+// its phase and its wait (Issue.ChildrenWait),
+// whose return sends each task's held start, and the wait of its step for its join or its agent
+// since when (StepWait, StepWaitSince) with what the start that found it waiting kept for the start
+// after the wait (WaitedStart), since a step that waits goes on waiting for an agent that still
+// runs another task's step, and one that waits for its join goes on to wait for it at the new
+// generation, where the settle queues the join again (the workflow's joinAgain); and to keeps
 // every name from gave a task (AssignTaskBranch), since the run goes on in those branches. Without
 // carried, the plan starts from its start: each task waits at no act with no hold, no held start,
 // no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
@@ -1112,19 +1156,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
+			cap_told, branch, join_conflicts, join_unmerged, join_attempt, children_wait_start, children_wait_task, children_wait_reason,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
+			cap_told, branch, join_conflicts, join_unmerged, join_attempt, children_wait_start, children_wait_task, children_wait_reason,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
+			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 			select issue, $3, task, position, role, type, agent_key, agent
@@ -1250,7 +1294,9 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 // endsStepWait is the assignments of an update of plan_tasks that end the wait of the step at a
 // task's place (StepWait) and what its start kept for after the wait (WaitedStart): the one list a
 // move (MoveTask) and a stop (StopTask) each write, so a later column of the wait is cleared in one
-// place.
+// place. It leaves join_attempt, which counts the joins the task's step waited for and so only ever
+// grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
+// that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false`
 
@@ -1287,6 +1333,22 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 	waited, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its agent: %w", len(keys), err)
+	}
+	return waited, nil
+}
+
+// IssuesWithJoinWaiters is each of keys whose issue's run, at the issue's generation, holds a
+// running task whose step waits for the join of its task's needs (StepWaitJoin), in one query for
+// all of keys, in key order; an issue the record does not hold holds none.
+func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
+		where t.issue = i.key and t.generation = i.generation and t.state = 'running' and t.step_wait = 'join') order by i.key`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
+	}
+	waited, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
 	}
 	return waited, nil
 }

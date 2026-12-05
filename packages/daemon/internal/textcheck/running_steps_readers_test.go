@@ -57,6 +57,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
 	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1, tests: []string{
 		"TestOpenPhaseWorkerReadsEachTasksStepsAgent"}},
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewHead"}: {calls: 1, tests: []string{
+		"TestAReviewersLaunchReadsTheHeadOfItsOwnTask"}},
 	{file: "internal/daemon/wake.go", fn: "getsBackstop"}: {calls: 1, tests: []string{
 		"TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep", "TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
@@ -64,6 +66,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{
 		"TestProjectShowsARootsArchitectHandshake", "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
+	{file: "internal/projection/project.go", fn: "taskView"}: {calls: 1, tests: []string{
+		"TestTheStateServesEachTaskOfAnIssue"}},
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
 	{file: "internal/record/design_news.go", fn: "newsRecords"}: {calls: 1, tests: []string{

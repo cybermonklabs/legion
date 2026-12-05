@@ -27,10 +27,11 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
-// project_controller_publish (admitted by the later 20261201022639) and task_branch (admitted by
-// the task copies' later 20261202072600): no other kind this release queues is refused, and no
-// kind it cannot run is admitted; migrating through 20261201022639 then admits
-// project_controller_publish too (all lane kinds but task_branch). Its way back, the last
+// project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by
+// the task copies' later 20261202072600) and the two kinds of the later 20261204104442
+// (addedByTaskPullRequestKinds): no other kind this release queues is refused, and no kind it
+// cannot run is admitted; migrating through 20261201022639 then admits
+// project_controller_publish too (all lane kinds but those three). Its way back, the last
 // paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
@@ -87,7 +88,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindTaskBranch {
+			if kind != record.OutboxKindTaskBranch && !addedByTaskPullRequestKinds(kind) {
 				lanes = append(lanes, string(kind))
 			}
 		}

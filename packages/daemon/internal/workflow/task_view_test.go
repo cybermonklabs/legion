@@ -30,7 +30,8 @@ type planTask struct {
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly, since register_plan refuses a plan of several tasks.
+// store writes it directly, so each task stands where the test puts it without the facts that
+// would lead there.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -69,11 +70,18 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 
 // taskMoves runs one transition of task of key on trigger, as a completion of the step task
 // stands at moves it: on the copy of key read for task, with the phases row of that step's role
-// and the issue's pull request, and reason for the move's notice and the step its work returns to.
+// and the pull request of that task (Engine.scopePullRequest), as the completion reads it, and
+// reason for the move's notice and the step its work returns to. The implementer's pass moves a
+// task only on an open or merged pull request of its own (hasOpenOrMergedPR): stepRoot's #42 on
+// the issue's branch where the task holds that branch (record.StoredPlan.TaskOfBranch), and else
+// one the test gives it (seedTaskPRs).
+// A move to done starts each task whose needs it made done, and a task that starts on a branch of
+// its own waits for the join of its needs, so the join of each such task ends after the move
+// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}
@@ -83,6 +91,7 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		}
 		return engine.transition(ctx, tx, s, trigger, "", row, pr, reason)
 	})
+	joinsEnd(t, pool, engine, key)
 }
 
 // tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
@@ -153,10 +162,11 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step and task b at its review, b's review that requests
-// changes takes b back to its implementer and writes the issue in implementing with the status
-// in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
-// review and leaves the issue in implementing, where b now stands, writing no needs_review.
+// status: with task a at its implementer's step, with its own pull request, and task b at its
+// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
+// its implementer and writes the issue in implementing with the status in_progress, over the
+// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
+// issue in implementing, where b now stands, writing no needs_review.
 //
 // The fault it catches is the issue that takes one task's phase as its own (its control: the
 // transition's write of the copy read for the task with the store's PutIssue, which its refusal of
@@ -173,6 +183,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 

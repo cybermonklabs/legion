@@ -968,8 +968,9 @@ type rateLimit struct {
 }
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
-// calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
-// call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
+// calls (an issue branch's create, a task branch's create and merges, the read, comment and close
+// of a task's pull request) the REST core's, and every call GitHub's secondary limit. A row of a
+// kind it does not name is never deferred for a limit
 // another row met, and every such kind but two calls no GitHub API. The two are the rows that
 // read one pull request, the merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
 // second read of a conflicting head (record.ConflictConfirm, conflictConfirm), which stay out of
@@ -979,8 +980,9 @@ type rateLimit struct {
 // Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
 // is no exception: a rate limit there reads as rules the daemon could not read.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
@@ -1150,6 +1152,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.releaseIssue(ctx, row, value)
 	case record.WorkspaceRemove:
 		return r.removeWorkspace(ctx, row, value)
+	case record.TaskCopyRemove:
+		return r.removeTaskCopy(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
 	case record.GatedStepsPublish:
@@ -1180,6 +1184,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
+	case record.TaskPullRequestsClose:
+		return r.closeTaskPullRequests(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
@@ -6001,7 +6007,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !told {
 		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
 		if err == nil && notice != nil {
-			err = r.enqueueNotice(ctx, issue.Key, *notice)
+			err = r.enqueueControllerNotice(ctx, issue.Key, *notice)
 			told = err == nil
 		}
 		if err != nil {
@@ -6144,9 +6150,9 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 		role, issue, pod, issue, made, found, ends, issue)
 }
 
-// enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,
+// enqueueControllerNotice writes one controller notice of issue in a transaction of its own on the pool,
 // and wakes its lane once that transaction commits.
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.ControllerNotice) error {
+func (r *outbox) enqueueControllerNotice(ctx context.Context, issue string, notice record.ControllerNotice) error {
 	row, err := record.NewOutboxRow(issue, notice, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
@@ -6589,12 +6595,14 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }
 
-// removeWorkspace removes the workspace of the row's issue once its tree's linger expired. The
-// removal belongs to the tree whose linger queued it and to that linger's root generation: an issue
-// adopted into another tree since (workflow.Engine.Adopt) works in its new tree, and a tree
-// re-admitted since runs in the workspace again, so either row finishes without acting. A row
-// queued by an earlier release names no tree and is fenced by its linger alone, against the
-// issue's current tree.
+// removeWorkspace removes the workspace of the row's issue once its tree's linger expired: the
+// working copy of each task of the issue beside the issue's own (workspace.TaskCopies), whichever
+// generation made it, then the issue's own, since nothing of the issue runs in any of them once
+// the close has retired every claim. The removal belongs to the tree whose linger queued it and to
+// that linger's root generation: an issue adopted into another tree since (workflow.Engine.Adopt)
+// works in its new tree, and a tree re-admitted since runs in the workspace again, so either row
+// finishes without acting. A row queued by an earlier release names no tree and is fenced by its
+// linger alone, against the issue's current tree.
 func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {
 	if r.supervisor == nil {
 		return errors.New("workspace removal has no claim supervisor")
@@ -6655,6 +6663,15 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer issueTurn.Unlock()
 	store, releaseStore := r.provisions.stores.take(working.Clone)
 	defer releaseStore()
+	copies, err := workspace.TaskCopies(working)
+	if err != nil {
+		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
+	}
+	for _, taskCopy := range copies {
+		if err := r.remove(ctx, taskCopy, store); err != nil {
+			return fmt.Errorf("remove the working copy %s of a task of %s: %w", taskCopy.Dir, row.Issue, err)
+		}
+	}
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}

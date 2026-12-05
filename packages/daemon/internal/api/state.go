@@ -1115,6 +1115,42 @@ type Issue struct {
 	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
 	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
 	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
+	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
+	Tasks []TaskView `json:"tasks,omitempty"`
+}
+
+// TaskView is where a task stands, what its current step waits for, and its own pull request and
+// counts. A task that has not started names no place or branch. Needs is empty when it has none.
+type TaskView struct {
+	ID            string           `json:"id"`
+	State         string           `json:"state"`
+	Needs         []string         `json:"needs"`
+	Kind          string           `json:"kind,omitempty"`
+	Phase         string           `json:"phase,omitempty"`
+	Branch        string           `json:"branch,omitempty"`
+	Position      int              `json:"position,omitempty"`
+	Role          string           `json:"role,omitempty"`
+	Agent         string           `json:"agent,omitempty"`
+	HoldReason    string           `json:"holdReason,omitempty"`
+	StoppedReason string           `json:"stoppedReason,omitempty"`
+	Wait          string           `json:"wait,omitempty"`
+	WaitsFor      *AgentStepView   `json:"waitsFor,omitempty"`
+	PullRequest   *PullRequestView `json:"pullRequest,omitempty"`
+	MergeWait     *MergeWaitView   `json:"mergeWait,omitempty"`
+	Counts        TaskCountsView   `json:"counts"`
+}
+
+// AgentStepView names the agent a task waits for and its delivered step, if it has one.
+type AgentStepView struct {
+	Agent    string `json:"agent"`
+	Task     string `json:"task,omitempty"`
+	Position int    `json:"position,omitempty"`
+}
+
+// TaskCountsView holds a task's passes through its steps and its review rounds.
+type TaskCountsView struct {
+	Pass   int `json:"pass"`
+	Rounds int `json:"rounds"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):

@@ -199,7 +199,7 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 			}
 			mergeCanLand := false
 			if stands.Key != root.Key && (stands.Phase == phase.Merging || stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.From == phase.Merging) {
-				pr, err := records.PullRequest(ctx, tx, stands.Key)
+				pr, err := records.MergePullRequest(ctx, tx, stands.Key)
 				if err != nil {
 					t.Fatalf("read the pull request of %s: %v", run.issue, err)
 				}
@@ -439,7 +439,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Logf("%s kept %s in %s with its run open", kind, tc.keeps, record.StandsAt(after))
 					if tc.then != nil {
 						inTx(t, pool, func(tx pgx.Tx) {
-							pr, err := record.NewStore().PullRequest(context.Background(), tx, tc.keeps)
+							pr, err := record.NewStore().MergePullRequest(context.Background(), tx, tc.keeps)
 							if err != nil || pr == nil {
 								t.Fatalf("read the pull request of %s = %v, %v", tc.keeps, pr, err)
 							}
@@ -482,7 +482,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{},
 		// A change of the P0 bound, which records it and makes the pass every fact that is not a
 		// Dispatch issue makes.
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},

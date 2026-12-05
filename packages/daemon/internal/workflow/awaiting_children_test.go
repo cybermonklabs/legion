@@ -75,7 +75,7 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.MergePullRequest(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -583,7 +583,7 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 			got.Phase, got.ChildrenWait)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(t.Context(), tx, cwParent)
+		pr, err := record.NewStore().MergePullRequest(t.Context(), tx, cwParent)
 		if err != nil || pr == nil {
 			return fmt.Errorf("read the pull request of %s: %v", cwParent, err)
 		}
@@ -841,10 +841,11 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 // A move of one task writes the one Dispatch status of where its tasks put the issue, by the rule
 // the issue's write keeps (tasksStanding, derivedStanding), so Dispatch is shown no status the
 // issue never stood in. LEGION-208 runs task a, `implementer tester`, and task b, `implementer
-// reviewer`, each at its implementer's step, each step its own agent's, and c, which needs both,
-// waits. With a Dispatch child of LEGION-208 open, b's implementation moves b on to its reviewer's
-// step, whose start the child holds: LEGION-208 waits in awaiting_children holding reviewing. The
-// child is then done, and before the admission pass takes the parent back, a's implementation
+// reviewer`, each at its implementer's step, each step its own agent's, b with its own pull
+// request and a with stepRoot's #42 on the issue's branch, and c, which needs both, waits. With a
+// Dispatch child of LEGION-208 open, b's implementation moves b on to its reviewer's step, whose
+// start the child holds: LEGION-208 waits in awaiting_children holding reviewing. The child is
+// then done, and before the admission pass takes the parent back, a's implementation
 // moves a on to its tester's step, whose start no open child holds now: LEGION-208 still waits
 // over b's held start, and no status is written, since its in_progress stands. The twin, with no
 // child: b's implementation leaves LEGION-208 in implementing, and a's moves it to testing, with
@@ -874,6 +875,7 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "b")
 			if tc.waits {
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 			}
@@ -1121,14 +1123,15 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 
 // The first step of a task that comes due while its parent waits on its open Dispatch children is
 // held as every other start is (startReady over childrenHoldingStart, awaitChildren). LEGION-208
-// runs task a, `implementer:a reviewer`, at its implementer's step, and a Dispatch child of
-// LEGION-208 is open, so a's implementation holds the start of a's review and LEGION-208 waits in
-// awaiting_children. A task whose first step then comes due is held too, its start kept on its own
-// row, and no worker of it starts while the child is open:
+// runs task a, `implementer:a reviewer`, at its implementer's step, on stepRoot's #42 on the
+// issue's branch, and a Dispatch child of LEGION-208 is open, so a's implementation holds the
+// start of a's review and LEGION-208 waits in awaiting_children. A task whose first step then
+// comes due is held too, its start kept on its own row, and no worker of it starts while the
+// child is open:
 //
 //   - a later version adds f, which needs nothing;
-//   - c, which runs at its one step and does not merge, is done at its implementation, and d, which
-//     needs c, comes due.
+//   - c, which runs at its one step with its own pull request and does not merge, is done at its
+//     implementation, and d, which needs c, comes due.
 //
 // Once the child is done, the return starts that task's implementer once and a's reviewer once, no
 // task holds a start, and LEGION-208 stands in implementing, where the new task runs, with no wait.
@@ -1143,6 +1146,8 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
+		// pulls are the tasks beside a that run with a pull request of their own (seedTaskPRs).
+		pulls []string
 		task  string
 		due   func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue)
 	}{
@@ -1153,7 +1158,7 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
 					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
 			}},
-		{name: "a running task that does not merge passes its last step", task: "d",
+		{name: "a running task that does not merge passes its last step", task: "d", pulls: []string{"c"},
 			tasks: []planTask{a,
 				{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
 				{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskWaiting},
@@ -1171,6 +1176,7 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
+			seedTaskPRs(t, pool, root.Key, tc.pulls...)
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 			startsOfTask := func() []record.SuperviseRequest {
@@ -1224,10 +1230,11 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 // The return out of awaiting_children writes Dispatch the status of the phase the parent's tasks
 // put it in once they are back, once (ReturnFromChildren over tasksStanding), and never the status
 // of the phase a task it sends goes back to where its tasks put the parent elsewhere. LEGION-208
-// runs task b at its implementer's step and task a at a later step of its own, and c, which needs
-// both, waits; a Dispatch child of LEGION-208 is open. b's implementation moves b on to its
-// reviewer's step, whose start the child holds, so LEGION-208 waits in awaiting_children, which
-// shows in_progress. Once the child is done, b's start goes back to reviewing and LEGION-208 stands
+// runs task b at its implementer's step, with its own pull request, and task a at a later step of
+// its own, with stepRoot's #42 on the issue's branch, and c, which needs both, waits; a Dispatch
+// child of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose start
+// the child holds, so LEGION-208 waits in awaiting_children, which shows in_progress. Once the
+// child is done, b's start goes back to reviewing and LEGION-208 stands
 // where a puts it, a's phase coming first in today's order:
 //
 //   - a at its implementer's step: LEGION-208 stands in implementing, whose status, in_progress,
@@ -1262,6 +1269,7 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 			seedTasks(t, pool, root.Key, root.Generation, tc.a,
 				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "b")
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
 			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")

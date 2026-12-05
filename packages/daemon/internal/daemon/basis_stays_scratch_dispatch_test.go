@@ -798,10 +798,10 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 	if err != nil || stored == nil {
 		return err
 	}
-	task, err := stored.Task()
-	if err != nil {
-		return err
+	if len(stored.Tasks) != 1 {
+		return fmt.Errorf("move the task of %s: its plan at generation %d holds %d tasks, not one", issue.Key, issue.Generation, len(stored.Tasks))
 	}
+	task := stored.Tasks[0]
 	place, state := record.TaskPlace{}, record.TaskRunning
 	switch issue.Phase {
 	case phase.Admitted:

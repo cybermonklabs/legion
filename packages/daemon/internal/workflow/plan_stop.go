@@ -34,12 +34,14 @@ import (
 // Dispatch status, since held has none (PhaseStatus). The process of the step's role is stopped
 // with its session kept (the op
 // step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
-// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
-// works. The stop names the claim of the worker on that step of s's task (workerNamed on s's copy
-// and plan: the agent the plan names for the step where the plan holds several tasks, the claim the
-// role's phases row names otherwise), so it stops that agent and not the role's own token, which
-// can be another task's. The task's state is the caller's to have read: a task done or left is no
-// task to stop (StopTask refuses it).
+// architect is the owner itself and runs no process of Legion's for the step, a phase no role
+// works, and a step that waits for its join or its agent (Walk.Wait, read before the stop, which
+// ends the wait): such a step was never delivered, so its agent runs no step of this task, or runs
+// another task's, and stopping it would end that other step. The stop names the claim of the
+// worker on that step of s's task (workerNamed on s's copy and plan: the agent the plan names for
+// the step where the plan holds several tasks, the claim the role's phases row names otherwise),
+// so it stops that agent and not the role's own token, which can be another task's. The task's
+// state is the caller's to have read: a task done or left is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -54,7 +56,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	from := record.StandsAt(s.issue)
+	from, waited := record.StandsAt(s.issue), s.walk.Wait
 	if step, ok := standingStep(s.walk, s.issue); ok {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
@@ -74,7 +76,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		return nil, fmt.Errorf("stop task %s of %s: the record holds no such issue", s.walk.Task, s.issue.Key)
 	}
 	left := stood.Phase
-	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
+	s.walk.State, s.walk.StoppedReason, s.walk.Wait, s.walk.WaitSince = record.TaskStopped, why, record.StepWaitNone, nil
 	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldTaskStopped}
 	written, err := e.putScope(ctx, tx, &s)
 	if err != nil {
@@ -96,7 +98,11 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
+	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
+		"wait", waited)
+	if waited != record.StepWaitNone {
+		return nil, nil
+	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue)
 	if err != nil || role == "" {
 		return nil, err
@@ -344,7 +350,8 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // through Engine.status: a hold changes no status, so the record still reads the status of the phase
 // the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
 // raised entry (start), which writes the start of its step, and its entry counts as a move back,
-// since it asks for the work again from the first step. The step the task stood in ended when it
+// since it asks for the work again from the first step; its task names the pull request of the
+// task, which the guard below read (readPull). The step the task stood in ended when it
 // stopped (stopTask), so none is ended here. After the start, the restart does what a move does
 // after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
 // pull request's merge forward as a move from the phase the hold is from into step 1's phase does
@@ -358,9 +365,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
 // would have been given and the restart's reason as its cause (awaitChildren), in place of the
 // start, so no role is started and Dispatch is written the status of awaiting_children over the
-// one it shows. The guard reads the start alone (childrenHoldingStart), since the restart raises
-// it from held whatever place the stop stood at, the retro or the merge among them. The return
-// starts step 1 once no child is open (ReturnFromChildren).
+// one it shows. The guard reads the start alone (childrenHoldingFirstStep), since the restart
+// raises it from held whatever place the stop stood at, the retro or the merge among them, on the
+// pull request of the task, which it answers too. The return starts step 1 once no child is open
+// (ReturnFromChildren).
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
@@ -397,11 +405,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		return err
 	}
 	from, first := record.StandsAt(issue), steps[0]
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenHoldingStart(ctx, tx, issue, first, pr)
+	open, pr, err := e.childrenHoldingFirstStep(ctx, tx, s, first)
 	if err != nil {
 		return err
 	}
@@ -420,9 +424,9 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
+	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil)
+		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
 			return err
 		}
@@ -446,7 +450,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, s, role, begun); err != nil {
+	if err := e.start(ctx, tx, s, role, begun, readPull(pr)); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

@@ -40,8 +40,10 @@ import (
 // (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
 // phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
-// HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
-// written) and a Verdict of pass, pending or fail; a tester's completion a Verdict of pass or fail.
+// HANDOFF_NO_PULL_REQUEST). If the task's base is a need's branch or its join branch, the open
+// pull request must be against that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no
+// commit and no record (nothing was pushed or written) and a Verdict of pass, pending or fail;
+// a tester's completion a Verdict of pass or fail.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -427,7 +429,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
 		storetext.Text(reported) != completing.LastHandoff {
 		var goesOn bool
-		if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, req.Commit, eventID); !goesOn {
+		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 			return
 		}
 	}
@@ -684,25 +686,25 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // pull request recorded open or merged for it (workflow's TriggerImplementationReady), and only
 // the opened webhook, or the daemon's per-issue read standing in for one that webhook lost
 // (readIssuePullRequest), records one open. So before the completion is applied, the open pull
-// request on branch, the completing task's (completionPosition.branch: the issue's own,
-// claim.IssueBranch, for an issue with no plan rows), is read as the implement App, minted for the
-// owner of the issue's repository in GitHub's spelling (record.Issue.GitHubRepo, which the
-// webhook's facts name it by), and it says whether the completion goes on. commit is the
-// completion's: the head its handoff record names, which the next step's task names.
+// request on the completing task's branch (position.branch: the issue's own for an issue with no
+// plan rows or a task that holds that branch) is read as the implement App, minted for the owner
+// of the issue's repository in GitHub's spelling. commit is the head the handoff record names,
+// which the next step's task names.
 //
-//   - one open at commit: when the record does not already hold it open, the
-//     intake.PullRequestOpened its webhook would have carried is applied first, a reopen when the
-//     record holds the same pull request closed, under the read's stable id (intake.OpenedRead).
-//     The completion then moves the issue to its task's next step. A failure to apply it is
-//     FACT_APPLY_FAILED, with the completion not applied.
+//   - one open against another base than the task's: HANDOFF_PULL_REQUEST_BASE, 409, naming the
+//     task's base and the command that sets it, and nothing is applied. The work of a task that
+//     needs others joins into the task that needs it through its base; against another base the
+//     review would see work that is not the task's. Only tasks whose base is a need's branch or
+//     their join branch have a base to check (position.base).
 //   - one open at another head: HANDOFF_NO_PULL_REQUEST, 409, naming both heads, and nothing is
-//     applied, not even the pull request's opened: the move would hand the issue's next step a
-//     commit the pull request does not hold. The refusal names both heads and the way on for each
-//     of the two ways they part, each one the `legion` tool takes, which holds an implementing
-//     round's record to the commit the workspace stands on, `@-`, and that commit to the branch at
-//     origin: where the pull request's head holds the completion's commit, stand on that head and
-//     write the record there; where the completion's commit is newer, GitHub did not move the pull
-//     request onto the push, so carry it with an empty commit, push it and complete there.
+//     applied, not even the pull request's opened: the move would hand the next step a commit
+//     the pull request does not hold. If the pull request's head holds the completion's commit,
+//     stand on that head and write the record there. If the completion's commit is newer, carry
+//     it with an empty commit, push it and complete there.
+//   - one open at commit and against the task's base, where it has one: when the record does not
+//     already hold it open, apply the intake.PullRequestOpened its webhook would have carried,
+//     using the read's stable id (intake.OpenedRead). A failure to apply it is FACT_APPLY_FAILED,
+//     with the completion not applied.
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
@@ -724,7 +726,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (goesOn, unread bool) {
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
+	issue, branch, recorded := position.issue, position.branch, position.pullRequest
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
@@ -788,6 +791,12 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
+		return false, false
+	}
+	if position.base != "" && pull.Base.Ref != position.base {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
+			"pull request #%d on %s is against %s, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
+			pull.Number, branch, pull.Base.Ref, position.task, position.base, pull.Number, position.base))
 		return false, false
 	}
 	if pull.Head.SHA != commit {

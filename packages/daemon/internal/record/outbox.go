@@ -51,6 +51,13 @@ const (
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
 	OutboxKindRoleMessage      OutboxKind = "role_message"
+	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
+	// other tasks once the pull request of the task that merges has merged, and that of a task a
+	// later version of the plan removed (TaskPullRequestsClose).
+	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
+	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
+	// plan removed (TaskCopyRemove).
+	OutboxKindTaskCopyRemove OutboxKind = "task_copy_remove"
 	// OutboxKindPhaseEnded tells the worker of a parent the admission pass moved into
 	// awaiting_children that its phase ended (PhaseEnded).
 	OutboxKindPhaseEnded OutboxKind = "phase_ended"
@@ -188,7 +195,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -2392,21 +2399,30 @@ func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
 // TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
 // (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
-// repository's default branch for a task with no needs, at the head of its one need, and at its
-// first need with a merge of each other need for a task with several, writing on the task's row
-// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
-// that does not take the issue's own branch, and for a task on the issue's own branch that has
-// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// repository's default branch for a task with no needs, at the head of its one need, and, for a
+// task with several, on its join branch (claim.JoinBranchSuffix) at its first need with a merge of
+// each other need, the task's branch then standing at the join branch's head. It ends with the
+// fact intake.TaskJoined, which names the needs whose merge conflicted and whether the join branch
+// merged into the task's branch, and which the workflow writes on the task as it ends the wait of
+// the task's step for this join (StepWaitJoin). The workflow queues one for each start of a task
+// that does not take the issue's own branch, and of a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's Engine.start); a
 // task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
 // so the one task of a plan of one queues none. No start of the issue waits for a row of this
-// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
-// no role of the issue.
+// kind, as one waits for IssueBranch (outboxInOrder): the step of its task waits for the join
+// itself, so a branch GitHub keeps refusing holds back that task's step alone.
 type TaskBranch struct {
 	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
 	// one of an earlier generation among them, finishes without acting.
 	Generation uint64 `json:"generation"`
 	// Task is the id of the task, as the plan's rows name it.
 	Task string `json:"task"`
+	// Attempt is the attempt of the join the row makes (PlanTask.JoinAttempt, which each write of
+	// the task's wait for a join makes one more than the last): the row acts only for the task's
+	// current attempt, and the end of the join it applies names it, so the row and the end of a
+	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
+	// before the attempts queued, which serves no attempt and finishes without acting.
+	Attempt int `json:"attempt"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
@@ -3469,6 +3485,18 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskPullRequestsClose:
+		value := TaskPullRequestsClose{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTaskCopyRemove:
+		value := TaskCopyRemove{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3628,6 +3656,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
+	case TaskPullRequestsClose:
+		if len(value.Numbers) == 0 || value.Comment == "" {
+			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
+		}
+	case TaskCopyRemove:
+		if value.Generation == 0 || value.Task == "" {
+			return fmt.Errorf("a task copy's removal names the task the plan removed and the generation of that plan")
+		}
+		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
+			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
@@ -4335,6 +4374,13 @@ func designReview(decision DecisionKind) bool {
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+//
+// `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
+// its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
+// a need's branch (the daemon's taskBranch, joinCannotEnd): the task's step waits for its join, the
+// row tries again on its backoff, and the reason names the task, the need and the branch GitHub
+// lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
+// deletes its unsent rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4347,7 +4393,7 @@ var validNoticeKinds = []NoticeKind{
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
-	OwnerStepNotice, BaseMergedNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
@@ -4363,6 +4409,10 @@ const OwnerStepNotice NoticeKind = "owner-step"
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
+
+// TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end
+// (validNoticeKinds says when it is written).
+const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).

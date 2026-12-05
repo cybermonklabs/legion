@@ -68,9 +68,10 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
 // the move into accepting or a parent's return from awaiting_children to it (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
-// step would get, composed from where the work stands (standingPart). An issue that stands at
-// no acceptance of the owner's tells nothing.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, told func(Standing) string) error {
+// step would get, composed from where the work stands (standingPart), with pull, the pull request
+// of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's
+// tells nothing.
+func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
 	issue := s.issue
 	step, ok := ownersAcceptance(s.walk, issue)
 	if !ok {
@@ -80,7 +81,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, s, nil)
+	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
 	}

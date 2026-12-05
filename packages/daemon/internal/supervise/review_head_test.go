@@ -37,7 +37,7 @@ func (r *recordedHead) reads() int {
 	return r.read
 }
 
-func (r *recordedHead) answer(context.Context, string) (string, error) {
+func (r *recordedHead) answer(context.Context, string, claim.Token) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.read++

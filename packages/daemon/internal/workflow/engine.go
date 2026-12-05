@@ -357,7 +357,17 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestSynchronized:
 		return e.pullRequestSynchronized(ctx, tx, fact)
 	case intake.Push:
-		return e.push(ctx, tx, fact)
+		result, err := e.push(ctx, tx, fact)
+		if err != nil {
+			return result, err
+		}
+		// A task's branch is also the base of the pull request of each task that needs it (one
+		// need: its pull request is based on that need's branch), and a push on it is the only
+		// notice that base moved. The push decodes as this branch's own Push, since the branch is
+		// an issue's (intake's decodePush), so it is a base push of the pull requests on that
+		// branch as well; a branch no pull request is based on finds none.
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, After: fact.After})
+		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
@@ -418,6 +428,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closeRoot(ctx, tx, fact)
 	case intake.TaskStopped:
 		return e.taskStopped(ctx, tx, fact)
+	case intake.TaskJoined:
+		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
@@ -2982,12 +2994,12 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 		return "", err
 	}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil)
+		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
 			return "", err
 		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open})
+			Task: task(issue, at, record.PhaseRow{}, reason), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err
@@ -3016,8 +3028,8 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 			reason += ": " + r.reason
 		}
 	}
-	if err := e.restart(ctx, tx, s, role, func(at Standing) string {
-		return task(issue, at, record.PhaseRow{}, pr, reason)
+	if err := e.restart(ctx, tx, s, role, readPull(pr), func(at Standing) string {
+		return task(issue, at, record.PhaseRow{}, reason)
 	}, freshSession); err != nil {
 		return "", err
 	}
@@ -3720,9 +3732,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
 	// out is written (WritePlan): the run's plan node, the plan whose first step is the start below.
-	// The node, the move's write and the start each read w, the walk this transition read once.
+	// The node, the move's write and the start each read w, the walk this transition read once, of
+	// a run with no plan rows (gateOpened), whose node holds that walk's one task.
 	if trigger == TriggerGateOpened {
-		if err := e.writePlanOn(ctx, tx, issue, w); err != nil {
+		if err := e.writePlanOn(ctx, tx, issue, []Walk{w}); err != nil {
 			return err
 		}
 	}
@@ -3754,16 +3767,18 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step. Where the step's agent does a
-	// step of another task, the step waits for it (waitForAgent) and keeps this start whole: the
-	// report of the step that ended and the pull request, the move's reason, and its mark of a move
-	// back with the phase it left, which the start after the wait tells and raises in its turn.
+	// child's failed architect started again and the accepting step. The start names pr, the pull
+	// request of the task as the move read it (readPull), with no read of its own. Where the step's
+	// agent does a step of another task, the step waits for it (waitForAgent) and keeps this start
+	// whole: the report of the step that ended, the move's reason, and its mark of a move back with
+	// the phase it left, which the start after the wait tells and raises in its turn, naming the pull
+	// request as its own standing reads it then.
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff, pr), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}); err != nil {
+	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack}, readPull(pr)); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

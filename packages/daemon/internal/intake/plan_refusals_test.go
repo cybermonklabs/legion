@@ -28,7 +28,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
-		{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."},
+		{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
 		running,
 	}
 	for _, tc := range []struct {
@@ -37,7 +37,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		want Refusal
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks (a, b), and this release runs one task for each issue. " +
+			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
 				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text. " +
 				"Stop it with stop_task before you change any other part of it or remove it.",
 			Reasons: reasons}},
