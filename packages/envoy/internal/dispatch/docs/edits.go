@@ -3016,9 +3016,6 @@ func unnamedSplitHalves(before, next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.
 // the write changed are read, so a repeat of that id the document already carried elsewhere is
 // left alone.
 func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node {
-	if held == "" {
-		return nil
-	}
 	var halves []*pmdoc.Node
 	last := min(found.lastAfter(next), len(next.Children)-1)
 	for index := found.first; index <= last; index++ {

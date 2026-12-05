@@ -82,7 +82,9 @@ import (
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
-	spaced := r.spaceBesideEmphasis
+	// Only a run with a link can be written otherwise with its emphasis outside one
+	// (emphasisOutsideLinks leaves the marks of every text that carries no link as they are).
+	spaced := r.spaceBesideEmphasis && slices.ContainsFunc(nodes, func(node *Node) bool { return HasMark(node, "link") })
 	needs := runNeedsOf(nodes, context, fused)
 	if r.err != nil || needs == (runNeeds{}) && !spaced {
 		return
@@ -494,7 +496,8 @@ func reopening(active, marks []Mark) []Mark {
 // Where active, the marks written open before the text, holds both the mark and the link, the text
 // before carried both and reached the same texts, so the mark is written where active holds it.
 // Only a text that opens one of the two reads the texts after it, out to where either stops, so
-// each such row of texts is read once.
+// each such row of texts is read at most twice: once while the text before it is written, as the
+// marks that follow it, and once as itself.
 func emphasisOutsideLinks(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	link := slices.IndexFunc(marks, func(mark Mark) bool { return mark.Type == "link" })
 	if link < 0 {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -435,15 +434,10 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 // the text of the block it names.
 func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
 	t.Helper()
-	var comments []struct {
-		ID         string `json:"id"`
-		ReplyBlock *struct {
-			Text string `json:"text"`
-		} `json:"reply_block"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &comments); err != nil {
-		t.Fatalf("decode the comment list %s: %v", when, err)
-	}
+	comments := decodeBody[[]struct {
+		ID         string            `json:"id"`
+		ReplyBlock *model.ReplyBlock `json:"reply_block"`
+	}](t, response)
 	found := 0
 	for _, comment := range comments {
 		if comment.ID != reply {

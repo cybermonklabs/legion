@@ -63,28 +63,13 @@ func TestABoldRunAcrossALinksEdgeIsWrittenWithNoCharacterReference(t *testing.T)
 			"**[Sami ](https://u.example/1).**\n",
 		},
 	}
-	rendered := make([]string, len(rows))
+	names := make([]string, len(rows))
+	trees := make([]*Node, len(rows))
 	for index, row := range rows {
-		markdown, err := Render(row.tree)
-		if err != nil {
-			t.Fatalf("%s: Render: %v", row.name, err)
+		names[index], trees[index] = row.name, row.tree
+		if markdown, err := Render(row.tree); err != nil || markdown != row.want {
+			t.Errorf("%s: Render = %q (%v), want %q", row.name, markdown, err, row.want)
 		}
-		rendered[index] = markdown
 	}
-	readings := engineReadings(t, rendered)
-	for index, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			if rendered[index] != row.want {
-				t.Errorf("Render = %q, want %q", rendered[index], row.want)
-			}
-			if back, err := Parse(rendered[index]); err != nil || !back.Equal(row.tree) {
-				got, _ := back.JSON()
-				t.Errorf("Go reads the rendering %q back as %s (%v), want the tree", rendered[index], got, err)
-			}
-			if engine := readings[index]; engine == nil || !engine.Equal(row.tree) {
-				got, _ := engine.JSON()
-				t.Errorf("the engine reads the rendering %q back as %s, want the tree", rendered[index], got)
-			}
-		})
-	}
+	rendersBackInBothParsers(t, names, trees)
 }
