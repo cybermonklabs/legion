@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  The merge window keeps judging a repository when GitHub limits another repository's App
+  installation: a rate limit, or any other failed read, ends only that repository's part of a
+  complete reconcile pass or a refresh, and the pass's error names each repository that failed.
+  A GraphQL rate limit is held for the installation whose token met it
+  (`graphql:installation:<id>` in `github_rate_limits`), as GitHub counts GraphQL points per
+  installation; a limit met with a token that names no installation still holds every query
+  (`graphql`). Past its hourly cap the window posts failures first and new runs before summary
+  patches, as before, then merge groups, then the verdicts of the highest delivery rank, so a burst
+  delays lower-ranked new runs only. Every GitHub call of the window made with an installation
+  token, the reads that confirm the conflict worker's token mints included, is counted in the
+  GitHub rate reading under the caller `merge_window`. The window gives way when the last completed
+  repository read's start time, stored as `read_at`, is more than 15 minutes old.
+  Partial reads do not renew it. Before any complete read, the window uses persistent
+  `merge_window_passes.watched_at`, set by the first evaluator pass for every replica.
+  Each head it would hold gets a success titled `Could not judge, holds nothing: <why>`.
+  Posting it requires a running evaluator with database and GitHub access.
+  Existing checks stay while all Dispatch processes are down.
+  Holds can apply again after a complete read stores a `read_at` within the 15-minute bound.
+  Migration `20261205120502` is additive: the release before ignores the column,
+  and an existing row gets the migration's time, which only delays a give-way.
+time: 2026-12-05T11:44:48Z
+custom:
+    Issue: INFRA-7905

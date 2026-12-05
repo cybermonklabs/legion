@@ -1058,6 +1058,24 @@ test(
   }
 );
 
+test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHUB_TOKEN_UNAVAILABLE is", async () => {
+  for (const [status, code, retryable] of [
+    [503, "GITHUB_TOKEN_UNAVAILABLE", false],
+    [502, "GITHUB_UPSTREAM", true],
+    [404, undefined, true],
+    [404, "GITHUB_TOKEN_UNAVAILABLE", true],
+    [503, "GITHUB_APP_NOT_INSTALLED", true],
+    [404, "GITHUB_APP_NOT_INSTALLED", false],
+  ] as const) {
+    const client = createApiClient(
+      stubFetch(() => Response.json({ code, error: "GitHub could not be read" }, { status })).fetch
+    );
+    const error: unknown = await client.githubRest("repos/acme/widgets/pulls/7").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isRetryableQueryError(error)).toBe(retryable);
+  }
+});
+
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
   const refusal = (headers: Record<string, string>) =>
     createApiClient(

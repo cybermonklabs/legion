@@ -262,6 +262,85 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	}
 }
 
+// Past the hourly cap, a pass posts every failure first and then the successes by delivery rank,
+// never more than the hour leaves. #5 and #6 have no
+// Dispatch issue and change s.txt, as #1 does, so #1 holds both; #1 to #4 change files of their
+// own and are P0 to P3, ranked in the reverse of their heads' order, which is the order Evaluate
+// answers and the order a pass without ranks posts in. With four posts left in the hour, the pass
+// posts the two holds and then the P0 and the P1, and the pass an hour later the P2 and then the
+// P3. Negative control: posting the successes in that arrival order posts the P3 and the P2 first,
+// and the test fails.
+func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	w := &writes{h: h}
+	base := h.Origin.SHA("main")
+	heads := make([]string, 7)
+	for n := 1; n <= 6; n++ {
+		file := fmt.Sprintf("f%d.txt", n)
+		if n == 1 || n >= 5 {
+			file = "s.txt"
+		}
+		heads[n] = h.Commit(base, fmt.Sprintf("#%d edits %s", n, file), map[string]string{file: fmt.Sprintf("%d\n", n)})
+	}
+	// ranked is #1 to #4 from P0 to P3: the reverse of their heads' order.
+	ranked := []int{1, 2, 3, 4}
+	slices.SortFunc(ranked, func(a, b int) int { return strings.Compare(heads[b], heads[a]) })
+	priority := map[int]int{}
+	for p, n := range ranked {
+		priority[n] = p
+	}
+	for n := 1; n <= 6; n++ {
+		issue := ""
+		if n <= 4 {
+			issue = fmt.Sprintf("ACME-%d", n)
+			h.Issue(issue, "ACME", priority[n], "M")
+		}
+		h.Open(n, issue, heads[n], fmt.Sprintf("b%d", n), "main")
+		h.Approve(n, heads[n])
+		h.Settle(n, heads[n])
+	}
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-4); err != nil {
+		t.Fatalf("spend all but four of the hour's posts: %v", err)
+	}
+	render := func(posted []mergewindowtest.PostedCheckRun) []string {
+		var lines []string
+		for _, p := range posted {
+			lines = append(lines, p.Conclusion+" "+p.Head+" "+p.Title)
+		}
+		return lines
+	}
+	h.Pass()
+	first := w.since()
+	if len(first) != 4 {
+		t.Fatalf("the pass with four posts left in the hour posted %d:\n%s", len(first), strings.Join(render(first), "\n"))
+	}
+	holds := []string{first[0].Head, first[1].Head}
+	slices.Sort(holds)
+	wantHolds := []string{heads[5], heads[6]}
+	slices.Sort(wantHolds)
+	if first[0].Conclusion != "failure" || first[1].Conclusion != "failure" || !slices.Equal(holds, wantHolds) {
+		t.Fatalf("the pass posted\n%s\nwant #5's and #6's holds first", strings.Join(render(first), "\n"))
+	}
+	for k, n := range ranked[:2] {
+		if p := first[2+k]; p.Head != heads[n] || p.Conclusion != "success" {
+			t.Fatalf("post %d of the pass is %s %s, want #%d (P%d)'s success:\n%s", 3+k, p.Conclusion, p.Head, n, priority[n], strings.Join(render(first), "\n"))
+		}
+	}
+	h.Clock.Advance(time.Hour)
+	// The reconcile read the repository again meanwhile, so the window judges it as read.
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+		t.Fatalf("read the repository again: %v", err)
+	}
+	h.Pass()
+	rest := w.since()
+	if len(rest) != 2 || rest[0].Head != heads[ranked[2]] || rest[1].Head != heads[ranked[3]] {
+		t.Fatalf("the pass an hour later posted\n%s\nwant #%d (P2) and then #%d (P3)", strings.Join(render(rest), "\n"), ranked[2], ranked[3])
+	}
+}
+
 func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	t.Parallel()
 	x := newPair(t)

@@ -578,7 +578,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		{"its issue unread and nothing it conflicts with", fresh, linked(1, "", nil), linked(2, "ACME-1", &read), nil, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
 		{"the holder's issue unread", fresh, linked(1, "ACME-2", &read), linked(2, "", nil), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #2"},
 		{"an issue Dispatch does not hold", fresh, linked(1, "ACME-404", &read), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
-		{"GitHub not read for 16 minutes", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.NotJudged, "Not judged: GitHub not read since 2026-11-29T11:44:00Z"},
+		{"GitHub not read for 16 minutes, so the window gives way", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.GivesWay, gaveWayPrefix + "GitHub not read since 2026-11-29T11:44:00Z"},
 		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: the state of #2"},
 		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, freeTitle(1)},
 		{"its stack unread", fresh, linked(1, "ACME-2", &read, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the stack of #1"},
@@ -593,9 +593,9 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		s := snapshotOf(fresh, now, linked(1, "", nil))
 		requireKind(t, mergewindow.Evaluate(s, nil), 1, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1")
 	})
-	t.Run("expired repository facts without another request", func(t *testing.T) {
+	t.Run("expired repository facts without another request give way", func(t *testing.T) {
 		s := snapshotOf(now.Add(-16*time.Minute), now, linked(1, "ACME-2", &read))
-		requireKind(t, mergewindow.Evaluate(s, nil), 1, mergewindow.NotJudged, "Not judged: GitHub not read since 2026-11-29T11:44:00Z")
+		requireKind(t, mergewindow.Evaluate(s, nil), 1, mergewindow.GivesWay, gaveWayPrefix+"GitHub not read since 2026-11-29T11:44:00Z")
 	})
 	t.Run("its own checks unread without another request", func(t *testing.T) {
 		s := snapshotOf(fresh, now, linked(1, "ACME-2", &read, func(p *mergewindow.PullRequest) {
@@ -688,6 +688,134 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.Pass()
 			x.w.require(t, "no conflict", create(x.p, "success", freeTitle(1)), create(x.q, "failure", notJudgedChecks(x.q)))
 		})
+	})
+}
+
+// gaveWayPrefix is the title prefix of a head the window gives way on: a success the merger may
+// enter on (prompts/roles/merger.md, step 1), so the test holds it to its spelling.
+const gaveWayPrefix = "Could not judge, holds nothing: "
+
+// The window gives way when the last completed repository read's start time is over 15 minutes
+// old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
+// set by the first evaluator pass (pre-existing rows use the migration's time).
+// Partial reads do not renew the time. Each head it would hold gets a success whose title and
+// line say it could not judge and why. No hold applies meanwhile, a queued pull request's included.
+// A queued pull request stays queued and a merge group lands. After a fresh complete read,
+// every head is judged again: the head the higher pull request holds is held again, and the
+// queued one is still queued. A single pull request whose rank cannot be read while the rest
+// of the repository is read still gets no new success.
+//
+// Negative controls each fail a row. One fails the heads after the bound.
+// Another keeps the hold during the read gap.
+// The third still gives way after a fresh complete read, freeing the head the higher pull request holds.
+func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	stale, fresh, read := now.Add(-16*time.Minute), now.Add(-time.Minute), now.Add(-time.Hour)
+	const why = "GitHub not read since 2026-11-29T11:44:00Z"
+	conflicting := conflictEdges(headOf(1), headOf(2))
+	// P is #1, ACME-2 at P2, and Q #2, ACME-1 at P1: their changes conflict, and Q is ready.
+	p, q, queuedQ := linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), linked(2, "ACME-1", &read, queued)
+	evaluate := func(s mergewindow.Snapshot) []mergewindow.HeadVerdict {
+		return mergewindow.Evaluate(s, answer(s, conflicting...))
+	}
+	requireGaveWay := func(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, why string) {
+		t.Helper()
+		head, v := verdictOf(t, verdicts, n)
+		if head.Conclusion != "success" || head.Title != gaveWayPrefix+why || v.Kind == mergewindow.Held || v.Kind == mergewindow.NotJudged || len(v.Holders) != 0 ||
+			!strings.Contains(v.Line, "could not judge") || !strings.Contains(v.Line, why) {
+			t.Fatalf("#%d = kind %d held by %v, head %s %q, line %q; want a success whose title and line say it could not judge, and why: %s",
+				n, v.Kind, holders(v), head.Conclusion, head.Title, v.Line, why)
+		}
+	}
+	t.Run("after 15 minutes with no read, the head it would hold gives way", func(t *testing.T) {
+		verdicts := evaluate(snapshotOf(stale, now, p, q))
+		requireGaveWay(t, verdicts, 1, why)
+		requireGaveWay(t, verdicts, 2, why)
+	})
+	// A repository never read is counted from when the window began reading it: within the bound a
+	// start of Dispatch posts no success on a head it would hold, and past it the window gives way.
+	neverRead := func(watched time.Duration) mergewindow.Snapshot {
+		s := snapshotOf(fresh, now, p, q)
+		unread := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: s.Repo, PullRequests: []mergewindow.SnapshotPullRequest{p, q},
+			Issues: map[string]mergewindow.IssueFacts{"ACME-1": {Project: "ACME", Rank: "A", Priority: new(1)}, "ACME-2": {Project: "ACME", Rank: "B", Priority: new(2)}}}, now)
+		return mergewindow.GiveWayUnreadSince(unread, now.Add(-watched), now)
+	}
+	t.Run("never read, under 15 minutes since the window began reading it: no give-way", func(t *testing.T) {
+		requireKind(t, evaluate(neverRead(14*time.Minute)), 1, mergewindow.NotJudged, "Not judged: GitHub not read yet")
+	})
+	t.Run("never read, over 15 minutes since the window began reading it: the head it would hold gives way", func(t *testing.T) {
+		requireGaveWay(t, evaluate(neverRead(16*time.Minute)), 1, why)
+	})
+	t.Run("never read, through the evaluator: no give-way until 15 minutes after its first pass", func(t *testing.T) {
+		t.Parallel()
+		requireDatabaseInCI(t)
+		x := newPair(t)
+		x.h.Approve(2, x.q)
+		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
+			t.Fatal(err)
+		}
+		watched := x.h.Clock.Now()
+		x.h.Pass()
+		x.w.require(t, "the first pass of a repository never read", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.h.Clock.Advance(14 * time.Minute)
+		x.h.Pass()
+		x.w.require(t, "14 minutes later, still never read")
+		x.h.Clock.Advance(2 * time.Minute)
+		x.h.Pass()
+		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
+		x.w.require(t, "16 minutes after the first pass, still never read", create(x.p, "success", since), create(x.q, "success", since))
+	})
+	// Two evaluator replicas over one database, the second starting 10 minutes after the first:
+	// both count the 15 minutes from the one time stored at the first replica's first pass
+	// (merge_window_passes.watched_at), so at the second's minute 6 they post one verdict between
+	// them, and once past the bound their titles are equal, so neither makes a new run. Negative
+	// control: a replica's own start time in memory makes the second post Not judged again over the
+	// first's give-way, and then a title of its own.
+	t.Run("never read, two replicas starting 10 minutes apart give way alike", func(t *testing.T) {
+		t.Parallel()
+		requireDatabaseInCI(t)
+		x := newPair(t)
+		x.h.Approve(2, x.q)
+		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
+			t.Fatal(err)
+		}
+		first, second := x.h.Evaluator, replica(x.h.Evaluator)
+		watched := x.h.Clock.Now()
+		first.Pass(t.Context())
+		x.w.require(t, "the first replica's first pass", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.h.Clock.Advance(10 * time.Minute)
+		second.Pass(t.Context())
+		x.w.require(t, "the second replica's first pass, 10 minutes later")
+		x.h.Clock.Advance(6 * time.Minute)
+		first.Pass(t.Context())
+		second.Pass(t.Context())
+		first.Pass(t.Context())
+		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
+		x.w.require(t, "the second replica's minute 6, 16 minutes after the stored time", create(x.p, "success", since), create(x.q, "success", since))
+		x.h.Clock.Advance(10 * time.Minute)
+		second.Pass(t.Context())
+		first.Pass(t.Context())
+		x.w.require(t, "both replicas past 15 minutes from their own starts")
+	})
+	t.Run("no hold applies in the gap, a queued pull request's included, and a queued one stays queued", func(t *testing.T) {
+		s := snapshotOf(stale, now, p, queuedQ)
+		s.MergeGroups = []string{"group"}
+		verdicts := evaluate(s)
+		requireGaveWay(t, verdicts, 1, why)
+		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
+		if group := verdicts[slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == "group" })]; group.Conclusion != "success" || group.Title != mergeGroupTitle {
+			t.Fatalf("the merge group in the gap = %+v, want it to land", group)
+		}
+	})
+	t.Run("when the reads come back, every head is judged again and no queued entry leaves", func(t *testing.T) {
+		requireKind(t, evaluate(snapshotOf(fresh, now, p, q)), 1, mergewindow.Held, "Held by #2", 2)
+		verdicts := evaluate(snapshotOf(fresh, now, p, queuedQ))
+		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
+	})
+	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
+		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1")
 	})
 }
 
@@ -802,7 +930,7 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		t.Fatal("the merge group got no verdict")
 	})
 	// The evaluator posts a merge group's success with GitHub unread for 16 minutes and no
-	// conflict worker at all, while the pull request that needs both is Not judged.
+	// conflict worker at all, and the pull request that would need both gets the window's give-way.
 	t.Run("through the evaluator", func(t *testing.T) {
 		x := newPair(t)
 		x.h.Approve(2, x.q)
@@ -820,8 +948,8 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		if g := runs[group]; g.Conclusion != "success" || g.Title != mergeGroupTitle {
 			t.Fatalf("the merge group's run = %+v, want success", g)
 		}
-		if p := runs[x.p]; p.Conclusion != "failure" || !strings.HasPrefix(p.Title, "Not judged: GitHub not read since ") {
-			t.Fatalf("P's run = %+v, want Not judged, GitHub not read", p)
+		if p := runs[x.p]; p.Conclusion != "success" || !strings.HasPrefix(p.Title, gaveWayPrefix+"GitHub not read since ") {
+			t.Fatalf("P's run = %+v, want the window's give-way, GitHub not read", p)
 		}
 	})
 }

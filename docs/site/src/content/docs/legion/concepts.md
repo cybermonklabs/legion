@@ -735,7 +735,13 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. The one check the merger reads
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
 the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. While that run holds the head, its title starting
+or no run at the head, lets the merge go on.
+A success whose title starts `Could not judge, holds nothing:` means the window gives way and holds no head.
+The last completed repository read's start time is more than 15 minutes old.
+Before any complete read, the window measures from persistent `merge_window_passes.watched_at` instead.
+Partial reads do not renew the time.
+The merger merges on that success.
+While that run holds the head, its title starting
 `Held by` or `Not judged:`, while it is any other run, or while the merger cannot read it, the
 merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
 settlement. A pull request already in the merge queue stays there. On

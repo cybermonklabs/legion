@@ -154,10 +154,10 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
     }
   }));
 
-// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown link asks it once: not on its interval, and not in a retry.
-// Any other failure, a GitHub outage, is asked again on the interval.
+// Without an installation or an App key, a shown link asks once: no retry and no interval read.
+// A transient GitHub outage is asked again on the interval.
 for (const [code, status, asksAgain] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
 ] as const) {
