@@ -276,7 +276,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 	}
 	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
-		named, err := ReviewerTask(ctx, tx, store, issue, &start, stored)
+		named, err := reviewerTaskOnPlan(ctx, tx, store, issue, &start, stored)
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -287,20 +287,26 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 
 // ReviewerTask is the task of start, a start of the reviewer of issue, as the reviewer is given it
 // now: its task followed by the daemon's two sentences of its review round (namingTheReviewRound),
-// read from a phase and the reviewer's phases row as tx holds them, on stored, the plan of issue's
-// run where the caller read it, nil to read it here, where the issue says claims go by task
-// (record.Issue.ClaimsByTask, which the record reads with the issue by record.ClaimsByTask's rule:
-// more than one task of the plan at its generation). Where claims go by task (record.ClaimsByTask:
-// a plan of several tasks) they are the phase the copy of the start's own task stands in and the
-// reviewer's row where that task stands (startTaskScope, taskReviewer): the reviewer's row now is
-// the row of whichever task's reviewer entered last, and the issue stands at the phase of whichever
-// running task comes first in today's order. Otherwise, and for a start that reaches no task, they
-// are the phase the issue stands in and the reviewer's row now (record.PhaseRowOf), as for a plan of
-// one task and a run with no plan rows. The queue names each reviewer's start it queues through it
-// (queuedRow), and the daemon's start executor names a start of the reviewer queued for news alone
-// through it, which carries no task for the queue to name and is composed only when it runs (the
-// daemon's newsForStart).
-func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
+// read from a phase and the reviewer's phases row as tx holds them, and from the plan of issue's
+// run, which it reads where the issue says claims go by task (record.Issue.ClaimsByTask, which the
+// record reads with the issue by record.ClaimsByTask's rule: more than one task of the plan at its
+// generation). Where claims go by task (record.ClaimsByTask: a plan of several tasks) they are the
+// phase the copy of the start's own task stands in and the reviewer's row where that task stands
+// (startTaskScope, taskReviewer): the reviewer's row now is the row of whichever task's reviewer
+// entered last, and the issue stands at the phase of whichever running task comes first in today's
+// order. Otherwise, and for a start that reaches no task, they are the phase the issue stands in
+// and the reviewer's row now (record.PhaseRowOf), as for a plan of one task and a run with no plan
+// rows. The queue names each reviewer's start it queues through it (queuedRow, on the plan its
+// caller read: reviewerTaskOnPlan), and the daemon's start executor names a start of the reviewer
+// queued for news alone through it, which carries no task for the queue to name and is composed
+// only when it runs (the daemon's newsForStart).
+func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest) (string, error) {
+	return reviewerTaskOnPlan(ctx, tx, store, issue, start, nil)
+}
+
+// reviewerTaskOnPlan is ReviewerTask on stored, the plan of issue's run where the caller already
+// read it (startRowOnPlan), nil to read it as ReviewerTask does.
+func reviewerTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
 		return "", err

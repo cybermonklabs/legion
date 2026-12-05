@@ -104,8 +104,9 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 // one task, whose reviewer's row now is the row of a step a later version took off a's line.
 //
 // The fault it catches is the round read off the reviewer's row now at the issue's phase (its
-// control: ReviewerTask's `if record.ClaimsByTask(stored) {` read as `if false {`, under which a's
-// wake and a's start for news name head-b and entry 2, and a's wake while b tests names none).
+// control: reviewerTaskOnPlan's `if record.ClaimsByTask(stored) {` read as `if false {`, under
+// which a's wake and a's start for news name head-b and entry 2, and a's wake while b tests names
+// none).
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer2, err := claim.AgentToken("legion", roundKey, "reviewer-2")
@@ -138,7 +139,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: stored, rows: rows}, roundKey, &tc.start, nil)
+			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: stored, rows: rows}, roundKey, &tc.start)
 			if err != nil {
 				t.Fatalf("ReviewerTask: %v", err)
 			}
@@ -169,7 +170,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
 			issue.Running = record.RunningOf(issue, tc.stored != nil, running)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, roundKey, &own, nil)
+			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, roundKey, &own)
 			if err != nil {
 				t.Fatalf("ReviewerTask: %v", err)
 			}
