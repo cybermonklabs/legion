@@ -1363,11 +1363,11 @@ Since dispatch://INFRA-7846 each step that installs or downloads something carri
 own from .github/ci-notes/step-limits.md#the-reading, the Chromium install's 3 minutes and the
 image's pull's 6 among them, where the sum above counted the pull at 120 s.
 The steps' own limits are then the checkout's 2, the fetch's 2, the Go setup's 2, the cache
-restore's 4, Bun's setup's 4 and its install's 4, the dashboard's first read's 2 and its second's
-3, the retention step's 3, the install's 3, the pull's 6, the connections read's 2, the two-builds
-step's 5, the dashboard step's 4 and the sign-in step's 2: 48 minutes before the steps that carry
-none, above the job's 33, which did not rise for them, so the job's limit no longer holds the sum
-of its steps' own.
+restore's 4, Bun's setup's 4 and its install's 4, the previous build's resolve 2, its restore 2 and
+its build 6, the dashboard's first read's 2 and its second's 3, the retention step's 3, the
+install's 3, the pull's 6, the connections read's 2, the two-builds step's 5, the dashboard step's 4
+and the sign-in step's 2: 58 minutes before the steps that carry none, above the job's 33, which did
+not rise for them, so the job's limit no longer holds the sum of its steps' own.
 
 ## Why the two-process job fetches main's history and the release tags
 

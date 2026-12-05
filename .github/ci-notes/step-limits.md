@@ -42,8 +42,21 @@ It recomputes the smaller bounds a step takes to fit below its job's limit less 
 It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess.
 An unchanged bound produces the same TSV.
 
-A step that a later merge of `main` adds after the tree the reading sized takes its row from `limits --files <its files>` over a reading of those files in the same window, `read --end 2026-12-04T17:00:00Z --days 7 --files <its files>` (`.github/scripts/step-limits.py#cmd_limits`).
+A step that a later merge of `main` adds after the tree the reading sized takes its row from its own runs in the same window: `read --end 2026-12-04T17:00:00Z --days 7 --files <its files> --runs <run ids>` reads only the runs whose revision holds such a step, and `limits` with the same `--end`, `--files` and `--runs` writes its row (`.github/scripts/step-limits.py#cmd_limits`).
 `rebound --add <that TSV>` adds that row to the reading's TSV and sizes it as every other row, keeping the TSV's own rows and `#` lines (`.github/scripts/step-limits.py#cmd_rebound`).
+The merge of `main` at 08971c64 brought 14 such steps: the ten round-trip steps #6868 added to `.github/workflows/ci-job-envoy-go.yaml`, and the four steps #7053 copied into the `multiprocess` job of `.github/workflows/dispatch-browser.yaml`.
+Of the window's 16,024 kept runs of the workflows that call those two files, 85 held them, each read at its revision: 80 on the branch of #6868 and its scratch branches, and 5 on the branch of dispatch://INFRA-7700.
+`select-holding-runs.py` on INFRA-7846 (dispatch://INFRA-7846/artifact/select-holding-runs-py) lists them from the cached listings, and the TSV that `rebound --add` made is `step-limits-merged.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-merged-tsv-gz):
+
+```sh
+python3 select-holding-runs.py . "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" 2026-11-27T17:00:00Z 2026-12-04T17:00:00Z "$TMPDIR/step-limits-rebounded.tsv" "$TMPDIR/holding-runs.txt" ci-job-envoy-go.yaml dispatch-browser.yaml
+python3 .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go.yaml dispatch-browser.yaml --runs "$TMPDIR/holding-runs.txt"
+python3 .github/scripts/step-limits.py limits --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go.yaml dispatch-browser.yaml --runs "$TMPDIR/holding-runs.txt" > "$TMPDIR/step-limits-holding.tsv"
+python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-rebounded.tsv" --add "$TMPDIR/step-limits-holding.tsv" > "$TMPDIR/step-limits-merged.tsv"
+python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-merged.tsv"
+```
+
+The selection's listings are those of a `read --files ci-job-envoy-go.yaml dispatch-browser.yaml` of the same window into the same cache, which the pod's memory stopped after it had listed every run.
 
 ### The mirror-chain correction
 
@@ -59,7 +72,8 @@ The stage and mirror-fill limits remain 5 minutes under D15.
 
 ### The count of steps by rule
 
-Of the 730 steps, 460 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 bound their own attempts beside other work.
+Of the 744 steps, 473 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 193 bound their own attempts beside other work.
+Fourteen of them came with the merge of `main` and take the rows of their own runs: 13 the 1.5 times rule, and `Build the previous build` its bound beside other work.
 Two take the 30-day reading of `.github/workflows/ci-caches.yaml`, whose 7 days held no successful run of them.
 Two are second paths that run only after a cut, and take the step-kind rule.
 Twenty-eight are installs whose log showed a failure in each run the API called a success, and take their bounds alone.

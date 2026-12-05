@@ -151,7 +151,7 @@ jobs:
           java: 'false'
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 58 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
@@ -180,7 +180,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the service's peak connections
         if: always()
@@ -319,7 +319,7 @@ jobs:
             packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 9 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
@@ -360,7 +360,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -475,7 +475,7 @@ jobs:
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 3 # 1.5 × 103 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: >-
           .github/scripts/postgres-roundtrips.sh start
@@ -494,7 +494,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -604,7 +604,7 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 52 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Each named test's passes on each store the registry holds (backend-count.sh's own 5-minute
@@ -655,7 +655,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -783,7 +783,7 @@ jobs:
             packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 53 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Run the tests that need a real NATS image, as selected by the natslive tag.
@@ -819,7 +819,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()

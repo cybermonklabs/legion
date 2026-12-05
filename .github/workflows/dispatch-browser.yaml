@@ -427,9 +427,9 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 2 + 2 + 2 + 4 + 4 + 4 + 2 + 3 + 3 + 3 + 6 + 2 + 5 + 4 + 2 = 48 min before the steps that carry none,
-    # above the 33 minutes below, which did not rise with its steps' own limits: the job's limit no longer
-    # holds them.
+    # 2 + 2 + 2 + 4 + 4 + 4 + 2 + 2 + 6 + 2 + 3 + 3 + 3 + 6 + 2 + 5 + 4 + 2 = 58 min before the steps that
+    # carry none, above the 33 minutes below, which did not rise with its steps' own limits: the job's limit
+    # no longer holds them.
     timeout-minutes: 33
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -438,7 +438,7 @@ jobs:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags
       - name: Fetch main's history and the release tags, without their files
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 3 s
         env:
           STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
         run: |
@@ -475,6 +475,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#which-release-the-two-process-job-takes-as-the-previous-build
       - name: Resolve the previous build's commit
         id: previous
+        timeout-minutes: 2 # 1.5 × 0 s
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
@@ -482,12 +483,14 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-the-previous-build-and-builds-it-on-a-miss
       - name: Build the previous build
+        timeout-minutes: 6 # 200 s + 1.5 × 88 s
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous

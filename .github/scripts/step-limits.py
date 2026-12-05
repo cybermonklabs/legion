@@ -3792,6 +3792,9 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
                "Fetch main's history and the release tags, without their files",
                "8255c2c14 put the history's fetch behind gh_read, and 0dceb4f2e asks for --unshallow in each attempt")
       for job in ("dispatch-two-builds", "dispatch-two-builds-same")),
+    _by_name("dispatch-browser.yaml", "multiprocess", "Fetch main's history and the release tags, without their files",
+             "#7053 copied the two-builds job's history fetch before 8255c2c14 put it behind gh_read, and INFRA-7846 "
+             "puts the copy behind gh_read too"),
     _by_name("ci-job-lint.yaml", "lint",
              "Check every shell file the change adds or edits with ShellCheck at error severity",
              "8255c2c14 put the base commit's fetch behind gh_read"),
