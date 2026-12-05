@@ -1,0 +1,45 @@
+# Fixtures of `ci-ok-replace.sh` and the lost-runner reading
+
+Each file was read from cybermonklabs/legion with the command beside it, on 2026-12-05 unless the line says otherwise.
+The fixture letters are those of dispatch://INFRA-7845/artifact/plan-md, section "Fixtures".
+Every `.json` file was stored through `jq -c .`, which drops whitespace and changes no value.
+Every log is stored whole.
+A file ending `.answer` or `.http` holds what `gh api -i` printed: the status line, the headers and the body.
+
+| Fixture | Files | Command |
+| --- | --- | --- |
+| F-a, cancelled from outside after its tests passed | `job-144773559520.json` | `gh api repos/cybermonklabs/legion/actions/jobs/144773559520` |
+| | `annotations-144773559520.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/144773559520/annotations` |
+| | `job-144773559520.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144773559520/logs` |
+| F-b, a lost runner with a log | `job-143030674554.json`, `annotations-143030674554.json`, `job-143030674554.log` | the same three reads for job 143030674554 |
+| F-c, a lost runner with no log | `job-140956701409.json`, `annotations-140956701409.json` | the first two reads for job 140956701409 |
+| | `job-140956701409.log.answer` (HTTP 404) | `gh api -i --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/140956701409/logs` |
+| F-d, its own limit | `job-144727509829.json`, `annotations-144727509829.json`, `job-143906756850.json`, `annotations-143906756850.json` | the first two reads for jobs 144727509829 and 143906756850 |
+| F-e and F-o, a force-cancel of a job that never started | `job-144781054449.json`, `annotations-144781054449.json` | the first two reads for job 144781054449 |
+| F-f, a superseded pull-request run | `jobs-47554634390.json` | `gh api repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&status=cancelled&per_page=20` (the list, not stored), then `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47554634390/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` |
+| | `job-145783942678.json`, `annotations-145783942678.json` | the first two reads for job 145783942678, whose annotation is "Canceling since a higher priority waiting request" |
+| F-g and F-s, a step that wrote `::error::` and exited 1 | `job-145045733165.json`, `annotations-145045733165.json`, `job-145045733165.log` | the three reads for job 145045733165 |
+| | `jobs-47334333077.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47334333077/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` |
+| F-h, a test failure of a merge group | `job-143634541770.json`, `annotations-143634541770.json`, `job-143634541770.log` | found as the first `test / test` job concluded `failure` in `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&status=failure&per_page=50&page=2'` (run 46929397036; the 30 runs of page 1 at `per_page=30` held none), then the three reads for job 143634541770 |
+| F-i, a whole run | `jobs-47251097814.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47251097814/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` |
+| | `run-47251097814.json` | `gh api repos/cybermonklabs/legion/actions/runs/47251097814` |
+| F-j, dispatch runs | `dispatch-runs.json` | `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=workflow_dispatch&per_page=5'` |
+| | `dispatch-runs-gh-run-list.json` | `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --limit 5 --json databaseId,headBranch,headSha,status,createdAt,displayTitle` |
+| F-k, the dispatch answers (2026-12-05T18:56Z) | `dispatch-answer-200.http` (run 47556656231) | `gh api -i --method POST repos/cybermonklabs/legion/actions/workflows/ci-caches-changes.yaml/dispatches -f ref=main -F return_run_details=true` |
+| | `dispatch-answer-204.http` | `gh api -i --method POST repos/cybermonklabs/legion/actions/workflows/ci-caches-changes.yaml/dispatches -f ref=main` |
+| | `dispatch-answer-422.http` | `gh api -i --method POST repos/cybermonklabs/legion/actions/workflows/ci-caches-changes.yaml/dispatches -f ref=main -f 'inputs[replaces-run]=0'` |
+| F-l, an artifact | `artifacts-47251097814-ci-filters.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47251097814/artifacts?name=ci-filters'` |
+| | `artifact-ci-filters-47251097814.zip` | `gh api https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801827087/zip` |
+| F-m, the raw contents of a file at a commit | `contents-ci-tools-yaml-f3f6e061.txt` | `gh api -H 'Accept: application/vnd.github.raw' 'repos/cybermonklabs/legion/contents/.github/ci-tools.yaml?ref=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435'` |
+| | `contents-ci-probe-f3f6e061.answer` (HTTP 404) | `gh api -i -H 'Accept: application/vnd.github.raw' 'repos/cybermonklabs/legion/contents/.github/ci-probe?ref=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435'` |
+| F-n, a run a person cancelled | none | Not found: of the 50 runs of `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=50'`, the annotations of the first three cancelled jobs of each run hold no message that starts "The run was canceled by". CL4's text for it stays the prefix "The run was canceled". |
+| F-p, a job displaced by a job-level concurrency group | none | Not found: of the 50 runs of `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&status=cancelled&per_page=50'`, no `browser-image / build` job ended `cancelled` with an annotation that names `browser-image-`. Its cases use F-f's annotation with the group name changed, a stated mutation. |
+| F-r, a run re-run after its failure | `run-47327695112.json` | `gh api repos/cybermonklabs/legion/actions/runs/47327695112` |
+| | `run-47327695112-attempt-1.json` | `gh api repos/cybermonklabs/legion/actions/runs/47327695112/attempts/1` |
+| | `jobs-47327695112-attempt-1.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47327695112/attempts/1/jobs?per_page=100' --jq '.jobs[]' \| jq -s .` |
+| | `jobs-47327695112.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47327695112/jobs?filter=latest&per_page=100' --jq '.jobs[]' \| jq -s .` |
+| F-t, the merge job after a lost shard | `jobs-46755306161.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/46755306161/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` |
+| | `job-143039316770.json`, `annotations-143039316770.json`, `job-143039316770.log` | the three reads for job 143039316770 |
+| F-u, matrix jobs that ran and were skipped | `jobs-47368667220.json`, `jobs-47376410725.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` for each run |
+| F-v, a job whose steps were allowed to fail | `job-131016374047.json`, `annotations-131016374047.json`, `job-131016374047.log` | the three reads for job 131016374047 |
+| The live reads of the proof | `jobs-46137393215.json`, `jobs-47238480634.json` | the jobs read above, for runs 46137393215 and 47238480634 |
