@@ -1,10 +1,9 @@
 kind: Changed
 body: |-
-  The embedded `implementer` and `reviewer` role prompts no longer treat `lane:` labels as the
-  way to run a held-back slow suite on a `cybermonklabs/legion` pull request. The implementer
-  requests a held-back slow suite once at the current head SHA via `workflow_dispatch` when a
-  check names it, and the reviewer requests changes when a `ci_check` naming a held-back job
-  has not been requested at the head.
+  The embedded `implementer` role prompt no longer says that a pull request runs a held-back job
+  only under its label: it follows the repository's own documents, which run one under a label or
+  on a request at the head. The `reviewer` role prompt requests changes for a `ci_check` that
+  names a held-back job that nothing ran at the head, since running the job there cures it.
 time: 2026-12-04T20:00:00Z
 custom:
   Issue: INFRA-7843
