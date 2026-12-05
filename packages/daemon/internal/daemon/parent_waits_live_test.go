@@ -63,8 +63,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // parentWaitsBase is the root's base branch, the repository's default, which the child's pull
@@ -323,16 +324,16 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		told = r.notices.acceptedOn(topic)
 		return len(told) > 0
 	})
-	message := told[0].Message
-	for _, want := range []string{
-		r.key + ": the daemon ended your implementing phase, and the issue is in awaiting_children now",
-		r.child + " (todo)",
-		"A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE).",
-		"The daemon gives the issue its next task once its children are finished.",
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the implementer was told %q on %s, want it to say %q", message, topic, want)
-		}
+	message := told[0].Payload
+	var ended texts.PhaseEndedRecord
+	if err := json.Unmarshal([]byte(message), &ended); err != nil {
+		t.Fatalf("decode the implementer's message %q on %s: %v", message, topic, err)
+	}
+	if ended.Kind != texts.PhaseEnded || ended.Issue != r.key || ended.Phase != phase.Implementing || ended.To != phase.AwaitingChildren ||
+		!slices.Equal(ended.Children, []texts.NotDoneIssue{{Key: r.child, Status: "todo"}}) || strings.Contains(ended.HeldReason, r.child) ||
+		!strings.HasPrefix(ended.ListChildren, "dispatch issues --project ") || !strings.HasSuffix(ended.ListChildren, " --parent "+r.key+" --all") {
+		t.Fatalf("the implementer was told %q on %s, want a %s message of %s's implementing, with the issue in awaiting_children, naming %s (todo) in its children and the command that lists them",
+			message, topic, texts.PhaseEnded, r.key, r.child)
 	}
 	r.note("read back: a message on %s — %s", topic, message)
 
@@ -350,27 +351,30 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	r.note("read back: %s in %s, status %s, no slot, in admission.blocked waiting on %v, in neither admission.active %v nor admission.waiting %v",
 		r.key, root.Phase, root.Status, blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
-	notices := r.waitArchitectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind), 1)
-	for _, want := range []string{r.key + " is in awaiting_children, holding the start of implementing", r.child + " (todo)"} {
-		if !strings.Contains(notices[0].Payload, want) {
-			t.Fatalf("the architect's %s notice = %q, want it to say %q", workflow.AwaitingChildrenNoticeKind, notices[0].Payload, want)
-		}
+	notices := r.waitArchitectNotices(r.key, string(texts.AwaitingChildren), 1)
+	var notice record.Notice
+	if err := json.Unmarshal([]byte(notices[0].Payload), &notice); err != nil {
+		t.Fatalf("decode the architect's %s notice %q: %v", texts.AwaitingChildren, notices[0].Payload, err)
 	}
-	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
+	if notice.Kind != texts.AwaitingChildren || notice.Issue != r.key || notice.Phase != phase.Implementing || notice.HeldStart != phase.Implementing ||
+		len(notice.Children) != 1 || notice.Children[0].Key != r.child || notice.Children[0].Status != "todo" {
+		t.Fatalf("the architect's %s notice = %q, want it of %s, from its implementing, holding the start of implementing, naming %s (todo)", texts.AwaitingChildren, notices[0].Payload, r.key, r.child)
+	}
+	r.note("read back: one %s notice on %s's architect topic — %s", texts.AwaitingChildren, r.key, notices[0].Payload)
 
 	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
 	time.Sleep(liveSettle)
 	if again := r.notices.acceptedOn(topic); len(again) != 1 {
 		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
 	}
-	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
-		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
+	if again := r.architectNotices(r.key, string(texts.AwaitingChildren)); len(again) != 1 {
+		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), texts.AwaitingChildren, liveSettle)
 	}
 	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
 		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
 	}
 	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
-		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
+		liveSettle, topic, texts.AwaitingChildren)
 }
 
 // Step 3. From the turn it kept, the implementer writes its implement record and reports its
@@ -431,12 +435,25 @@ func (r *parentWaitsLive) rootComesBack() {
 	}
 	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
 		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
-	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request #%d).", r.key, r.child, r.childPR)
+	merged, err := texts.Render(texts.ChildrenMergedRecord{TaskHead: texts.TaskHead{Kind: texts.ChildrenMerged, Issue: r.key},
+		Merged: []texts.MergedChild{{Child: r.child, PullRequest: texts.PullRequestRef(liveRepo, r.childPR)}}})
+	if err != nil {
+		t.Fatalf("render the children-merged record of %s: %v", r.key, err)
+	}
 	prompt := r.imp.takeTask(merged)
-	for _, unsaid := range []string{"merge the default branch", "full test round"} {
-		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
-		}
+	firstEnd, blocks := texts.FirstRecord(prompt.Message)
+	head := testfield.Fields(prompt.Message[:firstEnd])
+	// The task names no forward-merge fields (merged_forward, landed) whatever the return asks: the
+	// workflow sets them only in a merging task (workflow.PhaseAssignment), and this one is
+	// implementing. A forward-merge ask fails the check after this one, that nothing follows the
+	// children-merged record.
+	if !isPhaseRecord(head, phase.Implementing) || head["issue"] != r.key || len(blocks) != 0 {
+		t.Fatalf("the implementer's return task = %q (fields %v), want an implementing phase task of %s with no blocks",
+			prompt.Message, head, r.key)
+	}
+	if after := prompt.Message[firstEnd:]; after != "\n\n"+merged {
+		t.Fatalf("after its first record the implementer's return task has %q, want only the children-merged record %q and nothing after it: the return asks for no forward merge",
+			after, "\n\n"+merged)
 	}
 	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
 }

@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // rigSmokeTask is the seeded implementer's task: a model answers it in one turn that calls no
@@ -328,7 +329,7 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	topic := notify.RoleTopicPrefix + string(token)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
-		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, "rig-smoke-"+marker)
+		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, texts.Med, "rig-smoke-"+marker)
 	cancel()
 	if err != nil {
 		r.fails("publish", "publish to %s: %v", topic, err)

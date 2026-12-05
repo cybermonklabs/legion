@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // stopTask stops s's task where it stands, in the caller's transaction, or answers why the task
@@ -171,9 +171,10 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // stopUnreturned stops s's task, whose step standing in its copy's phase failed with no step
 // before it of the type implementation to take its work back (returnTarget), as stop_task
 // stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
+// of kind task-stopped that names the task, the failed step and the tasks of the plan that need it
+// and wait for it (StopUnreturnedNotice, tasksWaitingOn). No return happened, so no pass, pair,
+// round or hook is counted. A failed step stands in the phase of its role, where a hold always
+// stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w := s.issue, s.walk
 	place, _ := w.placeIn(issue.Phase)
@@ -186,7 +187,40 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: issue.Phase, Reason: said})
+	return e.notice(ctx, tx, issue.Key, StopUnreturnedNotice(issue.Key, w.Task, place.Position, claim.Role(w.Steps[place.Position-1].Role), issue.Phase,
+		tasksWaitingOn(s.plan, w.Task)))
+}
+
+// StopUnreturnedNotice is the task-stopped notice of task of issue, which a failed step stopped:
+// the step at place, whose role is role, standing in phase, failed, and no step before it of the
+// type implementation can take the work back (texts.TaskStoppedNoReturn), as an earlier release's reason said
+// ("step %d (%s) failed and no earlier step of the type implementation can take the work"), and
+// waiting, the tasks of the plan that need the stopped task and wait for it (tasksWaitingOn, nil
+// when none do).
+func StopUnreturnedNotice(issue, task string, place int, role claim.Role, at phase.Phase, waiting []string) texts.TaskStoppedRecord {
+	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
+		Cause: texts.TaskStoppedNoReturn, Step: place, Waiting: waiting}
+}
+
+// OwnerStoppedNotice is the task-stopped notice of task of issue, which its owner's stop_task
+// stopped where the issue stood, in phase at, naming role, the role of the step the stop ended
+// (Role), and waiting, the tasks of the plan that need the stopped task and wait for it while each
+// other task goes on (tasksWaitingOn, nil when none do): it names the architect claim that made
+// the call (StoppedBy), which the daemon's notice executor reads to publish the notice only where
+// the architect the issue's notices reach is another claim (texts.TaskStoppedByOwner).
+func OwnerStoppedNotice(issue, task string, at phase.Phase, role claim.Role, by claim.Token, waiting []string) texts.TaskStoppedRecord {
+	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
+		Cause: texts.TaskStoppedByOwner, StoppedBy: by, Waiting: waiting}
+}
+
+// LostRoleStoppedNotice is the task-stopped notice of task of issue, stopped because its step at
+// place names role, which the deployment no longer defines (texts.TaskStoppedLostRole), while the
+// issue stands at phase at, naming waiting, the tasks of the plan that need the stopped task and
+// wait for it (tasksWaitingOn, nil when none do). The stop itself records its sentence as the
+// task's reason and the Dispatch status write's (lostStop).
+func LostRoleStoppedNotice(issue, task string, place int, role claim.Role, at phase.Phase, waiting []string) texts.TaskStoppedRecord {
+	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
+		Cause: texts.TaskStoppedLostRole, Step: place, Waiting: waiting}
 }
 
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it
@@ -301,31 +335,24 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	// The role of the step the stop ended, read on the stopped task's walk as it stood before the
 	// stop (Walk.endingRole): at step the role of the step at the task's place, never another task's
 	// step there, and the role of the phase everywhere else: the architect at admitted, before the
-	// task's first step.
-	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
-		Reason: why + ", the architect " + string(fact.By)}
-	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
-	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
-	case 0:
-	case 1:
-		notice.Reason += fmt.Sprintf(". Task %s needs it and waits; each other task goes on.", waiting[0])
-	default:
-		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
-	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+	// task's first step. The tasks that need the stopped task wait for it, and the notice names them
+	// (tasksWaitingOn).
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, OwnerStoppedNotice(issue.Key, w.Task, from, target.walk.endingRole(from), fact.By, tasksWaitingOn(stored, w.Task)))
 }
 
 // startAtFirstStep starts s's task again at its first step, in the caller's transaction, for
-// reason, which that step's worker is told, whatever the plan's count of tasks: the one restart of
-// a stopped task. It runs on a person's todo on a root held for the stopped task, where the work
-// of that task ran: it stood at an act of its line (releaseHeldRoot, record.TaskPlace.Started); a
-// task stopped there before its first step went out takes the way into that step instead
-// (waitForFirstStep). It runs too for a later version of the plan that changes the stopped task or
-// replaces it with a task of another id, once the run's work started: a task of the version before
-// stood at an act of its line (afterVersion, writtenVersion.started), whatever the stopped task's
-// own place; before the work started the task takes the way into its first step instead. s is the
-// scope the caller read, its copy carrying any observation the caller keeps: the stopped task, or
-// the new task of a later version, waiting at no act.
+// reason, which its log line names, and move, which that step's worker is told (PhaseMove's
+// Restarted, with the plan's version and the stopped tasks for a later version), whatever the
+// plan's count of tasks: the one restart of a stopped task. It runs on a person's todo on a root
+// held for the stopped task, where the work of that task ran: it stood at an act of its line
+// (releaseHeldRoot, record.TaskPlace.Started); a task stopped there before its first step went out
+// takes the way into that step instead (waitForFirstStep). It runs too for a later version of the
+// plan that changes the stopped task or replaces it with a task of another id, once the run's work
+// started: a task of the version before stood at an act of its line (afterVersion,
+// writtenVersion.started), whatever the stopped task's own place; before the work started the task
+// takes the way into its first step instead. s is the scope the caller read, its copy carrying any
+// observation the caller keeps: the stopped task, or the new task of a later version, waiting at
+// no act.
 //
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
@@ -360,7 +387,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
 // the same write (endTaskWithLeave, and the merge of an issue that awaits it).
-func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
+func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, move PhaseMove) error {
 	steps := s.walk.steps()
 	if !s.walk.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
@@ -415,7 +442,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
+	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr, move), StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil)
 		if err != nil {
@@ -425,7 +452,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		waiting := s
 		waiting.issue.Phase = from
-		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open})
+		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: e.startTask(ctx, s, begun, at), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err

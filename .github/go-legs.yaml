@@ -129,6 +129,7 @@ packages/daemon:
       - internal/wait
       - internal/wakepace
       - internal/testgolden
+      - internal/testfield
       - internal/apifixture
       - internal/capabilities/capabilitiestest
       - internal/clock
@@ -155,6 +156,7 @@ packages/daemon:
       - internal/startwalk
       - internal/notify/publishcapture
       - internal/notify/publishfixture
+      - internal/texts
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
@@ -505,6 +507,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
       - modelreplay/fixturelock
+      - issuestatus
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:

@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -271,31 +273,17 @@ func queuedLookRetirements(t *testing.T, h *harness, issue string) []record.Supe
 }
 
 // reportNamesOf is the check_opened_at and the look id that a look's task gives, read from its
-// text as the live driver reads them (daemon's ownerStepsRig.lookOpens): after "check_opened_at `"
-// and after "look id `", each up to the next backquote.
+// fields as the live driver reads them (daemon's ownerStepsRig.lookOpens): the line
+// `check_opened_at: "<RFC 3339>"`, which the encoder quotes, and the line `look_id: <id>`
+// (texts.LookIDKey), each by its key.
 func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	t.Helper()
-	_, value, ok := strings.Cut(task, "check_opened_at `")
-	if !ok {
-		t.Fatalf("the look's task gives no check_opened_at: %s", task)
-	}
-	value, _, ok = strings.Cut(value, "`")
-	if !ok {
-		t.Fatalf("the look's task gives no closing delimiter for its check_opened_at: %s", task)
-	}
+	value := testfield.Of(t, task, "check_opened_at")
 	opened, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
 		t.Fatalf("the look's task gives check_opened_at %q, which is no RFC 3339 instant: %v", value, err)
 	}
-	_, lookID, ok := strings.Cut(task, "look id `")
-	if !ok {
-		t.Fatalf("the look's task gives no look id: %s", task)
-	}
-	lookID, _, ok = strings.Cut(lookID, "`")
-	if !ok {
-		t.Fatalf("the look's task gives no closing delimiter for its look id: %s", task)
-	}
-	return opened, lookID
+	return opened, testfield.Of(t, task, texts.LookIDKey)
 }
 
 // The case of INFRA-5872's tester in production (dispatch://INFRA-3518/comment/d96d4672-bf10-4cb5-aa31-be0a8eabb0fc).

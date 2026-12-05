@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The ancestor these tests rest LEGION-208's spec step on (dispatch://INFRA-3320, R1), its primary
@@ -150,17 +150,16 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	}
 	approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 	if len(approved) != 1 || approved[0].Ref != "dispatch://LEGION-100/spec" || approved[0].Version != 3 || approved[0].Actor != "user:alice" ||
-		!strings.Contains(approved[0].Reason, "No person approved that version") || !strings.Contains(approved[0].Reason, "version 4") {
+		approved[0].Ancestor != basisAncestor || approved[0].UnapprovedVersion != 4 {
 		t.Fatalf("design-approved notices = %#v, want one naming LEGION-100's document at version 3 as the basis", approved)
 	}
 	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
 	if len(resting) != 1 || resting[0].Ref != "dispatch://LEGION-100/spec" || resting[0].Version != 3 {
 		t.Fatalf("resting-root notices = %#v, want one keyed by %s naming its document at version 3", resting, basisAncestor)
 	}
-	for _, part := range []string{gatedRoot, "spec step", "dispatch://LEGION-100/spec#b-r1@v3", "dispatch://LEGION-100/spec#b-r2@v3"} {
-		if !strings.Contains(resting[0].Reason, part) {
-			t.Fatalf("the resting-root reason %q names no %q", resting[0].Reason, part)
-		}
+	if resting[0].RestingRoot != gatedRoot || !slices.Equal(resting[0].Steps, []string{"spec"}) || resting[0].Change != texts.RestingOpened ||
+		!slices.Equal(resting[0].Serves, []string{"dispatch://LEGION-100/spec#b-r1@v3", "dispatch://LEGION-100/spec#b-r2@v3"}) {
+		t.Fatalf("the resting-root notice = %#v, want it to name %s, its spec step and the requirements it serves", resting[0], gatedRoot)
 	}
 	if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 1 {
 		t.Fatalf("gate seeds = %d, want the registration's one", got)
@@ -334,8 +333,8 @@ func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 		t.Fatalf("pending-basis seeds = %#v, want %#v", seeds, want)
 	}
 	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-	if len(resting) != 1 || resting[0].Version != 4 || !strings.Contains(resting[0].Reason, "ask-100") ||
-		!strings.Contains(resting[0].Reason, "dispatch://LEGION-100/spec#b-r1@v4") {
+	if len(resting) != 1 || resting[0].Version != 4 || resting[0].Change != texts.RestingPending || resting[0].Ask != "ask-100" ||
+		!slices.Contains(resting[0].Serves, "dispatch://LEGION-100/spec#b-r1@v4") {
 		t.Fatalf("resting-root notices = %#v, want one of the pending registration naming ask-100 and the requirement served", resting)
 	}
 	if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 0 {
@@ -468,8 +467,8 @@ func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 			if len(resting) != tc.resting {
 				t.Fatalf("resting-root notices = %#v, want %d", resting, tc.resting)
 			}
-			if tc.resting == 2 && !strings.Contains(resting[1].Reason, "again with no basis") {
-				t.Fatalf("the second resting-root reason = %q, want it to say the wait ended", resting[1].Reason)
+			if tc.resting == 2 && (resting[1].Change != texts.RestingEnded || endedOf(resting[1]) != (texts.BasisEnd{EndedBy: texts.EndedByRegisteredAgain})) {
+				t.Fatalf("the second resting-root notice = %+v, want it to say the wait ended because the root registered again", resting[1])
 			}
 			if got := recordedRoot(t, pool).ViewOf; got != "" {
 				t.Fatalf("the root's view fact = %q, want the last registration's, none", got)
@@ -554,15 +553,15 @@ func TestACatchUpStatesAStepOnABasisAsItStands(t *testing.T) {
 		want record.CatchUpGate
 	}{
 		{"a step a basis opened", record.OpenOnBasis(own, registered(approvedBasis())), record.CatchUpGate{
-			Step: record.DesignStepSpec, Gated: true, Artifact: gateDoc, Version: 4, Open: true,
+			Step: record.DesignStepSpec, Gated: true, Document: "dispatch://" + gatedRoot + "/spec", Artifact: gateDoc, Version: 4, Open: true,
 			Basis: &record.CatchUpBasis{Issue: basisAncestor, Artifact: basisDoc, Version: 3, Approver: "user:alice", ApprovedAt: basisApprovedAt},
 		}},
 		{"a step that waits on the ancestor's request", pending, record.CatchUpGate{
-			Step: record.DesignStepSpec, Gated: true, Artifact: gateDoc, Version: 4, Approved: 2, Pending: true,
+			Step: record.DesignStepSpec, Gated: true, Document: "dispatch://" + gatedRoot + "/spec", Artifact: gateDoc, Version: 4, Approved: 2, Pending: true,
 			Basis: &record.CatchUpBasis{Issue: basisAncestor, Artifact: basisDoc, Version: 4, Ask: "ask-100"},
 		}},
 		{"a step whose wait ended", record.EndPendingBasis(pending), record.CatchUpGate{
-			Step: record.DesignStepSpec, Gated: true, Artifact: gateDoc, Version: 4, Approved: 2,
+			Step: record.DesignStepSpec, Gated: true, Document: "dispatch://" + gatedRoot + "/spec", Artifact: gateDoc, Version: 4, Approved: 2,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

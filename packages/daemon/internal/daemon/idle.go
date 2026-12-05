@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -401,7 +402,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var quiet, holding bool
 	var waiting []claim.Role
 	var heldFor string
-	var byOperator, byController []string
+	var suspended []texts.SuspendedClaim
 	podUID := w.runningPod(issue)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
 	// pass counts the release from what Transact answers, never from a hook, so a hook the watcher
@@ -436,7 +437,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 			quiet = found && now.Sub(since) >= w.idlePeriod
 			holding = view.Holding
 			waiting, heldFor = view.StartsWaitingForPod, view.HeldFor
-			byOperator, byController = heldSuspensions(view)
+			suspended = heldSuspensions(view)
 			if !decision.Release {
 				return store.IdleReleaseMark{}, nil
 			}
@@ -469,9 +470,11 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		// would write.
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
-			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiting[0],
-				Reason: podWaitHeldWords(issue, waiting, byOperator, byController, w.idlePeriod)}
-			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
+			notice, err := record.ControllerNoticeOf(podWaitHeldNotice(issue, waiting, suspended, w.idlePeriod))
+			if err == nil {
+				err = w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now)
+			}
+			if err != nil {
 				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
 					"issue", issue, "hold", decision.Hold.String(), "error", err)
 			}
@@ -509,44 +512,25 @@ func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, h
 	})
 }
 
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
-func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
+// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds):
+// its role, its state, and who suspended it, the operator or the project's controller.
+func heldSuspensions(view pods.IdleView) []texts.SuspendedClaim {
+	var held []texts.SuspendedClaim
 	for _, c := range view.Claims {
-		if !c.SuspensionHolds() {
-			continue
-		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
-		if c.SuspendedBy == supervise.SuspendedByController {
-			byController = append(byController, held)
-		} else {
-			byOperator = append(byOperator, held)
+		if c.SuspensionHolds() {
+			held = append(held, texts.SuspendedClaim{Role: c.Role, State: string(c.State), SuspendedBy: string(c.SuspendedBy)})
 		}
 	}
-	return byOperator, byController
+	return held
 }
 
-// podWaitHeldWords is what the controller is told of the roles waiting, whose start waits for
-// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
-// words. It names each claim by who suspended it: the operator (byOperator) or the controller
-// (byController).
-func podWaitHeldWords(issue string, waiting []claim.Role, byOperator, byController []string, idle time.Duration) string {
-	names := make([]string, len(waiting))
-	for i, role := range waiting {
-		names[i] = string(role)
-	}
-	roles := strings.Join(names, ", ")
-	held := ""
-	if len(byOperator) > 0 {
-		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
-	}
-	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made before the deployment defined %s, and no role runs in it. "+
-		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
-		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
-		roles, issue, issue, roles, int(idle.Minutes()), held, roles)
+// podWaitHeldNotice is the pod-wait-held notice of the roles waiting, whose start waits for the
+// pod of issue that a held suspension of its claims keeps: each such claim with who suspended it
+// (suspended, heldSuspensions), and idle, the time with no activity after which the daemon
+// releases a pod no role runs in, which it does not while that suspension holds.
+func podWaitHeldNotice(issue string, waiting []claim.Role, suspended []texts.SuspendedClaim, idle time.Duration) texts.PodWaitHeldRecord {
+	return texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: issue}, WaitingRoles: waiting,
+		Holds: texts.PodHeldBySuspension, Suspended: suspended, IdleMinutes: int(idle.Minutes())}
 }
 
 // closeLeftPods finishes the close of each pod whose issue left the workflow while its tree runs

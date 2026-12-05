@@ -77,7 +77,7 @@ func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *
 	}
 	const detail = "the paused branch's checks settled"
 	wake, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByPause),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(rig.issue.Key, pods.WakeChecks, detail, workflow.StoppedByPause),
 		WakeKind: pods.WakeChecks, WakeDetail: detail}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *
 		t.Fatal(err)
 	}
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
-	want := workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease)
+	want := workflow.WakeTask(rig.issue.Key, pods.WakeChecks, detail, workflow.StoppedByRelease)
 	if len(starts) != 1 || starts[0].Task != want {
 		t.Fatalf("wake starts after the release's record = %+v, want one start saying the release took its pod: %q", starts, want)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -32,8 +34,9 @@ import (
 // (newWorkflowHarness), and read what the store holds after each give. The tree root LEGION-208
 // stands at admitted; LEGION-209, the issue whose plan is given, and LEGION-211 and LEGION-212,
 // whose architects are sub-architects of the tree while their issues stand in it, are members of
-// it at generation 1 where a case records them. Dispatch holds childDoc, LEGION-209's document, at
-// versions 1 to 3, each the one task a with the steps implementer and reviewer.
+// it at generation 1 where a case records them. Dispatch holds childDoc, LEGION-209's document filed
+// under the slug plan-md, at versions 1 to 3, each the one task a with the steps implementer and
+// reviewer.
 
 // planWorld is the harness of these tests: the server, the engine it applies facts with, and the
 // architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212 (third).
@@ -52,7 +55,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 		Steps: config.DesignGateRootIssues.Steps()})
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	h.handoffs.documents = map[string]string{childDoc: "LEGION-209"}
-	h.handoffs.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 3}}
+	h.handoffs.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 3, Slug: "plan-md"}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
 	parent := "LEGION-208"
 	h.handoffs.issues = map[string]dispatch.Issue{
@@ -210,19 +213,25 @@ func (w planWorld) phaseOf(t *testing.T) phase.Phase {
 	return got.Phase
 }
 
-// notTaken is the reason of each plan-not-taken notice the outbox holds for LEGION-209.
-func (w planWorld) notTaken(t *testing.T) []string {
+// notTaken is each plan-not-taken notice the outbox holds for LEGION-209, as its record.
+func (w planWorld) notTaken(t *testing.T) []texts.PlanNotTakenRecord {
 	t.Helper()
-	rows, err := w.h.store.Pool().Query(context.Background(), `select payload->>'reason' from outbox
+	rows, err := w.h.store.Pool().Query(context.Background(), `select payload from outbox
 		where issue = 'LEGION-209' and kind = 'notice' and payload->>'kind' = 'plan-not-taken' order by id`)
 	if err != nil {
 		t.Fatalf("read the plan-not-taken notices: %v", err)
 	}
-	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
 	if err != nil {
 		t.Fatalf("read the plan-not-taken notices: %v", err)
 	}
-	return reasons
+	notices := make([]texts.PlanNotTakenRecord, len(payloads))
+	for i, payload := range payloads {
+		if err := json.Unmarshal(payload, &notices[i]); err != nil {
+			t.Fatalf("decode the plan-not-taken notice %s: %v", payload, err)
+		}
+	}
+	return notices
 }
 
 // A version that a first step passed over is no duplicate of the give that was passed over, though
@@ -395,7 +404,7 @@ func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
 				t.Errorf("LEGION-209 after its first step stands in %s, want implementing, the first step of the root's architect's version", got)
 			}
 			if got := w.notTaken(t); len(got) != 0 {
-				t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want none", got)
+				t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want none", got)
 			}
 		})
 	}
@@ -425,20 +434,24 @@ func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 		t.Errorf("LEGION-209 after its first step stands in %s, want implementing, the first step of version 1", got)
 	}
 	if got := w.notTaken(t); len(got) != 0 {
-		t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want none", got)
+		t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want none", got)
 	}
 }
 
 // A version every giver of which owns the issue no more is passed over: at LEGION-209's first
 // step, which runs the default steps and tells the root's architect in one notice that names the
-// version and every one of its givers; or at the root's architect's give of that version before the
+// version and every one of its givers, and links the version by the reference register_plan read
+// it against, dispatch://LEGION-209/artifact/plan-md, which Dispatch's server opens, and not by its
+// artifact id, which it does not; or at the root's architect's give of that version before the
 // first step, which stores it as the root's architect's alone. The sub-architects of LEGION-211 and
 // LEGION-212 each give version 1, and both issues then stand in trees of their own.
 //
 // The faults it catches: a notice that names one giver of the version (its control: giversOf
-// naming the last giver alone), and a version passed over at the give that keeps the givers who left
-// (its control: versionRefusal reading no earlier owner's plan at the give, under which addGiver
-// adds the root's architect to the two who left).
+// naming the last giver alone), a link built from the artifact id or never kept (its control:
+// registerPlan handing the fact no Document, under which the notice names no link), and a version
+// passed over at the give that keeps the givers who left (its control: versionRefusal reading no
+// earlier owner's plan at the give, under which addGiver adds the root's architect to the two who
+// left).
 func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 	given := func(t *testing.T) planWorld {
 		t.Helper()
@@ -456,10 +469,13 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 		if got := w.phaseOf(t); got != phase.Planning {
 			t.Errorf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
 		}
-		want := []string{"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " + childDoc + ", given by " +
-			string(w.third.token) + " and " + string(w.sub.token) + ". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}
-		if got := w.notTaken(t); !slices.Equal(got, want) {
-			t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want %q", got, want)
+		want := []texts.PlanNotTakenRecord{{NoticeHead: texts.NoticeHead{Kind: texts.PlanNotTaken, Issue: "LEGION-209"}, Why: texts.PlanNotTakenEarlierOwner,
+			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/plan-md", Artifact: childDoc, GivenBy: string(w.third.token),
+				EarlierGivers: []string{string(w.sub.token)}}},
+			Runs: texts.PlanRunsDefault}}
+		if got := w.notTaken(t); !reflect.DeepEqual(got, want) {
+			t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want %+v: version 1 of document %s, given by %s and %s, which runs the default steps", got, want,
+				childDoc, w.third.token, w.sub.token)
 		}
 	})
 

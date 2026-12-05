@@ -1,4 +1,6 @@
 20261204000500_stacked_merge_snapshots, of dispatch://INFRA-5580, clears the merge snapshot (`issues.merge_*`) of each issue whose snapshot's `merge_base` is the branch of another issue's pull request in the same project and repository; it touches none of the six, so the block holds over it, and it writes no outbox kind check and inserts no row into `outbox_kinds`; a rollback past it first runs the way back of each migration above it that the store recorded, newest first, and then the block of [Rolling back the release that clears stacked merge snapshots](#rolling-back-the-release-that-clears-stacked-merge-snapshots), its own section.
+Before this way back, run those of `20261205050029_plan_document`, then `20261205042302_task_held_words`, where the store recorded them and the rollback goes past them ([plan document](20261205050029_plan_document.md), [task held words](20261205042302_task_held_words.md)).
+
 
 ## Rolling back the release that clears stacked merge snapshots
 

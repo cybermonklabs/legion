@@ -13,26 +13,29 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		work  runtime.WorkspaceWork
-		err   error
-		says  string
-		notes int
+		name string
+		work runtime.WorkspaceWork
+		err  error
+		// commit is a commit the notice names, and unread what its read error says.
+		commit, unread string
+		notes          int
 	}{
-		{name: "a_read_that_found_a_commit", work: roundUnpushed, says: passedOverCommit, notes: 1},
+		{name: "a_read_that_found_a_commit", work: roundUnpushed, commit: passedOverCommit, notes: 1},
 		{name: "no_read_could_be_made", err: errors.New("the pod's launchers are not bound to it, so no launcher of the pod can read the workspace"),
-			says: "No read of the workspace could be made", notes: 1},
+			unread: "no launcher of the pod can read the workspace", notes: 1},
 		{name: "control:_a_read_that_found_nothing", work: roundClean, notes: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,8 +58,17 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 			if len(told) != tc.notes {
 				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s)", told, tc.notes)
 			}
-			if tc.notes == 1 && (!strings.Contains(told[0].Reason, tc.says) || !strings.Contains(told[0].Reason, podUpdatePod)) {
-				t.Fatalf("the architect was told %q, want a notice naming the pod %s and %q", told[0].Reason, podUpdatePod, tc.says)
+			if tc.notes == 1 {
+				notice := told[0]
+				if notice.TakenBy != texts.TakenByLaunch || notice.Pod != podUpdatePod || notice.Agent != claim.Agent(claim.RoleImplementer) {
+					t.Fatalf("the architect was told %+v, want a launch of the implementer that replaced pod %s", notice, podUpdatePod)
+				}
+				if tc.commit != "" && !slices.Contains(notice.CommitIDs, tc.commit) {
+					t.Fatalf("the architect was told commits %v, want %s among them", notice.CommitIDs, tc.commit)
+				}
+				if tc.unread != "" && !strings.Contains(notice.ReadError, tc.unread) {
+					t.Fatalf("the architect was told the read error %q, want it to say %q", notice.ReadError, tc.unread)
+				}
 			}
 		})
 	}
@@ -83,37 +95,35 @@ func movedFacetTaken(r *podUpdateRig, operation string, work runtime.WorkspaceWo
 }
 
 // The Legion reviewer's Minor on #5285 at 7da847c0 (podkeep.go:409): the notice of a launch's own
-// replacement opens on what its act took, and says the loss once. An act that deletes the issue's
-// Sandbox and the kept volume it owns opens on that Sandbox and its volume, also where the Sandbox
-// ran no pod of its own; an act that takes the pod opens on the pod.
-func TestALaunchsNoticeOpensOnWhatItsActTookAndSaysTheLossOnce(t *testing.T) {
+// replacement names what its act took. An act that deletes the issue's Sandbox and the kept volume
+// it owns names that Sandbox (Sandbox), also where the Sandbox ran no pod of its own, with the
+// last pod known to have used the volume where there is one; an act that takes the pod names the
+// pod and no Sandbox.
+func TestALaunchsNoticeNamesWhatItsActTook(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	unread := errors.New("the issue's Sandbox runs no live pod, so no process can read the workspace on its volume")
-	deleted := "A launch of the implementer deleted the Sandbox of " + podUpdateIssue + " (uid " + keptSandboxUID + ") and the kept volume it owned"
 	for _, tc := range []struct {
 		name  string
 		taken runtime.TakenPod
-		// opens is how the notice opens, and never what it must not say.
-		opens, never string
+		// sandbox and pod are what the notice names: the Sandbox of an act that deletes the volume
+		// and the pod, which is the replaced pod or, for such an act, the last pod of the volume.
+		sandbox, pod string
 	}{
-		{name: "a_delete_of_a_sandbox_that_ran_no_pod", opens: deleted, never: "replaced the pod",
+		{name: "a_delete_of_a_sandbox_that_ran_no_pod", sandbox: keptSandboxUID,
 			taken: runtime.TakenPod{Claim: token, Issue: podUpdateIssue, Why: "the volume carries the reset mark", Act: runtime.VolumeAct(keptSandboxUID), Err: unread}},
-		{name: "a_delete_that_names_the_last_pod_of_the_volume", opens: deleted, never: "replaced the pod",
+		{name: "a_delete_that_names_the_last_pod_of_the_volume", sandbox: keptSandboxUID, pod: podUpdatePod,
 			taken: runtime.TakenPod{Claim: token, Issue: podUpdateIssue, PodUID: podUpdatePod, Why: "the volume carries the reset mark",
 				Act: runtime.VolumeAct(keptSandboxUID), Err: unread}},
-		{name: "a_replacement_of_the_pod", opens: "A launch of the implementer replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ")",
-			never: "Sandbox of", taken: runtime.TakenPod{Claim: token, Issue: podUpdateIssue, PodUID: podUpdatePod,
+		{name: "a_replacement_of_the_pod", pod: podUpdatePod,
+			taken: runtime.TakenPod{Claim: token, Issue: podUpdateIssue, PodUID: podUpdatePod,
 				Why: "a facet of the pod that is fixed for its life moved", Act: runtime.PodAct(podUpdatePod), Work: roundUnpushed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			notice := launchTakenMessage(tc.taken)
-			if !strings.HasPrefix(notice, tc.opens) || strings.Contains(notice, tc.never) {
-				t.Fatalf("the notice reads %q, want it to open %q and never say %q", notice, tc.opens, tc.never)
-			}
-			if lost := strings.Count(notice, "lost"); lost != 1 {
-				t.Fatalf("the notice says the loss %d times, want once: %q", lost, notice)
+			notice := launchTakenNotice(tc.taken)
+			if notice.Issue != podUpdateIssue || notice.TakenBy != texts.TakenByLaunch || notice.Agent != claim.Agent(claim.RoleImplementer) || notice.Sandbox != tc.sandbox || notice.Pod != tc.pod || notice.WithPod {
+				t.Fatalf("the notice = %+v, want a launch of the implementer, of %s, that names the Sandbox %q and the pod %q", notice, podUpdateIssue, tc.sandbox, tc.pod)
 			}
 		})
 	}

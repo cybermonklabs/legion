@@ -23,10 +23,11 @@ const membersOwedVersion = 20261123224717
 // reads to write it, each applied before the seed: the waiting line's issue priority
 // (issues.priority), the P0 start's resolved priority (issues.resolved_known, resolved_priority
 // and priority_from), the observed step role (issues.observed_step_role,
-// migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
-// migration_20261201223437_test.go) and the step wait (plan_tasks.step_wait, which the observed
-// step role reads to leave out a step that waits for its agent, pods.StepRoleSQL).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion}
+// migration_20261130141611_test.go), the held start's words (issues.children_wait_words), the
+// close wait's columns (the done-by-checks migration, migration_20261201223437_test.go) and the
+// step wait (plan_tasks.step_wait, which the observed step role reads to leave out a step that
+// waits for its agent, pods.StepRoleSQL).
+var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, 20261130180000, doneByChecksVersion, stepWaitVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.

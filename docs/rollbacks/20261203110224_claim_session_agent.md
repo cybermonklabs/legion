@@ -1,4 +1,6 @@
 20261203110224_claim_session_agent adds the column `claims.session_agent`, the agent whose session a claim holds, and the function `claim_agent_from_steps`, and records on each claim the agent of its latest kept start or of the latest plan row of its name, and touches none of the six columns the phase entry's block drops, so that block holds over it; a rollback past it runs the way back its header gives after those of 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait and 20261204000100_task_held where the store recorded them, which takes the key `agent` off each queued `supervise` row and drops the function, the column and the version row, and before that of 20261203085337_phase_step_key ([Rolling back the release that records the agent of a claim's session](#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
+Before the ordered ways back below, run those of `20261205050029_plan_document`, then `20261205042302_task_held_words`, where the store recorded them and the rollback goes past them ([plan document](20261205050029_plan_document.md), [task held words](20261205042302_task_held_words.md)).
+
 
 #### Rolling back the release that records the agent of a claim's session
 

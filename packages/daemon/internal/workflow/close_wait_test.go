@@ -483,8 +483,8 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	if stored := rig.stored(waitRoot); len(stored.Beneath) != 1 || stored.Beneath[0].Key != waitChild || stored.Beneath[0].Status != "in_progress" {
 		t.Fatalf("the stored wait's issues beneath = %+v, want %s in progress", stored.Beneath, waitChild)
 	}
-	if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); !strings.Contains(got[0].Reason, waitChild) {
-		t.Fatalf("the close-waits notice = %q, want it to name %s", got[0].Reason, waitChild)
+	if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(got) != 1 || !slices.Equal(got[0].WaitingFor, []string{waitChild}) {
+		t.Fatalf("the close-waits notices = %+v, want one naming %s", got, waitChild)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")

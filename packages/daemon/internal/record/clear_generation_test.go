@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A clear of a generation is handed the forget it runs over the decisions kept on the issues it
@@ -229,12 +230,12 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 // daemon's delivery of a notice and its publish of a relay ask, and the clear's select of the
 // changes requests it hands its forget (queuedChanges) names the same rows by the payload's own
 // fields. Were they to part, a request one of them asks again would be left by the other to be
-// asked of no gate once the clear deleted it. One row of every notice kind, as an architect's
-// notice and as a controller's, one relay of every decision a parked-decision notice may carry,
-// and a row of another outbox kind are queued on one issue; a payload the outbox refuses is not
-// queued, since no row like it can stand there. The select names exactly the rows the rule
-// accepts, and the rule accepts some row of each of the two notice kinds, so the comparison is
-// not of two empty sets.
+// asked of no gate once the clear deleted it. One row of every notice kind on the list
+// (texts.Entries), as an architect's notice and as a controller's, one relay of every decision a
+// parked-decision notice may carry, and a row of another outbox kind are queued on one issue; a
+// payload the outbox refuses is not queued, since no row like it can stand there. The select
+// names exactly the rows the rule accepts, and the rule accepts some row of each of the two notice
+// kinds, so the comparison is not of two empty sets.
 func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -243,7 +244,11 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 	const key = "LEGION-310"
 	ref := "dispatch://" + key + "/spec"
 	var payloads []OutboxPayload
-	for _, kind := range validNoticeKinds {
+	for _, entry := range texts.Entries() {
+		if !texts.IsNotice(entry.Kind) {
+			continue
+		}
+		kind := entry.Kind
 		notice := Notice{Kind: kind}
 		if _, spec := SpecDecision(kind); spec {
 			notice.Version, notice.Actor, notice.Ref = 3, "user:alice", ref

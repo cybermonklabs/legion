@@ -7,8 +7,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -109,41 +107,11 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	}
 	c.answer()
 	c.startTurn(prompt)
-	opened, err := checkOpenedAt(prompt.Message)
+	opened, err := time.Parse(time.RFC3339Nano, testfield.Of(t, prompt.Message, "check_opened_at"))
 	if err != nil {
-		t.Fatalf("the production check task %v: %s", err, prompt.Message)
+		t.Fatalf("the task's check identity is not an RFC3339 instant: %v", err)
 	}
-	lookID, err := lookIDOf(prompt.Message)
-	if err != nil {
-		t.Fatalf("the production check task %v: %s", err, prompt.Message)
-	}
-	return opened, lookID
-}
-
-// lookIDOf is the look id that the task of a look of a production check gives (intake.LookIDLine),
-// which the look's report gives back, or why the task gives none.
-func lookIDOf(task string) (string, error) {
-	_, value, found := strings.Cut(task, intake.LookIDLineOpen)
-	id, _, closed := strings.Cut(value, intake.LookIDLineClose)
-	if !found || !closed || id == "" {
-		return "", errors.New("gives no look id")
-	}
-	return id, nil
-}
-
-// checkOpenedAt is the check's opening that the task of a look of a production check names
-// (check_opened_at), which the look's report names, or why the task names none.
-func checkOpenedAt(task string) (time.Time, error) {
-	_, value, found := strings.Cut(task, "check_opened_at `")
-	value, _, closed := strings.Cut(value, "`")
-	if !found || !closed {
-		return time.Time{}, errors.New("names no check_opened_at")
-	}
-	opened, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("names a check_opened_at that is no RFC 3339 instant: %w", err)
-	}
-	return opened, nil
+	return opened, testfield.Of(t, prompt.Message, "look_id")
 }
 
 // reattach is c's pane coming up in its claim's latest launch (attach), which must resume c's own

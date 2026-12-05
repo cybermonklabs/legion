@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 const (
@@ -205,11 +206,10 @@ func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 //
 // Where the work is, as the line and the notice say it, is roundKeptVolume's answer (#4550). On
 // a kept volume made before the round opened, which the issue's next pod mounts, the notice says
-// the work is still on that volume rather than lost, and the line says the volume is kept: nothing
+// volume_kept rather than that the disk is gone, and the line says the volume is kept: nothing
 // went with the pod. Over any other disk — an ephemeral one, or a kept volume made after the round
-// opened — the line names no kept volume, and the notice says the pod and its disk are gone and
-// the work is lost, whatever the read found. A notice that calls lost work safe tells a role not
-// to do that work again.
+// opened — the line names no kept volume, and the notice says no volume_kept, whatever the read
+// found. A notice that calls lost work safe tells a role not to do that work again.
 func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 	t.Parallel()
 	// commitRead scripts a read that finds one unpushed commit, and foundCommit holds the
@@ -263,45 +263,32 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 			})
 			tc.line(t, line)
 
-			var messages []string
-			for _, notice := range rig.architectNotices(record.WorkspaceTakenNotice) {
-				messages = append(messages, notice.Reason)
+			told := rig.architectNotices(record.WorkspaceTakenNotice)
+			if len(told) != 1 {
+				t.Fatalf("the architect was told %d times, want once: %+v", len(told), told)
 			}
-			if len(messages) != 1 {
-				t.Fatalf("the architect was told %d times, want once: %q", len(messages), messages)
-			}
-			for _, want := range []string{"planner (suspended)", "reviewer (suspended)", tc.says} {
-				if !strings.Contains(messages[0], want) {
-					t.Errorf("the message does not name %q:\n%s", want, messages[0])
+			notice := told[0]
+			for _, role := range []claim.Role{claim.RolePlanner, claim.RoleReviewer} {
+				if want := (texts.ClaimState{Role: role, State: string(supervise.StateSuspended)}); !slices.Contains(notice.NotAnswered, want) {
+					t.Errorf("the notice's not_answered is %+v, want it to name %+v", notice.NotAnswered, want)
 				}
 			}
+			if !slices.Contains(notice.CommitIDs, tc.says) && !strings.Contains(notice.ReadError, tc.says) {
+				t.Errorf("the notice names the commits %v and the read error %q, want one of them to carry %q", notice.CommitIDs, notice.ReadError, tc.says)
+			}
 			// kept is whether the disk is a kept volume that the issue's next pod mounts
-			// (roundKeptVolume): one made before the round opened.
+			// (roundKeptVolume): one made before the round opened. The notice says so in
+			// volume_kept, where the readers' prompts say where the work is and how a role keeps it.
 			kept := tc.keptVolumeAt != nil && tc.keptVolumeAt.Before(podUpdateStart)
 			if kept {
 				if line["keptVolume"] != true {
 					t.Errorf("the replacement's line says keptVolume=%v, want true: the disk is a kept volume that the issue's next pod mounts", line["keptVolume"])
 				}
-				for _, want := range []string{"Its disk is a kept volume, and the volume is still there.", "Work that is not on a branch at origin is on that volume."} {
-					if !strings.Contains(messages[0], want) {
-						t.Errorf("the message does not say %q:\n%s", want, messages[0])
-					}
-				}
-				if strings.Contains(messages[0], "is lost") {
-					t.Errorf("the message calls work lost on a kept volume that the issue's next pod mounts:\n%s", messages[0])
-				}
-			} else {
-				if value, named := line["keptVolume"]; named {
-					t.Errorf("the replacement's line says keptVolume=%v, want no kept volume: the disk went with the pod", value)
-				}
-				for _, want := range []string{"The pod and its disk are gone.", "Work that is not on a branch at origin is lost."} {
-					if !strings.Contains(messages[0], want) {
-						t.Errorf("the message does not say %q:\n%s", want, messages[0])
-					}
-				}
-				if strings.Contains(messages[0], "kept volume") {
-					t.Errorf("the message names a kept volume over a disk that went with the pod:\n%s", messages[0])
-				}
+			} else if value, named := line["keptVolume"]; named {
+				t.Errorf("the replacement's line says keptVolume=%v, want no kept volume: the disk went with the pod", value)
+			}
+			if notice.VolumeKept != kept {
+				t.Errorf("the notice says volume_kept: %t, want %t, whether the disk is a kept volume that the issue's next pod mounts:\n%+v", notice.VolumeKept, kept, notice)
 			}
 
 			rig.tick()
@@ -419,7 +406,7 @@ func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T
 		}
 	}
 	notices := rig.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended") {
+	if len(notices) != 1 || notices[0].Holds != texts.HoldsOperator {
 		t.Fatalf("the controller was told %+v, want one notice naming the operator's suspension", notices)
 	}
 	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The re-admission reads the gate by Dispatch's verdict (dispatch://INFRA-6065, R5).
@@ -89,7 +90,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 
 				want := ""
 				if tc.approved != 0 {
-					want = keptVersions(tc.approved, tc.latest)
+					want, _ = workflow.KeptDecisionsTask(workflow.KeptGates{}, config.DesignGateRootIssues.Steps(), "LEGION-ROOT", keptVersions(tc.approved, tc.latest))
 				}
 				starts := architectStartRows(t, pool)
 				if task := architectStart(t, pool, admission, "LEGION-ROOT", want); len(starts) != 1 || starts[0].Task != task {
@@ -154,10 +155,12 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 					t.Fatalf("the carried step's verdict %#v, approved digest %q and told standing %v, want the old root's: %#v, %q, %v",
 						got.Verdict, got.ApprovedDigest, got.ToldOpen, old.Verdict, old.ApprovedDigest, old.ToldOpen)
 				}
+				// The old root's row is its document's registration, so the copy names the old root as
+				// the issue of the document it stays bound to (DesignGate.DocumentIssue).
 				want := old
-				want.Issue, want.Carried = carryChild, true
+				want.Issue, want.Carried, want.DocumentIssue = carryChild, true, carryRoot
 				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("the carried step = %#v, want the old root's row on %s, marked a copy: %#v", got, carryChild, want)
+					t.Fatalf("the carried step = %#v, want the old root's row on %s, marked a copy bound to %s's document: %#v", got, carryChild, carryRoot, want)
 				}
 				if record.GateOpen(got) != tc.open {
 					t.Fatalf("the carried step reads open %t, want %t, as the old root's row read", record.GateOpen(got), tc.open)

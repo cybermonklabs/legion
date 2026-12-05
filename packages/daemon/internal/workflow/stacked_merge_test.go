@@ -2,8 +2,8 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -45,9 +46,13 @@ func stackedArchitect(t *testing.T, issue string) claim.Token {
 
 func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Notice {
 	t.Helper()
-	notices := noticesOf(t, pool, issue.Key, record.PRMergedIntoBaseNotice)
-	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, record.PRMergedIntoBaseNotice)
+	notices := noticesOf(t, pool, issue.Key, texts.PRMergedIntoBase)
+	if len(notices) != 1 {
+		t.Fatalf("merge notices for %s = %+v, want one %s", issue.Key, notices, texts.PRMergedIntoBase)
+	}
+	// A notice of the list carries its reader in its kind's entry, not in a field of its row.
+	if entry, ok := texts.Lookup(texts.PRMergedIntoBase); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+		t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, texts.PRMergedIntoBase)
 	}
 	notice := notices[0]
 	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
@@ -128,8 +133,8 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 			if got := storedIssue(t, pool, child).Merge; got.Number != merge.Number || got.SHA != merge.MergeSHA || got.Base != tc.base {
 				t.Fatalf("%s merge snapshot after the merge into %s = %+v, want #%d at %s into %s", child, tc.base, got, merge.Number, merge.MergeSHA, tc.base)
 			}
-			if got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(got) != 0 {
-				t.Fatalf("%s merge notices = %+v, want no %s notice", child, got, record.PRMergedIntoBaseNotice)
+			if got := noticesOf(t, pool, child, texts.PRMergedIntoBase); len(got) != 0 {
+				t.Fatalf("%s merge notices = %+v, want no %s notice", child, got, texts.PRMergedIntoBase)
 			}
 		})
 	}
@@ -274,14 +279,13 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			}
 			notice := assertStackedMergeNotice(t, pool, issue)
-			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, endChildWords} {
-				if !strings.Contains(notice.Reason, want) {
-					t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
-				}
+			if notice.PullRequest != texts.PullRequestRef(repo, merge.Number) || notice.Base != merge.Base ||
+				notice.StatusNotTakenYet != record.StatusNotTakenYet || notice.EndChildRule != record.EndChildRule {
+				t.Fatalf("merge notice = %+v, want pull request %s into %s and the rules for ending a child word for word",
+					notice, texts.PullRequestRef(repo, merge.Number), merge.Base)
 			}
-			waitClause := stackedCheckClause(issue.DefaultBranch, stackedCheckPath{waitFor: base})
-			if got, want := strings.Contains(notice.Reason, waitClause), name != checkOff; got != want {
-				t.Fatalf("merge notice contains the check clause: %t, want %t: %q", got, want, notice.Reason)
+			if got, want := notice.ProductionCheck, name != checkOff; got != want || notice.Reaches != texts.ReachLater || notice.WaitsFor != base {
+				t.Fatalf("merge notice = %+v, want it to name the production check: %t, and the change reaching the default branch through a later merge of %s", notice, want, base)
 			}
 
 			if name != checkOnBase && name != projectBase && name != checkOff {
@@ -434,29 +438,25 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "done_before_child_merge":
 				closeChild()
 				notice := mergeChild()
-				for _, want := range []string{"#43 merged into `" + base + "`", "The change reaches the default branch `main` only if", "The issue was already done before this merge. Do not write its status."} {
-					if !strings.Contains(notice.Reason, want) {
-						t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
-					}
+				if notice.PullRequest != texts.PullRequestRef(repo, childMerge.Number) || notice.Base != base || notice.DefaultBranch != "main" ||
+					!notice.AlreadyDone || notice.Reaches != "" || notice.EndChildRule != "" {
+					t.Fatalf("merge notice = %+v, want pull request %s into %s, the default branch main and that the issue was already done, with no path and no rule for ending a child",
+						notice, texts.PullRequestRef(repo, childMerge.Number), base)
 				}
 				apply("base-merged", carrier)
 				noCheck("after a merge of a child already done and of its base")
 				return
-			case "kept_base_merged_too_early":
-				got := mergeChild().Reason
-				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
-					if !strings.Contains(got, want) {
-						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
-					}
+			case "kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time":
+				// The recorded merge of the base came before the change reached it, or cannot be ordered
+				// against it (both merged in the same second, or no merge time was recorded).
+				want := texts.ReachOlder
+				if unordered {
+					want = texts.ReachUnordered
 				}
-			case "base_merged_in_the_same_second", "base_merge_with_no_time":
-				got := mergeChild().Reason
-				for _, want := range []string{"Legion cannot tell whether its recorded merge came before or after this merge",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
-					if !strings.Contains(got, want) {
-						t.Errorf("merge notice = %q, want it to contain %q", got, want)
-					}
+				got := mergeChild()
+				if got.Reaches != want || got.WaitsFor != base || !got.ProductionCheck ||
+					got.StatusNotTakenYet != record.StatusNotTakenYet || got.EndChildRule != record.EndChildRule {
+					t.Errorf("merge notice = %+v, want reaches %s through a later merge of %s, the production check following it and the rules for ending a child word for word", got, want, base)
 				}
 			default:
 				mergeChild()

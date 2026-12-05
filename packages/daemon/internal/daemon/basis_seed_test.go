@@ -21,8 +21,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// basisEndOf is what a basis-ended notice says ended a step's wait on an ancestor's approval
+// request, as facts.
+func basisEndOf(n record.Notice) texts.BasisEnd {
+	return texts.BasisEnd{EndedBy: n.EndedBy, NewerVersion: n.NewerVersion, OwnVersion: n.OwnVersion, RequestState: n.RequestState,
+		AcceptedBy: n.AcceptedBy, AncestorStatus: n.AncestorStatus, AncestorPhase: n.AncestorPhase}
+}
+
+// basisSeedAncestorRef is the ancestor's primary document, which each basis-ended notice of these
+// tests is about, and namesBasisSeedAncestor says that n names that ancestor and that document:
+// an earlier release's text named "the primary document of LEGION-100 (dispatch://LEGION-100/spec)".
+const basisSeedAncestorRef = "dispatch://" + basisSeedAncestor + "/spec"
+
+func namesBasisSeedAncestor(n record.Notice) bool {
+	return n.Ancestor == basisSeedAncestor && n.Ref == basisSeedAncestorRef
+}
 
 // The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
 // (dispatch://INFRA-3320, R1 and R3), and the two documents.
@@ -223,9 +240,9 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 	// sent it back.
 	history := []dispatch.Review{{Version: 4, State: "changes_requested", Actor: basisSeedPerson, At: sentBackAt, Reason: reason},
 		{Version: 4, State: "approved", Actor: basisSeedPerson, At: approvedAt}}
-	changesEnded := `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`
 	approvedRead := dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), At: approvedAt, Seq: 60, By: basisSeedPerson}
 	sentBackRead := dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, At: sentBackAt, Seq: 61, By: basisSeedPerson}
+	closedBy := dispatch.Actor{Kind: "session", ID: "session-architect"}
 	for _, tc := range []struct {
 		name       string
 		approval   dispatch.Approval
@@ -234,20 +251,23 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 		generation uint64
 		open       bool
 		pending    bool
-		ended      string
+		end        texts.BasisEnd
+		endWords   string
+		endBy      string
 	}{
 		{name: "approved by the person", approval: approvedRead, open: true},
 		{name: "approved by the person, with the ancestor done", approval: approvedRead,
 			ancestor: &dispatch.Issue{Key: basisSeedAncestor, Status: "done", Labels: []string{dispatch.LegionLabel}, HandedOver: true},
-			ended:    "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},
+			end:      texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}},
 		{name: "approved by the person, with the ancestor no longer labelled", approval: approvedRead,
 			ancestor: &dispatch.Issue{Key: basisSeedAncestor, Status: "in_progress", Labels: []string{"infra"}},
-			ended:    "LEGION-100 no longer carries the legion label."},
-		{name: "approved and then sent back", approval: sentBackRead, reviews: history, ended: changesEnded},
+			end:      texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}},
+		{name: "approved and then sent back", approval: sentBackRead, reviews: history, end: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, endWords: reason,
+			endBy: basisSeedPerson.Name()},
 		{name: "approved, sent back, and then a newer version", approval: dispatch.Approval{State: "draft", LatestVersion: 5}, reviews: history,
-			ended: "Version 5 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is newer than version 4"},
+			end: texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: 5}},
 		{name: "the request closed with no approval", approval: dispatch.Approval{State: "draft", LatestVersion: 4},
-			ended: "session:session-architect closed approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec), as resolved, with no approval of that version."},
+			end: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}, endBy: closedBy.Name()},
 		{name: "still waiting", approval: dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}, pending: true},
 		{name: "another generation", approval: approvedRead, generation: 2, pending: true},
 	} {
@@ -259,7 +279,7 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 				rig.client.issues[basisSeedAncestor] = *tc.ancestor
 			}
 			// What Dispatch shows of the request, which only a read that finds it closed reads.
-			rig.client.asks["ask-100"] = dispatch.Ask{State: "resolved", ClosedBy: dispatch.Actor{Kind: "session", ID: "session-architect"}}
+			rig.client.asks["ask-100"] = dispatch.Ask{State: "resolved", ClosedBy: closedBy}
 			generation := max(tc.generation, 1)
 
 			rig.execute(basisSeedPending(generation))
@@ -275,9 +295,11 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 			if opened := noticesOfKind(t, rig.pool, basisSeedRoot, "design-approved"); (len(opened) == 1) != tc.open || len(opened) > 1 {
 				t.Fatalf("design-approved notices = %#v, want one for an opening alone", opened)
 			}
-			ended := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended")
-			if (tc.ended == "") != (len(ended) == 0) || len(ended) > 1 || tc.ended != "" && !strings.Contains(ended[0].Reason, tc.ended) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q, or none", ended, tc.ended)
+			ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
+			if (tc.end.EndedBy == "") != (len(ended) == 0) || len(ended) > 1 || tc.end.EndedBy != "" && (basisEndOf(ended[0]) != tc.end || ended[0].Reason != tc.endWords ||
+				ended[0].Actor != tc.endBy || ended[0].Ask != "ask-100" || ended[0].Version != 4 || !namesBasisSeedAncestor(ended[0])) {
+				t.Fatalf("basis-ended notices = %#v, want one saying %+v with the words %q, made by %q, on request ask-100 at version 4, about the ancestor %s and its document %s, or none",
+					ended, tc.end, tc.endWords, tc.endBy, basisSeedAncestor, basisSeedAncestorRef)
 			}
 			root, ancestor := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-changes-requested"), noticesOfKind(t, rig.pool, basisSeedAncestor, "basis-changes-requested")
 			if len(root) != 0 || len(ancestor) != 0 {
@@ -327,15 +349,15 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 		}
 		rig.client.issues[basisSeedAncestor] = issue
 	}
-	const unlabelled = "LEGION-100 no longer carries the legion label."
 	ends := func(after string, want int) {
 		t.Helper()
 		if gate := rig.gate(); gate.Basis != nil || record.GateOpen(gate) || gate.LatestVersion != 4 {
 			t.Fatalf("the spec step after %s = %#v, want its wait ended: closed at version 4 with no basis", after, gate)
 		}
-		ended := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended")
-		if len(ended) != want || !strings.Contains(ended[want-1].Reason, unlabelled) {
-			t.Fatalf("basis-ended notices after %s = %#v, want %d, the last naming %q", after, ended, want, unlabelled)
+		ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
+		if len(ended) != want || basisEndOf(ended[want-1]) != (texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}) || !namesBasisSeedAncestor(ended[want-1]) {
+			t.Fatalf("basis-ended notices after %s = %#v, want %d, the last saying the ancestor %s no longer carries the legion label, about its document %s",
+				after, ended, want, basisSeedAncestor, basisSeedAncestorRef)
 		}
 	}
 	// Dispatch shows the request open on version 4 throughout.
@@ -390,13 +412,13 @@ func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testin
 		if len(root) != 2 || len(ancestor) != 2 {
 			t.Fatalf("basis-changes-requested notices = %#v to the root and %#v to the ancestor, want two each", root, ancestor)
 		}
-		for i, want := range []string{`"name the rollback path"`, `"and the restore path"`} {
+		for i, want := range []string{"name the rollback path", "and the restore path"} {
 			if root[i].Ref != "dispatch://LEGION-100/spec" || root[i].Version != 3 || root[i].Actor != "user:alice" ||
-				!strings.Contains(root[i].Reason, want) || !strings.Contains(root[i].Reason, "The step stays open.") {
-				t.Fatalf("the root's notice %d = %#v, want it naming version 3 of LEGION-100's document, the person and the reason %s", i, root[i], want)
+				root[i].Reason != want || root[i].Ancestor != basisSeedAncestor || root[i].RestingRoot != basisSeedRoot {
+				t.Fatalf("the root's notice %d = %#v, want it naming version 3 of LEGION-100's document, the person, the reason %q, the ancestor and the root", i, root[i], want)
 			}
-			if !strings.Contains(ancestor[i].Reason, "The step of LEGION-208 stays open.") || !strings.Contains(ancestor[i].Reason, want) {
-				t.Fatalf("the ancestor's notice %d = %#v, want it naming the root and the reason %s", i, ancestor[i], want)
+			if ancestor[i].RestingRoot != basisSeedRoot || ancestor[i].Ancestor != basisSeedAncestor || ancestor[i].Reason != want {
+				t.Fatalf("the ancestor's notice %d = %#v, want it naming the root, the ancestor and the reason %q", i, ancestor[i], want)
 			}
 		}
 		for _, kind := range []record.NoticeKind{"design-changes-requested", "basis-ended"} {
@@ -755,7 +777,6 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 	approvedAt := basisSeedApprovedAt.Add(24 * time.Hour)
 	reason := "name the rollback path"
 	closer := dispatch.Actor{Kind: "session", ID: "session-architect"}
-	const closedSentence = "session:session-architect closed approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec), as resolved, with no approval of that version."
 	for _, tc := range []struct {
 		name     string
 		approval dispatch.Approval
@@ -790,11 +811,13 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 				t.Fatalf("Dispatch was read for the document %d times, for the ancestor %d times and for the request %d times, want once, once and %d",
 					client.approvalReads[basisSeedDoc], client.issueReads[basisSeedAncestor], client.askReads["ask-100"], closes)
 			}
-			ended := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended")
-			if tc.closed && (len(ended) != 1 || !strings.Contains(ended[0].Reason, closedSentence) || ended[0].Actor != closer.Name()) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q, made by %s", ended, closedSentence, closer.Name())
+			ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
+			if tc.closed && (len(ended) != 1 || basisEndOf(ended[0]) != (texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}) ||
+				ended[0].Ask != "ask-100" || ended[0].Actor != closer.Name() || ended[0].Version != 4 || !namesBasisSeedAncestor(ended[0])) {
+				t.Fatalf("basis-ended notices = %#v, want one saying ask-100 was closed as resolved at version 4, about the ancestor %s and its document %s, made by %s",
+					ended, basisSeedAncestor, basisSeedAncestorRef, closer.Name())
 			}
-			if !tc.closed && slices.ContainsFunc(ended, func(n record.Notice) bool { return strings.Contains(n.Reason, "closed approval request") }) {
+			if !tc.closed && slices.ContainsFunc(ended, func(n record.Notice) bool { return n.EndedBy == texts.EndedByRequestClosed }) {
 				t.Fatalf("basis-ended notices = %#v, want none naming a close: the seed read none", ended)
 			}
 		})
@@ -808,9 +831,10 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 
 		rig.execute(basisSeedPending(1))
 
-		const sentence = "user:alice closed approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec), as answered, with no approval of that version."
-		if got := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended"); len(got) != 1 || got[0].Actor != "user:alice" || !strings.Contains(got[0].Reason, sentence) {
-			t.Fatalf("basis-ended notices = %#v, want one naming %q and actor user:alice", got, sentence)
+		if got := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded); len(got) != 1 || got[0].Actor != "user:alice" || got[0].Ask != "ask-100" || got[0].Version != 4 ||
+			!namesBasisSeedAncestor(got[0]) || basisEndOf(got[0]) != (texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "answered"}) {
+			t.Fatalf("basis-ended notices = %#v, want one saying user:alice closed ask-100 as answered at version 4, about the ancestor %s and its document %s",
+				got, basisSeedAncestor, basisSeedAncestorRef)
 		}
 	})
 
@@ -1091,9 +1115,9 @@ func TestAGateSeedTellsNoArchitectOfAnotherProject(t *testing.T) {
 	if gate := rig.gate(); !gate.OnBasis() || !record.GateOpen(gate) || gate.Basis.Issue != ancestor {
 		t.Fatalf("the spec step = %#v, want it open on %s's version 3", gate, ancestor)
 	}
-	if told := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-changes-requested"); len(told) != 1 || !strings.Contains(told[0].Reason, `"name the rollback path"`) ||
-		told[0].Ref != "dispatch://"+ancestor+"/spec" {
-		t.Fatalf("basis-changes-requested notices to the root's architect = %#v, want one naming %s's document and the reason", told, ancestor)
+	if told := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisChangesRequested); len(told) != 1 || told[0].Reason != reason ||
+		told[0].Ref != "dispatch://"+ancestor+"/spec" || told[0].Ancestor != ancestor || told[0].RestingRoot != basisSeedRoot {
+		t.Fatalf("basis-changes-requested notices to the root's architect = %#v, want one naming %s's document, %s, the root and the person's reason %q", told, ancestor, ancestor, reason)
 	}
 	if after := keyedBy(); after != before {
 		t.Fatalf("outbox rows keyed by %s = %d after the seed, %d before; want none queued", ancestor, after, before)

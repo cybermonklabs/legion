@@ -440,12 +440,12 @@ func render(gate *record.DesignGate, byRef map[string]record.DecisionMark) strin
 	return joined(named)
 }
 `},
-		{name: "a range over a map keyed by decisions that asks of each key", asks: []bool{true}, source: `
-func render(gate *record.DesignGate, told map[record.DecisionMark]bool) string {
+		{name: "a range over a map keyed by pointers to decisions that asks of each key", asks: []bool{true}, source: `
+func render(gate *record.DesignGate, told map[*record.DecisionMark]bool) string {
 	var named []string
 	for d, done := range told {
-		if !done && stands(gate, d) {
-			named = append(named, line(d))
+		if !done && stands(gate, *d) {
+			named = append(named, line(*d))
 		}
 	}
 	return joined(named)
@@ -544,8 +544,8 @@ func render(marks []record.DecisionMark) error {
 	return fmt.Errorf("owed %v", marks)
 }
 `},
-		{name: "a map keyed by decisions printed whole", renders: []string{"told"}, source: `
-func render(told map[record.DecisionMark]bool) string {
+		{name: "a map keyed by pointers to decisions printed whole", renders: []string{"told"}, source: `
+func render(told map[*record.DecisionMark]bool) string {
 	return fmt.Sprint(told)
 }
 `},

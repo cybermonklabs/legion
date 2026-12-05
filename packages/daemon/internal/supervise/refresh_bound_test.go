@@ -1555,7 +1555,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			err   error
 			retry time.Duration
 		}{
-			{"ErrSessionStore", runtime.ErrSessionStore, sessionStoreRetry},
+			{"ErrSessionStore", runtime.ErrSessionStore, SessionStoreRetry},
 			{"ErrAwaitingPodRound", runtime.ErrAwaitingPodRound, podRoundRetry},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

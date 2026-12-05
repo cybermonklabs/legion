@@ -146,8 +146,8 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 
 // A tester whose claim becomes ready holding only the daemon's own delivery of a relaunch's record
 // (supervise.Delivery.Relaunch) holds no task: that delivery carries no run, phase or entry, only
-// the sentence of what the relaunch ended. So it is queued its phase's resume task, as a claim
-// holding nothing is, rather than left with nothing to do once it has read that sentence.
+// the note of what the relaunch ended. So it is queued its phase's resume task, as a claim
+// holding nothing is, rather than left with nothing to do once it has read that note.
 func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -336,26 +336,4 @@ func noticeKindFailures(t *testing.T, pool *pgxpool.Pool, issue string) map[stri
 		failures[string(notice.Kind)] = notice.Failure
 	}
 	return failures
-}
-
-// noticeKindReasons is the reason of each kind of notice the outbox holds for issue.
-func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[string]string {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), "select payload->>'kind', coalesce(payload->>'reason', '') from outbox where kind = 'notice' and issue = $1", issue)
-	if err != nil {
-		t.Fatalf("read the notices of %s: %v", issue, err)
-	}
-	defer rows.Close()
-	reasons := map[string]string{}
-	for rows.Next() {
-		var kind, reason string
-		if err := rows.Scan(&kind, &reason); err != nil {
-			t.Fatalf("scan a notice of %s: %v", issue, err)
-		}
-		reasons[kind] = reason
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the notices of %s: %v", issue, err)
-	}
-	return reasons
 }

@@ -8,11 +8,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,8 +97,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 // same records, as a restart's does, and it opens no fact transaction, since the workflow reads it
 // as applied first. A refusal of the next generation is a new key, and is told. A refusal the store
 // made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
-// retirement the store refused over another delivery in the claim's row, whose reason says what the
-// store found.
+// retirement the store refused over another delivery in the claim's row (supervise.RuleOtherDelivery).
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
@@ -110,9 +109,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		sqlstate, constraint string
 		err                  error  // the refusal, nil for the one the SQLSTATE and the constraint make
 		architect            string // whose architect topic hears it; "" for none
-		// says and saysNot are words the notice's reason holds, and words it does not hold, beyond
-		// the words every row's reason holds.
-		says, saysNot []string
 	}{
 		{name: "a phase worker's claim", issue: "LEGION-1", role: claim.RoleImplementer, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
 		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint},
@@ -120,9 +116,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		{name: "a phase worker's claim the store refused in Go", issue: "LEGION-2", role: claim.RoleTester, constraint: supervise.RuleInt4Fit, architect: "LEGION-2"},
 		{name: "a phase worker's retirement the store refused over another delivery", issue: "LEGION-2", role: claim.RoleReviewer,
 			store: "RetireDelivery", constraint: supervise.RuleOtherDelivery, architect: "LEGION-2",
-			err:     fmt.Errorf("retire delivery delivery-1: the row holds delivery delivery-2: %w", supervise.ErrOtherDelivery),
-			says:    []string{"The store call was RetireDelivery.", "the claim's row holds another delivery than the one the daemon retired"},
-			saysNot: []string{"before it sent a statement"}},
+			err: fmt.Errorf("retire delivery delivery-1: the row holds delivery delivery-2: %w", supervise.ErrOtherDelivery)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -235,25 +229,10 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if !ok || notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role {
 				t.Fatalf("the controller was published %+v, want a claim-write-refused notice of the %s", told, tc.role)
 			}
-			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
-				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
-			if tc.sqlstate != "" {
-				says = append(says, "The SQLSTATE is "+tc.sqlstate)
-			} else {
-				says = append(says, "there is no SQLSTATE")
-			}
-			for _, words := range append(says, tc.says...) {
-				if !strings.Contains(notice.Reason, words) {
-					t.Errorf("the notice's reason does not say %q:\n%s", words, notice.Reason)
-				}
-			}
-			for _, words := range tc.saysNot {
-				if strings.Contains(notice.Reason, words) {
-					t.Errorf("the notice's reason says %q, which is not true of this refusal:\n%s", words, notice.Reason)
-				}
-			}
-			if addressed := strings.Contains(notice.Reason, "Architect:"); addressed != (tc.architect != "") {
-				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
+			if notice.Generation != 3 || notice.StoreCall != call || notice.StoredState != string(supervise.StateIdle) || notice.RefusedState != string(supervise.StateSuspended) ||
+				notice.SQLState != tc.sqlstate || notice.Constraint != tc.constraint || notice.Reason != "" {
+				t.Errorf("the notice carries %+v, want the %s's refusal at generation 3: %s, idle, suspended, SQLSTATE %q, constraint %q and no reason",
+					notice, tc.role, call, tc.sqlstate, tc.constraint)
 			}
 
 			// The next generation's refusal is a key of its own, which the new runtime tells.
@@ -351,21 +330,23 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if architects := refusedWriteNotices(t, rig.pool, record.OutboxKindNotice); architects != 1 {
 		t.Errorf("the outbox holds %d architect notices of the refusal, want 1", architects)
 	}
-	var reason string
-	if err := rig.pool.QueryRow(ctx, `select payload->>'reason' from outbox where kind = $1 and payload->>'kind' = $2`,
-		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
-		t.Fatalf("read the controller notice's reason: %v", err)
+	var payload []byte
+	if err := rig.pool.QueryRow(ctx, `select payload from outbox where kind = $1 and payload->>'kind' = $2`,
+		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&payload); err != nil {
+		t.Fatalf("read the controller notice: %v", err)
 	}
-	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
-		if !strings.Contains(reason, words) {
-			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
-		}
+	var told record.Notice
+	if err := json.Unmarshal(payload, &told); err != nil {
+		t.Fatalf("decode the controller notice %s: %v", payload, err)
 	}
-	// Each line the notice tells the controller to find is a line the refusal left in the log.
+	if told.Role != claim.RoleImplementer || told.Generation != 1 || told.StoreCall != "PutClaim" || told.StoredState != string(supervise.StateIdle) ||
+		told.RefusedState != string(supervise.StateSuspended) || told.SQLState != "23514" || told.Constraint != constraint || told.Reason != "" {
+		t.Errorf("the controller notice carries %+v, want the implementer's refusal at generation 1: PutClaim, idle, suspended, SQLSTATE 23514, constraint %s and no reason", told, constraint)
+	}
+	// Each line the refusal logs is in the log.
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {
-		if !strings.Contains(reason, strconv.Quote(line)) || len(loggedMessages(t, rig.logs.String(), line)) == 0 {
-			t.Errorf("the notice names the line %q: %t, and the log holds it: %t", line, strings.Contains(reason, strconv.Quote(line)),
-				len(loggedMessages(t, rig.logs.String(), line)) > 0)
+		if len(loggedMessages(t, rig.logs.String(), line)) == 0 {
+			t.Errorf("the log holds no line %q", line)
 		}
 	}
 

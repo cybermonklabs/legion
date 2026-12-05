@@ -36,7 +36,9 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	const (
 		tree     = "LEGION-208"
 		document = "artifact-208"
-		sentence = "A person approved version 2 of the primary document"
+		// approvalField is the line of the kept-decisions task that carries the person's approval of
+		// version 2 of the document (texts.KeptDecisionsRecord).
+		approvalField = "\napproved: 2\n"
 	)
 	gate := record.DesignGate{Issue: tree, Step: record.DesignStepSpec, ArtifactID: document, LatestVersion: 2}
 	approved := classify.ApplyDesignGateEvent(gate, classify.DesignGateApproved, 2, record.EventMark{Seq: 10})
@@ -86,9 +88,9 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 				Approved: 2, Latest: 3}}
 			task, kept := workflow.KeptDecisionsTask(workflow.KeptGates{tree: gates}, []record.DesignStep{record.DesignStepSpec},
 				tree, owed)
-			if named := strings.Contains(task, sentence); named != tc.named || (kept.Approved > 0) != tc.named {
+			if named := strings.Contains(task, approvalField); named != tc.named || (kept.Approved > 0) != tc.named {
 				t.Fatalf("the kept approval's task %q names %q = %t and keeps approval %d, want named %t",
-					task, sentence, named, kept.Approved, tc.named)
+					task, approvalField, named, kept.Approved, tc.named)
 			}
 			if word := workflow.StepApprovalStands(gates, record.DesignStepSpec, document, 2, true); word != tc.word {
 				t.Fatalf("the news asks the predicate of the item and hears %t, want %t, as the kept approval hears it", word, tc.word)

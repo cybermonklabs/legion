@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -678,7 +677,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				told := noticesOf(t, pool, "LEGION-209", record.OwnerStepNotice)
 				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
 				if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting ||
-					!strings.Contains(told[0].Reason, "LEGION-209") {
+					!hasLines(told[0].Reason, "kind: phase-assignment", "issue: LEGION-209", "phase: accepting") {
 					t.Fatalf("the move into accepting told %+v, want one owner-step on LEGION-209 of run %+v with the acceptance's task", told, want)
 				}
 				if above := noticesOf(t, pool, "LEGION-208", record.OwnerStepNotice); len(above) != 0 {

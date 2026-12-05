@@ -1,8 +1,8 @@
 package workflow
 
 import (
+	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,14 +34,9 @@ func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 	queued := issueOutboxKinds(t, rig, waitRoot)
 	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 20, ResultID: "result-9", Check: "c-after", Verdict: "fail"})
 	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 21, ResultID: "result-10", Check: "c-after", Verdict: "pass"})
-	told := closedCheckFailedReasons(t, rig, waitRoot)
-	if len(told) != 1 {
-		t.Fatalf("closed-check-failed notices of %s = %q, want one for the fail after its close on its checks", waitRoot, told)
-	}
-	for _, name := range []string{waitRoot, "c-after", "result-9"} {
-		if !strings.Contains(told[0], name) {
-			t.Fatalf("the notice %q does not name %s", told[0], name)
-		}
+	told := closedCheckFailedNotices(t, rig, waitRoot)
+	if len(told) != 1 || told[0].Issue != waitRoot || told[0].Check != "c-after" || told[0].Result != "result-9" {
+		t.Fatalf("closed-check-failed notices of %s = %+v, want one naming the issue, c-after and result-9", waitRoot, told)
 	}
 	rig.stands(waitRoot, phase.Done, "done")
 	if got, want := issueOutboxKinds(t, rig, waitRoot), append(slices.Clone(queued), "controller_notice"); !slices.Equal(got, want) {
@@ -50,8 +45,8 @@ func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 
 	queued = issueOutboxKinds(t, rig, closedBefore)
 	rig.fact(intake.DispatchResultChanged{Key: closedBefore, Seq: 5, ResultID: "result-11", Check: "c-after", Verdict: "fail"})
-	if told := closedCheckFailedReasons(t, rig, closedBefore); len(told) != 0 {
-		t.Fatalf("closed-check-failed notices of %s = %q, want none: an earlier release closed it, not its checks", closedBefore, told)
+	if told := closedCheckFailedNotices(t, rig, closedBefore); len(told) != 0 {
+		t.Fatalf("closed-check-failed notices of %s = %+v, want none: an earlier release closed it, not its checks", closedBefore, told)
 	}
 	rig.stands(closedBefore, phase.Done, "done")
 	if got := issueOutboxKinds(t, rig, closedBefore); !slices.Equal(got, queued) {
@@ -65,9 +60,18 @@ func issueOutboxKinds(t *testing.T, rig *waitRig, issue string) []string {
 	return outboxStrings(t, rig.pool, "select kind from outbox where issue = $1 order by id", issue)
 }
 
-// closedCheckFailedReasons is the reason of each closed-check-failed controller notice of issue.
-func closedCheckFailedReasons(t *testing.T, rig *waitRig, issue string) []string {
+// closedCheckFailedNotices is each closed-check-failed controller notice of issue.
+func closedCheckFailedNotices(t *testing.T, rig *waitRig, issue string) []record.ControllerNotice {
 	t.Helper()
-	return outboxStrings(t, rig.pool, "select payload->>'reason' from outbox where kind = 'controller_notice' and payload->>'kind' = '"+
+	payloads := outboxStrings(t, rig.pool, "select payload::text from outbox where kind = 'controller_notice' and payload->>'kind' = '"+
 		string(record.ClosedCheckFailedNotice)+"' and issue = $1 order by id", issue)
+	var notices []record.ControllerNotice
+	for _, payload := range payloads {
+		var notice record.ControllerNotice
+		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+			t.Fatal(err)
+		}
+		notices = append(notices, notice)
+	}
+	return notices
 }

@@ -178,7 +178,15 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
 		return
 	}
-	given, ok := s.planAt(w, r, artifactID, dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug), req.Version, req.Issue)
+	// The reference of the document, as a reference to one of its blocks names it, is the link a
+	// plan-not-taken notice gives the version by (record.PlanVersion.Document, workflow's
+	// namedOnce), so the version keeps it. It names req.Issue because a plan is a document of the
+	// issue it is given for: documentOfIssue and planAt refuse a document of another issue
+	// (ARTIFACT_NOT_ON_ISSUE). And it names the document by its slug, which Dispatch's approval
+	// gives and no later reader has, because Dispatch's server resolves a reference by slug or by
+	// file name and never by the artifact id (dispatch.DocumentRef).
+	document := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
+	given, ok := s.planAt(w, r, artifactID, document, req.Version, req.Issue)
 	if !ok {
 		return
 	}
@@ -194,7 +202,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Document: document}) {
 		return
 	}
 	running, err := s.runningAt(r.Context(), req.Issue, generation)

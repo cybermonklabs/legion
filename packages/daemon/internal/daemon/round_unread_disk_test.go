@@ -18,8 +18,10 @@ package daemon
 // unpushed; on main the round's read decides nothing (replacePodForRound).
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 const (
@@ -60,7 +63,9 @@ func (r *podUpdateRig) workspaceReads() int {
 	return len(r.rt.CallsOf("WorkspaceWork")) + len(r.rt.CallsOf("PodWorkspaceWork"))
 }
 
-// architectNotices is every notice of kind to the issue's architect that the outbox holds.
+// architectNotices is every notice of kind that the outbox holds for the issue's architect: a
+// notice of the kinds this helper reads names no role of its reader, and the list gives it to the
+// architect (and the controller).
 func (r *podUpdateRig) architectNotices(kind record.NoticeKind) []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice
@@ -69,27 +74,29 @@ func (r *podUpdateRig) architectNotices(kind record.NoticeKind) []record.Notice 
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
 			r.t.Fatalf("decode notice %d: %v", row.ID, err)
 		}
-		if notice.Kind == kind && notice.Role == claim.RoleArchitect {
+		if notice.Kind == kind {
 			notices = append(notices, notice)
 		}
 	}
 	return notices
 }
 
-// roleMessagesTo is the body of every role message to role's claim that the outbox holds.
+// roleMessagesTo is the text of every role message to role's claim that the outbox holds: its
+// body for a message written as words, and the JSON of its record's fields for a message of a
+// kind on the list, which holds each fact the record states.
 func (r *podUpdateRig) roleMessagesTo(role claim.Role) []string {
 	r.t.Helper()
-	var bodies []string
+	var words []string
 	for _, row := range r.rows(record.OutboxKindRoleMessage) {
 		var message record.RoleMessage
 		if err := json.Unmarshal(row.Payload, &message); err != nil {
 			r.t.Fatalf("decode role message %d: %v", row.ID, err)
 		}
 		if message.Role == string(r.tokens[role]) {
-			bodies = append(bodies, message.Body)
+			words = append(words, cmp.Or(message.Body, string(message.Fields)))
 		}
 	}
-	return bodies
+	return words
 }
 
 // keptReason is the reason of the issue's decline row ("" where none stands), and the pod it names.
@@ -220,7 +227,8 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
 		}
 		told := rig.architectNotices(record.WorkspaceKeptNotice)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, passedOverCommit) || !strings.Contains(told[0].Reason, string(supervise.StateFailed)) {
+		if len(told) != 1 || !slices.Contains(told[0].CommitIDs, passedOverCommit) ||
+			!slices.ContainsFunc(told[0].Claims, func(c texts.ClaimState) bool { return c.State == string(supervise.StateFailed) }) {
 			t.Fatalf("the architect was told %+v, want one workspace-kept notice naming the commit %s and the failed tester", told, passedOverCommit)
 		}
 		if messages := rig.roleMessagesTo(claim.RoleImplementer); len(messages) != 0 {
@@ -289,7 +297,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the pod's launcher was asked to read %+v, want the issue's workspace once", reads)
 		}
 		told := rig.architectNotices(record.WorkspaceKeptNotice)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, passedOverCommit) {
+		if len(told) != 1 || !slices.Contains(told[0].CommitIDs, passedOverCommit) {
 			t.Fatalf("the architect was told %+v, want one workspace-kept notice naming the commit %s", told, passedOverCommit)
 		}
 		for range roundSweeps {
@@ -327,7 +335,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 		rig.roundEndsKept("at the launch over a workspace that holds an unpushed commit", launching, claim.RoleImplementer, claim.RoleReviewer)
 		told := rig.architectNotices(record.WorkspaceKeptNotice)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, passedOverCommit) {
+		if len(told) != 1 || !slices.Contains(told[0].CommitIDs, passedOverCommit) {
 			t.Fatalf("the architect was told %+v, want one workspace-kept notice naming the commit %s", told, passedOverCommit)
 		}
 	})

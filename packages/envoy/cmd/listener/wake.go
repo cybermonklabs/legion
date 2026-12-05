@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,7 +30,8 @@ const (
 	// and reaches that session on its sender's next attempt. The sweep raises it again while a copy
 	// the listener kept on the role's lane has at least twenty minutes of its hour left and no live
 	// session holds the role, at most once for each role in each roleWakeInterval across every
-	// listener (publishSweptRoleWake).
+	// listener (publishSweptRoleWake). A message at urgency low with no sender raises it on neither
+	// path (wakesItsRole).
 	wakeKindRole = "role_message"
 	// wakeKindAgent is a message sent to the agent subject of a session that has no record, which
 	// no daemon took (handOffToLegion): an Envoy direct message, or a person's answer, comment or
@@ -298,9 +300,9 @@ func newWakeReporter(lifetime context.Context, client *bus.Client) *wakeReporter
 }
 
 // report publishes one report off the caller's path. The caller is writing a 404 the report
-// owes nothing, and every role send that no holder and no daemon took raises one — including
-// the common case where no daemon holds a released claim of that role at all — so publishing it
-// inline would put the report's retries in front of each of those 404s.
+// owes nothing, and almost every role send that no holder and no daemon took raises one
+// (wakesItsRole) — including the common case where no daemon holds a released claim of that role
+// at all — so publishing it inline would put the report's retries in front of each of those 404s.
 func (r *wakeReporter) report(logger *logging.Logger, report wakeReport) {
 	if r == nil || r.client == nil {
 		return
@@ -327,6 +329,24 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 		return
 	}
 	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role})
+}
+
+// wakesItsRole reports whether item raises a wake: the wake report of a role that no live session
+// holds, and of a session that follows item's topic. Every message does, apart from one at urgency
+// low that has no sender: it names no source_session and carries no sender stamp. That is how the
+// Legion daemon sends a text its reader can act on at its next turn, and such a text brings no
+// released pod back: the daemon names no session, and publishes under the shared listener bearer,
+// which proves none. A caller other than the daemon that sends low with no session and no broker
+// token gets no wake either.
+// The session a broker token proved is the sender of a message whose body names none, and the
+// route stamps it on the envelope as the sender (messageSender, senderStamp), so a low message
+// from an agent session still wakes the role, whether its body names its session or not. The
+// publish route (roleSend.noHolder), the sweep (keptLaneWakesItsRole) and the followed-topic wake
+// (reportFollowedWakes) all ask it, and the kept copy carries the stamp, so a kept copy of the
+// daemon's text wakes nothing later either and a session's kept copy wakes its role on the sweep.
+// The session is read trimmed, as the route's own check of it is (sessionNotBound).
+func wakesItsRole(item contracts.Envelope) bool {
+	return item.Urgency != "low" || item.Sender != nil || strings.TrimSpace(item.SourceSession) != ""
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent

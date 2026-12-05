@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -289,11 +291,20 @@ func retroStart(t *testing.T, issue record.Issue, role claim.Role, run uint64, i
 	return row
 }
 
-// retroTaskLine is the opening of the retro's task on issue (workflow's taskOpening at the retro):
-// its working copy line, which names the branch alone where the engine places no working copy
-// (workflow.Config.WorkspaceDir), and after the line break that ends it the continue line.
+// retroTaskLine is the opening of the retro's task on issue, a phase-assignment record
+// (texts.PhaseAssignmentRecord): its kind, issue, title and phase lines, and its branch line,
+// which names the branch alone where the engine places no working copy
+// (workflow.Config.WorkspaceDir).
 func retroTaskLine(issue record.Issue) string {
-	return fmt.Sprintf("Working copy: branch %s.\nContinue %s. Issue: %s. Phase: retro.", claim.IssueBranch(issue.Key), issue.Title, issue.Key)
+	return fmt.Sprintf("kind: %s\nissue: %s\ntitle: %s\nphase: retro\nbranch: %s\n", texts.PhaseAssignment, issue.Key, issue.Title, claim.IssueBranch(issue.Key))
+}
+
+// opensAsTheRetroTask says whether task opens with the retro's task line on issue (retroTaskLine)
+// and names no working directory: an earlier release's line named the branch alone ("Working copy: branch %s."),
+// and the field that follows the branch line is the directory.
+func opensAsTheRetroTask(task string, issue record.Issue) bool {
+	_, named := testfield.Fields(task)["directory"]
+	return strings.HasPrefix(task, retroTaskLine(issue)) && !named
 }
 
 // heldRetroTask fails unless machine's claim holds the task start row id delivers: the row's own
@@ -303,7 +314,7 @@ func heldRetroTask(t *testing.T, machine *supervise.Machine, id int64, issue rec
 	t.Helper()
 	p := machine.Claim().Pending
 	if p == nil || p.ID != fmt.Sprintf("outbox:%d", id) || p.Phase != "" || p.Generation != issue.Generation ||
-		p.RetroRun != supervise.RetroRun(run) || !strings.HasPrefix(p.Task, retroTaskLine(issue)) {
+		p.RetroRun != supervise.RetroRun(run) || !opensAsTheRetroTask(p.Task, issue) {
 		t.Fatalf("the agent's pending delivery = %+v, want the retro's task under outbox:%d with no phase at generation %d, carrying run %d",
 			p, id, issue.Generation, run)
 	}
@@ -1006,7 +1017,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 	p := held.Pending
 	if p == nil || p.ID == implementing.ID || p.RetroRun != 1 || p.Phase != "" || !p.ConfirmedAt.IsZero() ||
-		!strings.HasPrefix(p.Task, retroTaskLine(issue)) {
+		!opensAsTheRetroTask(p.Task, issue) {
 		t.Fatalf("the implementer's pending delivery after the close = %+v, want the retro's task of run 1, of no phase, queued unconfirmed behind the running turn", p)
 	}
 
@@ -1024,8 +1035,9 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 // next run and ends that retro, stopped by the todo (workflow's EndOpenRetro), and it stops no
 // claim of the child. The task waits in either of two windows: for the ready of the process the retro's start
 // resumed, or behind a turn of the agent's own. When the window ends the task is dropped rather
-// than sent (workflowRuntime.retroAfterCloseHolds): its text says the issue is closed and the
-// retro moves it nowhere, which the todo made false, and the report it asks for would be refused.
+// than sent (workflowRuntime.retroAfterCloseHolds): its record names closed: true, an issue that is
+// closed and a retro that moves it nowhere, which the todo made false, and the retro's report would
+// be refused.
 // No prompt reaches the agent, and the claim, in memory and in the store, holds no task, free for
 // the new run's.
 func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
@@ -1425,7 +1437,7 @@ func wakeRetroAgent(t *testing.T, rig *idleRig, closed record.Issue, run uint64)
 		t.Fatalf("take the role message's wake = %t, %v; want it taken", taken, err)
 	}
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree,
-		Role: claim.RoleImplementer, Generation: closed.Generation, Task: workflow.WakeTask(pods.WakeRoleMessage, string(rig.token), workflow.StoppedByRelease),
+		Role: claim.RoleImplementer, Generation: closed.Generation, Task: workflow.WakeTask(closed.Key, pods.WakeRoleMessage, string(rig.token), workflow.StoppedByRelease),
 		WakeKind: pods.WakeRoleMessage, WakeDetail: string(rig.token), RetroRun: run}, time.Now().UTC()))
 }
 
@@ -1597,7 +1609,7 @@ func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
 			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
-			dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
+			dropped := workflow.WakeTask(root.Key, pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
 			resume, err := r.runner.releaseResume(root.Key, root.Tree)(claim.RoleArchitect,
 				store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration},
 				store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})

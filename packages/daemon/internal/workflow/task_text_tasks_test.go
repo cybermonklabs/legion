@@ -266,8 +266,16 @@ func TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession(t *testing
 	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held)
 
 	holdsText(t, "fresh implementer of a", sent, aNow, aWas)
-	if lines := daemonsLines(t, "fresh implementer of a", sent, aNow); lines != daemonsLines(t, "stored implementer of a", held, aWas) {
-		t.Fatalf("the fresh agent's task opens %q, want the lines a's step was composed with, %q", lines, daemonsLines(t, "stored implementer of a", held, aWas))
+	beforeBlock := func(who, task string) string {
+		t.Helper()
+		block, ok := taskTextBlock(task)
+		if !ok {
+			t.Fatalf("the %s's task %q holds no task_text block", who, task)
+		}
+		return task[:block.Start]
+	}
+	if lines := beforeBlock("fresh implementer of a", sent); lines != beforeBlock("stored implementer of a", held) {
+		t.Fatalf("the fresh agent's task opens %q, want the lines a's step was composed with, %q", lines, beforeBlock("stored implementer of a", held))
 	}
 }
 

@@ -30,7 +30,7 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.settleNews"}: {calls: 3, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/daemon/design_news.go", fn: "outbox.newsForStart"}: {calls: 1, tests: []string{
+	{file: "internal/daemon/design_news.go", fn: "outbox.newsForStart"}: {calls: 2, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.owedToClaim"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone",
@@ -39,7 +39,7 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded"}},
 	{file: "internal/daemon/design_news.go", fn: "workflowRuntime.queueOwedDesignNews"}: {calls: 1, tests: []string{
 		"TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther"}},
-	{file: "internal/daemon/design_news_send.go", fn: "renderNews"}: {calls: 1, tests: []string{
+	{file: "internal/daemon/design_news_send.go", fn: "workflowRuntime.designNews"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestARetriedAgentCarriesItsNews"}},
 	{file: "internal/daemon/design_news_send.go", fn: "readNewsTree"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestARetriedAgentCarriesItsNews"}},

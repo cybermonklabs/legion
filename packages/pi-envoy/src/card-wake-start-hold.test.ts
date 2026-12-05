@@ -5,8 +5,6 @@ import {
   type CardWakeHarness,
   cardWakeHarness,
   followUp,
-  oneCard,
-  twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
 import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
@@ -78,7 +76,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
 
     host.startTurn();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(twoCards)]);
+    expect(host.sent).toEqual([wakeMessage(2)]);
     await phaseOver(host, 1);
   });
 
@@ -99,7 +97,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     // The read at the cap ends the hold with no fact behind it, and sends the one wake.
     host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
     await phaseOver(host, 1);
   });
 
@@ -111,7 +109,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     expect(host.sent).toEqual([]);
     host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
     await phaseOver(host, 1);
   });
 
@@ -125,7 +123,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     host.clearMark();
     host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
     await phaseOver(host, 1);
   });
 
@@ -145,7 +143,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     host.setIdle(true);
     host.end();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
     await phaseOver(host, 1);
   });
 

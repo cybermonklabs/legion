@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -37,9 +38,15 @@ type keptRoleMessage struct {
 	// after names the moment the message's hour runs from: "the hook fired", "the phase ended".
 	after string
 	// took names the message in the hour's clause: "it", "the message".
-	took    string
-	role    claim.Role
-	message string
+	took string
+	role claim.Role
+	// summary is the line the publish goes under, message what it carries, and urgency the urgency
+	// it goes at: the kind's summary (`<kind> on <KEY>`) and the urgency the list gives that kind
+	// for the role. A hook prompt carries its text (record.HookPrompt.Message, as R8 keeps it), and
+	// a phase-ended message its record (record.PhaseEnded.Record).
+	summary string
+	message any
+	urgency texts.Urgency
 	// kept is the Info line logged, with fields, when a listener keeps the message for the role's
 	// next holder.
 	kept   string
@@ -48,13 +55,19 @@ type keptRoleMessage struct {
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
 // (keptRoleMessageEnded): why is the clause that says why no session of its role will be handed
-// it, which each executor words its end with. For a hook prompt it is a failure no retry repairs
-// (permanentRefusal), and the row is finished with the message on the issue that carries why
-// (finishRefused, record.HookPrompt.Undelivered); a phase-ended message logs it and ends its row.
+// it, which each executor words its end with, and end, claimState and since are the same end as
+// facts (texts.HookPromptUndeliveredRecord): which end it is (a texts.Undelivered word), the
+// claim's state where the claim ended, and the moment the hour was counted from where it passed.
+// For a hook prompt it is a failure no retry repairs (permanentRefusal), and the row is finished
+// with the message on the issue that carries why (finishRefused, record.HookPrompt.Undelivered); a
+// phase-ended message logs it and ends its row.
 type keptRoleMessageUndelivered struct {
-	what  string
-	why   string
-	cause error
+	what       string
+	why        string
+	end        string
+	claimState string
+	since      time.Time
+	cause      error
 }
 
 func (e *keptRoleMessageUndelivered) Error() string {
@@ -97,8 +110,9 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 	start := row.CreatedAt
 	if wake.machine != nil {
 		if supervise.FailedOrRetired(wake.view.State) {
-			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
+			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing, end: texts.UndeliveredClaimEnded,
+				claimState: string(wake.view.State),
+				why:        fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
 		}
 		coming, err := r.wakeComing(ctx, row.Issue, wake)
 		if err != nil || coming {
@@ -109,7 +123,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 		}
 	}
 	if r.now().Sub(start) >= keptRoleMessageHoldBound {
-		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
+		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after}, end: texts.UndeliveredHourPassed, since: start,
 			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
 	}
 	return nil, nil
@@ -201,7 +215,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	} else if waits {
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.summary, m.message, m.urgency, record.OutboxKey(row.ID))
 	switch {
 	case err == nil:
 		if keeps {

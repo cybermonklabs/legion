@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -600,11 +601,11 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 		t.Fatalf("%s after alice's review stands in %s waiting on %+v, want it resumed at admitted", root, got.Phase, got.Awaiting)
 	}
 	resumed := architectRow(t, pool, root)
-	const revise = "A person requested changes to your"
+	const reason = "name the rollback path"
 	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByChanges ||
-		!strings.Contains(resumed.EntryTask, revise) || !strings.Contains(resumed.EntryTask, "name the rollback path") {
+		!hasLines(resumed.EntryTask, "act: changes_requested") || !strings.Contains(resumed.EntryTask, reason) {
 		t.Fatalf("the architect row of %s after the resume = entry %d carrying %q, keeping the wait %+v; want entry %d asking for alice's "+
-			"revision and keeping the changes request's wait, or this case proves nothing", root, resumed.Entry, resumed.EntryTask,
+			"revision (act: changes_requested, with her reason) and keeping the changes request's wait, or this case proves nothing", root, resumed.Entry, resumed.EntryTask,
 			resumed.EntryAwaiting, seededEntry+1)
 	}
 	answered := *resumed.EntryAwaiting
@@ -627,14 +628,14 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	}
 	sent := startText(t, pool, root, config.DesignGateRootIssues, starts[0])
 	t.Logf("the sweep's start of %s, rendered as its send renders it: %q", root, sent)
-	for _, superseded := range []string{revise, "Read the review, and revise", "name the rollback path"} {
+	for _, superseded := range []string{"<reason>", reason} {
 		if strings.Contains(sent, superseded) {
 			t.Errorf("the task sent again for entry %d is %q; it holds %q, a revision alice's approval of version 4 answered after her review",
 				resumed.Entry, sent, superseded)
 		}
 	}
-	for _, want := range []string{"was approved at version 4 after it", "asks for no revision now", workflow.DesignApprovedWake} {
-		if !strings.Contains(sent, want) {
+	for _, want := range []string{"act: changes_requested", "later_approval: 4", "gate_open: true", texts.DesignApprovedWake} {
+		if !hasLines(sent, want) {
 			t.Errorf("the task sent again for entry %d is %q; it does not say %q, which the resume says of the record as it stands now",
 				resumed.Entry, sent, want)
 		}
@@ -645,30 +646,19 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 // and the task the sweep sends it names the phase it stands in now and the run that hand-over
 // carried it into (dispatch://INFRA-2614 R3, R5). The record holds no fact that says the root
 // still stands in the phase that came with it — the hand-over row names no phase
-// (workflow.ArchitectCarried) — so the task says what holds of a root in its carried phase and
-// of one that has moved on in that same run, and never that the phase it stands in is the one
-// the carry put it in. The gate clause is the hand-over row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with no gate.
+// (workflow.ArchitectCarried) — so the task's phase is the one it stands in, whether that is the
+// phase that came with it or one it has moved on to in that same run. The gate is the hand-over
+// row's own (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was
+// reopened in its linger comes with no gate.
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		stands      phase.Phase
 		gateCarried bool
-		says        string
 	}{
-		{
-			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
-		},
-		{
-			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
-		},
-		{
-			name: "a phase of that run it has moved on to, with no gate carried", stands: phase.Testing,
-			says: "stands in testing, in the run a hand-over carried it into, and that hand-over brought no design gate.",
-		},
+		{name: "the phase that came with it", stands: phase.Implementing, gateCarried: true},
+		{name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true},
+		{name: "a phase of that run it has moved on to, with no gate carried", stands: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -685,12 +675,8 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 				t.Fatalf("the architect starts of %s = %+v, want the one carrying the work of entry %d: a carried root is inside "+
 					"the reach in every phase of the run that carried it", root, starts, seededEntry)
 			}
-			if !strings.Contains(starts[0].task, tc.says) {
-				t.Fatalf("the task sent to %s = %q, want it to say %q", root, starts[0].task, tc.says)
-			}
-			if strings.Contains(starts[0].task, "the phase a hand-over carried it in at") {
-				t.Fatalf("the task sent to %s = %q; it names the phase it stands in as the phase the hand-over carried it in at, "+
-					"which the record does not say", root, starts[0].task)
+			if want := []string{workflow.ArchitectCarriedPhaseLabel, "phase: " + string(tc.stands), fmt.Sprintf("gate_carried: %t", tc.gateCarried)}; !hasLines(starts[0].task, want...) {
+				t.Fatalf("the task sent to %s = %q, want the lines %q", root, starts[0].task, want)
 			}
 		})
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -46,14 +47,14 @@ type holderPublisher struct {
 	kept      []outboxPublish
 }
 
-func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	published := outboxPublish{topic: topic, message: message, key: key, payload: payload}
+func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (string, error) {
+	published := outboxPublish{topic: topic, message: message, key: key, payload: payload, urgency: urgency}
 	_, err := p.answer(&published)
 	return published.holder, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: true})
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (bool, error) {
+	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: payload, urgency: urgency, keep: true})
 }
 
 // answer is the one body of both publishes: whether the listener kept the message, and its
@@ -1009,7 +1010,7 @@ func (l *lapsingCatchUp) toldOnce(t *testing.T) {
 	t.Helper()
 	var told int
 	for _, published := range l.publisher.published() {
-		if notice, ok := published.payload.(record.Notice); ok && notice.CatchUp != nil && strings.Contains(notice.CatchUp.Decided, lapsingAsk) {
+		if notice, ok := published.payload.(record.Notice); ok && notice.CatchUp != nil && slices.Contains(keptRefsOf(notice.CatchUp.Kept), lapsingAsk) {
 			told++
 		}
 	}

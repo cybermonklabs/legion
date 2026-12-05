@@ -711,11 +711,12 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 // A forget through a launcher that has not said it can look a session up by its id says why in
 // every text a reader meets it in: the message on the issue, the notice its architect is
 // published, with the one-line message it is published with, the fresh agent's own prompt (its
-// addressing, which the daemon builds; the role's prompt files use the word "lost" in other
-// senses), and the reason the claim keeps with the session it abandoned. Each names the session,
-// the pod's launcher and Oh My Pi's resume of the session by its id, and none says the session
-// was lost or that no store holds it: the session was not looked up, and a store may hold it
-// still (state-table row 7). The controller is published nothing of it (#4065).
+// addressing, which the daemon builds), and the reason the claim keeps with the session it
+// abandoned. Each names the session, the pod's launcher and Oh My Pi's resume of the session by
+// its id, and none says the session was lost or that no store holds it: the session was not
+// looked up, and a store may hold it still (state-table row 7). The notice states its facts as
+// fields and no sentence: its kind, session-forgotten, is why, its session field names the
+// session, and no field of it says lost. The controller is published nothing of it (#4065).
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
@@ -770,7 +771,17 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 		for _, fault := range forbiddenIn(string(notice.Kind)) {
 			t.Errorf("the kind of the notice to %s, %q, %s", to.who, notice.Kind, fault)
 		}
-		texts = append(texts, text{"the reason of the notice to " + to.who, notice.Reason})
+		if notice.Session != olderLauncherSession || notice.Reason != "" || notice.Detail != "" {
+			t.Errorf("the notice to %s names the session %q, with the reason %q and the detail %q; want %s as its session field and no sentence of the daemon's",
+				to.who, notice.Session, notice.Reason, notice.Detail, olderLauncherSession)
+		}
+		payload, err := json.Marshal(notice)
+		if err != nil {
+			t.Fatalf("encode the notice to %s: %v", to.who, err)
+		}
+		for _, fault := range forbiddenIn(string(payload)) {
+			t.Errorf("the notice to %s, %s, %s", to.who, payload, fault)
+		}
 	}
 	texts = append(texts,
 		text{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},

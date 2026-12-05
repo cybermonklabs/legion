@@ -1884,10 +1884,9 @@ describe("EnvoyClient", () => {
       expect(session.told).toEqual([UNRECORDED]);
       expect(session.kinds).toEqual(["unrecorded"]);
       const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
-      expect(notice).toContain("This session's registration is not recorded for certain");
-      // The refusal rows below show both words in the notice of a refused registration.
-      expect(notice).not.toContain("no durable consumer");
-      expect(notice).not.toContain("receives none");
+      expect(notice).toContain("outage: unrecorded");
+      // The refusal rows below show the outage a refused registration's notice names instead.
+      expect(notice).not.toContain("outage: refused");
     });
 
     // The listener's own refusals of a registration's consumer, each a 503 that names its reason
@@ -1920,8 +1919,7 @@ describe("EnvoyClient", () => {
           kind: "refused",
           why: session.told[0] ?? "",
         });
-        expect(refusedNotice).toContain("no durable consumer");
-        expect(refusedNotice).toContain("receives none");
+        expect(refusedNotice).toContain("outage: refused");
       }
     );
 

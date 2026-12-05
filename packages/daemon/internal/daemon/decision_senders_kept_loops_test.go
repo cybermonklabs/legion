@@ -102,8 +102,15 @@ type keptLoopName struct{ fn, clause string }
 // neither, and a row whose loop came to ask, changed its clause or went is taken out
 // (unaskedKeptLoops).
 var keptLoopReaders = map[keptLoopName]string{
-	{senderModule + "workflow.ParkedDecisionTask", "for _, d := range decisions"}: "it turns each unclaimed row into its mark " +
-		"(record.ParkedDecision.Mark), the list ForgetSuperseded and KeptDecisionsTask each ask of in a loop of their own, and renders nothing",
+	{senderModule + "workflow.keptOwed", "for _, d := range decisions"}: "it turns each unclaimed row into its mark " +
+		"(record.ParkedDecision.Mark), the list ForgetSuperseded and keptStanding each ask of in a loop of their own, and renders nothing",
+	{senderModule + "workflow.KeptDecisionsOf", "for _, mark := range kept.Decisions"}: "it writes each decision into the " +
+		"kept-decisions record, and every caller hands it the part of the list keptStanding asked of just before " +
+		"(KeptDecisionsTask, which ParkedDecisionTask calls with what keptOwed left standing), so it names no decision nobody asked about",
+	{senderModule + "workflow.keptBound", "for _, mark := range decisions"}: "it counts the decisions that carry words, to pick the " +
+		"bound KeptDecisionsOf and keptFacts cut each decision's words to, and renders nothing: the list is the one keptStanding asked of",
+	{senderModule + "workflow.keptFacts", "for i, mark := range kept.Decisions"}: "it writes each decision into the catch-up's kept " +
+		"facts, and QueueCatchUp hands it the list keptOwed returned, which keptStanding asked of just before",
 	{senderModule + "workflow.ReadKeptGates", "for _, d := range owed.Decisions"}: "it collects the issue each decision was made on, " +
 		"to read their gates in one read (record.Store.Gates), and renders nothing",
 	{"(*" + senderModule + "workflow.Engine).warnKeptDecisionsOfAClosedTree", "for _, decision := range kept"}: "it writes each " +

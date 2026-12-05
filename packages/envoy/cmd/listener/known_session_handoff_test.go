@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -129,6 +130,58 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 	notAnswering.requireAnswer(t, "a send to the stopped Legion agent of a project that said answering: false", sessionStateStopped, session.Gone)
 	requireHandoffs(1, "the send to a project that does not answer")
 	requireStored(2, "the send to a project that does not answer")
+}
+
+// A send that is handed off to a stopped Legion agent's daemon names its sender as the send would
+// have named it on delivery (messageSender): the session the sender's broker token proved, where
+// the body names no source_session, so the card the agent reads names whom to answer. The control
+// is a send with no broker token, whose hand-off names the body's source_session.
+func TestAHandedOffSendNamesTheSessionItsBrokerTokenProved(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	const (
+		agent       = "ses_known_stopped_stamp"
+		tokenSender = "ses_token_proved_sender"
+	)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	rig.register(t, agent, nil)
+	rig.stop(t, agent)
+	rig.record(t, agent)
+	stampOf := func(after string) string {
+		t.Helper()
+		_, data := handoffs(t, rig.harness.client, agent)
+		var envelope struct {
+			Sender *struct {
+				SessionID string `json:"session_id"`
+			} `json:"sender"`
+		}
+		if err := json.Unmarshal(decodeHandoff(t, data).Envelope, &envelope); err != nil {
+			t.Fatalf("decode the envelope of the hand-off after %s: %v", after, err)
+		}
+		if envelope.Sender == nil {
+			return ""
+		}
+		return envelope.Sender.SessionID
+	}
+
+	control := rig.send(t, agent, nil)
+	if control.status != http.StatusOK || control.Recipient != agent {
+		t.Fatalf("control: a send with no broker token to the stopped agent: status %d, body %s; want 200 handed off", control.status, control.raw)
+	}
+	if got := stampOf("the control"); got != sendStateSender {
+		t.Fatalf("control: the handed-off send names sender %q, want the body's source_session %q", got, sendStateSender)
+	}
+
+	request := sendRequest(t, agent, map[string]any{"source_session": "", "idempotency_key": "stamp-by-token"})
+	request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: tokenSender, Person: "ada@example.com"}))
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("a broker-token send with no source_session to the stopped agent: status %d, body %s; want 200 handed off", recorder.Code, recorder.Body.String())
+	}
+	if got := stampOf("the broker-token send"); got != tokenSender {
+		t.Fatalf("the handed-off broker-token send names sender %q, want the session its token proved, %q", got, tokenSender)
+	}
 }
 
 // markedSendAnswer is one marked send's answer as the tests below read it: the status and raw

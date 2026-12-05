@@ -177,14 +177,37 @@ const lookIDOutboxSweep = time.Second
 // task that must not come.
 const lookIDQuietSends = 3
 
-// What the driver reads of a look's task (workflow's checkTask): lookIDLine is the line that gives
-// the look's id, lookIDOpenedLine the part that gives the check's opening time, and lookIDNumber
-// the look's number.
+// What the driver reads of a look's task (workflow's checkTask): lookIDLine is the field that
+// gives the look's id, lookIDOpenedLine the field that gives the check's opening time, quoted as
+// the task's TOON form quotes a time, and lookIDNumber the look's number, each a `key: value` line
+// of the task a daemon at the head writes. The base commit's daemon writes the sentence of its own
+// prose instead (olderTask), which olderOpenedLine and olderNumber read; that task gives no look
+// id.
 var (
-	lookIDLine       = regexp.MustCompile("look id `([^`]+)`")
-	lookIDOpenedLine = regexp.MustCompile("check_opened_at `([^`]+)`")
-	lookIDNumber     = regexp.MustCompile(`Look (\d+), woken by`)
+	lookIDLine       = regexp.MustCompile(`(?m)^look_id: (\S+)$`)
+	lookIDOpenedLine = regexp.MustCompile(`(?m)^check_opened_at: "([^"]+)"$`)
+	lookIDNumber     = regexp.MustCompile(`(?m)^look: (\d+)$`)
+	olderOpenedLine  = regexp.MustCompile("check_opened_at `([^`]+)`")
+	olderNumber      = regexp.MustCompile(`Look (\d+), woken by`)
 )
+
+// openedOf is the match of the check's opening time in a look's task, in the field of the head's
+// task or the sentence of the base commit's, and nil for a task that gives none.
+func openedOf(text string) []string {
+	if found := lookIDOpenedLine.FindStringSubmatch(text); found != nil {
+		return found
+	}
+	return olderOpenedLine.FindStringSubmatch(text)
+}
+
+// numberOf is the match of the look's number in a look's task, in the field of the head's task or
+// the sentence of the base commit's, and nil for a task that gives none.
+func numberOf(text string) []string {
+	if found := lookIDNumber.FindStringSubmatch(text); found != nil {
+		return found
+	}
+	return olderNumber.FindStringSubmatch(text)
+}
 
 // lookIDLive is one run of the proof: the test, or the step or part running now (run, part), the
 // base mode, the assertions the running step failed at, and the record the step `id hidden`
@@ -341,7 +364,7 @@ func (s *lookIDSeen) task(where, text string, base bool) string {
 		return ""
 	}
 	if !slices.ContainsFunc(s.ids, func(seen seenLookID) bool { return seen.id == found[1] }) {
-		if number := lookIDNumber.FindStringSubmatch(text); number != nil {
+		if number := numberOf(text); number != nil {
 			where += ", look " + number[1]
 		}
 		s.ids = append(s.ids, seenLookID{id: found[1], where: where})
@@ -919,7 +942,10 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
 	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
 	time.Sleep(time.Second)
-	implementing := imp.takeTask("Phase: implementing")
+	implementing := imp.takeTask("")
+	if !isLookIDPhaseTask(implementing.Message, phase.Implementing, f.r.base) {
+		t.Fatalf("the implementer was prompted %q, want its %s phase task (base=%t)", firstLine(implementing.Message), phase.Implementing, f.r.base)
+	}
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
@@ -933,7 +959,7 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	f.waitFor("the child in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	tester := f.agent(f.register(claim.RoleTester, "ses_tester"))
 	tester.ready()
-	testing := tester.prompt("the tester's testing task", "Phase: testing")
+	testing := tester.phasePrompt("the tester's testing task", phase.Testing)
 	tester.ack(testing)
 	tester.begin(testing.ID)
 	f.r.note("%s: %s reached testing; its tester was launched, registered and prompted its testing task (%s), and works it",
@@ -1120,6 +1146,57 @@ func (a *lookIDAgent) prompt(what, want string) shimwire.Prompt {
 	return prompt
 }
 
+// isLookIDPhaseTask says whether text is a phase task of p: at the head (!base), a prompt one of
+// whose records — each separated by a blank line outside `<tag...>...</tag>` blocks (a record, or
+// a note a start puts in front of the task: supervise's Delivery.message) — opens with
+// `kind: phase-assignment` or `kind: phase-resume` and carries the line `phase: <p>` before any
+// block; under PRODUCTION_CHECK_LOOK_ID_BASE=1 (base), the base daemon's `Phase: <p>` sentence.
+// This file spells the record's words and skips blocks itself rather than importing internal/texts
+// or calling the shared helper isPhaseTask (phase_task_test.go) because
+// scripts/e2e/production-check-look-id.sh --base-commit lays this one file over the base commit,
+// which has neither (the script's paragraph on `--base-commit <rev>`).
+func isLookIDPhaseTask(text string, p phase.Phase, base bool) bool {
+	if base {
+		return strings.Contains(text, "Phase: "+string(p))
+	}
+	var stripped []string
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">") && !strings.HasPrefix(line, "</") {
+			tag, _, _ := strings.Cut(line[1:len(line)-1], " ")
+			if tag != "" {
+				closing := "</" + tag + ">"
+				if closeRel := slices.Index(lines[i+1:], closing); closeRel >= 0 {
+					i += closeRel + 1
+					continue
+				}
+			}
+		}
+		stripped = append(stripped, line)
+	}
+	for _, paragraph := range strings.Split(strings.Join(stripped, "\n"), "\n\n") {
+		fields, _, _ := strings.Cut(paragraph, "\n<")
+		recordLines := strings.Split(fields, "\n")
+		if (recordLines[0] == "kind: phase-assignment" || recordLines[0] == "kind: phase-resume") && slices.Contains(recordLines, "phase: "+string(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// phasePrompt waits for the next prompt handed to the step and checks that it is a phase task of p
+// (isLookIDPhaseTask).
+func (a *lookIDAgent) phasePrompt(what string, p phase.Phase) shimwire.Prompt {
+	t := a.f.t
+	t.Helper()
+	prompt := a.prompt(what, "")
+	if !isLookIDPhaseTask(prompt.Message, p, a.f.r.base) {
+		t.Fatalf("the %s was prompted %q, want %s (phase %s, base=%t)", a.role, firstLine(prompt.Message), what, p, a.f.r.base)
+	}
+	return prompt
+}
+
 // since is every prompt that reached the agent's connection after at, answered busy or not.
 func (a *lookIDAgent) since(at time.Time) []lookIDPrompt {
 	a.mu.Lock()
@@ -1223,7 +1300,7 @@ type lookRead struct {
 func (a *lookIDAgent) readLook(prompt shimwire.Prompt) lookRead {
 	t := a.f.t
 	t.Helper()
-	opened := lookIDOpenedLine.FindStringSubmatch(prompt.Message)
+	opened := openedOf(prompt.Message)
 	if opened == nil {
 		t.Fatalf("the look's task gives no check_opened_at: %s", prompt.Message)
 	}
@@ -1283,12 +1360,13 @@ func describeHeld(p *api.DeliveryView) string {
 	return fmt.Sprintf("task %q (%s, %d failed sends: %q)", firstLine(p.Task), confirmed, p.SendFailures, p.LastSendError)
 }
 
-// checkTaskLeadText opens every task of a production check's look (workflow's checkTaskLead).
+// checkTaskLeadText opens every task of a production check's look (texts.CheckLookRecord.Lead).
 const checkTaskLeadText = "Production check of "
 
 // lookTask says whether text is the task of look n of a production check (workflow's checkTask).
 func lookTask(text string, n int) bool {
-	return strings.Contains(text, checkTaskLeadText) && strings.Contains(text, fmt.Sprintf("Look %d, woken by", n))
+	number := numberOf(text)
+	return strings.Contains(text, checkTaskLeadText) && number != nil && number[1] == strconv.Itoa(n)
 }
 
 // ---- step `late turn` ----------------------------------------------------------------------------
@@ -1914,7 +1992,7 @@ func (r *lookIDLive) busyTurn(f *lookIDFixture, a *lookIDAgent, task shimwire.Pr
 // lookOf reads text as a look's task (workflow's checkTask): the look's number and the opening
 // time of its check, and whether text is a look's task that gives both.
 func lookOf(text string) (int, time.Time, bool) {
-	number, opened := lookIDNumber.FindStringSubmatch(text), lookIDOpenedLine.FindStringSubmatch(text)
+	number, opened := numberOf(text), openedOf(text)
 	if !strings.Contains(text, checkTaskLeadText) || number == nil || opened == nil {
 		return 0, time.Time{}, false
 	}
@@ -2767,7 +2845,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	}
 	imp.finish()
 	f.waitFor("the child's new run in testing", func(got api.Issue) bool { return got.Phase == phase.Testing && got.Generation > 1 })
-	testing := tester.prompt("the new run's testing task", "Phase: testing")
+	testing := tester.phasePrompt("the new run's testing task", phase.Testing)
 	if launched := f.launches(claim.RoleTester); launched != testerLaunches {
 		f.t.Fatalf("the tester was launched %d times since look 1, want its testing task in the session it worked look 1 in", launched-testerLaunches)
 	}

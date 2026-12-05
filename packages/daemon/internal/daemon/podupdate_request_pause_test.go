@@ -150,8 +150,8 @@ func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
 		and payload->>'op' = 'start' and payload->>'role' = 'architect' order by id desc limit 1`, podUpdateIssue).Scan(&task); err != nil {
 		t.Fatalf("read the start of the architect's wake: %v", err)
 	}
-	if want := workflow.WakeTask(pods.WakeRoleMessage, string(architect), workflow.StoppedByRelease); task != want {
+	if want := workflow.WakeTask(podUpdateIssue, pods.WakeRoleMessage, string(architect), workflow.StoppedByRelease); task != want {
 		t.Fatalf("the task of the architect's wake after the round = %q, want %q: the round took the pod the pause kept (the pause's words are %q)",
-			task, want, workflow.WakeTask(pods.WakeRoleMessage, string(architect), workflow.StoppedByPause))
+			task, want, workflow.WakeTask(podUpdateIssue, pods.WakeRoleMessage, string(architect), workflow.StoppedByPause))
 	}
 }

@@ -12,6 +12,7 @@ import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_SNIFF_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
+import { oneLine } from "../line-text";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
@@ -99,7 +100,7 @@ async function listDocumentBlocks(
   for (const block of blocks) {
     while (holders.length > 0 && block.from >= (holders.at(-1)?.to ?? 0)) holders.pop();
     const indent = "  ".repeat(holders.length);
-    const flat = decoder.decode(bytes.subarray(block.from, block.to)).replace(/\s+/g, " ").trim();
+    const flat = oneLine(decoder.decode(bytes.subarray(block.from, block.to))).trim();
     // Cut by code point, never inside a surrogate pair, which would print U+FFFD.
     const points = Array.from(flat);
     const opening =

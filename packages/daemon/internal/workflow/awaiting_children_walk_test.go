@@ -11,7 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
+
+// restartedBy is the line a task names what started its stopped task again at the first step with,
+// for a todo written on the held issue (texts.PhaseAssignmentRecord.Restarted).
+const restartedBy = "restarted: " + RestartedByTodo
 
 // waitsOnItsChild walks LEGION-208, standing at admitted, through the plan of steps words to its
 // first step, then files LEGION-209 under it open, and moves it out of implementing as the
@@ -62,9 +67,9 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	if waiting.ChildrenWait.Start != phase.Reviewing {
 		t.Fatalf("%s holds the start of %s, want reviewing", waiting.Key, waiting.ChildrenWait.Start)
 	}
-	told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "goes back to the start it held by itself, on a task") {
-		t.Fatalf("the awaiting-children notices = %+v, want one that says the parent goes back to the start it held", told)
+	told := noticesOfKind(t, pool, waiting.Key, texts.AwaitingChildren)
+	if len(told) != 1 || told[0].HeldStart != phase.Reviewing || told[0].ReturnsTo != "" {
+		t.Fatalf("the awaiting-children notices = %+v, want one that holds the start of reviewing and names no other step the return goes to", told)
 	}
 	refused := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))
 	refusedWith(t, refused, waitingOnChildren, "goes back to reviewing, the start it holds, by itself")
@@ -81,9 +86,9 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 		t.Fatalf("the reviewer's starts = %+v, want one of reviewing", reviewers)
 	}
 	for _, want := range []string{
-		waiting.Key + " goes back from awaiting_children now that no Dispatch child of it is open, and starts reviewing, the start it held, " +
-			"since no round before the wait ran on a base that carries its children's merges.",
-		"The held start of reviewing was for this: " + waiting.ChildrenWait.Reason,
+		"phase: reviewing",
+		"held_start: reviewing",
+		waiting.ChildrenWait.Reason,
 	} {
 		if !strings.Contains(reviewers[0].Task, want) {
 			t.Fatalf("the reviewer's task %q does not say %q", reviewers[0].Task, want)
@@ -143,8 +148,8 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	if len(starts) != 1 || starts[0].Phase != phase.Step {
 		t.Fatalf("the checker's starts = %+v, want one, of step", starts)
 	}
-	if want := cwParent + " goes back from awaiting_children now that no Dispatch child of it is open, and starts step in place of the start of reviewing it held"; !strings.Contains(starts[0].Task, want) {
-		t.Fatalf("the checker's task %q does not say %q", starts[0].Task, want)
+	if returned := readTaskOf(t, starts[0].Task); returned.fields["phase"] != string(phase.Step) || returned.fields["held_start"] != string(phase.Reviewing) {
+		t.Fatalf("the checker's task names %v, want it to start step in place of the start of reviewing it held (phase step, held_start reviewing)", returned.fields)
 	}
 	if row := roleRowOf(t, pool, engine, cwParent, deploymentChecker); row.HandoffCommit != "" || row.Verdict != "" || row.Summary != "" {
 		t.Fatalf("the checker's phases row = %+v, want the handoff of its last round cleared", row)
@@ -154,7 +159,7 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 			t.Fatalf("the return started the %s %+v, want nobody but the checker", role, others)
 		}
 	}
-	if told := noticesOfKind(t, pool, cwParent, AwaitingChildrenNoticeKind); len(told) != 0 {
+	if told := noticesOfKind(t, pool, cwParent, texts.AwaitingChildren); len(told) != 0 {
 		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the step's worker", told)
 	}
 }
@@ -224,8 +229,8 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
 		t.Fatalf("the todo queued the status writes %+v, want the one of awaiting_children over the todo Dispatch shows", got)
 	}
-	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing ||
-		!strings.Contains(told[0].Reason, "holding the start of implementing: the issue was set to todo while its task was stopped.") {
+	if told := noticesOfKind(t, pool, root.Key, texts.AwaitingChildren); len(told) != 1 || told[0].Phase != phase.Testing ||
+		told[0].HeldStart != phase.Implementing || told[0].HeldFor != "the issue was set to todo while its task was stopped" {
 		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from testing", told)
 	}
 

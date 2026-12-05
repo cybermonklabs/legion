@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // mergeCloseNow is the clock of the engines these tests build, and mergeCloseRead the moment a read
@@ -519,21 +520,20 @@ func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue
 }
 
 // assertWaitNotice checks that the architect was told the root's close waits exactly once: one
-// close-waits notice of the root's pull request #42, listing exactly the keys the close waits for
-// beneath the root, one to a line. waiting names them, joined by ", ". The architect's other
-// notices — a child's own close-waits at its merge, a child's close or its move out of the
-// workflow among them — are not this one's business.
+// close-waits notice of the root's pull request sjawhar/legion#42, with no reason, naming exactly
+// the keys the close waits for beneath the root (waiting_for). waiting names them, joined by ", ".
+// The architect's other notices — a child's own close-waits at its merge, a child's close or its
+// move out of the workflow among them — are not this one's business.
 func assertWaitNotice(t *testing.T, pool *pgxpool.Pool, waiting string) {
 	t.Helper()
 	var got []record.Notice
 	for _, notice := range architectNotices(t, pool) {
-		if notice.Kind == "close-waits" && strings.Contains(notice.Reason, "#42 ") {
+		if notice.Kind == texts.CloseWaits && notice.PullRequest == "sjawhar/legion#42" {
 			got = append(got, notice)
 		}
 	}
-	want := "beneath it:\n- " + strings.ReplaceAll(waiting, ", ", "\n- ") + "\n"
-	if len(got) != 1 || !strings.Contains(got[0].Reason, want) {
-		t.Fatalf("close-waits notices = %+v, want one naming #42 and the issues beneath it, %s", got, waiting)
+	if len(got) != 1 || strings.Join(got[0].WaitingFor, ", ") != waiting || got[0].Reason != "" || got[0].Status != "testing" {
+		t.Fatalf("close-waits notices = %+v, want one naming sjawhar/legion#42, the status testing and the issues beneath it, %s", got, waiting)
 	}
 }
 

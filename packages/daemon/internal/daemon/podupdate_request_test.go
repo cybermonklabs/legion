@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,10 +147,10 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		// The text names what the role's push keeps, so each role's is its own (main's #5161).
-		text := supervise.UpdateTask(ask.Role, podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
-		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
-			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
+		// The record names what the role's push keeps, so each role's is its own.
+		want := supervise.UpdateTask(podUpdateIssue, ask.Role, podUpdateRound, podUpdatePod, nil, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || !reflect.DeepEqual(ask.Record(podUpdateIssue), want) {
+			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the record:\n%+v", ask.Role, ask, podUpdateRound, podUpdatePod, want)
 		}
 	}
 	_, published := rig.listener.snapshot()
@@ -259,7 +260,7 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond(t *testing.T)
 		route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 		// A sweep's opening whose post no machine has taken yet, which is what this daemon's
 		// record holds between the post and a claim's record of it.
-		rig.s.recordPodUpdateOpening(&podUpdateSweep{}, podUpdateIssue, podUpdateRound, podUpdateDrift, podUpdateStart)
+		rig.s.recordPodUpdateOpening(&podUpdateSweep{}, podUpdateIssue, podUpdateRound, podUpdateDrift, nil, podUpdateStart)
 		rig.clock.advance(time.Minute)
 
 		route.answered(podUpdateIssue, api.PodUpdateResponse{Round: podUpdateRound, Reasons: podUpdateDrift})

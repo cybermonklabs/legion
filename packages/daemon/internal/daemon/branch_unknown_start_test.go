@@ -32,7 +32,7 @@ func TestABranchRowThatKnowsNeitherItsBaseNorItsMergedHeadStartsAtTheDefaultBran
 		if len(creates) != 0 || len(moves) != 0 || tip != nextMergedHead {
 			t.Fatalf("creates %v and moves %v, the branch at %s; want it left at %s", creates, moves, tip, nextMergedHead)
 		}
-		if told := r.told(); len(told) != 1 || told[0][0] != "next-change-workspace" {
+		if told := r.told(); len(told) != 1 || told[0].Kind != "next-change-workspace" {
 			t.Fatalf("told %v, want one next-change-workspace notice", told)
 		}
 	})

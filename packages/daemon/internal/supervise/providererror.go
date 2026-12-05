@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A turn that ends in a provider error does not retire its task (dispatch://INFRA-956 R2). The
@@ -82,9 +83,9 @@ func promptRetryDelay(attempt int) time.Duration {
 // back to zero (promptResulted).
 //
 // What that turn's confirmation told goes back to untold with it (takeBackPending, moveTelling),
-// so the re-sent task carries the abandoned session's sentence, the record of the last let-go, or
-// both, again. A provider error is a model call that failed — often the turn's first, whose model
-// never read the prompt — so the sentence may have reached nobody, and where an earlier call of
+// so the re-sent task carries the abandoned session's note, the last let-go's note, or both,
+// again. A provider error is a model call that failed — often the turn's first, whose model
+// never read the prompt — so the note may have reached nobody, and where an earlier call of
 // the turn did read it, it is told twice rather than lost.
 //
 // The decision is made here, from this prompt's own result and nothing else
@@ -94,15 +95,14 @@ func promptRetryDelay(attempt int) time.Duration {
 // read by nothing: the status and the class decide.
 //
 // The cause is named once here and handed to whoever writes it down, since one failed turn has
-// one cause and the words are the same in the claim's failure, in the prompt the task goes
-// behind and in the notice at providerErrorRunTold.
+// one cause; the notice at providerErrorRunTold and the prompt the task goes behind state the
+// status and the class it is built from (tellOfProviderErrors, ProviderErrorNote).
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, model: r.Model,
 		line:  "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
 		attrs: []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
 		turn:  "this claim's turn",
-		next:  fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
 		// The prompt's turn ran and is over, and its result has ended the wait for results
 		// (promptResulted), so nothing of the task is left outstanding.
 		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
@@ -110,7 +110,7 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 	if err != nil || failed {
 		return err
 	}
-	return m.providerErrorClears(ctx, cause)
+	return m.providerErrorClears(ctx, cause, r.HTTPStatus, r.Code)
 }
 
 // unpromptedTurnEnded judges a refused turn that ran no prompt of the daemon's — a phase reminder
@@ -121,19 +121,19 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // again, since whatever the claim owes, this turn did not carry it, and the reminder that started
 // it keeps its own pace (packages/pi-shared/src/phase-reminder.ts). So a refusal that can clear, or
 // whose report carries no status, is counted and written down and nothing more, and the notice at
-// providerErrorRunTold says that nothing is sent again. The cause is built from the status and the
-// class the report carries (Code, pi-legion's reading of the refusal with the host's own
-// classifier), so a cyber-policy refusal is named here and fails nothing, as its prompt's result
-// would, and the notice names no model, since a report carries none. Whether the report failed
-// the claim is what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
+// providerErrorRunTold says that the turn ran no prompt of the daemon's, so nothing is sent again.
+// The cause is built from the status and the class the report carries (Code, pi-legion's reading
+// of the refusal with the host's own classifier), so a cyber-policy refusal is named here and fails
+// nothing, as its prompt's result would, and the notice names no model, since a report carries none.
+// Whether the report failed the claim is what the turn-outcome answer says
+// (Machine.turnOutcomeFailed, HandleTurnOutcome).
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
 	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code,
-		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
-		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
-		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
-		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
-			"background job's result), so the daemon sends no task again for it",
+		line:       "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
+		attrs:      []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
+		turn:       "a turn this claim's agent ran with no prompt of the daemon's",
+		unprompted: true,
 	})
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
@@ -145,17 +145,18 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 // providerErrorTurn is one turn that ended in a provider error, as providerErrorTurnEnded counts
 // it: the status, Oh My Pi's class of the failure and the model the error named (each zero where
 // it named none), the warning line's message and its own attributes, the failure sentence's words
-// for the turn, the notice's words for what the daemon does now, and what runs before a failure,
-// if anything. A turn-outcome report carries the class only for a cyber-policy refusal.
+// for the turn, whether the turn ran no prompt of the daemon's, which the notice states because
+// the daemon then has no task to send again (ProviderErrorsNotice), and what runs before a
+// failure, if anything. A turn-outcome report carries the class only for a cyber-policy refusal.
 type providerErrorTurn struct {
-	status int
-	code   string
-	model  string
-	line   string
-	attrs  []any
-	turn   string
-	next   string
-	before func(context.Context) error
+	status     int
+	code       string
+	model      string
+	line       string
+	attrs      []any
+	turn       string
+	unprompted bool
+	before     func(context.Context) error
 }
 
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
@@ -171,7 +172,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	class := classifyProviderError(t.status, t.code)
 	m.claim.ProviderErrorRun++
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.tellOfProviderErrors(t.model, class.cause, t.next)
+	m.tellOfProviderErrors(t.model, t.status, t.code, t.unprompted)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
@@ -348,18 +349,30 @@ func classifyProviderError(status int, code string) providerErrorClass {
 	return class
 }
 
+// namedCode is Oh My Pi's class of a provider error as the daemon's texts carry it (the code of
+// texts.ProviderErrorsRecord and texts.ProviderErrorNoteRecord): one of the two classes
+// classifyProviderError names, codeCyberPolicy and codeCostCap, and "" for every other class,
+// which names nothing a reader acts on.
+func namedCode(code string) string {
+	if code == codeCyberPolicy || code == codeCostCap {
+		return code
+	}
+	return ""
+}
+
 // providerErrorClears keeps the task on the claim and arms the next step of the ladder for it:
-// the delivery counts one more send, carries the sentence the re-sent prompt is given
-// (Delivery.ProviderErrorNote), and is written with the claim's run of provider-error turns in
-// one transaction, through the machine's own write (putClaimAndDelivery) under its deadline. Both
-// rows changed in memory first, so a failure the rule owes leaves the claim write owed and the
-// delivery unsaved (claimWriteFailed, saved), and the repair writes both. Its timer's firing is
-// what sends it (promptRetryDue); until then sendPending holds it, and a newer task queued
-// meanwhile replaces it rather than waiting behind it (queue).
-func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
+// the delivery counts one more send, carries the note the re-sent prompt is given
+// (Delivery.ProviderErrorNote: the provider-error note of the HTTP status the provider answered
+// and of the error's class, ProviderErrorNote, rendered), and is written with the claim's run of
+// provider-error turns in one transaction, through the machine's own write (putClaimAndDelivery)
+// under its deadline. Both rows changed in memory first, so a failure the rule owes leaves the
+// claim write owed and the delivery unsaved (claimWriteFailed, saved), and the repair writes
+// both. Its timer's firing is what sends it (promptRetryDue); until then sendPending holds it,
+// and a newer task queued meanwhile replaces it rather than waiting behind it (queue).
+func (m *Machine) providerErrorClears(ctx context.Context, cause string, status int, code string) error {
 	p := m.claim.Pending
 	p.ProviderErrorRetries++
-	p.ProviderErrorNote = providerErrorTask(cause)
+	p.ProviderErrorNote = partText(ProviderErrorNote(m.claim.Issue, status, code))
 	written := m.putClaimAndDelivery(ctx, m.stored(), *p)
 	m.recorded(ctx, written)
 	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
@@ -381,14 +394,19 @@ func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
-// providerErrorTask is the sentence a task taken back by a provider error is sent behind, as the
-// relaunch's sentence is the one a task taken back from a turn its process could not finish is
-// sent behind (relaunchSentence, interruptedTask). Another agent reads it, so it follows
-// ASD-STE100: one instruction per sentence, and active voice.
-func providerErrorTask(cause string) string {
-	return "Your previous turn on this task stopped because of " + cause + ". Your work did not cause it. " +
-		"The daemon sends you the task again. Read what that turn already did in your workspace and on the " +
-		"issue's branch. Then continue the task."
+// ProviderErrorNote is the provider-error note of issue (texts.ProviderErrorNoteRecord), which a
+// task taken back by a provider error is sent behind, as the relaunch note is the one a task
+// taken back from a turn its process could not finish is sent behind (RelaunchNote, CutTurnNote).
+// It is built from the HTTP status the provider answered and Oh My Pi's class of the error alone,
+// and names no status where the provider answered none (status 0) and no class but one the daemon
+// names (namedCode): the provider's own text reaches no prompt (classifyProviderError). What the
+// agent does on reading it is its role prompt's.
+func ProviderErrorNote(issue string, status int, code string) texts.ProviderErrorNoteRecord {
+	return texts.ProviderErrorNoteRecord{
+		TaskHead:   texts.TaskHead{Kind: texts.ProviderErrorNote, Issue: issue},
+		HTTPStatus: status,
+		Code:       namedCode(code),
+	}
 }
 
 // tellOfProviderErrors hands the claim's run of provider-error turns to
@@ -396,35 +414,34 @@ func providerErrorTask(cause string) string {
 // it, and another notice can go only after the run is back at zero (Claim.ProviderErrorRun says
 // what puts it there). Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
-// attempt limit. model is the model the failed request went to, and is empty when the error named
-// none. next is what the daemon does about the turn that reached the count, in the caller's words:
-// a prompt's task is kept and sent again, and a turn that ran no prompt of the daemon's has no task
-// to send (providerErrorTurnEnded).
+// attempt limit. The notice is the provider-errors record (ProviderErrorsNotice): the claim's
+// role, the run of turns, model, the model the failed request went to (empty when the error named
+// none), status, the HTTP status the provider answered (0 for none, as a content filter's refusal
+// answers), code, Oh My Pi's class of the error, and what the daemon does about the turn that
+// reached the count: a prompt's task is kept and sent again, every promptRetryMax at most, and
+// unprompted says that turn ran no prompt of the daemon's, so it has no task to send
+// (providerErrorTurnEnded). The provider's own text is in no part of it (classifyProviderError).
 //
 // The notice reports the decision's result, the run's count, so it waits for the claim write that
 // records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
 // (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
 // over the row, whose run is one turn short of the count, so the next such turn reaches the count
 // again and tells the run once.
-func (m *Machine) tellOfProviderErrors(model, cause, next string) {
+func (m *Machine) tellOfProviderErrors(model string, status int, code string, unprompted bool) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
-	on := ""
-	if model != "" {
-		on = " on " + model
-	}
-	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, cause, next)
-	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), model: model, reason: reason}})
+	told := ProviderErrorsNotice(m.claim.Issue, m.claim.Role, m.claim.ProviderErrorRun, model, status, code, unprompted)
+	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), told: told}})
 }
 
 // providerErrorNotice is the notice of a run of provider-error turns that reached
 // providerErrorRunTold, held for the claim write that records the run's count (afterRecord.told):
-// the claim as the turn that reached the count left it, the model the failed request went to, and
-// the reason whoever is told is given (tellOfProviderErrors).
+// the claim as the turn that reached the count left it, and the provider-errors record whoever is
+// told is given (tellOfProviderErrors).
 type providerErrorNotice struct {
-	claim         Claim
-	model, reason string
+	claim Claim
+	told  texts.ProviderErrorsRecord
 }
 
 // tellProviderErrorRun hands n to Deps.ProviderErrorRunReached, now that the claim write that
@@ -434,8 +451,35 @@ func (m *Machine) tellProviderErrorRun(n providerErrorNotice) {
 		return
 	}
 	m.log.Warn("supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached",
-		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.model, "reason", n.reason)
-	m.deps.ProviderErrorRunReached(n.claim, n.reason)
+		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.told.Model, "httpStatus", n.told.HTTPStatus,
+		"code", n.told.Code, "unprompted", n.told.LastTurnUnprompted)
+	m.deps.ProviderErrorRunReached(n.claim, n.told)
+}
+
+// ProviderErrorsNotice is the provider-errors notice of issue: the role whose run of turns ended
+// in provider errors, the count of those turns, the model the failed request went to (empty when
+// the error named none), the HTTP status the provider answered (0 for none), Oh My Pi's class of
+// the last error where the daemon names it (namedCode: a cyber-policy refusal, or the session's
+// cost cap, which a person raises), and what the daemon does about the last of those turns. Where
+// that turn ran a prompt of the daemon's, the daemon keeps the prompt's task and sends it again,
+// and the notice names promptRetryMax, the longest the ladder waits between sends. Where it ran
+// none (unprompted: a phase reminder, an Envoy message or a background job's result), the notice
+// says so (texts.ProviderErrorsRecord.LastTurnUnprompted) and names no wait, since the daemon
+// sends no task again for that turn.
+func ProviderErrorsNotice(issue string, role claim.Role, turns int, model string, status int, code string, unprompted bool) texts.ProviderErrorsRecord {
+	notice := texts.ProviderErrorsRecord{
+		NoticeHead:         texts.NoticeHead{Kind: texts.ProviderErrors, Issue: issue},
+		Role:               role,
+		Turns:              turns,
+		Model:              model,
+		HTTPStatus:         status,
+		Code:               namedCode(code),
+		LastTurnUnprompted: unprompted,
+	}
+	if !unprompted {
+		notice.RetryEvery = promptRetryMax.String()
+	}
+	return notice
 }
 
 // waitsForProviderError is whether the ladder's wait is armed for the delivery of this id.
@@ -451,7 +495,7 @@ func (m *Machine) waitsForProviderError(delivery string) bool {
 // the next provider error only makes longer. R2 has a newer task replace it. The other is the
 // daemon's own delivery of a relaunch's record (relaunchTask, queueRelaunch) while no prompt of
 // it is waiting on a result (Machine.outstanding): it holds no work of the claim's, only the
-// record's sentence, which the newer task carries in front of itself while the record is untold
+// record's note, which the newer task carries in front of itself while the record is untold
 // (Delivery.message). Once Oh My Pi has acknowledged a prompt of it, that prompt's turn is the
 // session's next, and the newer task waits for it as for any task's.
 //

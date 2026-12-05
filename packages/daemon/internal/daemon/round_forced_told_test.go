@@ -9,7 +9,7 @@ package daemon
 // declares breaks. This test scripts such a reason with the image's words.
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -53,7 +53,7 @@ func TestARoundOverADriftThatBreaksThePodSaysWhatItTook(t *testing.T) {
 				t.Fatalf("the round read the workspace %d times, want once before the replacement", len(reads))
 			}
 			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != tc.notes || (tc.notes == 1 && !strings.Contains(told[0].Reason, passedOverCommit)) {
+			if len(told) != tc.notes || (tc.notes == 1 && !slices.Contains(told[0].CommitIDs, passedOverCommit)) {
 				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming the commit %s", told, tc.notes, passedOverCommit)
 			}
 			if reason, _ := rig.keptReason(); reason != "" {

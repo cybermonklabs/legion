@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -19,8 +20,10 @@ import (
 // nothing else: the ask that the implementer, or in merging the merger, merge the base forward and
 // push, the hold that tells the worker of the phase the issue stays in to stop writing the
 // workspace while it does, and, once the merge lands, the landed to that worker, and a queued
-// review, which nothing writes, to the reviewer (payload.Message, with the repository of the pull
-// request as this attempt reads it). It stops nothing it reaches.
+// review, which nothing writes, to the reviewer. Each is the record of its step's kind
+// (record.MergeForwardMessage.Record, composed with the repository of the pull request as this
+// attempt reads it), an object, published under the summary `<kind> on <KEY>` at the urgency the
+// list gives the kind for the role (texts.UrgencyOf). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
@@ -95,8 +98,10 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
 	}
+	message, summary := payload.Record(row.Issue, pr.Repo), noticeSummary(payload.Kind(), row.Issue)
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
-		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
+		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), summary: summary,
+		payload: message, urgency: texts.UrgencyOf(payload.Kind(), payload.Role, texts.Variant{Phase: payload.Phase}),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,

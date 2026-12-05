@@ -71,7 +71,11 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	if queued, err := e.store.QueuedConflictNotice(ctx, tx, to.issue, to.token, notice); err != nil || queued {
 		return err
 	}
-	return e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: record.ConflictNotice(pr), Conflict: &notice})
+	message, err := record.NewConflictNotice(to.token, issue.Key, pr, notice)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, to.issue, message)
 }
 
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {
@@ -80,10 +84,12 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt. The
-// pull request is the row of the number the notice names among each task's
-// (record.ConflictDelivery.Number, mergeForwardPullRequest), so the notice of a task that does not
-// merge is judged against its own task's pull request.
+// ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt, and
+// answers the issue it is still owed on and the pull request as it stands now, or nils where the
+// workflow no longer owes it. The pull request is the row of the number the notice names among each
+// task's (record.ConflictDelivery.Number, mergeForwardPullRequest), so the notice of a task that
+// does not merge is judged against its own task's pull request. The fence pins the pull request's
+// head, not its base, so the caller reads the base from the pull request it gets.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
@@ -112,9 +118,11 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 		return err
 	}
 	notice.SentLaunch = launch
-	row, err := queuedRow(ctx, tx, records, issue.Key, record.RoleMessage{
-		Role: string(token), Body: record.ConflictNotice(pr), Conflict: &notice,
-	}, now)
+	message, err := record.NewConflictNotice(token, issue.Key, pr, notice)
+	if err != nil {
+		return err
+	}
+	row, err := queuedRow(ctx, tx, records, issue.Key, message, now)
 	if err != nil {
 		return err
 	}

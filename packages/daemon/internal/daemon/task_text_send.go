@@ -21,12 +21,12 @@ import (
 // fresh session among them. That send carries the text the plan holds now for the task the start
 // named (supervise.Delivery.PlanTask, which the claim store keeps with the delivery), the task of
 // the step it was made for, whatever the plan's count of tasks, by the one rewrite of a start's
-// task for a later text (workflow.SentTask, through workflow.WithTaskText), which keeps the
-// daemon's line after the task's owner's part as it stands: a version that changes another task's
-// text gives it none of that text, and no word of the held task, its issue's title among them,
-// says which task it is. The version writes no stored start task, and the send of a stored one (an
-// owed entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through here as
-// well.
+// task for a later text (workflow.SentTask, through workflow.WithTaskText), which keeps what the
+// daemon wrote after the text of the task's block as it stands: a version that changes another
+// task's text gives it none of that text, and no word of the held task, its issue's title among
+// them, says which task it is. The version writes no stored start task, and the send of a stored
+// one (an owed entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through
+// here as well.
 //
 // A task that carries news of the approved design is sent as its start's own text
 // (record.DeliveryNews.Task) followed by the news, rendered again at each send (designNews), so the
@@ -64,13 +64,13 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 }
 
 // withTextInForce is task, a task a send is about to send, with the text of the block of its own
-// plan task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
+// plan task as the plan in force gives it now (record.PlanTask.BlockText) in its task_text block
 // (workflow.SentTask): planTask is the plan task the task was made for, and "" for one that names
 // none, which reads as the plan's one task where the plan holds one. It is the one read and
-// rewrite of that text. A task that holds no owners part (workflow.HoldsTaskText) is answered as
-// it is, with no read of the record, and so is a task the record holds no such text for: issue is
-// not recorded, its generation is not generation, it has no plan at its generation, or that plan
-// holds no such task.
+// rewrite of that text. A task that holds no such block and carries none (workflow.HoldsTaskText)
+// is answered as it is, with no read of the record, and so is a task the record holds no such text
+// for: issue is not recorded, its generation is not generation, it has no plan at its generation,
+// or that plan holds no such task.
 //
 // generation is the generation of issue the caller holds the task to, as the caller read it: the
 // text is taken only while issue still stands at it.

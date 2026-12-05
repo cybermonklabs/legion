@@ -1288,6 +1288,27 @@ export interface LegionPaneOptions {
    * result) or that sends a prompt whose run the host does not settle as terminal does it here.
    */
   readonly whileUp?: (rpc: Rpc) => Promise<void>;
+  /**
+   * Runs beside the pane's first life once its session has registered with the stand-in
+   * listener, while the prompts run: what a case publishes to the session as the pane runs, a
+   * card relayed on its deliver subject (`sendRelayFrame`, with the case's own NATS connection)
+   * among them. The life ends only once this has returned and the prompts have settled; a throw
+   * fails the pane.
+   */
+  readonly during?: (pane: RunningLegionPane) => Promise<void>;
+}
+
+/** What `LegionPaneOptions.during` reads of a pane that runs. */
+export interface RunningLegionPane {
+  /** The session the pane registered with the listener, which its deliver subject names. */
+  readonly sessionID: string;
+  /** Every request the stand-in has served so far. */
+  readonly requests: readonly Request[];
+  /** The Messages requests so far that were turns of the conversation, in order. */
+  readonly turns: () => Request[];
+  /** What ended the pane's process, once it ended: a case passes it on as a relay frame's
+   *  `stopped`, so a wait ends at once on a process that died. */
+  readonly stopped: { readonly error?: unknown };
 }
 
 /** What a pane has done so far, for `LegionPaneOptions.settledWhen`: the stand-in's records. */
@@ -1503,11 +1524,14 @@ export async function runLegionPane(
    * agent_end: a continuation the host scheduled (the follow-up) starts its turn before that,
    * under the same run. A steer the extension sends from `agent_end`, and a turn the pane's own
    * timer or a background job's end starts, come after that frame instead, so a case whose run
-   * goes on past it names the fact its run ends on (`settledWhen`).
+   * goes on past it names the fact its run ends on (`settledWhen`). `during` runs beside the
+   * prompts once the session has registered, and the life is left only once it has returned.
+   * `whileUp` runs after that, once the prompts and `during` are done, before the life is left.
    */
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
+    during?: (pane: RunningLegionPane) => Promise<void>,
     whileUp?: (rpc: Rpc) => Promise<void>
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
@@ -1560,13 +1584,46 @@ export async function runLegionPane(
       },
       cleanup
     );
+    const stopped: { error?: unknown } = {};
+    rpc.closed.catch((error: unknown) => {
+      stopped.error = error;
+    });
+    const beside =
+      during === undefined
+        ? undefined
+        : (async () => {
+            let sessionID: string | undefined;
+            while (sessionID === undefined) {
+              if (stopped.error !== undefined) throw stopped.error;
+              const registered = requests.find(
+                (request) =>
+                  request.path === "/v1/interests/subscribe" &&
+                  typeof request.body.session_id === "string" &&
+                  request.body.session_id !== ""
+              )?.body.session_id;
+              if (typeof registered === "string") sessionID = registered;
+              // A real clock: the registration reaches the stand-in with no event to await.
+              else await Bun.sleep(50);
+            }
+            await during({ sessionID, requests, turns: turnRequests, stopped });
+          })();
+    // A hook that fails ends the life at once, as the process's own end does; one that returns
+    // waits for the prompts. The rejection is also `beside`'s, which the end of the life awaits.
+    const failed = beside?.then(() => new Promise<never>(() => undefined));
+    failed?.catch(() => undefined);
     for (const prompt of prompts) {
       // Each prompt waits for a run end of its own: a run end from the prompt before would
       // otherwise settle this prompt before its first turn.
       runEnded = Promise.withResolvers<void>();
       endedAtTurns = -1;
       if (typeof prompt === "string") rpc.send({ type: "prompt", message: prompt });
-      else await Promise.race([prompt(requests), rpc.closed]);
+      else {
+        await Promise.race([
+          prompt(requests),
+          rpc.closed,
+          ...(failed === undefined ? [] : [failed]),
+        ]);
+      }
       const settle = options.settledWhen;
       if (settle !== undefined) {
         await Promise.race([
@@ -1575,20 +1632,22 @@ export async function runLegionPane(
             () => settle.done(progress) && endedAtTurns === turnRequests().length
           ),
           rpc.closed,
+          ...(failed === undefined ? [] : [failed]),
         ]);
         if (settle.quiet !== undefined) await span(settle.quiet.ms, settle.quiet.why);
       } else {
         await settled(
           "the run the prompt started to settle",
-          Promise.race([runEnded.promise, rpc.closed])
+          Promise.race([runEnded.promise, rpc.closed, ...(failed === undefined ? [] : [failed])])
         );
       }
     }
+    await beside;
     if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, options.args ?? [], options.whileUp);
+  await live(prompts, options.args ?? [], options.during, options.whileUp);
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather

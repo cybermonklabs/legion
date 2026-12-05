@@ -91,29 +91,20 @@ var envoyPublishes = []string{
 // admission, which composes a re-admitted root's start from what was kept for it.
 var senderPackages = []string{"workflow", "daemon", "admit"}
 
-// decisionReviewSentences is every fixed phrase a task says about a person's review of a design
-// document, each with the function that renders it. A function whose string constants hold one
-// renders that review: it is a sender, or the template its callers send (decisionSenders). The
-// test holds each named function to its phrase, so a phrase reworded out of the list fails here
-// rather than leaving its renderer unread.
-var decisionReviewSentences = []struct{ phrase, renderer string }{
-	// The changes request that answered the wait.
-	{"A person requested changes to your", "workflow.resumeTask"},
-	// That changes request, when the person's approval followed it.
-	{"asks for no revision now", "workflow.resumeTask"},
-	// A changes request the gate records as told after the wait began.
-	{"A person then requested changes to your", "workflow.resumeTask"},
-	// The changes request that answered the wait, of a document its step no longer holds.
-	{"The review was of a document since replaced", "workflow.resumeTask"},
-	// The approval that answered the wait, when the person's word has moved past it, or its step
-	// holds another document now.
-	{"That approval no longer stands", "workflow.writeApprovalReplaced"},
-	// That approval, when it stands below a newer version.
-	{"The approval of version", "workflow.resumeTask"},
-	// The decisions kept while nobody in the tree could hear them.
-	{"a person decided on the tree", "workflow.KeptDecisionsTask"},
-	// The kept approval of a version the document has moved past.
-	{"of the %s, and the %s is now at version", "workflow.KeptDecisionsTask"},
+// decisionReviewRecords is every task record that names a person's review of a design document,
+// each with the function that builds it: a function that writes a literal of one of these types
+// builds that review, so it is a sender, or the template its callers send (decisionSenders). The
+// test holds each named function to its record, so a record renamed or built elsewhere fails here
+// rather than leaving its builder unread.
+var decisionReviewRecords = []struct{ record, builder string }{
+	// The wait a person's review answered: the act that answered it, the document and its gate as
+	// they stand now, and the changes requests and approvals the gate records after it.
+	{"RootResumeRecord", "workflow.RootResume"},
+	// The decisions kept while nobody in the tree could hear them, and the kept approval of a
+	// version the document has moved past.
+	{"KeptDecisionsRecord", "workflow.KeptDecisionsOf"},
+	// The same decisions as a catch-up names them.
+	{"KeptFacts", "workflow.keptFacts"},
 }
 
 // Every sender of a person's design decision asks the one predicate whether that decision is
@@ -122,14 +113,17 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // A sender is a function of internal/workflow, internal/daemon or internal/admit, outside its
 // tests, whose body
 //
-//   - writes a record.Notice whose kind tells a person's decision on a design document: a kind in
+//   - writes a notice whose kind tells a person's decision on a design document: a record.Notice
+//     literal, or the head of a record (texts.NoticeHead) that names the kind. The kind is one in
 //     record.SpecDecision's set, or one the outbox's one rule for which queued rows it asks again
 //     takes as a person's changes request (record.ChangesRequest, through record's
 //     changesRequestKind). Each set is read from its function's own switch and checked against
-//     the function, so a kind added to either is covered here;
+//     the function, so a kind added to either is covered here. A function that only builds the
+//     record and returns it (a notice builder such as workflow.DesignApprovedNotice) is a
+//     template, and its callers are the senders;
 //   - asks record.SpecDecision of a notice's kind, to send the decision it names on (the outbox's
 //     parkDecision relays it to the controller);
-//   - holds a review sentence (decisionReviewSentences) in a string constant, which is rendering
+//   - builds a record of a decisionReviewRecords type: a literal of its type, which is rendering
 //     the task that says it;
 //   - calls such a renderer that does not reach the predicate itself: the renderer is then a
 //     template, its callers are its senders, and a template nothing calls is a sender itself;
@@ -149,7 +143,7 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 //
 // A person's changes request on the version of an ancestor's document that a step of a root
 // stands open on is told as basis-changes-requested (workflow.Engine.tellBasisChanges), which is
-// no spec decision and holds no phrase of decisionReviewSentences: the walk sees its writer by the
+// no spec decision and builds none of decisionReviewRecords' records: the walk sees its writer by the
 // first rule, since record.ChangesRequest takes the kind. The notice is queued twice. The copy
 // keyed by the ancestor, where the daemon records the ancestor in a live tree, names the
 // ancestor's own document, so it is a sender's under R2: tellBasisChanges asks the predicate of
@@ -173,8 +167,8 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // The reach is transitive, which bounds what the rule for a publisher proves: it fails a publisher
 // that reaches the predicate through nothing it calls, and no more. The delivery of a notice
 // (deliverNotice) reaches it four ways: through its ask of a changes request (the stillOwed that
-// readNoticeTree calls, through workflow.NoticeSuperseded), through the catch-up's Decided that
-// readNoticeTree writes again (workflow.KeptDecisionsTask), through the hand-over of a catch-up's
+// readNoticeTree calls, through workflow.NoticeSuperseded), through the kept decisions a catch-up
+// tells, which readNoticeTree states again (workflow.CatchUpKept), through the hand-over of a catch-up's
 // decisions to a fresh catch-up (workflow.Engine.HandOverKept) once a newer one superseded it
 // (supersededKept) or its re-holds are spent (the re-hold policy's spentKept), and through the
 // relay of a kept decision (parkDecision). Take the first out and the walk still passes. What
@@ -246,10 +240,10 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 			}
 		}
 	}
-	for _, sentence := range decisionReviewSentences {
-		f := walk.named(sentence.renderer)
-		if f == nil || !slices.Contains(f.phrases, sentence.phrase) {
-			t.Errorf("%s no longer holds the review sentence %q: name the phrase it renders now in decisionReviewSentences", sentence.renderer, sentence.phrase)
+	for _, review := range decisionReviewRecords {
+		f := walk.named(review.builder)
+		if f == nil || !slices.Contains(f.reviews, review.record) {
+			t.Errorf("%s no longer builds a texts.%s: name the function that builds it now in decisionReviewRecords", review.builder, review.record)
 		}
 	}
 	if predicate := walk.byName[decisionPredicate]; predicate == nil || !predicate.asks {
@@ -266,7 +260,7 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 	}
 	for _, f := range walk.funcs {
 		for _, at := range f.unread {
-			t.Errorf("%s writes a record.Notice at %s whose kind the walk cannot read: give it a constant kind, or a local assigned only "+
+			t.Errorf("%s writes a notice head at %s whose kind the walk cannot read: give it a constant kind, or a local assigned only "+
 				"constants, so the walk can tell whether it sends a person's decision", f.short(), at)
 		}
 		if f.asks {
@@ -311,10 +305,11 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 			t.Errorf("the walk found no publish of a record.Notice in %s", name)
 		}
 	}
-	// The one wording of kept decisions (workflow.KeptDecisionsTask), and the forget of those that
-	// are no longer the person's word (workflow.ForgetSuperseded), each ask of every decision in a
-	// loop: the walk has to see both ask, or it proves nothing of any loop.
-	for _, name := range []string{"workflow.KeptDecisionsTask", "workflow.ForgetSuperseded"} {
+	// The one choice of the kept decisions a text names (workflow.keptStanding, which
+	// KeptDecisionsTask and keptOwed call), and the forget of those that are no longer the person's
+	// word (workflow.ForgetSuperseded), each ask of every decision in a loop: the walk has to see
+	// both ask, or it proves nothing of any loop.
+	for _, name := range []string{"workflow.keptStanding", "workflow.ForgetSuperseded"} {
 		if f := walk.named(name); f == nil || !slices.ContainsFunc(f.keptLoops, func(l keptLoop) bool { return l.asks }) {
 			t.Errorf("the walk found no kept-decision loop in %s that asks %s of each decision it reads", name, short(decisionPredicate))
 		}
@@ -329,9 +324,9 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 	}
 	// The resume of an answered root is rendered at each send from the gate as it stands
 	// (workflow.ResumeAwaitedRootTask, the daemon's rootTask), so it is a sender too: the walk has
-	// to see it.
-	if !slices.ContainsFunc(senders, func(s decisionSender) bool { return s.fn.short() == "workflow.resumeTask" }) {
-		t.Error("the walk found no resume sender (workflow.resumeTask) in internal/workflow")
+	// to see the function that builds its record.
+	if !slices.ContainsFunc(senders, func(s decisionSender) bool { return s.fn.short() == "workflow.RootResume" }) {
+		t.Error("the walk found no resume sender (workflow.RootResume) in internal/workflow")
 	}
 	// The resume's start, and the sweep's send of a resume's entry whose start was lost, each
 	// carry the answered wait and are rendered at the send (resumeSend, which rootTask asks), so
@@ -366,7 +361,8 @@ type decisionFunc struct {
 	picks     bool   // names record.SpecDecision
 	kinds     []string
 	unread    []string // positions of record.Notice literals whose kind the walk cannot read
-	phrases   []string
+	reviews   []string // the decisionReviewRecords types the body writes a literal of
+	builds    bool     // returns a texts record: the function builds a record and sends none
 	calls     []string // the FullName of every function the body calls or names
 	keptLoops []keptLoop
 	// storedTasks are the positions where the body reads record.PhaseRow.EntryTask, a task an
@@ -454,9 +450,31 @@ func (w *decisionWalk) decisionSenders() []decisionSender {
 		}
 		senders = append(senders, decisionSender{f, why})
 	}
+	// builder adds f, which writes or builds what the notice or record of what names, as a sender
+	// where it reaches the predicate itself. A function that only builds the record (it returns a
+	// texts record, builds) is the template its callers send, so each caller is a sender; and one
+	// nothing calls is a sender itself.
+	builder := func(f *decisionFunc, what string, builds bool) {
+		if !builds || w.reaches(f.calls) {
+			add(f, what)
+			return
+		}
+		var callers []*decisionFunc
+		for _, g := range w.funcs {
+			if g != f && slices.Contains(g.calls, f.name) {
+				callers = append(callers, g)
+			}
+		}
+		if len(callers) == 0 {
+			add(f, what+", and nothing calls it to ask the predicate for it")
+		}
+		for _, g := range callers {
+			add(g, fmt.Sprintf("sends what %s builds: %s", f.short(), what))
+		}
+	}
 	for _, f := range w.funcs {
 		if len(f.kinds) > 0 {
-			add(f, fmt.Sprintf("writes a record.Notice of kind %s", strings.Join(f.kinds, ", ")))
+			builder(f, fmt.Sprintf("writes a notice of kind %s", strings.Join(f.kinds, ", ")), f.builds)
 		}
 		if f.picks {
 			add(f, "asks record.SpecDecision of a notice's kind and sends the decision it names on")
@@ -471,24 +489,8 @@ func (w *decisionWalk) decisionSenders() []decisionSender {
 		if len(f.publishes) > 0 {
 			add(f, fmt.Sprintf("publishes a record.Notice it holds, at %s", strings.Join(f.publishes, ", ")))
 		}
-		if len(f.phrases) == 0 {
-			continue
-		}
-		if w.reaches(f.calls) {
-			add(f, fmt.Sprintf("renders %q", f.phrases))
-			continue
-		}
-		var callers []*decisionFunc
-		for _, g := range w.funcs {
-			if g != f && slices.Contains(g.calls, f.name) {
-				callers = append(callers, g)
-			}
-		}
-		if len(callers) == 0 {
-			add(f, fmt.Sprintf("renders %q, and nothing calls it to ask the predicate for it", f.phrases))
-		}
-		for _, g := range callers {
-			add(g, fmt.Sprintf("sends what %s renders, %q", f.short(), f.phrases))
+		if len(f.reviews) > 0 {
+			builder(f, fmt.Sprintf("builds %q", f.reviews), true)
 		}
 	}
 	return senders
@@ -625,20 +627,23 @@ func readDecisionFunc(pkg *checkedPackage, fn *ast.FuncDecl) *decisionFunc {
 	f.picks = slices.Contains(f.calls, senderModule+"record.SpecDecision")
 	assigned := localAssignments(info, fn.Body)
 	written := writtenExprs(fn.Body)
+	f.builds = returnsTextsRecord(info, fn)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case ast.Expr:
 			if value := info.Types[node].Value; value != nil && value.Kind() == constant.String {
-				text := constant.StringVal(value)
-				for _, sentence := range decisionReviewSentences {
-					if strings.Contains(text, sentence.phrase) && !slices.Contains(f.phrases, sentence.phrase) {
-						f.phrases = append(f.phrases, sentence.phrase)
-					}
-				}
 				return false
 			}
-			if lit, ok := node.(*ast.CompositeLit); ok && isRecordType(info.Types[lit].Type, "Notice") {
-				readNoticeKind(pkg, f, lit, assigned)
+			if lit, ok := node.(*ast.CompositeLit); ok {
+				typ := info.Types[lit].Type
+				if isRecordType(typ, "Notice") || isTextsType(typ, "NoticeHead") {
+					readNoticeKind(pkg, f, lit, assigned)
+				}
+				for _, review := range decisionReviewRecords {
+					if isTextsType(typ, review.record) && !slices.Contains(f.reviews, review.record) {
+						f.reviews = append(f.reviews, review.record)
+					}
+				}
 			}
 			// The send renders such a start from the wait it carries, so the function reaches
 			// whatever that render reaches.
@@ -828,11 +833,21 @@ func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 
 // isRecordType is whether typ is the record package's type name.
 func isRecordType(typ types.Type, name string) bool {
+	return isTypeOf(typ, senderModule+"record", name)
+}
+
+// isTextsType is whether typ is the texts package's type name.
+func isTextsType(typ types.Type, name string) bool {
+	return isTypeOf(typ, senderModule+"texts", name)
+}
+
+// isTypeOf is whether typ, or what it points to, is the named type name of the package path.
+func isTypeOf(typ types.Type, path, name string) bool {
 	if pointer, ok := typ.(*types.Pointer); ok {
 		typ = pointer.Elem()
 	}
 	named, ok := typ.(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == senderModule+"record" && named.Obj().Name() == name
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == path && named.Obj().Name() == name
 }
 
 // setsField is whether the struct literal lit names field among its keys.
@@ -845,4 +860,22 @@ func setsField(lit *ast.CompositeLit, field string) bool {
 		key, ok := keyed.Key.(*ast.Ident)
 		return ok && key.Name == field
 	})
+}
+
+// returnsTextsRecord is whether fn returns a value of a type of the texts package, a record
+// (decisionFunc.builds): a function that builds a record hands it to its caller, which sends it.
+func returnsTextsRecord(info *types.Info, fn *ast.FuncDecl) bool {
+	if fn.Type.Results == nil {
+		return false
+	}
+	for _, result := range fn.Type.Results.List {
+		typ := info.TypeOf(result.Type)
+		if pointer, ok := typ.(*types.Pointer); ok {
+			typ = pointer.Elem()
+		}
+		if named, ok := typ.(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == senderModule+"texts" {
+			return true
+		}
+	}
+	return false
 }

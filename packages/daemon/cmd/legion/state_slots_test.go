@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -319,7 +320,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	// The JSON gives the numbers the records give.
-	want := record.SlotsReading{
+	want := record.SlotsReading{SlotsReading: texts.SlotsReading{
 		InUse: 6, Cap: slotCap, P0: 2,
 		Working:            record.StateCount{Count: 2, Oldest: new(before(50 * time.Minute))},
 		Stopped:            record.StateCount{Count: 1},
@@ -328,13 +329,22 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: new(before(100 * time.Minute))},
 		StartedWithoutSlot: record.StateCount{Count: 2, Oldest: new(before(150 * time.Minute))},
 		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
-	}
+	}}
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
 	}
-	// The tick notice gives the same reading, its line included.
-	if got, stated := slotsReadingJSON(t, *tickReading, true), slotsReadingJSON(t, *jsonReading, true); got != stated {
-		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", got, stated)
+	// The tick notice gives the same reading's structured fields (texts.SlotsReading), without the
+	// prose line.
+	tickJSON, err := json.Marshal(*tickReading)
+	if err != nil {
+		t.Fatalf("marshal the tick notice's slots: %v", err)
+	}
+	statedTickJSON, err := json.Marshal(*admit.TickNotice("", nil, nil, nil, jsonReading).Slots)
+	if err != nil {
+		t.Fatalf("marshal the state's slots as a tick reading: %v", err)
+	}
+	if string(tickJSON) != string(statedTickJSON) {
+		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", tickJSON, statedTickJSON)
 	}
 	// The P0 holders are one count wherever they are read: the reading's `p0` in the JSON and in
 	// the tick notice, and the state's own `admission.p0Holders`, which counts them with the same

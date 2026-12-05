@@ -622,7 +622,7 @@ func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
 }
 
 // A phase worker that holds only the daemon's own delivery of a relaunch's record owes no task:
-// that delivery carries no run, phase or entry, only the sentence of what the relaunch ended
+// that delivery carries no run, phase or entry, only the note of what the relaunch ended
 // (supervise.Delivery.Relaunch). So its fresh session restarts its issue's phase
 // (restartWorkedPhase), as the fresh session of a worker holding nothing does, rather than bring
 // it back in a new session with nothing to do. Both doors are held to it, since the effect behind

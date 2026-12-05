@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -10,15 +9,14 @@ import (
 )
 
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
-// tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
-// sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. A run with no plan rows has no task to name, and its notice and
-// prompts name none (the twin below).
+// tell names the task: the architect's pr-blocked notice at review_round_cap and each prompt a
+// work-back hook sends carry the task in their `task` field (noticeTask), since a run with plan
+// rows can hold more than one task and the owner must know which one went round. A run with no
+// plan rows has no task to name, and its notice and prompts carry no `task` (the twin below).
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
-// cannot say whose review went round. Its control is taskLabel answering "" for every run, under
-// which the notice reads `Issue reached review_round_cap=3: …` and the prompt is the hook's own
-// text alone.
+// cannot say whose review went round. Its control is noticeTask answering "" for every run, under
+// which the notice and the prompt carry no `task` field.
 func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -33,17 +31,17 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	want := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Task != "a" ||
+		blocked[0].Cap != 3 || blocked[0].Counted != 3 || blocked[0].ConflictRounds == nil || *blocked[0].ConflictRounds != 0 {
+		t.Fatalf("the pr-blocked notices = %+v, want one for task a at cap 3 (3 counted, 0 conflict rounds)", blocked)
 	}
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {
 		t.Fatalf("the hook prompted %v at the 5th return, want %v: a plan of one task prompts each role the hook names, as before", promptRoles(prompts), roles)
 	}
 	for _, prompt := range prompts {
-		if !strings.HasPrefix(prompt.Prompt, "task a: ") || strings.TrimPrefix(prompt.Prompt, "task a: ") == "" {
-			t.Fatalf("the %s's prompt reads %q, want `task a: ` before the hook's own text", prompt.Role, prompt.Prompt)
+		if prompt.Task != "a" || prompt.Prompt == "" {
+			t.Fatalf("the %s's prompt is %+v, want task a with the hook's own text", prompt.Role, prompt)
 		}
 	}
 	// The issue's message keeps its fixed start, which a reader of a fleet counts the cap by; how
@@ -66,8 +64,9 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 	}
 
 	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
-	if blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	if blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(blocked) != 1 || blocked[0].Task != "" ||
+		blocked[0].Cap != 3 || blocked[0].Counted != 3 || blocked[0].ConflictRounds == nil || *blocked[0].ConflictRounds != 0 {
+		t.Fatalf("the pr-blocked notices = %+v, want one with no task at cap 3 (3 counted, 0 conflict rounds)", blocked)
 	}
 	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{want}) {
 		t.Fatalf("the cap's messages = %q, want the one message %q", messages, want)
@@ -77,8 +76,8 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		t.Fatalf("the hook sent %d prompts over three returns, want one at each", len(prompts))
 	}
 	for _, prompt := range prompts {
-		if prompt.Prompt != saySoFar {
-			t.Fatalf("the %s's prompt reads %q, want the hook's own text %q", prompt.Role, prompt.Prompt, saySoFar)
+		if prompt.Task != "" || prompt.Prompt != saySoFar {
+			t.Fatalf("the %s's prompt is %+v, want no task and the hook's own text %q", prompt.Role, prompt, saySoFar)
 		}
 	}
 	fired := []string{

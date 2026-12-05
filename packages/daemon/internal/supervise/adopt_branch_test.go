@@ -43,12 +43,16 @@ func TestTheAbandonedSessionsSentenceNamesTheDeliverysBranch(t *testing.T) {
 		d    *Delivery
 		want string
 	}{
-		{&Delivery{Branch: "legion/LEGION-208.b"}, "your branch legion/LEGION-208.b "},
-		{&Delivery{}, "your branch legion/LEGION-208 "},
-		{nil, "your branch legion/LEGION-208 "},
+		{&Delivery{Branch: "legion/LEGION-208.b"}, "legion/LEGION-208.b"},
+		{&Delivery{}, "legion/LEGION-208"},
+		{nil, "legion/LEGION-208"},
 	} {
-		if got := abandonedTask(c, tc.d, true); !strings.Contains(got, tc.want) {
-			t.Fatalf("the abandoned session's sentence for %#v = %q, want it to name %q", tc.d, got, tc.want)
+		note := AbandonedSessionNote(c.Issue, c.Role, tc.d.BranchOf(c.Issue), c.Abandoned.Session, c.Abandoned.Why, false)
+		if note.Branch != tc.want {
+			t.Fatalf("the abandoned session's note for %#v names branch %q, want %q", tc.d, note.Branch, tc.want)
+		}
+		if got, wantLine := partText(note), "branch: "+tc.want; !strings.Contains(got, wantLine) {
+			t.Fatalf("the rendered abandoned session's note for %#v = %q, want %q", tc.d, got, wantLine)
 		}
 	}
 }

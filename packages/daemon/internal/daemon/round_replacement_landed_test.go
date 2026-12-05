@@ -19,7 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -93,7 +93,7 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T)
 				next.tick()
 			}
 			told := next.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != tc.notes || (tc.notes == 1 && !strings.Contains(told[0].Reason, passedOverCommit)) {
+			if len(told) != tc.notes || (tc.notes == 1 && !slices.Contains(told[0].CommitIDs, passedOverCommit)) {
 				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming the commit %s the read before the replacement found",
 					told, tc.notes, passedOverCommit)
 			}

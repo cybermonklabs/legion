@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -51,8 +52,10 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 	approved := intake.DispatchArtifact{Key: basisSeedAncestor, ArtifactID: basisSeedDoc, Kind: intake.DispatchArtifactApproved, Version: 4,
 		Actor: basisSeedPerson, Mark: record.EventMark{Seq: 51, At: asked.Add(2 * time.Hour)}}
 	// Every copy names version 3 of the ancestor's document, the person, the review's mark and the
-	// document reviewed; the reason, which names the root's step, is other tests' to read.
-	want := record.Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice",
+	// time Dispatch recorded it (at) and the document reviewed; the issue each copy is keyed by, the
+	// reason, the ancestor, the root and the requirements it serves, which name the root's step, are
+	// other tests' to read.
+	want := record.Notice{Kind: texts.BasisChangesRequested, Version: 3, Actor: "user:alice", At: changes.Mark.At,
 		Ref: "dispatch://LEGION-100/spec", Review: changes.Mark, Artifact: basisSeedDoc}
 	const supersededAtDelivery = "outbox changes request finished without publishing: the person's approval followed it"
 	const supersededAtQueue = "workflow: the person's approval followed the changes request on the ancestor's document, so its architect is not told it"
@@ -98,10 +101,10 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			queued := slices.Concat(root, ancestor)
 			for _, row := range queued {
 				got := row.notice
-				got.Reason = ""
+				got.Issue, got.Reason, got.Ancestor, got.RestingRoot, got.Serves, got.Words = "", "", "", "", nil, nil
 				if !reflect.DeepEqual(got, want) {
-					t.Errorf("the workflow queued row %d naming version %d, actor %q, ref %q, review %+v and document %q, want %d, %q, %q, %+v and %q",
-						row.id, got.Version, got.Actor, got.Ref, got.Review, got.Artifact, want.Version, want.Actor, want.Ref, want.Review, want.Artifact)
+					t.Errorf("the workflow queued row %d as %+v, want %+v: version %d, actor %q, ref %q, review %+v and document %q",
+						row.id, got, want, want.Version, want.Actor, want.Ref, want.Review, want.Artifact)
 				}
 			}
 			refused := textLines(workflowLog.String(), supersededAtQueue)

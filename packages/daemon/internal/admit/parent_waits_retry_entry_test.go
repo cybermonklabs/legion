@@ -32,7 +32,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 		Reason: "the runner is back"})
 	retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if retry.Entry != 3 || !strings.Contains(retry.Task, "Reason: the runner is back.") {
+	if retry.Entry != 3 || !pwRetriedWith(retry.Task, "the runner is back") {
 		t.Fatalf("the retry's start = %+v; want the retry's own task on entry 3", retry)
 	}
 	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
@@ -80,7 +80,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	if back := issue(t, pool, spParent); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want implementing, the start it held", back.Phase, back.ChildrenWait)
 	}
-	work := fixed.Task + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+	work := pnWithMerged(fixed.Task, spParent, pnMerged(spChild, 51))
 	if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 		t.Fatalf("starts of %s = %+v, want one implementer start on entry 4's work %q", spParent, starts, work)
 	}

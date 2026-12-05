@@ -85,9 +85,10 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
 //
 // At the gate's opening of a next change, each task's first start names each reason the change
-// carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
-// them on a run with no plan rows: each task the change starts works on what the change is for.
-// Every other start names no reason, and reads none.
+// carries, whatever its kind (carriedByChange, D7), in its phase-assignment record's
+// change_reasons (PhaseMove.Changing, kept as the start's report, startReport), as transition's
+// start names them on a run with no plan rows: each task the change starts works on what the
+// change is for. Every other start names no reason, and reads none.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -105,7 +106,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	startReason := withChangeReasons("", changing)
+	var begun record.WaitedStart
+	if len(changing) > 0 {
+		begun.StartReport = startReport(issue, record.PhaseRow{}, nil, PhaseMove{Changing: changing})
+	}
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -182,16 +186,17 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report; its reason names what a next change carries (startReason, changing),
-		// and is empty for every other start.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason}); err != nil {
+		// one, and no report; its record names what a next change carries (begun, changing), and
+		// names nothing for every other start.
+		begun.StepWaitFrom = from
+		if err := e.start(ctx, tx, s, role, begun); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 			return err
 		}
 		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "", e.now())); err != nil {
 				return err
 			}
 			opening = false
@@ -224,5 +229,5 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the copy as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, ""), Cause: cause, Open: open})
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, PhaseMove{}), Cause: cause, Open: open})
 }

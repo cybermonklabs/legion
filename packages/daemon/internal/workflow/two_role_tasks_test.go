@@ -91,8 +91,8 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	}
 	notices := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(notices) != 1 || notices[0].Role != claim.RoleImplementer || notices[0].Phase != phase.Implementing ||
-		!strings.HasSuffix(notices[0].Reason, ". Task c needs it and waits; each other task goes on.") {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming c, which waits on it", root.Key, notices)
+		notices[0].Task != "a" || !slices.Equal(notices[0].Waiting, []string{"c"}) {
+		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming waiting [c]", root.Key, notices)
 	}
 	mark := lastOutboxID(t, pool)
 
@@ -139,9 +139,9 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 		t.Fatalf("the step stops of %s = %+v, want the one of c's reviewer", root.Key, stops)
 	}
 	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || !strings.HasSuffix(notices[0].Reason, ". Tasks d, e need it and wait; each other task goes on.") ||
-		!strings.HasPrefix(notices[0].Reason, "task c of LEGION-208 was stopped by its owner") || notices[0].Role != claim.RoleReviewer {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of c's stop naming d and e, which wait on it", root.Key, notices)
+	if len(notices) != 1 || !slices.Equal(notices[0].Waiting, []string{"d", "e"}) ||
+		notices[0].Task != "c" || notices[0].Role != claim.RoleReviewer {
+		t.Fatalf("the task-stopped notices of %s = %+v, want the one of c's stop naming waiting [d e]", root.Key, notices)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -460,14 +460,14 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 		t.Fatalf("%s after a's implementer failed stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleImplementer || held[0].Phase != phase.Implementing || held[0].Summary != "task a, step 1" || held[0].Reason != "" {
+	if len(held) != 1 || held[0].Role != claim.RoleImplementer || held[0].Phase != phase.Implementing || held[0].Task != "a" || held[0].Step != 1 || held[0].Reason != "" {
 		t.Fatalf("the held notices of %s = %+v, want one of the implementer's hold from implementing naming task a, step 1, with no reason", root.Key, held)
 	}
 
 	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.HoldEscalated)
 	held = noticesOfKind(t, pool, root.Key, "held")
-	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Summary != "task a, step 1" {
+	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Task != "a" || last.Step != 1 {
 		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task a, step 1, for %q", root.Key, last, "a keeps failing")
 	}
 	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
@@ -518,11 +518,11 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 // A failed claim of the one task of a plan of one holds that task, and its issue with it, since no
 // other task runs: task a, `implementer reviewer`, at its review. The claim of its reviewer fails:
 // a is held at its review for the failed claim, the issue stands held, and the owner's held notice
-// names no task, since the plan holds no choice of them (heldSummary): its summary is empty, as a
-// run with no plan rows says.
+// names no task, since the plan holds no choice of them (heldNoticeTask): its `task` and `step`
+// fields are absent, as for a run with no plan rows.
 //
 // The fault it catches is a held notice of a plan of one task that names the task (its control:
-// textNamesTask true for every plan with rows, so the summary reads `task a, step 2`).
+// textNamesTask true for every plan with rows, so the notice carries `task` a and `step` 2).
 func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -537,7 +537,7 @@ func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
 		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held", root.Key, issue.Phase, issue.Hold)
 	}
-	if held := noticesOfKind(t, pool, root.Key, "held"); len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Summary != "" {
+	if held := noticesOfKind(t, pool, root.Key, "held"); len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Task != "" || held[0].Step != 0 {
 		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold that names no task", root.Key, held)
 	}
 }
@@ -728,9 +728,9 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	if b := tasks["b"].Counts; b.Pass != 1 {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
-	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
-	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
-		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Task != "a" ||
+		notices[0].Cap != 3 || notices[0].Counted != 3 || notices[0].ConflictRounds == nil || *notices[0].ConflictRounds != 0 {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a (cap 3, 3 counted, 0 conflict rounds)", root.Key, notices)
 	}
 
 	for range 2 {
@@ -740,7 +740,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 
 	prompted := map[claim.Role]int{}
 	for _, prompt := range hookPrompts(t, pool) {
-		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+		if prompt.Task != "a" || prompt.Prompt == "" {
 			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's fifth return to name task a", prompt)
 		}
 		prompted[prompt.Role]++

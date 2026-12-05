@@ -63,6 +63,7 @@ import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame";
+import { TOPICS_REFUSED_NOTICE } from "@legion/envoy-client/relay-registration";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -89,6 +90,7 @@ import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
+import { splitWordsBlocks } from "@legion/envoy-client/words-block";
 import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
@@ -139,6 +141,11 @@ import {
   configDirectory,
   contextTimers,
   createPi,
+  DIRECT_MESSAGE_BODY,
+  DIRECT_MESSAGE_ID,
+  type DispatchCardActor,
+  daemonEnvelope,
+  directDispatchEnvelope,
   followedTopics,
   forwardedRoleEnvelope,
   hostBuiltins,
@@ -150,6 +157,7 @@ import {
   sessionRoleLines,
   settle,
   TIMER_HORIZON_MS,
+  targetedCommentEnvelope,
   targetedDispatchEnvelope,
   topLevelSession,
   useExtensionHarness,
@@ -224,122 +232,8 @@ function commandContext(notifications: string[]): CommandContext {
   };
 }
 
-type DispatchCardActor = {
-  readonly act?: { readonly session?: string };
-  readonly kind: string;
-  readonly id: string;
-};
-
-/** A Dispatch comment delivery frame addressed to ses_delivery, on issue CORE-1, written by
- *  `actor` (a person by default). `bodyTruncated` says the event carries the body's first part
- *  alone, so the session reads the comment whole before it renders it (`wholeCarriedBody`). */
-function targetedCommentEnvelope(
-  mode: "aside" | "btw" | "steer",
-  dedupeKey: string,
-  frame: { readonly actor?: DispatchCardActor; readonly bodyTruncated?: boolean } = {}
-): string {
-  const actor = frame.actor ?? { id: "alice", kind: "user" };
-  return JSON.stringify({
-    dedupe_key: dedupeKey,
-    event_id: `dispatch-${dedupeKey}`,
-    issued_at: 1,
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: "CORE-1",
-        payload: {
-          artifact_id: null,
-          artifact_name: "spec.md",
-          artifact_slug: "spec",
-          author: actor,
-          body: `Comment ${dedupeKey}`,
-          ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
-          created_at: "2026-09-12T00:00:00Z",
-          deliveries: [],
-          mentions: [],
-          id: "22222222-2222-4222-8222-222222222222",
-          issue_key: "CORE-1",
-          project_key: "CORE",
-          reply_to: null,
-          ask_id: null,
-        },
-        type: "comment.created",
-      },
-      delivery: {
-        attempt: 1,
-        mode,
-        comment_id: "33333333-3333-4333-8333-333333333333",
-        target: "session:ses_delivery",
-      },
-    }),
-    payload_summary: `Comment ${dedupeKey}`,
-    source: "dispatch",
-    source_event_id: "1",
-    topic: "notifications.agent.ses_delivery",
-    trace_id: dedupeKey,
-  });
-}
-
-const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
-const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
 /** Another direct message from the same person: their next Send, not a retry of the first. */
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
-
-/**
- * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
- * session its delivery frame: no issue, the person as the event's actor, `attempt` (1 unless
- * given) in `mode`. `actor` is who the frame claims sent it and `body` what it claims the message
- * says, which any publisher on the subject can write. `bodyTruncated` says the event carries the
- * body's first part alone, so the session reads the message whole before it renders it
- * (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent subject
- * unless a row names the lane the listener forwarded the frame from.
- */
-function directDispatchEnvelope(
-  mode: "aside" | "btw" | "steer",
-  dedupeKey: string,
-  frame: {
-    readonly actor?: { readonly kind: string; readonly id: string };
-    readonly attempt?: number;
-    readonly body?: string;
-    readonly bodyTruncated?: boolean;
-    readonly broadcastID?: string;
-    readonly messageID?: string;
-    readonly topic?: string;
-  } = {}
-): string {
-  const actor = frame.actor ?? { id: "alice", kind: "user" };
-  const body = frame.body ?? DIRECT_MESSAGE_BODY;
-  return JSON.stringify({
-    dedupe_key: dedupeKey,
-    event_id: `dispatch-${dedupeKey}`,
-    issued_at: 1,
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: null,
-        payload: {
-          author: actor,
-          body,
-          ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
-          ...(frame.broadcastID === undefined ? {} : { broadcast_id: frame.broadcastID }),
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          id: frame.messageID ?? DIRECT_MESSAGE_ID,
-          in_reply_to: null,
-          issue_key: null,
-          target: "session:ses_delivery",
-        },
-        type: "message.created",
-      },
-      delivery: { attempt: frame.attempt ?? 1, mode },
-    }),
-    payload_summary: body,
-    source: "dispatch",
-    source_event_id: "1",
-    topic: frame.topic ?? "notifications.agent.ses_delivery",
-    trace_id: dedupeKey,
-  });
-}
 
 /** One delivery attempt of the direct message, as Dispatch stores it. */
 function storedAttempt(
@@ -416,9 +310,10 @@ function acceptResponse(
  * Boots ses_delivery against a Dispatch whose accept answers `accept` for the nth accept
  * (Dispatch's own once-only rule by default), recording every accept and every other Dispatch
  * message call. `entries` are what the session's file already holds, as a restarted session reads
- * them, and `branch` its active branch (the entries by default); every entry the session appends
- * is read back with them. `delivered(n)` resolves once the session has taken `n` deliveries, cards
- * and user turns together, `recordedWhenDelivered` says how many handled-attempt entries the
+ * them, and `branch` its active branch (the entries by default), whose entries are entries of the
+ * session too, as on a host; every entry the session appends is read back with them.
+ * `delivered(n)` resolves once the session has taken `n` deliveries, cards and user turns
+ * together, `recordedWhenDelivered` says how many handled-attempt entries the
  * session had appended when each went out, and `sends` holds each of them, in the order the host
  * was handed them. `idle` is the host's `ctx.isIdle()`, which a context without it lacks.
  */
@@ -466,6 +361,12 @@ async function bootDirectSession(
      *  a written one is read before the broker route, and the trade that names the session
      *  would never happen. */
     readonly dispatchCredential?: "broker";
+    /** The host's `ctx.hasPendingMessages()`, which a context without it lacks: with `idle`
+     *  answering true and this false, the host is settled, and a stored card is handed to it. */
+    readonly pending?: () => boolean;
+    /** The session file the host names (`getSessionFile`), a path that exists once the host
+     *  wrote it; none by default, as before a session's first assistant message. */
+    readonly sessionFile?: string;
   } = {}
 ) {
   process.env.DISPATCH_URL = "http://dispatch.test";
@@ -593,6 +494,7 @@ async function bootDirectSession(
     {
       ...base,
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.pending !== undefined && { hasPendingMessages: options.pending }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
       ...(options.sideTurn !== undefined && {
@@ -603,7 +505,14 @@ async function bootDirectSession(
       sessionManager: {
         ...base.sessionManager,
         getBranch: () => options.branch ?? [...prior, ...fixture.entries],
-        getEntries: () => [...prior, ...fixture.entries],
+        ...(options.sessionFile !== undefined && {
+          getSessionFile: () => options.sessionFile,
+        }),
+        getEntries: () => {
+          const known = new Set([...prior, ...fixture.entries]);
+          const branchOnly = (options.branch ?? []).filter((entry) => !known.has(entry));
+          return [...prior, ...branchOnly, ...fixture.entries];
+        },
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
@@ -8312,7 +8221,7 @@ console.log(JSON.stringify(args));
     if (content === undefined) throw new Error("structured delivery was not injected");
     expect(decode(content)).toEqual({
       envoy: {
-        to: "you (ses_omp)",
+        to: "you",
         from: "envoy",
         at: "1970-01-01T00:00:00Z",
         id: "evt-toon-structured",
@@ -8358,7 +8267,7 @@ console.log(JSON.stringify(args));
     if (content === undefined) throw new Error("plain-text delivery was not injected");
     expect(decode(content)).toEqual({
       envoy: {
-        to: "you (ses_omp)",
+        to: "you",
         from: "envoy",
         at: "1970-01-01T00:00:00Z",
         id: "evt-toon-plain-text",
@@ -8368,7 +8277,7 @@ console.log(JSON.stringify(args));
     });
   });
 
-  test("names the sender and injects a reply instruction for a peer agent message", async () => {
+  test("names the sender of a peer agent message and puts its words in a block, with no reply command", async () => {
     // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sender-reply-hint");
     const fixture = createPi();
@@ -8399,19 +8308,16 @@ console.log(JSON.stringify(args));
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("peer delivery was not injected");
-    expect(decode(content)).toEqual({
+    const { head, blocks } = splitWordsBlocks(content);
+    expect(decode(head)).toEqual({
       envoy: {
-        to: "you (ses_omp)",
+        to: "you",
         from: "ses_peer",
         at: "1970-01-01T00:00:00Z",
         id: "evt-peer-message",
-        reply_with: {
-          tool: "envoy_send",
-          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message", message: "..." },
-        },
-        summary: "hello from a peer",
       },
     });
+    expect(blocks).toEqual([{ tag: "message", name: "message", text: "hello from a peer" }]);
   });
 
   test("renders a human envelope without reply metadata", async () => {
@@ -8446,7 +8352,7 @@ console.log(JSON.stringify(args));
     if (content === undefined) throw new Error("human delivery was not injected");
     expect(decode(content)).toEqual({
       envoy: {
-        to: "you (ses_omp)",
+        to: "you",
         from: "human",
         at: "1970-01-01T00:00:00Z",
         id: "evt-human-message",
@@ -8486,18 +8392,16 @@ console.log(JSON.stringify(args));
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("echo delivery was not injected");
-    const note = decode(content) as { envoy: Record<string, unknown> };
-    expect(note.envoy).toEqual({
-      to: "you (ses_omp)",
-      from: "ses_omp",
-      at: "1970-01-01T00:00:00Z",
-      id: "evt-self-echo",
-      reply_with: {
-        tool: "envoy_send",
-        args: { session_id: "ses_omp", in_reply_to: "evt-self-echo", message: "..." },
+    const { head, blocks } = splitWordsBlocks(content);
+    expect(decode(head)).toEqual({
+      envoy: {
+        to: "you",
+        from: "ses_omp",
+        at: "1970-01-01T00:00:00Z",
+        id: "evt-self-echo",
       },
-      summary: "note to self",
     });
+    expect(blocks).toEqual([{ tag: "message", name: "message", text: "note to self" }]);
   });
   test("deduplicates a webhook redelivery without suppressing a later envelope", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?dispatch-echo");
@@ -14518,8 +14422,13 @@ console.log(JSON.stringify(args));
       await settle();
 
       expect(told()).toHaveLength(1);
-      expect(told()[0]).toContain(`${refusedRoot}, ${refusedRoot}.>`);
-      expect(told()[0]).toContain("repository_not_in_project");
+      expect(decode(told()[0] ?? "")).toEqual({
+        envoy: {
+          notice: TOPICS_REFUSED_NOTICE.kind,
+          topics: [refusedRoot, `${refusedRoot}.>`],
+          reason: "repository_not_in_project",
+        },
+      });
       expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
@@ -16109,6 +16018,298 @@ console.log(JSON.stringify(args));
         );
       });
     }
+  });
+
+  // A `low` card of the daemon or of a Dispatch event goes into the session's stored context with
+  // no turn (`../src/card-wake.ts`, `lowCard`): `nextTurn` with no `triggerTurn`, handed only to a
+  // settled host, since a busy one keeps such a card in memory only (`../src/unwritten-frames.ts`,
+  // the `stored` hand-over). The host emits no `message_end` for it, so its frame is settled once
+  // the session's store holds its entry.
+  describe("a low card", () => {
+    /** Runs the host's managed timers until none is left: the stored-card check re-arms itself. */
+    const drainTimers = async (): Promise<void> => {
+      while (contextTimers.length > 0) await Promise.all(contextTimers.splice(0));
+    };
+
+    test("is stored with no turn on a settled host, its details naming the urgency, and every other card starts a turn", async () => {
+      const { agent, delivered, fixture } = await bootDirectSession("low-idle", {
+        idle: () => true,
+        pending: () => false,
+      });
+
+      agent.push(daemonEnvelope("low notice", "low-idle", { urgency: "low" }));
+      await delivered(1);
+      agent.push(daemonEnvelope("med notice", "med-idle", { urgency: "med" }));
+      agent.push(
+        daemonEnvelope("peer low", "peer-low", { urgency: "low", source_session: "ses_peer" })
+      );
+      await delivered(3);
+
+      expect(fixture.deliveries.map((delivery) => delivery.options)).toEqual([
+        { deliverAs: "nextTurn", triggerTurn: false },
+        { deliverAs: "aside", triggerTurn: true },
+        { deliverAs: "aside", triggerTurn: true },
+      ]);
+      expect(fixture.deliveries[0]?.details).toMatchObject({
+        event_id: "evt-low-idle",
+        handOver: "inert",
+        urgency: "low",
+      });
+      expect(fixture.deliveries[0]?.details).not.toHaveProperty("envoyCard");
+      expect(fixture.deliveries[0]?.details).not.toHaveProperty("wake");
+    });
+
+    test("that comes while a turn runs is held, a later card is not, and the run's end hands it once the host settles", async () => {
+      let idle = false;
+      const { agent, context, delivered, fixture } = await bootDirectSession("low-busy", {
+        idle: () => idle,
+        pending: () => false,
+      });
+
+      agent.push(daemonEnvelope("held notice", "low-busy", { urgency: "low" }));
+      agent.push(daemonEnvelope("later notice", "med-busy", { urgency: "med" }));
+      await delivered(1);
+      await drainTimers();
+      expect(fixture.deliveries).toHaveLength(1);
+      expect(String(fixture.deliveries[0]?.content)).toContain("later notice");
+      expect(fixture.deliveries[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+
+      idle = true;
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await delivered(2);
+      expect(String(fixture.deliveries[1]?.content)).toContain("held notice");
+      expect(fixture.deliveries[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+    });
+
+    test("held while the host was busy is handed ahead of a card that starts a turn", async () => {
+      let idle = false;
+      const { agent, delivered, fixture } = await bootDirectSession("low-first", {
+        idle: () => idle,
+        pending: () => false,
+      });
+
+      agent.push(daemonEnvelope("held notice", "low-first", { urgency: "low" }));
+      agent.push(daemonEnvelope("busy notice", "med-first", { urgency: "med" }));
+      await delivered(1);
+      await drainTimers();
+      idle = true;
+      agent.push(daemonEnvelope("waking notice", "med-waking", { urgency: "med" }));
+      await delivered(3);
+
+      expect(
+        fixture.deliveries.map((delivery) => [
+          String(delivery.content).match(/(held|busy|waking) notice/)?.[1],
+          delivery.options,
+        ])
+      ).toEqual([
+        ["busy", { deliverAs: "aside", triggerTurn: true }],
+        ["held", { deliverAs: "nextTurn", triggerTurn: false }],
+        ["waking", { deliverAs: "aside", triggerTurn: true }],
+      ]);
+    });
+
+    // The check a run's end arms runs `STORED_CHECKS` times and stops. An automatic compaction
+    // after the run can keep the host busy longer: its end arms the check again, so the held card
+    // is handed once the host is next idle, not at the next heartbeat.
+    test("held through an automatic compaction longer than the run's end checks is handed once it ends", async () => {
+      let idle = false;
+      const { agent, context, delivered, fixture } = await bootDirectSession("low-compaction", {
+        idle: () => idle,
+        pending: () => false,
+      });
+
+      agent.push(daemonEnvelope("held notice", "low-compaction", { urgency: "low" }));
+      agent.push(daemonEnvelope("busy notice", "med-compaction", { urgency: "med" }));
+      await delivered(1);
+      // The run ends, and the host is busy compacting through every check the end armed.
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await drainTimers();
+      expect(fixture.deliveries).toHaveLength(1);
+
+      idle = true;
+      await fixture.handlers.get("auto_compaction_end")?.({ aborted: false }, context);
+      await drainTimers();
+      expect(fixture.deliveries).toHaveLength(2);
+      expect(String(fixture.deliveries[1]?.content)).toContain("held notice");
+      expect(fixture.deliveries[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+    });
+
+    // A compaction the session asked for ends no run, so no run's end arms the check after it: the
+    // compaction's own end does, as an automatic compaction's end does.
+    test("held through a compaction the session asked for is handed once it ends", async () => {
+      let idle = false;
+      const { agent, context, delivered, fixture } = await bootDirectSession(
+        "low-manual-compaction",
+        {
+          idle: () => idle,
+          pending: () => false,
+        }
+      );
+
+      agent.push(daemonEnvelope("held notice", "low-manual-compaction", { urgency: "low" }));
+      agent.push(daemonEnvelope("busy notice", "med-manual-compaction", { urgency: "med" }));
+      await delivered(1);
+      // The run ends, and the host is busy compacting through every check the end armed.
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await drainTimers();
+      expect(fixture.deliveries).toHaveLength(1);
+
+      idle = true;
+      await fixture.handlers.get("session_compact")?.({}, context);
+      await drainTimers();
+      expect(fixture.deliveries).toHaveLength(2);
+      expect(String(fixture.deliveries[1]?.content)).toContain("held notice");
+      expect(fixture.deliveries[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+    });
+
+    test("is recorded shown once the session file holds its entry, and not before", async () => {
+      const directory = mkdtempSync(join(tmpdir(), "envoy-low-card-"));
+      const sessionFile = join(directory, "session.jsonl");
+      const branch: unknown[] = [];
+      try {
+        const { agent, context, delivered, fixture } = await bootDirectSession("low-witness", {
+          idle: () => true,
+          pending: () => false,
+          branch,
+          sessionFile,
+        });
+        const recorded = () =>
+          fixture.entries.filter(
+            (entry) =>
+              entry.customType === REPLAY_DELIVERED_ENTRY &&
+              JSON.stringify(entry).includes("evt-low-witness")
+          );
+
+        agent.push(daemonEnvelope("stored notice", "low-witness", { urgency: "low" }));
+        await delivered(1);
+        await drainTimers();
+        const { options: _options, ...stored } = fixture.deliveries[0] ?? {};
+        // The host stored the card in memory; its file is written only at the first reply.
+        branch.push({ type: "custom_message", ...stored });
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await drainTimers();
+        expect(recorded()).toEqual([]);
+
+        writeFileSync(sessionFile, "");
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await drainTimers();
+        expect(recorded()).toHaveLength(1);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    // Every Legion workflow session runs Oh My Pi with OMP_SESSION_STORAGE=sql
+    // (packages/daemon/internal/podsafety/podsafety.go): the session is rows in a database, and
+    // the path `getSessionFile()` names is never written to disk. The host still holds the stored
+    // card's entry in the session (`getBranch`), and keeps it in the database. A frame that is never
+    // settled holds one of the session consumer's ack-pending places for the life of the process,
+    // and keeps the resume point below it (dispatch://INFRA-3686/spec R5: every other card is
+    // delivered as today).
+    test("is recorded shown once the session holds its entry, under SQL session storage too", async () => {
+      const directory = mkdtempSync(join(tmpdir(), "envoy-low-sql-"));
+      // The path the host names; SQL storage never writes a file there.
+      const sessionFile = join(directory, "session.jsonl");
+      const branch: unknown[] = [];
+      try {
+        const { agent, context, delivered, fixture } = await bootDirectSession("low-sql", {
+          idle: () => true,
+          pending: () => false,
+          branch,
+          sessionFile,
+        });
+        const recorded = () =>
+          fixture.entries.filter(
+            (entry) =>
+              entry.customType === REPLAY_DELIVERED_ENTRY &&
+              JSON.stringify(entry).includes("evt-low-sql")
+          );
+
+        agent.push(daemonEnvelope("stored notice", "low-sql", { urgency: "low" }));
+        await delivered(1);
+        await drainTimers();
+        const { options: _options, ...stored } = fixture.deliveries[0] ?? {};
+        // The host stored the card, and the session has had its first reply since: the session
+        // store holds every entry of the branch.
+        branch.push({ type: "custom_message", ...stored });
+        branch.push({
+          type: "message",
+          message: { role: "assistant", content: [], stopReason: "stop" },
+        });
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await drainTimers();
+        expect(recorded()).toHaveLength(1);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    // The host stores a low card with no event, so no `message_end` records it on the agent
+    // stream: the session records it there as it hands it over, so Dispatch's live view shows what
+    // the next turn reads, before that turn, as it shows every other card the session displays
+    // (dispatch://INFRA-5271, R1). The tests fire no host event.
+    const lowCardFrames = () =>
+      natsState.published
+        .filter((published) => published.subject === "agentstream.ses_delivery.frames")
+        .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
+        .filter((frame) => frame.kind === "message");
+
+    test("reaches the live stream as it is handed, as one settled user message saying who sent it", async () => {
+      const { agent, delivered } = await bootDirectSession("low-stream", {
+        idle: () => true,
+        pending: () => false,
+      });
+      // A viewer opens the session, as the Dispatch relay's watch does.
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      const handedFrom = Date.now();
+
+      agent.push(daemonEnvelope("low notice", "low-stream", { urgency: "low" }));
+      await delivered(1);
+
+      const frames = lowCardFrames();
+      expect(frames).toHaveLength(1);
+      const message = frames[0]?.message;
+      expect(message).toMatchObject({
+        parts: [{ text: "Envoy message from agent:\n\nlow notice", type: "text" }],
+        role: "user",
+        streaming: false,
+      });
+      expect(message?.at).toBeGreaterThanOrEqual(handedFrom);
+      expect(message?.id).toBe(`c${message?.at}:evt-low-stream`);
+      expect(message?.dispatchMessageId).toBeUndefined();
+    });
+
+    test("held while a turn runs reaches the live stream when it is handed, and not before", async () => {
+      let idle = false;
+      const { agent, context, delivered, fixture } = await bootDirectSession("low-stream-held", {
+        idle: () => idle,
+        pending: () => false,
+      });
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+
+      agent.push(daemonEnvelope("held notice", "low-stream-held", { urgency: "low" }));
+      agent.push(daemonEnvelope("later notice", "med-stream-held", { urgency: "med" }));
+      await delivered(1);
+      await drainTimers();
+      // The `med` card is streamed from its own `message_end`, which this host never fires.
+      expect(lowCardFrames()).toEqual([]);
+
+      idle = true;
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await delivered(2);
+      const frames = lowCardFrames();
+      expect(frames).toHaveLength(1);
+      expect(frames[0]?.message).toMatchObject({
+        id: expect.stringMatching(/^c\d+:evt-low-stream-held$/),
+        parts: [{ text: "Envoy message from agent:\n\nheld notice", type: "text" }],
+        role: "user",
+        streaming: false,
+      });
+    });
   });
 
   // A person's Send or Aside from the Agents page is the user's own turn, as if typed at the
@@ -25039,7 +25240,10 @@ describe("an envelope that carries the role field", () => {
 
     expect(await shown("role-field-card-with", withRole)).toEqual(before);
     expect(before.cards[0]?.content).toContain(`id: ${withoutRole.event_id}`);
-    expect(before.cards[0]?.content).toContain("message: Review the plan before noon.");
+    // A session's words come in a block after the card's fields.
+    expect(before.cards[0]?.content).toContain(
+      "<message>\nReview the plan before noon.\n</message>"
+    );
     expect(JSON.parse(before.inbox ?? "[]")).toEqual([
       {
         event_id: withoutRole.event_id,

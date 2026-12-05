@@ -102,7 +102,7 @@ func hashGateFact(t *testing.T, name string, seq int64, change func(payload map[
 func assertVerdictAfterReviews(t *testing.T, gate record.DesignGate, fact GateFact, changed bool) {
 	t.Helper()
 	if fact.Kind == DesignGateChangesRequested && changed {
-		gate = RecordChangesTold(gate, fact.Version, hashGateReviewText, fact.Mark)
+		gate = RecordChangesTold(gate, fact.Version, hashGateReviewText, "", fact.Mark)
 	}
 	if gate.Verdict == nil {
 		return
@@ -147,7 +147,7 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 		return gate
 	}
 	changes := func(gate record.DesignGate, version int, mark record.EventMark) record.DesignGate {
-		return RecordChangesTold(gate, version, hashGateReviewText, mark)
+		return RecordChangesTold(gate, version, hashGateReviewText, "", mark)
 	}
 	hashed := func(gate record.DesignGate, version int, current bool, digest string, mark record.EventMark, told bool) record.DesignGate {
 		gate.Verdict = &record.GateVerdict{Version: version, Current: current, Digest: digest, Mark: mark}

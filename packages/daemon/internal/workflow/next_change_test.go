@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -1063,10 +1065,9 @@ func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("the next-change-count notices = %+v, want one at the second change", told)
 	}
-	for _, number := range []string{"#42", "#44"} {
-		if !strings.Contains(told[0].Reason, number) {
-			t.Errorf("the count notice %q names no pull request %s: want each change's", told[0].Reason, number)
-		}
+	want := []string{texts.PullRequestRef(waitRepo, 42), texts.PullRequestRef(waitRepo, 44)}
+	if !slices.Equal(told[0].PullRequests, want) {
+		t.Errorf("the count notice names pull requests %v, want each change's %v", told[0].PullRequests, want)
 	}
 }
 

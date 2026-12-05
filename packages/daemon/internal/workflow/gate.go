@@ -3,8 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // gatesStep says whether a person must approve step's document before the tree works: a step the
@@ -187,7 +187,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	// never opened and is written as never opened, and holds that answer until a person approves
 	// it. Any other row's mark is the one it already holds, which the write keeps
 	// (record.Store.PutGate).
-	gate := record.DesignGate{Issue: fact.Issue, Step: step, ArtifactID: fact.ArtifactID, LatestVersion: version,
+	gate := record.DesignGate{Issue: fact.Issue, Step: step, ArtifactID: fact.ArtifactID, LatestVersion: version, DocumentIssue: fact.Issue,
 		EverOpened: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()}
 	// An approval of an older version the gate of this document holds is kept, as a version event
 	// keeps it (classify.ApplyDesignGateEvent): a late changes request it answered stays answered.
@@ -255,7 +255,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	// late live event that follows may carry the same review again. A read that carries the
 	// verdict was applied over that record already (registeredVerdict).
 	if !record.ToldStanding(gate) && sameDocument && stored.ToldChangesVersion != nil {
-		gate = classify.RecordChangesTold(gate, *stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesMark)
+		gate = classify.RecordChangesTold(gate, *stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesBy, stored.ToldChangesMark)
 	}
 	// The changes request the read shows is the review its live event carries, so it meets a root
 	// waiting on a person by the same rules (applyArtifact): unplaceable, it is neither told nor
@@ -275,7 +275,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 		tell = !classify.DesignGateChangesTold(gate, gate.LatestVersion, fact.ChangesReason, fact.ChangesRequestedMark) &&
 			SupersedingApproval(gateOf(gates, step), e.gatesStep(step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
 				Artifact: fact.ArtifactID, Version: fact.ChangesRequestedVersion, Mark: fact.ChangesRequestedMark}) == nil
-		gate = classify.RecordChangesTold(gate, gate.LatestVersion, fact.ChangesReason, fact.ChangesRequestedMark)
+		gate = classify.RecordChangesTold(gate, gate.LatestVersion, fact.ChangesReason, fact.ReviewedBy.Name(), fact.ChangesRequestedMark)
 	}
 	if err := e.putGateTold(ctx, tx, gate, gate.LatestVersion); err != nil {
 		return intake.Result{}, err
@@ -370,7 +370,8 @@ func registeredVerdict(built record.DesignGate, stored *record.DesignGate, fact 
 		if approval := stored.ApprovedByPerson(); approval != nil {
 			gate.ApprovedVersion, gate.ApprovedMark = &approval.Version, approval.Mark
 		}
-		gate.ToldChangesVersion, gate.ToldChangesReason, gate.ToldChangesMark = stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesMark
+		gate.ToldChangesVersion, gate.ToldChangesReason, gate.ToldChangesBy, gate.ToldChangesMark =
+			stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesBy, stored.ToldChangesMark
 	}
 	read := classify.GateFact{Kind: classify.DesignGateVersion, Version: version, Read: true, Latest: version, DigestOwed: fact.DigestOwed,
 		Verdict: fact.Verdict, VerdictMark: fact.VerdictMark, Digest: fact.CurrentSHA256}
@@ -440,8 +441,9 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 	if !notify {
 		return nil
 	}
-	if err := e.notice(ctx, tx, key, record.Notice{Kind: "design-changes-requested", Version: version, Reason: reason, Actor: reviewer, Ref: stepRef(key, step),
-		Review: mark, Artifact: artifact}); err != nil {
+	changes := ChangesRequestedNotice(key, step, version, reason, reviewer, mark.At)
+	changes.Review, changes.Artifact = texts.ReviewMark(mark), artifact
+	if err := e.notice(ctx, tx, key, changes); err != nil {
 		return err
 	}
 	if issue.Phase != phase.Admitted || !claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -451,6 +453,53 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 		return e.store.TakeInThrough(ctx, tx, issue.Key, mark.Seq)
 	}
 	return e.store.StartHandout(ctx, tx, issue.Key)
+}
+
+// ChangesRequestedNotice is the design-changes-requested notice of key: the person's decision on
+// the document step reviews at version (gateDecision), and the reason the person gave, cut to
+// texts.OneAct, named in the words object as the reviewer's at at with the count of the rest. The
+// decision's reference is where the rest is read.
+func ChangesRequestedNotice(key string, step record.DesignStep, version int, reason, reviewer string, at time.Time) texts.DesignChangesRequestedRecord {
+	notice := texts.DesignChangesRequestedRecord{NoticeHead: texts.NoticeHead{Kind: texts.DesignChangesRequested, Issue: key},
+		GateDecision: gateDecision(key, step, version, reviewer, at)}
+	notice.Reason, notice.Words = reasonWords(reason, reviewer, at)
+	return notice
+}
+
+// DesignApprovedNotice is the design-approved notice of key: the person's decision that opened the
+// document step reviews at version (gateDecision).
+func DesignApprovedNotice(key string, step record.DesignStep, version int, actor string, at time.Time) texts.DesignApprovedRecord {
+	return texts.DesignApprovedRecord{NoticeHead: texts.NoticeHead{Kind: texts.DesignApproved, Issue: key},
+		GateDecision: gateDecision(key, step, version, actor, at)}
+}
+
+// CarriedGateOpenedNotice is the carried-gate-opened notice of key: the person's decision that
+// opened the gate key's root carried, whose reference names approved, the issue whose document
+// step reviews the person approved at version (gateDecision).
+func CarriedGateOpenedNotice(key, approved string, step record.DesignStep, version int, actor string, at time.Time) texts.CarriedGateOpenedRecord {
+	return texts.CarriedGateOpenedRecord{NoticeHead: texts.NoticeHead{Kind: texts.CarriedGateOpened, Issue: key},
+		GateDecision: gateDecision(approved, step, version, actor, at)}
+}
+
+// gateDecision is a person's decision on the document step reviews on key at version: who made
+// it (actor, empty where nobody decided), the document's reference (stepRef) and when (at, zero
+// where the daemon holds no time of it).
+func gateDecision(key string, step record.DesignStep, version int, actor string, at time.Time) texts.GateDecision {
+	if !at.IsZero() {
+		at = at.UTC()
+	}
+	return texts.GateDecision{Version: version, Actor: actor, Ref: stepRef(key, step), At: at}
+}
+
+// reasonWords is the reason a person gave (by, at) as a notice carries a person's words: the
+// reason cut to texts.OneAct, and its words object naming the person, the time and the count of
+// the rest, or nothing where the person gave no reason.
+func reasonWords(reason, by string, at time.Time) (string, map[string]texts.WordsMeta) {
+	if reason == "" {
+		return "", nil
+	}
+	head, rest := texts.Bound(reason, texts.OneAct)
+	return head, map[string]texts.WordsMeta{"reason": {By: by, At: at.UTC(), Rest: rest}}
 }
 
 // unplaceable says whether an act or review at mark cannot be placed against root's wait: the root
@@ -750,7 +799,7 @@ func (e *Engine) untellUnresumedChanges(ctx context.Context, tx pgx.Tx, root rec
 		}
 		e.logOnCommit(ctx, "workflow: a changes request whose resume never ran is no longer recorded as told", "issue", root.Key,
 			"step", gate.Step, "version", *gate.ToldChangesVersion)
-		gate.ToldChangesVersion, gate.ToldChangesReason, gate.ToldChangesMark = nil, "", record.EventMark{}
+		gate = classify.ClearChangesTold(gate)
 		if err := e.store.PutGate(ctx, tx, gate); err != nil {
 			return err
 		}
@@ -819,7 +868,8 @@ func (e *Engine) gateAboveDispatch(ctx context.Context, tx pgx.Tx, fact intake.G
 	}
 	e.logOnCommit(ctx, "workflow: a gate above the version Dispatch holds is reset to it", "issue", issue.Key,
 		"artifact", gate.ArtifactID, "step", gate.Step, "gate_version", gate.LatestVersion, "dispatch_version", dispatched)
-	reset := record.DesignGate{Issue: issue.Key, Step: gate.Step, ArtifactID: gate.ArtifactID, LatestVersion: dispatched, Carried: gate.Carried}
+	reset := record.DesignGate{Issue: issue.Key, Step: gate.Step, ArtifactID: gate.ArtifactID, LatestVersion: dispatched,
+		DocumentIssue: gate.DocumentIssue, Carried: gate.Carried}
 	ungated := !e.gatesStep(gate.Step)
 	if ungated {
 		reset = classify.ApplyDesignGateEvent(reset, classify.DesignGateApproved, dispatched, record.EventMark{})
@@ -997,19 +1047,20 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 // change of its parked root's status kept from queuing the root (fact.StatusChangedSeq). It logs
 // a warning once the fact commits, naming the approval's sequence and the sequence of the Dispatch
 // event that changed the root's status after it, and hands the approval to the one rule for a
-// decision nobody in its tree hears (record.RelayParkedDecision): the controller is sent the
+// decision nobody in its tree hears (record.RelayRefusedHandover): the controller is sent the
 // parked-decision a person's approval on a parked tree takes, under the reference of the
-// document's step (stepRef), whose reason says the approval came before a change of the root's
-// status and that todo on the root brings it back, and the approval is kept for the root's next
-// architect start. It is kept at Dispatch's time of the approval (decidedAt), so it replaces no
-// newer decision kept under the same reference. It is relayed only while it is still the person's
-// word, which the one predicate decides as it does for the outbox's relay of any other person's
-// decision (RefSuperseded, SupersedingApproval): the root's own gate took the approval just now
-// (recordHandover) unless it ignored a stale one, and an approval the gate no longer holds, since
-// a later review took its place, is warned of and not relayed. A root the daemon does not record
-// has no tree to relay for, as the rule's other callers find, so it is told by the warning alone.
-// The writes are the event's own transaction's, which ApplyFact keys by the Dispatch event's id,
-// so a replay writes neither again.
+// document's step (stepRef), which names as fields the approval's Dispatch event, the event that
+// changed the root's status after it and the status the root stands at, that the approval queued
+// nothing, and the root as the issue whose todo brings it back (record.RefusedHandoverNoticeOf),
+// and the approval is kept for the root's next architect start. It is kept at Dispatch's time of
+// the approval (decidedAt), so it replaces no newer decision kept under the same reference. It is
+// relayed only while it is still the person's word, which the one predicate decides as it does for
+// the outbox's relay of any other person's decision (RefSuperseded, SupersedingApproval): the
+// root's own gate took the approval just now (recordHandover) unless it ignored a stale one, and
+// an approval the gate no longer holds, since a later review took its place, is warned of and not
+// relayed. A root the daemon does not record has no tree to relay for, as the rule's other callers
+// find, so it is told by the warning alone. The writes are the event's own transaction's, which
+// ApplyFact keys by the Dispatch event's id, so a replay writes neither again.
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
 	outcome := record.RelayNone
 	ref := stepRef(fact.Key, step)
@@ -1032,15 +1083,13 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 }
 
 // relayRefusedHandover hands the refused handover's approval, which still stands, to the one rule
-// for a decision nobody in its tree hears (refuseHandover), under ref, the reference of the
-// document's step, with the reason that says why it queued nothing.
+// for a decision nobody in its tree hears (refuseHandover, record.RelayRefusedHandover), under
+// ref, the reference of the document's step, with the refusal that says why it queued nothing.
 func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
-	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
-		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.StatusChangedSeq, fact.Key, fact.Key)
-	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
+	return record.RelayRefusedHandover(ctx, tx, e.store, fact.Key, root,
 		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
 			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
-		record.Notice{Version: fact.Version, Reason: reason}, e.cfg.Steps)
+		fact.Version, record.HandoverRefusal{ApprovalSeq: fact.Mark.Seq, StatusChangedSeq: fact.StatusChangedSeq, Status: fact.Issue.Status}, e.cfg.Steps)
 }
 
 // recordHandover records on a parked root's own gate the person's approval that is their handover
@@ -1400,11 +1449,17 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		!classify.DesignGateChangesTold(gate, fact.Version, fact.Reason, fact.Mark) &&
 		SupersedingApproval(&gate, e.gatesStep(gate.Step), artifactReview(gate.Step, fact)) == nil
 	if fact.Kind == intake.DispatchArtifactChangesRequested && placeable {
-		updated = classify.RecordChangesTold(updated, fact.Version, fact.Reason, fact.Mark)
+		updated = classify.RecordChangesTold(updated, fact.Version, fact.Reason, fact.Actor.Name(), fact.Mark)
 	}
 	// The pairs as the event found them: it moves a version, a review mark or the opened mark and
 	// leaves every step on the document it named, so the comparison queues nothing, which is what
 	// keeps every review and version of every gated tree from costing a Dispatch write.
+	// A carried row an older daemon wrote records no issue of its document (record.DesignGate's
+	// DocumentIssue). The event is of that issue, by whose key Dispatch sends it, so the row takes
+	// it here, and the gate-moved message this write may send names that issue's document.
+	if carried && updated.DocumentIssue == "" {
+		updated.DocumentIssue = fact.Key
+	}
 	if err := e.putGatePublished(ctx, tx, key, updated, updated.LatestVersion); err != nil {
 		return err
 	}
@@ -1455,12 +1510,7 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		return e.readBasisLater(ctx, tx, *root, updated)
 	}
 	if gate.PendingOnBasis() && !updated.PendingOnBasis() && !carried {
-		// Dispatch's fill is the actor of a digest, and no person.
-		actor := fact.Actor.Name()
-		if fact.Kind == intake.DispatchArtifactDigest {
-			actor = ""
-		}
-		return e.tellPendingEnded(ctx, tx, key, gate.Step.OrSpec(), *gate.Basis, ownDocumentEnded(key, gate, updated, fact), actor, endedByOwnDocument)
+		return e.tellPendingEnded(ctx, tx, key, gate.Step.OrSpec(), *gate.Basis, ownDocumentEnded(key, gate, updated, fact), endedByOwnDocument)
 	}
 	if gate.OnBasis() && !updated.OnBasis() {
 		e.logOnCommit(ctx, "workflow: an act on the root's own document ended the basis its step stood open on", "issue", key,
@@ -1547,9 +1597,10 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 // mark of it, as every opening did before the hash gate. One that Dispatch's verdict gives with
 // no new approval (Departure D6 of dispatch://INFRA-6065) names the approval the row holds, its
 // version and mark, and no actor, since the row stores no reviewer and the digest's actor is
-// Dispatch's fill; a carried copy's reason names the verdict where it would name a human's
-// approval. On a parked tree an actor that is no person relays nothing to the controller
-// (record.RelayParkedDecision).
+// Dispatch's fill; a carried copy of such an opening names besides the version Dispatch's verdict
+// reports that approval current for (texts.CarriedGateOpenedRecord.CurrentFor), and every carried
+// copy gives of Dispatch's mark its time alone (texts.GateDecision.At). On a parked tree an actor
+// that is no person relays nothing to the controller (record.RelayParkedDecision).
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
@@ -1570,16 +1621,17 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 			version, review = approval.Version, approval.Mark
 		}
 	}
-	notice := record.Notice{Kind: "design-approved", Version: version, Actor: actor, Ref: stepRef(key, gate.Step), Review: review, Artifact: gate.ArtifactID}
+	var notice any
 	if carried {
-		var reason string
-		if withApproval {
-			reason = fmt.Sprintf("a human approved %s's spec document at version %d, which opens the gate %s carried; any child waiting on it starts", fact.Key, fact.Version, key)
-		} else {
-			reason = fmt.Sprintf("Dispatch reports the approval of %s's spec document current for version %d, which opens the gate %s carried; any child waiting on it starts",
-				fact.Key, updated.LatestVersion, key)
+		opened := CarriedGateOpenedNotice(key, fact.Key, gate.Step, version, actor, review.At)
+		if !withApproval {
+			opened.CurrentFor = updated.LatestVersion
 		}
-		notice = record.Notice{Kind: "carried-gate-opened", Version: version, Actor: actor, Ref: stepRef(fact.Key, gate.Step), Reason: reason}
+		notice = opened
+	} else {
+		approved := DesignApprovedNotice(key, gate.Step, version, actor, review.At)
+		approved.Review, approved.Artifact = texts.ReviewMark(review), gate.ArtifactID
+		notice = approved
 	}
 	opening := Decision{Kind: record.DecisionDesignApproved, Step: gate.Step, Artifact: gate.ArtifactID, Version: version, Mark: review}
 	if SupersedingApproval(&updated, e.gatesStep(gate.Step), opening) != nil {
@@ -1608,8 +1660,8 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 //
 // onBasis is every gated step that stands open on an ancestor's approval when the gate opens
 // (basisStepsOf), none for a close. No person approved the root's version of such a step
-// (dispatch://INFRA-3320, R2), so the opening then says which approval each such step stands on,
-// and never that a person approved it: gateOpenedMessage writes the opening either way.
+// (dispatch://INFRA-3320, R2), so the opened message names each such step with the approval it
+// stands on (texts.GateMovedRecord.Bases, basisRows).
 //
 // No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
 // closed (the daemon's supervise row) and releases it at the opening, and every other worker
@@ -1627,9 +1679,10 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // openingDelivery, over what the tree owes of its approved design as this transaction leaves the
 // record (record.OwedNews): a holder owed news is sent no message, and its told row records the
 // opening as owed, so the task that carries its news leads with the opening; every other holder is
-// sent the opened message, which says as well that nothing its issue holds changed since the
-// version its phase took. So each holder is told the opening once. A member in accepting that a
-// child's architect holds is told the opening by its news alone (settleChildArchitectOpenings).
+// sent the opened message, which names as well, where the record shows it, the version its phase
+// took, since which nothing its issue holds changed (unchanged_since). So each holder is told the
+// opening once. A member in accepting that a child's architect holds is told the opening by its
+// news alone (settleChildArchitectOpenings).
 //
 // Each of those deliveries settles the told row's owed opening here, in the transaction that moves
 // the gate, through the one rule every writer of the owed opening calls (the SQL function
@@ -1647,7 +1700,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // daemon could not spell - a tree whose root key is not an issue key is one such - which would
 // leave the gate closed under workers the message existed to warn.
 func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step record.DesignStep,
-	document string, approved, version int, open bool, onBasis []record.DesignGate, read *record.NewsFacts) error {
+	owner, document string, approved, version int, open bool, onBasis []record.DesignGate, read *record.NewsFacts) error {
 	root, err := e.store.Issue(ctx, tx, key)
 	if err != nil || root == nil {
 		return err
@@ -1681,13 +1734,10 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// The step and its own document, never "spec version": under more than one gated step the
-	// version this event carries is that step's document's, and a message naming the spec would
-	// send a reader to the wrong one (INFRA-1272).
 	if !open {
-		body := gateClosedSentence(root.Tree, step, document, version)
+		moved := gateMovedOn(root.Tree, stepRef(owner, step), step, document, version, version, false)
 		for _, to := range addressed {
-			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+			if err := e.roleMessage(ctx, tx, to.issue, to.token, moved, to.urgency(texts.GateMoved, nil)); err != nil {
 				return err
 			}
 		}
@@ -1705,11 +1755,12 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		return err
 	}
 	owed := record.OwedNews(facts)
-	opened := gateOpenedMessage(root.Tree, step, document, approved, version, onBasis)
+	opened := gateMovedOn(root.Tree, stepRef(owner, step), step, document, approved, version, true)
+	opened.Bases = basisRows(onBasis, func(gate record.DesignGate) string { return stepRef(gate.DocumentOf(), gate.Step.OrSpec()) })
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if to.role == claim.RoleArchitect {
+		if to.role() == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
 		way := openingDelivery(owed, facts.Told, to.issue, audience, to.agent, opened, step, approved)
@@ -1720,7 +1771,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			byNews++
 			continue
 		}
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: way.message}); err != nil {
+		if err := e.roleMessage(ctx, tx, to.issue, to.token, way.message, to.urgency(texts.GateMoved, nil)); err != nil {
 			return err
 		}
 		messages++
@@ -1748,50 +1799,40 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	return nil
 }
 
-// gateOpenedMessage is the message of an opening of tree's standing gate at the approval of
-// version approved of step's document, and the one writer of its words for both of its senders:
-// the role message at the opening (tellGateMoved) and the news task that carries the opening in its
-// place (RenderNews, gateAtSend). current is the version the opening stands at: where a person
-// approved an older version than that, which Dispatch reports current for it (dispatch://INFRA-6065
-// R3), the approval is named with the clause `, which Dispatch reports current for version
-// <current>,` after it. onBasis is the gated steps that stand open on an ancestor's approval.
-// Every opening keeps the two parts that roles/merger.md quotes as the release of a merge: `The
-// design gate of <tree> opened:` and `every step the deployment gates now stands open`, and the
-// person's clause keeps the words it quotes before them (`a person approved version <n> of its
-// <step> document (<id>)`). Where the step whose move opened the gate stands on a person's
-// approval, that approval is named first, as the person's clause. Where onBasis is empty, that
-// clause is the whole cause of the opening, and the message says the design worked to is the
-// approved one. Otherwise each step on a basis is named after it with the ancestor's approval it
-// stands on, and with the root's version that no person approved.
-func gateOpenedMessage(tree string, step record.DesignStep, document string, approved, current int, onBasis []record.DesignGate) string {
-	var body strings.Builder
-	fmt.Fprintf(&body, "The design gate of %s opened: ", tree)
-	if !slices.ContainsFunc(onBasis, func(gate record.DesignGate) bool { return gate.Step.OrSpec() == step }) {
-		fmt.Fprintf(&body, "a person approved version %d of its %s document (%s)", approved, step, document)
-		if approved < current {
-			fmt.Fprintf(&body, ", which Dispatch reports current for version %d", current)
-		}
-		body.WriteString(", and ")
-	}
-	body.WriteString("every step the deployment gates now stands open")
-	if len(onBasis) == 0 {
-		body.WriteString(", so the design you are working to is the approved one")
-	}
-	body.WriteString(". A merge the closed gate held is released.")
-	for _, gate := range onBasis {
-		body.WriteString(" " + basisSentence(gate))
-	}
-	return body.String()
+// GateMovedMessage is the gate-moved message of tree's design gate whose step's document is the
+// tree's root's own (gateMovedOn), for a gate that opens on an approval of the version it opens at.
+func GateMovedMessage(tree string, step record.DesignStep, artifact string, version int, open bool) texts.GateMovedRecord {
+	return gateMovedOn(tree, stepRef(tree, step), step, artifact, version, version, open)
 }
 
-// basisSentence is what every text that names a step standing open on an ancestor's approval
-// (record.DesignGate.OnBasis) says of it: the ancestor's approval it stands on (basisApproval), and
-// that no person approved the root's version of its document. The opened message
-// (gateOpenedMessage) and the news of a version that stands approved on a basis (RenderNews,
-// basisWords) say it in these words.
-func basisSentence(gate record.DesignGate) string {
-	return fmt.Sprintf("The %s step stands open on an ancestor's approval: %s. No person approved version %d of its %s document (%s).",
-		gate.Step.OrSpec(), basisApproval(gate), gate.LatestVersion, gate.Step.OrSpec(), gate.ArtifactID)
+// gateMovedOn is the gate-moved message of tree's design gate, whose step's document is document:
+// whether the gate opened or closed (a texts.Gate word), the step and the
+// document it reviews, with the artifact id, never "spec version" (under more than one gated step
+// the version the event carries is that step's document's, and a message naming the spec would
+// send a reader to the wrong one, INFRA-1272), the version, and what the move does to a merge the
+// gate holds: released at the opening, held while it is closed. The opening names the version a
+// person approved (approved) where it is below the version the gate opened at, which Dispatch's
+// verdict reports that approval current for (texts.GateMovedRecord.ApprovedVersion,
+// dispatch://INFRA-6065 R3). At the move (tellGateMoved) the
+// document is the step's document of the tree itself, or, for a gate the root carried from
+// a closed tree, of the old root whose document the copy is bound to and a person approves
+// (putGateTold, record.DesignGate.DocumentOf), the document the carried-gate-opened notice of the
+// same approval names. The news task that carries the opening in its place, or says the gate
+// closed again before its send (RenderNews's gateAtSend), names the document as the send names it
+// (News.Documents), which can be the bare artifact reference where nothing says whose it is. It is
+// the one record of a gate's move, which both give. The opening at the move names besides each
+// gated step that stands open on an ancestor's approval (texts.GateMovedRecord.Bases, basisRows),
+// as the news names them in its own record (newsBases).
+func gateMovedOn(tree, document string, step record.DesignStep, artifact string, approved, version int, open bool) texts.GateMovedRecord {
+	moved := texts.GateMovedRecord{RoleHead: texts.RoleHead{Kind: texts.GateMoved, Issue: tree}, Gate: texts.GateClosed, Step: string(step.OrSpec()),
+		Document: document, Artifact: artifact, Version: version, Merge: texts.MergeHeld}
+	if open {
+		moved.Gate, moved.Merge = texts.GateOpened, texts.MergeReleased
+		if approved < version {
+			moved.ApprovedVersion = approved
+		}
+	}
+	return moved
 }
 
 // basisApproval names the ancestor's approval gate stands open on (record.DesignGate.OnBasis): the
@@ -1799,12 +1840,15 @@ func basisSentence(gate record.DesignGate) string {
 // standing for when the root registered (record.GateBasis.Version). With a Dispatch that sends a
 // digest verdict that version can be above the one the person approved (dispatch://INFRA-6065,
 // R5), so the words name it as the version the approval stands for, never as one a person
-// approved, and are true in either mode. It is the one wording of that approval that the gate's
-// messages and the resume task share, and it names a person's approval of the ancestor's document
-// only, never of the root's. A wait's answered detail stores it (approvalDetail), and the resume
-// reads it back with the words a release before stored as well (namesBasisApproval).
+// approved, and are true in either mode. It names a person's approval of the ancestor's document
+// only, never of the root's. A wait's answered detail stores it (approvalDetail), the resume
+// compares it with the gate's at its send and reads it back (basisOfDetail), and both read the
+// words a release before stored as well (namesBasisApproval, basisApprovalPrefix). The gate's
+// messages and the resume task give that approval as fields, the ancestor's document and the
+// version it stands for (texts.BasisStep, texts.RootResumeRecord's BasisDocument and
+// BasisVersion).
 func basisApproval(gate record.DesignGate) string {
-	return fmt.Sprintf("a person's approval of %s stands for its version %d", documentOf(gate.Basis.Issue, gate.Step.OrSpec()), gate.Basis.Version)
+	return fmt.Sprintf("%s%s%s%d", basisApprovalHead, documentOf(gate.Basis.Issue, gate.Step.OrSpec()), basisApprovalStands, gate.Basis.Version)
 }
 
 // namesBasisApproval says whether named, the approval a wait's answered detail names after
@@ -1814,14 +1858,14 @@ func basisApproval(gate record.DesignGate) string {
 // so the resume reads both.
 func namesBasisApproval(named string, gate record.DesignGate) bool {
 	return named == basisApproval(gate) ||
-		named == fmt.Sprintf("a person approved version %d of %s", gate.Basis.Version, documentOf(gate.Basis.Issue, gate.Step.OrSpec()))
+		named == fmt.Sprintf("%s%d of %s", basisApprovalPrefix, gate.Basis.Version, documentOf(gate.Basis.Issue, gate.Step.OrSpec()))
 }
 
 // basisStepsOf is every step the tree's work waits on (record.TreeGate.Required over steps, the
 // deployment's, and gates: a criteria row the root registered beside a deployment that gates spec
 // and not criteria among them) that stands open on an ancestor's approval in gates, in the tree's
-// order. The opened role message (putGateTold, for tellGateMoved) and the gate sentence a task of
-// news leads with (gateAtSend) both read it, so neither says a person approved such a step.
+// order. The opened role message (putGateTold, for tellGateMoved) and the news record
+// (newsBases) both read it, so neither leaves such a step to be read as a person's approval.
 func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) []record.DesignGate {
 	var onBasis []record.DesignGate
 	for _, step := range (record.TreeGate{Steps: steps, Rows: gates}).Required() {
@@ -1830,6 +1874,34 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 		}
 	}
 	return onBasis
+}
+
+// The words of basisApproval around the ancestor's document (basisApprovalHead before it,
+// basisApprovalStands before the version after it), which basisOfDetail cuts off to read the
+// detail of a wait back.
+const (
+	basisApprovalHead   = "a person's approval of "
+	basisApprovalStands = " stands for its version "
+)
+
+// basisApprovalPrefix begins the words a release before dispatch://INFRA-6065 stored for the
+// ancestor's approval ("a person approved version <n> of <document>"), which named the version as
+// one a person approved: basisOfDetail and namesBasisApproval read them still, since the detail of
+// a wait outlives a deploy.
+const basisApprovalPrefix = "a person approved version "
+
+// basisRows is each of onBasis, steps that stand open on an ancestor's approval (basisStepsOf), as
+// a text names it (texts.BasisStep): the step, the root's document for it as document names it,
+// the root's version registered, which no person approved, the ancestor, the ancestor's document
+// for the step and the version its approval stands for. None where onBasis is empty.
+func basisRows(onBasis []record.DesignGate, document func(record.DesignGate) string) []texts.BasisStep {
+	var rows []texts.BasisStep
+	for _, gate := range onBasis {
+		step := gate.Step.OrSpec()
+		rows = append(rows, texts.BasisStep{Step: string(step), Document: document(gate), Version: gate.LatestVersion,
+			BasisIssue: gate.Basis.Issue, BasisDocument: stepRef(gate.Basis.Issue, step), BasisVersion: gate.Basis.Version})
+	}
+	return rows
 }
 
 // settleChildArchitectOpenings settles the gate's opening as owed on the record of the accepting
@@ -1883,11 +1955,11 @@ func acceptingStepAgent(member record.Issue) claim.Agent {
 }
 
 // openingWay is how the opening of a tree's design gate reaches one holder (openingDelivery): by
-// the task that carries the news the holder is owed (byNews), or as the opened role message, whose
-// whole text is message.
+// the task that carries the news the holder is owed (byNews), or as the opened gate-moved message,
+// whose record is message.
 type openingWay struct {
 	byNews  bool
-	message string
+	message texts.GateMovedRecord
 }
 
 // openingDelivery is the one place the opening of a tree's design gate is decided for each holder
@@ -1899,28 +1971,28 @@ type openingWay struct {
 //
 // A holder owed news (owed, record.OwedNews over the record the opening leaves: the agent's own
 // record, or the root architect's own row) is told the opening by the task that carries that news,
-// which leads with the opened sentence (RenderNews), so it is sent no role message beside it: for a
+// which leads with the opened record (RenderNews), so it is sent no role message beside it: for a
 // merger owed news, that task is its one delivery of the opening, and nothing else of the opening
-// reaches it. Every other holder is sent the opened role message (opened, gateOpenedMessage) with
-// one clause more: that nothing its issue holds changed since the version of step's document its
-// phase took (nothingChangedSince), or, for the architect, that nothing the tree holds changed
-// since the version it took. The clause is said only where the record shows it. For a member, that
-// is the reason OwedNews gives for owing it nothing (owed.Untold): its agents took every approved
-// version that concerns it (record.UntoldTaken), or every one they have not taken is of criteria,
-// whose checks are the root's alone (record.UntoldNotConcerned), and the agent's record knows a
-// version of step to name. For the architect, its row knows a version of step at or above the one
-// approved now (version). A holder the record shows no such thing of — its pull request merged, its
-// status out of the workflow, the version it took unknown to the record — is sent the opened
-// message alone.
+// reaches it. Every other holder is sent the opened gate-moved message (opened, gateMovedOn) with
+// one field more: the version of step's document its phase took, since which nothing its issue
+// holds changed (texts.GateMovedRecord.UnchangedSince), or, for the architect, the version it took,
+// since which nothing the tree holds changed. The field is given only where the record shows it.
+// For a member, that is the reason OwedNews gives for owing it nothing (owed.Untold): its agents
+// took every approved version that concerns it (record.UntoldTaken), or every one they have not
+// taken is of criteria, whose checks are the root's alone (record.UntoldNotConcerned), and the
+// agent's record knows a version of step to name. For the architect, its row knows a version of
+// step at or above the one approved now (version). A holder the record shows no such thing of — its
+// pull request merged, its status out of the workflow, the version it took unknown to the record —
+// is sent the opened message alone.
 func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue string, audience record.DesignAudience, agent claim.Agent,
-	opened string, step record.DesignStep, version int) openingWay {
+	opened texts.GateMovedRecord, step record.DesignStep, version int) openingWay {
 	took, known := record.ToldRow(told, issue, audience, agent).Took(step)
 	if audience == record.AudienceArchitect {
 		switch {
 		case owed.ArchitectOwed():
 			return openingWay{byNews: true}
 		case known && took >= version:
-			return openingWay{message: fmt.Sprintf("%s Nothing the tree holds changed since version %d, which you took.", opened, took)}
+			opened.UnchangedSince = took
 		}
 		return openingWay{message: opened}
 	}
@@ -1928,29 +2000,9 @@ func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue strin
 		return openingWay{byNews: true}
 	}
 	if reason := owed.Untold[issue]; known && (reason == record.UntoldTaken || reason == record.UntoldNotConcerned) {
-		return openingWay{message: opened + " " + nothingChangedSince(took)}
+		opened.UnchangedSince = took
 	}
 	return openingWay{message: opened}
-}
-
-// nothingChangedSince is the sentence that tells a phase holder that nothing its issue holds
-// changed since version took, the version of the step's document its phase took. It is written
-// once, here, for its two senders: the opened role message to a holder owed nothing
-// (openingDelivery), and the news of a version that changes nothing of the work, its decision
-// blocks alone or nothing at all (RenderNews).
-func nothingChangedSince(took int) string {
-	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", took)
-}
-
-// gateClosedSentence is the sentence that tells a phase holder the design gate of tree closed at
-// version of step's document, now with its reviewer. Its two senders are gateOpenedMessage's: the
-// role message at the close, and a news task composed while the gate stood open and sent after a
-// later version closed it (RenderNews), which says closed rather than an opening that no longer
-// stands. The merger's prompt quotes its opening words as what holds a merge.
-func gateClosedSentence(tree string, step record.DesignStep, document string, version int) string {
-	return fmt.Sprintf("The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, "+
-		"so the design you are working to may change. Your phase goes on; the merge waits until every gated step "+
-		"stands open again.", tree, version, step, document)
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells
@@ -1973,8 +2025,10 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // that record is no part of whether a gate is open.
 //
 // version and the row's own document are what the message names, so a reader is sent to the
-// document that moved rather than to the spec. An opening names the person's approval the row
-// holds (approvedNamed), which in hash mode can be of a version below version.
+// document that moved rather than to the spec: the document of the issue the row records it of
+// (record.DesignGate.DocumentOf), the old root's for a row a hand-over carried. An opening names
+// the person's approval the row holds (approvedNamed), which in hash mode can be of a version
+// below version.
 //
 // What it compares, and tells, is the standing the tree last told (standingGateTold, over
 // record.ToldStanding), not the standing that holds work (classify.StandingGate, which the
@@ -2036,7 +2090,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	if stands {
 		onBasis = basisStepsOf(e.cfg.Steps, gates)
 	}
-	return e.tellGateMoved(ctx, tx, gate.Issue, step, gate.ArtifactID, approvedNamed(gate, version), version, stands, onBasis, facts)
+	return e.tellGateMoved(ctx, tx, gate.Issue, step, gate.DocumentOf(), gate.ArtifactID, approvedNamed(gate, version), version, stands, onBasis, facts)
 }
 
 // newsDue says whether writing after over before — the row the issue held for the step, when
@@ -2084,23 +2138,31 @@ func approvedNamed(gate record.DesignGate, version int) int {
 	return version
 }
 
-// approvedAtWords is how a text says where gate, a row that reads open as told
-// (record.ToldStanding), is approved, after "approved": "at version <n>", the version the gate
-// stands open at; or, where a person approved an older version that Dispatch's verdict reports
-// current for that one (dispatch://INFRA-6065 R3), "at version <a>, which Dispatch reports current
-// for version <n>,", whose closing comma the sentence goes on after. The version the gate stands
-// at is the verdict's in hash mode, so a version that owes its digest is not named before its
-// digest settles it, and the latest in version mode. The resume task (resumeTask) and the
-// architect's start (gateStanding) say it in these words.
-func approvedAtWords(gate record.DesignGate) string {
-	current := gate.LatestVersion
+// approvalStanding is where gate, a row that reads open as told (record.ToldStanding), stands
+// approved: the version a person approved, and the version the gate stands at, which is the
+// version Dispatch's verdict reports that approval current for. The version the gate stands at is
+// the verdict's in hash mode, so a version that owes its digest is not named before its digest
+// settles it, and the latest in version mode. The two differ where a person approved an older
+// version that Dispatch's verdict reports current for the later one (dispatch://INFRA-6065 R3).
+// olderApproval names them for the resume task (RootResume) and the architect's start (gateSteps).
+func approvalStanding(gate record.DesignGate) (approved, current int) {
+	current = gate.LatestVersion
 	if gate.Verdict != nil && !gate.OnBasis() {
 		current = gate.Verdict.Version
 	}
-	if approved := approvedNamed(gate, current); approved < current {
-		return fmt.Sprintf("at version %d, which Dispatch reports current for version %d,", approved, current)
+	return approvedNamed(gate, current), current
+}
+
+// olderApproval is the version a person approved and the version Dispatch reports that approval
+// current for (approvalStanding) where the person approved an older version than the row's latest,
+// which a gate that reads open as told can stand open on in hash mode, and 0 and 0 for every
+// other row. The two can be equal while a newer version owes its digest, where the approval is of
+// the version the verdict is for.
+func olderApproval(gate record.DesignGate) (approved, current int) {
+	if approvedNamed(gate, gate.LatestVersion) < gate.LatestVersion {
+		return approvalStanding(gate)
 	}
-	return fmt.Sprintf("at version %d", current)
+	return 0, 0
 }
 
 // putGatePublished writes gate's row as putGateTold does, and then publishes the documents key's

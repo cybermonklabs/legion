@@ -307,31 +307,16 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
-// findingsClause is what the task of a retro whose issue's pull request merged, open or closed,
-// says of its findings (R2): one the retro finds unmet goes to the tree's root architect on its
-// role topic, which puts it to the person as one decision, and one that another open child of the
-// same parent carries is pending and goes to no one.
-func findingsClause(topic string) string {
-	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
-		", and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one."
-}
-
-// retroAfterCloseTask is the task of the retro after the close of stood's issue: it opens as every
-// retro task does (taskOpening: the working copy line, which every send writes again for the
-// process the task goes to, then the continue line), then the standing of its run's retro (for a
-// run with plan rows its task and its `Steps:` line), the pull request where the issue has one,
-// then what R2 says: the issue is closed, the retro moves it nowhere and the retro skill's steps
-// that move work back do not apply, and where a finding goes (findingsClause, the root architect's
-// topic), then how the retro is reported. The start that carries it names no phase.
+// retroAfterCloseTask is the task of the retro after the close of stood's issue: the phase
+// assignment of its retro (PhaseAssignment, at the standing of its run's retro, with the pull
+// request where the issue has one), which names that the issue is closed (Closed; what the retro
+// does about that is the worker prompt's) and where a finding goes (R2): one the retro finds
+// unmet goes to the tree's root architect on its role topic, topic, whether or not the pull
+// request merged. The start that carries it names no phase.
 func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
-	text := taskOpening(stood, at) + at.lines
-	if pr != nil && pr.Number != 0 {
-		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
-	}
-	text += " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
-		findingsClause(topic) +
-		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
-	return text + at.owners
+	task := PhaseAssignment(stood, at, record.PhaseRow{}, pr, PhaseMove{})
+	task.Closed, task.FindingsTo = true, topic
+	return taskText(task)
 }
 
 // spareRetroAgent adds to spared the claim of the agent of issue's open retro after a close, where

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -102,9 +101,9 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-				t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and b's handoff commit handoff-b", reasons)
+			notices := noticePayloads(t, pool, "pull-request-missing")
+			if len(notices) != 1 || notices[0]["branch"] != "legion/CAPTURE-1.b" || notices[0]["handoff_commit"] != "handoff-b" {
+				t.Fatalf("the read told pull-request-missing %v, want one naming b's branch legion/CAPTURE-1.b and b's handoff commit handoff-b", notices)
 			}
 		})
 	}

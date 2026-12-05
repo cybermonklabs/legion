@@ -203,15 +203,17 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 // the plan of issue at generation kept for after the wait of that step for its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
 // the transaction that finds the step waiting, after its wait (SetStepWait), so the start after the
-// wait raises the entry and tells the task that start would have. Every move and every stop of the
+// wait raises the entry and tells the task that start would have. This release keeps a start's
+// reason inside its report (WaitedStart.StartReport), so it writes start_reason empty, which leaves
+// no reason an earlier release kept beside a report of this one's. Every move and every stop of the
 // task clears it (MoveTask, StopTask), and a carry that carries its run copies it (CarryPlan). A
 // task that is not running, whose step does not wait for its agent, or that the plan does not hold
 // is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = '', start_task = $6, start_moved_back = $7
 		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'agent'`,
-		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack)
+		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartTask, start.StartMovedBack)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -227,7 +229,8 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 // move into awaiting_children writes it on a task of a plan of several, which stands running at the
 // place of that start, and the return out of awaiting_children clears it with the zero HeldStart as
 // it sends it (workflow's awaitChildren and ReturnFromChildren). A start holds its phase, one
-// OpenChildHolds accepts, its task and its reason, and the zero HeldStart none of them. A start
+// OpenChildHolds accepts, its task and its reason, and the words behind its cause where it has any
+// (plan_tasks.children_wait_words, null for none), and the zero HeldStart none of them. A start
 // that is neither, a start on a task that is not running, and a task the plan does not hold are
 // refused, naming it; the zero HeldStart clears the start of a task in any state.
 func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error {
@@ -237,9 +240,10 @@ func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, ge
 		return fmt.Errorf("%s: a held start is of planning through accepting or of step, with its task and its reason; this one has a task of %d bytes and reason %q",
 			describe, len(start.Task), start.Reason)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6
+	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6,
+		children_wait_words = $8
 		where issue = $1 and generation = $2 and task = $3 and (not $7 or state = 'running')`,
-		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held)
+		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held, start.Words.stored())
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

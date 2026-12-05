@@ -7,12 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The first start task of a next change names each reason the change carries, whatever its kind: a
 // defect a role reported and a check Dispatch computes as failed, each by its id and kind, the check
-// by its block id. The task names them as the change's other texts name a reason (reasonLines), so
-// the change's work starts from what the change is for.
+// by its block id. The task names them as records in change_reasons, with each report's words
+// attributed to its author, so the change's work starts from what the change is for.
 func TestANextChangesFirstTaskNamesEachReasonItCarries(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -44,10 +45,22 @@ func TestANextChangesFirstTaskNamesEachReasonItCarries(t *testing.T) {
 	if !held {
 		t.Fatalf("%s holds no first start of a phase worker at generation %d", waitRoot, changeGeneration)
 	}
-	for place, line := range reasonLines(carried) {
-		if !strings.Contains(start.Task, line) {
-			t.Errorf("the first task of change %d of %s names no reason %d of kind %s (check %q): %q",
-				changeGeneration, waitRoot, carried[place].ID, carried[place].Kind, carried[place].Check, line)
+	var expected struct {
+		Reasons []texts.ChangeReason `json:"change_reasons"`
+	}
+	for _, reason := range carried {
+		by := string(reason.Role)
+		if by == "" {
+			by = texts.ByDaemon
 		}
+		expected.Reasons = append(expected.Reasons, texts.ChangeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check,
+			Text: &texts.Words{Text: reason.Text, By: by, At: reason.ReportedAt.UTC()}})
+	}
+	want, err := texts.Render(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(start.Task, want) {
+		t.Errorf("the first task of change %d of %s lacks its reasons:\n%s\nwant:\n%s", changeGeneration, waitRoot, start.Task, want)
 	}
 }

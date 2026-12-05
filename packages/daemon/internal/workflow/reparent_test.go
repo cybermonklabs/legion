@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A person who makes a root that already ran a child of a running tree changes nothing in Legion:
@@ -62,8 +63,8 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	if len(first) != 1 || !strings.Contains(first[0], "LEGION-208") || !strings.Contains(first[0], "stays a tree of its own") {
 		t.Fatalf("the messages on the re-parented root = %q, want one saying it stays its own tree under LEGION-208", first)
 	}
-	if told := noticeReasons(t, pool, "LEGION-208"); len(told) != 1 || told[0] != first[0] {
-		t.Fatalf("the notices to the tree of LEGION-208 = %q, want the one the issue was told", told)
+	if told := noticeReasons(t, pool, "LEGION-208"); len(told) != 1 || told[0] != "reparented LEGION-500 under LEGION-208: "+texts.StaysOwnCarriesRun {
+		t.Fatalf("the notices to the tree of LEGION-208 = %q, want one of LEGION-500 re-parented under LEGION-208 and why it stays its own", told)
 	}
 
 	// An edit of the issue that leaves it under the same parent says nothing new.
@@ -106,8 +107,10 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 // open on the parent — it carries legion, is not accepted, holds a person's approval of its latest
 // version and marks requirement blocks there (intake.ReparentRead.BasisVersion) — the root and the
 // parent's tree's architect are told that the root can be written as a view on the parent and
-// register its design gate on that approval. Otherwise, and where the record shows the parent
-// accepted whatever the read found, both are told today's words.
+// register its design gate on that approval: the root in a message, the architect in the notice's
+// parent_basis_version, the version of the parent's primary document a person approved. Otherwise,
+// and where the record shows the parent accepted whatever the read found, the root is told today's
+// words and the notice names no version.
 func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	t.Parallel()
 	const ran = "it ran as a tree of its own"
@@ -118,15 +121,17 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
 		"Then that architect can register the design gate of LEGION-500 on that approval, with no approval of its own, " +
 		"with register_gate's basis."
+	const staysOwnRan = "reparented LEGION-500 under LEGION-208: " + texts.StaysOwnRan
 	for _, tc := range []struct {
-		name     string
-		version  int
-		accepted bool
-		want     string
+		name       string
+		version    int
+		accepted   bool
+		want       string
+		wantNotice string
 	}{
-		{"a parent R1's path is open on", 7, false, path},
-		{"a parent R1's path is closed on", 0, false, today},
-		{"a parent the record shows accepted", 7, true, today},
+		{"a parent R1's path is open on", 7, false, path, staysOwnRan + " (parent basis version 7)"},
+		{"a parent R1's path is closed on", 0, false, today, staysOwnRan},
+		{"a parent the record shows accepted", 7, true, today, staysOwnRan},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -145,8 +150,8 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 			if got := dispatchMessages(t, pool, "LEGION-500"); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("the messages on LEGION-500 = %q, want one reading %q", got, tc.want)
 			}
-			if got := noticeReasons(t, pool, "LEGION-208"); len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("the notices to the tree of LEGION-208 = %q, want one reading %q", got, tc.want)
+			if got := noticeReasons(t, pool, "LEGION-208"); len(got) != 1 || got[0] != tc.wantNotice {
+				t.Fatalf("the notices to the tree of LEGION-208 = %q, want one reading %q", got, tc.wantNotice)
 			}
 		})
 	}
@@ -192,10 +197,14 @@ func dispatchMessages(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	return outboxStrings(t, pool, "select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id", issue)
 }
 
-// noticeReasons is the reason of every notice the daemon has queued for issue's architect.
+// noticeReasons is every notice the daemon has queued for issue's architect, as its facts: the
+// change, the child, its parent, why it stays its own tree and, where one is named, the version of
+// the parent's primary document a person approved.
 func noticeReasons(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
-	return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 order by id", issue)
+	return outboxStrings(t, pool, `select coalesce(payload->>'change', '') || ' ' || coalesce(payload->>'child', '') || ' under ' ||
+		coalesce(payload->>'parent', '') || ': ' || coalesce(payload->>'stays_own', '') ||
+		coalesce(' (parent basis version ' || (payload->>'parent_basis_version') || ')', '') from outbox where kind = 'notice' and issue = $1 order by id`, issue)
 }
 
 // reparentSeeds is every re-parent seed the outbox holds for issue, oldest first.

@@ -212,6 +212,13 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   holder.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+- On such an issue, a person's reply in a thread, and its edit, reach only the thread when a
+  session of the thread is live or unresponsive in Envoy's registry. The thread's sessions are
+  the sessions that wrote a comment in it, or the sessions that follow the ask whose thread it
+  is. The reply then reaches no session that only wrote the spec or the document the thread is
+  on. A session that the reply names and whose mention failed still gets it. When every session
+  of the thread is gone or stopped, or Envoy's registry does not answer, the reply reaches the
+  spec's sessions and the document's sessions.
 
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
@@ -251,7 +258,7 @@ daemon, reads it there.
 
 | Topic | What it is |
 | --- | --- |
-| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
+| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote (apart from a reply in a thread whose own session is live or unresponsive), and claim changes arrive here. |
 | `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
@@ -294,7 +301,10 @@ inside its hour because the live holder does not take the message's delivery mod
 copy is still kept stores nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
-role comes back to take it. A sender that keeps its own queue can send `keep: false`.
+role comes back to take it. A message at urgency `low` whose publish names no sender session
+raises no wake report, when it is published or later: that is how the Legion daemon sends a text
+that its reader can act on at its next turn, and such a text brings no released role back.
+A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
@@ -420,7 +430,8 @@ it, not kept. Past the live window the holder reads `unresponsive`, and a messag
 kept as `holder_lapsed`. The record reads `gone` at the gone horizon, or at its 5-minute age in a
 session bucket an older listener created, about when the live window ends. The role claim reaper
 releases the claim at its first pass after that, and a message to the role is kept as
-`unclaimed` from then. Each kept message wakes the role. While the answering record of the role's
+`unclaimed` from then. Each kept message wakes the role unless it is at urgency `low` with no
+sender session. While the answering record of the role's
 project says it answers, the listener can hand a message to a role whose newest Legion session is
 gone to that session's daemon (above). A message it hands off is not kept or refused `404`, and it
 raises no wake report. When the role comes

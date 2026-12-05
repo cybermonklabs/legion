@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,16 @@ func wantNoDaemonMechanics(t *testing.T, reason string) {
 	}
 }
 
+// noticeText is notice as the agent that reads it gets it: its JSON, every key it carries.
+func noticeText(t *testing.T, notice record.Notice) string {
+	t.Helper()
+	encoded, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatalf("encode the %s notice: %v", notice.Kind, err)
+	}
+	return string(encoded)
+}
+
 // A claim failed on OpenAI's cyber-policy refusal is started again by no start of the daemon's own
 // (supervise.ErrHeldForCyberPolicy), so the worker-died notices that promise such a start say in
 // its place that the role does not start again by itself: a child's own architect is not started
@@ -49,7 +60,7 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) string {
+	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) record.Notice {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
@@ -60,43 +71,37 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 		if len(notices) != 1 {
 			t.Fatalf("worker-died notices = %+v, want one", notices)
 		}
-		return notices[0].Reason
+		return notices[0]
 	}
-	const noStart = "it does not start again by itself"
 	for _, tc := range []struct {
 		name  string
 		role  claim.Role
 		cause supervise.FailureCause
-		want  string
+		// noStart is whether the notice says the role does not start again by itself
+		// (NoStartOfItsOwn). outside is whether the role does not work the child's phase, so the
+		// notice names the phase the child works (Working) and holds nothing (NothingHeld). held
+		// is whether the child's worker failed in its phase, which holds the child.
+		noStart, outside, held bool
 	}{
-		{"a child's own architect", claim.RoleArchitect, supervise.CauseCyberPolicy, noStart},
-		{"a role outside its issue's phase", claim.RoleReviewer, supervise.CauseCyberPolicy, noStart},
-		{"the held phase's worker", claim.RoleTester, supervise.CauseCyberPolicy, ""},
-		{"a child's own architect that died", claim.RoleArchitect, supervise.CauseDied, "the daemon starts it again at LEGION-209's next phase start"},
+		{"a child's own architect", claim.RoleArchitect, supervise.CauseCyberPolicy, true, false, false},
+		{"a role outside its issue's phase", claim.RoleReviewer, supervise.CauseCyberPolicy, true, true, false},
+		{"the held phase's worker", claim.RoleTester, supervise.CauseCyberPolicy, false, false, true},
+		{"a child's own architect that died", claim.RoleArchitect, supervise.CauseDied, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, liveRoot)
 			seedIssue(t, pool, child)
-			reason := apply(t, pool, tc.role, tc.cause)
-			wantNoDaemonMechanics(t, reason)
-			if tc.want == "" {
-				if reason != "" {
-					t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
-				}
-				if got := storedIssue(t, pool, child.Key); got.Phase != phase.Held {
-					t.Errorf("the child stands in %s, want it held for its architect", got.Phase)
-				}
-				return
+			died := apply(t, pool, tc.role, tc.cause)
+			wantNoDaemonMechanics(t, noticeText(t, died))
+			if died.Role != tc.role || died.NoStartOfItsOwn != tc.noStart {
+				t.Errorf("the worker-died = %+v, want the %s's, saying %t that it does not start again by itself: a start of the daemon's own is promised only where one comes", died, tc.role, tc.noStart)
 			}
-			if !strings.Contains(reason, tc.want) {
-				t.Fatalf("the worker-died says %q, want %q", reason, tc.want)
+			if tc.outside != (died.Working != "" || died.NothingHeld) || tc.outside && (died.Working != child.Phase || !died.NothingHeld) {
+				t.Errorf("the worker-died = %+v, want the role %s the child's phase %s: naming the phase the child works and holding nothing only where it does not", died, map[bool]string{true: "outside", false: "inside"}[tc.outside], child.Phase)
 			}
-			if tc.cause == supervise.CauseCyberPolicy && strings.Contains(reason, "starts it again") {
-				t.Errorf("the worker-died says %q, which promises a start of the daemon's own that never comes", reason)
-			}
-			if tc.cause != supervise.CauseCyberPolicy && strings.Contains(reason, noStart) {
-				t.Errorf("the worker-died of a death says %q, want the daemon's own start promised", reason)
+			if got := storedIssue(t, pool, child.Key); tc.held != (got.Phase == phase.Held) {
+				t.Errorf("the child stands in %s, want it held for its architect only where its worker failed in its phase (%t)", got.Phase, tc.held)
 			}
 		})
 	}
@@ -133,7 +138,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 }
 
 // The checking role of a production check is started again by the look after a failed one, a
-// start of the daemon's own, so its worker-died names that look (checkRoleFailedReason). A
+// start of the daemon's own, so its worker-died names that look (checkRoleFailed). A
 // checking role failed on OpenAI's cyber-policy refusal is retried by no look, and its worker-died
 // says that it does not start again by itself, and nothing of the daemon's mechanics. The control
 // is the same failure for a provider error that cannot clear, whose worker-died still names the
@@ -157,19 +162,19 @@ func TestAProductionCheckRoleFailedForCyberPolicyIsPromisedNoLook(t *testing.T) 
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))
 			}
-			reason := notices[0].Reason
-			wantNoDaemonMechanics(t, reason)
+			died := notices[0]
+			wantNoDaemonMechanics(t, noticeText(t, died))
 			if tc.look {
-				if !strings.Contains(reason, "look 2 retries the claim at ") || strings.Contains(reason, "does not start again") {
-					t.Fatalf("the worker-died says %q, want the look that retries the claim", reason)
+				if died.RetryLook != 2 || died.RetryAt.IsZero() || died.NoStartOfItsOwn {
+					t.Fatalf("the worker-died = %+v, want the look that retries the claim (retry_look 2, with the time) and no word that the role does not start again by itself", died)
 				}
 				return
 			}
-			if !strings.Contains(reason, "it does not start again by itself") {
-				t.Errorf("the worker-died says %q, want it to say the role does not start again by itself", reason)
+			if !died.NoStartOfItsOwn {
+				t.Errorf("the worker-died = %+v, want it to say the role does not start again by itself", died)
 			}
-			if strings.Contains(reason, "retries the claim at") {
-				t.Errorf("the worker-died says %q, which promises a look that retries a claim no start of the daemon's own starts", reason)
+			if died.RetryLook != 0 || !died.RetryAt.IsZero() || died.RetryAtBound {
+				t.Errorf("the worker-died = %+v, which promises a look that retries a claim no start of the daemon's own starts", died)
 			}
 		})
 	}

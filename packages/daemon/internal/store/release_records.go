@@ -391,7 +391,7 @@ func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, re
 // record at at (pod_release_give_ups): one row for the mark that stands, which the caller holds
 // `for update` and deletes after this in the same transaction (SettleUnrecordedRelease), and none
 // where no mark stands. at is the moment that release ended. The two reads of a pause's stop
-// compare the stop's end against it as against a recorded release's time (podReleaseEnded), the
+// compare the stop's end against it as against a recorded release's time (stopOutlivesItsRolesRelease), the
 // close of a resume whose pod went away closes a resume written before it (ClosePodGoneResume),
 // and no other read counts the row as a release.
 func recordReleaseGiveUp(ctx context.Context, tx pgx.Tx, project, issue string, at time.Time) error {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // retroHeld is the first of the three holds on issue's acceptance that holds it (acceptanceHeld,
@@ -37,27 +38,24 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
-// first of the three holds on its acceptance, holds it: the move that entered the hold, the pass of
-// its task's last step or, where movedBack, a move back out of merging; each issue of that hold, in
-// the words of the sign-off's refusal of it (acceptanceHold.holding); what that refusal tells the
-// owner to do about them (holdTexts.retro); and what starts the retro
-// (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
-// children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
-// is a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
-func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.Notice {
-	texts := acceptanceHolds[held.code]
-	entered := "%[1]s passed its last step"
-	if movedBack {
-		entered = "%[1]s moved back from merging"
+// first of the three holds on its acceptance, holds it: that hold, by its refusal code (Hold); each
+// issue of that hold, as the sign-off's refusal of it names it (WaitingFor, acceptanceHold.issues);
+// and whether a move back out of merging entered the hold, where movedBack, rather than the pass
+// of its task's last step (MovedBack). A notice of the issues beneath it or of its open Dispatch
+// children carries the sentence on a write the daemon has not taken yet and that write's rules
+// word for word (record.StatusNotTakenYet, record.EndChildRule; holdTexts.childRules), as the
+// sign-off's refusal does (endChildrenFirst); a resting root is a tree of its own, which no status
+// write of this architect ends. It names the retro and the implementer whose work the hold keeps,
+// as the held notice of any hold names the phase it is from (HeldNotice). It carries no sentence
+// of what starts the retro (intake.HeldParentRetroStarts) or of what the owner does about the
+// issues; the architect's prompt says what starts the retro.
+func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) texts.RetroHeldRecord {
+	notice := texts.RetroHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.RetroHeld, Issue: parent}, Role: phase.RoleFor(phase.Retro),
+		Phase: phase.Retro, Hold: held.code, WaitingFor: held.issues, MovedBack: movedBack}
+	if acceptanceHolds[held.code].childRules {
+		notice.StatusNotTakenYet, notice.EndChildRule = record.StatusNotTakenYet, record.EndChildRule
 	}
-	reason := fmt.Sprintf(entered+", and Legion holds it before its retro while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts)
-	if texts.childRules {
-		reason += " " + endChildWords
-	}
-	return record.Notice{Kind: "retro-held", Role: phase.RoleFor(phase.Retro), Phase: phase.Retro, Reason: reason}
+	return notice
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what
@@ -315,7 +313,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if _, err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
 		return false, err
 	}
-	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held}); err != nil {
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last, pr, PhaseMove{}), StepWaitFrom: phase.Held}); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have

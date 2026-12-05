@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -159,7 +160,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
-	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
+	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Issue: held, Hold: texts.HoldFailure, Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},
@@ -207,10 +208,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
 	}
 	// The controller's copy of the tree architect's own worker-died carries the failure record, as
-	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
-	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
-	// reason is empty.
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	// the planner's hold above carries it to its architect, so it names no detail beside it: the
+	// record's detail holds the sentence (workflow's diedOf); the launch recorded no pod end, so it
+	// names none.
+	wantController := record.Notice{Kind: "worker-died", Issue: failed, Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
 	if !reflect.DeepEqual(payload, wantController) {
 		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
 			payload, payload.Failure, wantController, wantController.Failure)
@@ -248,10 +249,13 @@ type noticeListener struct {
 	refused      []listenerPublish
 }
 
+// listenerPublish is one publish body the listener stand-in read: the topic, the summary
+// (message), the payload, the urgency (empty where the body sent none) and the dedupe key.
 type listenerPublish struct {
 	Topic     string `json:"topic"`
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
+	Urgency   string `json:"urgency"`
 	DedupeKey string `json:"dedupe_key"`
 }
 

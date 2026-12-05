@@ -213,8 +213,9 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	starts := roleStarts(t, pool, key, claim.RoleReviewer)
 	if len(starts) != 1 || starts[0].Phase != phase.Reviewing || starts[0].Entry != seededEntry ||
 		starts[0].PlanTask != "b" || starts[0].Branch != "legion/LEGION-751.b" ||
-		!strings.Contains(starts[0].Task, "Task: b. Step 2 of 3: reviewer.") ||
-		!strings.Contains(starts[0].Task, "Resume the existing phase work.") {
+		!strings.Contains(starts[0].Task, "kind: phase-resume\n") ||
+		!strings.Contains(starts[0].Task, "\ntask: b\n") ||
+		!strings.Contains(starts[0].Task, "\nstep: 2\n") {
 		t.Fatalf("entry repair queued %+v, want one resume of b's step 2 on its own branch at entry %d", starts, seededEntry)
 	}
 	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {

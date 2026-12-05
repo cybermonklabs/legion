@@ -8,7 +8,6 @@ package daemon
 import (
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // heldRoundRig is a round over the rig's issue, a tree root, whose implementer suspendedBy holds
@@ -96,10 +96,10 @@ func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T
 	t.Parallel()
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
-		words string
+		holds string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it."},
+		{by: supervise.SuspendedByOperator, holds: texts.HoldsOperator},
+		{by: supervise.SuspendedByController, holds: texts.HoldsController},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)
@@ -108,8 +108,12 @@ func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T
 				t.Fatalf("the sweep wrote %d architect notices, want none: the round's one hold is the %s's", len(rows), tc.by)
 			}
 			notice := toldOn(t, rig.stallDelivery(), controllerRoleTopic)
-			if !strings.Contains(notice.Reason, tc.words) {
-				t.Errorf("the controller's notice says %q, want it to say %q", notice.Reason, tc.words)
+			if notice.Holds != tc.holds {
+				t.Errorf("the controller's notice says it is held by %q, want %q", notice.Holds, tc.holds)
+			}
+			held := texts.UpdateWaiting{Claim: string(rig.tokens[claim.RoleImplementer]), Role: claim.RoleImplementer, State: string(supervise.StateSuspended), SuspendedBy: string(tc.by)}
+			if notice.Update == nil || !slices.Contains(notice.Update.Waiting, held) {
+				t.Errorf("the controller's notice lists %+v, want it to list the implementer as %+v", notice.Update, held)
 			}
 			wantWaiting(t, record.ControllerNotice(notice),
 				map[claim.Role]bool{claim.RoleArchitect: false, claim.RoleImplementer: false, claim.RoleTester: true})

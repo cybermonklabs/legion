@@ -97,7 +97,7 @@ func todaysWalk() Walk {
 // (Walk.Line, standingScopeOn), as store holds it in tx, and today's line for a run with no plan
 // rows. It is the one order a reader outside the engine names the task's steps in, such as the news
 // of an approved design, whose answer for an issue in accepting names the phases a move back
-// reaches (acceptingAnswer).
+// reaches.
 func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

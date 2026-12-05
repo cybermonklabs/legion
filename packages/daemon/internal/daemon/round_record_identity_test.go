@@ -11,7 +11,7 @@ package daemon
 // read found, once.
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,7 +42,7 @@ func TestALaunchsRecordOfTheSamePodLeavesARoundsRecordWhole(t *testing.T) {
 	}
 	var round int
 	for _, notice := range rig.architectNotices(record.WorkspaceTakenNotice) {
-		if strings.Contains(notice.Reason, passedOverCommit) {
+		if slices.Contains(notice.CommitIDs, passedOverCommit) {
 			round++
 		}
 	}

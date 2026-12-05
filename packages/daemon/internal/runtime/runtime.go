@@ -128,21 +128,22 @@ type Runtime interface {
 	// context's error to tell the daemon's stop from a refusal, and charges that try nothing.
 	LaunchBound() time.Duration
 	// PodDrift is why the place k's process runs in no longer matches the configuration the
-	// runtime would build it from now, one reason per facet, each with its kind (DriftKind) and a
-	// short phrase an operator reads, and nil when nothing differs. Only a runtime whose processes
-	// share a place fixed at its creation has any — the Sandbox runtime's issue pod, whose image,
-	// reservation, operator volumes and mounts, disk, leak check, account, role overlays, secrets
-	// broker enrollment, session store and gh directories are all fixed for the pod's life, and
-	// which records the contract of the daemon that made it — and only for a claim that runs in
-	// one: it answers nothing for a claim with no process, which records no place at all, and
-	// nothing for the project controller's own pod, which has no issue workspace and nothing to
-	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks), or of the kind a start waits on, a role the place was built without
-	// whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the round asks
-	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
-	// answer (api's claims/ready-for-update), and replaces the
-	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
-	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
+	// runtime would build it from now, one reason per facet, each with its kind (DriftKind), the
+	// item that names the part in a text (DriftItem) and a short phrase an operator reads, and nil
+	// when nothing differs. Only a runtime whose processes share a place fixed at its creation has
+	// any — the Sandbox runtime's issue pod, whose image, reservation, operator volumes and
+	// mounts, disk, leak check, account, role overlays, secrets broker enrollment, session store
+	// and gh directories are all fixed for the pod's life, and which records the contract of the
+	// daemon that made it — and only for a claim that runs in one: it answers nothing for a claim
+	// with no process, which records no place at all, and nothing for the project controller's own
+	// pod, which has no issue workspace and nothing to push. The daemon opens an update round only
+	// where a reason is of a kind that breaks (DriftReasons.Breaks), or of the kind a start waits
+	// on, a role the place was built without whose start or claim needs it (DriftKind.StartWaits,
+	// DriftReasons.OpensRound): the round asks each role of that place to do the steps its role
+	// prompt gives for the update message (supervise.UpdateTask) and answer (api's
+	// claims/ready-for-update), and replaces the place (ReplacePod) once every asked role has
+	// answered, no turn runs and no claim's activity report holds it (internal/daemon's
+	// roundEnd.holding), or at the round's bound
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
 	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
 	// on, keeps working as it is, however long, until a release of it.
@@ -289,21 +290,31 @@ func Breaks(reason string) bool { return strings.HasPrefix(reason, BreakingDrift
 // RoundReasons is the one string an update round records of the reasons it is over
 // (supervise.Claim.UpdateReasons), each one marked where its kind breaks (DriftReasons.Marked):
 // each reason of a drift that breaks the pod (Breaks) first, then every other, each group in the
-// order given, joined with ", ". The string opens on BreakingDrift exactly where a reason does
-// (Breaks).
+// order given (roundOrder), joined with ", ". The string opens on BreakingDrift exactly where a
+// reason does (Breaks).
 func RoundReasons(reasons []string) string {
-	ordered := make([]string, 0, len(reasons))
-	for _, reason := range reasons {
-		if Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
-	}
-	for _, reason := range reasons {
-		if !Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
+	order := roundOrder(reasons)
+	ordered := make([]string, len(order))
+	for i, at := range order {
+		ordered[i] = reasons[at]
 	}
 	return strings.Join(ordered, ", ")
+}
+
+// roundOrder is the index of each of reasons, marked as DriftReasons.Marked marks them, in the
+// order a round records them: each reason of a drift that breaks the pod (Breaks) first, then
+// every other, each group in the order given. RoundReasons writes the reasons in it and
+// DriftReasons.Items the items, so an item stands beside its reason in the round's record.
+func roundOrder(reasons []string) []int {
+	order := make([]int, 0, len(reasons))
+	for _, breaking := range []bool{true, false} {
+		for i, reason := range reasons {
+			if Breaks(reason) == breaking {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
 }
 
 // TakenPod is what a launch's own replacement of an issue pod takes (R7 of #5285):
@@ -439,6 +450,19 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 // endRoundOverAGonePod, supervise's Claim.UpdateLeftRound), so the sweep that reads this need
 // not come before the roles are relaunched into the pod that replaced this one.
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// DriftItem is one part of the configuration a place was built from that a place created now
+// would not carry, as a text names it: the part's key — the image (DriftImage), or the key of a
+// setting, such as `resources`, `disk`, `account` or the variable an address is handed in — and,
+// for the image, the image a place is built from now. A setting is named by its key alone, never
+// by its value, so a text that names it carries neither a credential nor a whole configuration.
+// Each reason PodDrift gives holds its item (DriftReason), and an update round records the items
+// of the reasons it was opened for beside the reasons' text (supervise's Claim.UpdateDrift), as
+// JSON with the keys key and image.
+type DriftItem struct {
+	Key   string `json:"key"`
+	Image string `json:"image,omitempty"`
+}
 
 // IssuePodReader reads which pod an issue's Sandbox holds now, asked by the issue alone: the uid
 // of that pod, "" where the runtime holds no Sandbox of the issue or the Sandbox holds no pod, and
@@ -1362,10 +1386,10 @@ type Observation struct {
 	//
 	// Detail is kept whole on the claim, behind its verdict (supervise.Claim.LastDeathCause), and
 	// reaches a notice two ways: whole, as the `death` of the failure record a claim that failed
-	// with a cause carries (workflow's noticeFailure), and as its first line alone, quoted, cut
-	// at PodEndRunes and without the header of the log tail, in the tree architect's worker-died
-	// reason, which carries no failure record, for a claim that failed because its process died
-	// and holds no pod end (workflow's deathReason). Where there is one, that reason names this
+	// with a cause carries (workflow's noticeFailure), and as its first line alone, cut at
+	// PodEndRunes and without the header of the log tail, as the `death` of the tree architect's
+	// worker-died, which carries no failure record, for a claim that failed because its process
+	// died and holds no pod end (workflow's diedOf). Where there is one, that notice names this
 	// field in Detail's place: the pod's cause once, on one line, and nothing of the log.
 	//
 	// It is bounded at PodEndRunes, which is a kubelet message with room to spare: the eviction
@@ -1376,13 +1400,13 @@ type Observation struct {
 }
 
 // PodEndRunes bounds Observation.PodEnd: a few hundred runes, which is a kubelet's reason and
-// message whole and nothing of a log. The bound exists because the field is what a worker-died's
-// reason names whole, on the one line the architect reads (workflow's deathReason), beside the
-// supervisor's sentence and, where it names one, the first line of the runtime's account of the
-// death, each cut to this same bound before it is quoted (workflow's quoteBounded), so what the
-// reason carries of each is bounded by this number rather than by the size a node's message or a
-// provider's happened to have. The claim keeps the runtime's whole account beside it
-// (supervise.Claim.LastDeathCause); this field is the part of it a reason carries.
+// message whole and nothing of a log. The bound exists because the field is what a worker-died
+// names whole as its pod_end (workflow's diedOf), beside the supervisor's sentence and, where it
+// names one, the first line of the runtime's account of the death, each cut to this same bound
+// (workflow's oneBoundedLine), so what the notice carries of each is bounded by this number rather
+// than by the size a node's message or a provider's happened to have. The claim keeps the
+// runtime's whole account beside it (supervise.Claim.LastDeathCause); this field is the part of it
+// a notice carries.
 const PodEndRunes = 400
 
 // PodEnd is reason and message as Observation.PodEnd holds them, bounded at PodEndRunes: the

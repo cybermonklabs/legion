@@ -177,16 +177,17 @@ result is one TOON block with recognized routing and delivery fields such as `to
 as a safe `unrecognised` value rather than exposed as raw bytes.
 
 A collapsed card shows its first 12 lines and, when the words its sender wrote sit past them, the
-line that holds them: an Envoy message's `message`, or its `summary` when it carries no message,
-and a Dispatch message's `body` (`readInboundCard` in `@legion/envoy-client/inbound-card`). Ctrl+O
-shows the rest. Every card the session displays also reaches Dispatch's live view of the session,
-on the agent stream (`@legion/pi-shared/agent-stream`), as a user message that says who sent it
-and holds those words, with the card's `note` and `body_note` under them; a card with no such
-words, such as a Dispatch notification, an empty message or one of the plugin's own notices, shows
-there whole and verbatim. A card that delivers a Dispatch message to the session, or the agent's
-copy of a person's `!command` report, names that message in its `details` (`dispatchMessageId`)
-and stays out of the stream, since the live view shows the message from Dispatch's store and the
-report from its own frame.
+line where they start: an Envoy message's `message`, a field of the card or, for another session's
+message, the block of its own that follows the card's fields, or its `summary` when it carries no
+message, and a Dispatch message's `body` block (`readInboundCard` in
+`@legion/envoy-client/inbound-card`). Ctrl+O shows the rest. Every card the session displays also
+reaches Dispatch's live view of the session, on the agent stream (`@legion/pi-shared/agent-stream`),
+as a user message that says who sent it and holds those words, with the card's `note` and
+`body_note` under them; a card with no such words, such as a Dispatch notification, an empty or a
+structured message or one of the plugin's own notices, shows there whole and verbatim. A card that
+delivers a Dispatch message to the session, or the agent's copy of a person's `!command` report,
+names that message in its `details` (`dispatchMessageId`) and stays out of the stream, since the
+live view shows the message from Dispatch's store and the report from its own frame.
 
 `envoy_inbox` returns the 50 most recent delivered envelopes as metadata (`event_id`, `at`, `from`,
 and `summary`) for recovery after an interrupt. `envoy_role_get` returns the current holder and
@@ -203,7 +204,8 @@ the session subscribes before it registers: its own agent subject, the stored co
 messages to a role it holds, and every followed topic, in stream order. No session receives from
 any other NATS subscription. The
 session answers each frame `received` as it decodes, `done` once Oh My Pi wrote the card or turn
-to the session file (its `message_end`) and no sooner, and `nak` when the host lets the frame go
+to the session file (its `message_end`), or once the transcript records a card held for a settled
+host (below), and no sooner, and `nak` when the host lets the frame go
 unwritten, so a frame not written when the session stops, or published while it was down or
 disconnected, comes again and is shown once, for up to 72 hours. A
 `notifications.team.<name>` topic is stored and delivered like any other followed topic.
@@ -239,21 +241,22 @@ listener recorded one. A retry the listener refuses with a reason, such as `cons
 told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
 notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
 says that Envoy inbound is restored. An edge listener's 503 `repositories_unknown` (it could not
-read the repositories of the session's projects) is told at once as Envoy GitHub topics withheld:
-the listener withholds the messages of the session's GitHub topics. If the listener already held
-the session's registration, it kept that registration and the session's consumer, so the session
-receives its other messages; if it held none, the session receives nothing until a registration
-is accepted. The notice, the pane note and the log line say both. The accepted registration after
-it says that the listener follows those topics again. A refusal or a lost relay subject after that
-notice is told once more, as Envoy inbound unavailable. At the session's start the first NATS
-dial can fail: the start warns in the pane that the session is not registered and keeps trying in
-the background, but the session is told that Envoy inbound is unavailable only when no
-registration is accepted within two minutes. The log does not wait: the first registration that
-finds no relay subject
-writes a warning at once, `envoy: a registration found that this session holds no relay subject`,
-with why the relay subject could not be opened, and a later one of the same outage writes no
-second one. A session whose stop has begun registers nothing, and is told neither that
-Envoy inbound is unavailable nor that it is restored.
+read the repositories of the session's projects) is told at once as the same notice, `Envoy
+inbound unavailable (envoy_inbox)`, with `outage: github_withheld`: the listener withholds the
+messages of the session's GitHub topics. If the listener already held the session's registration,
+it kept that registration and the session's consumer, so the session receives its other messages;
+if it held none, the session receives nothing until a registration is accepted. `envoy_inbox`'s
+description, the pane note and the log line say both. The accepted registration after it is told
+as `Envoy inbound restored (envoy_inbox)` with `outage: github_withheld`, and the pane note and
+the log line say that the listener follows those topics again. A refusal or a lost relay subject
+after that notice is told once more, as `Envoy inbound unavailable (envoy_inbox)`. At the session's
+start the first NATS dial can fail: the start warns in the pane that the session is not registered
+and keeps trying in the background, but the session is told that Envoy inbound is unavailable only
+when no registration is accepted within two minutes. The log does not wait: the first registration
+that finds no relay subject writes a warning at once, `envoy: a registration found that this
+session holds no relay subject`, with why the relay subject could not be opened, and a later one of
+the same outage writes no second one. A session whose stop has begun registers nothing, and is told
+neither that Envoy inbound is unavailable nor that it is restored.
 
 ## A person's message from Dispatch
 
@@ -352,6 +355,41 @@ forwards a role message to no holder that is the message's own source, so a suba
 `envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
 with a `write` to the parent's `agent://` address.
 
+A card whose envelope says `low` (`lowCard`) is one the session can act on at its next turn: a
+card of the daemon, or of a Dispatch event that is no message or mention Dispatch delivers to the
+session and no ask's (`ask.*`). It starts no turn: it goes as `nextTurn` with no `triggerTurn`, and
+the next turn reads it, whatever starts that turn. Oh My Pi keeps such a card only in memory while
+a turn streams, where that turn does not take it and a process that ends loses it, so the
+extension hands it only to a settled host (`hostSettled`). One that comes during a turn is held,
+and handed at the first settled check (`checkStoredCards`), which runs when such a card comes and
+when one is handed, after the run, after a compaction, automatic or asked for, after a restore that
+holds recorded cards again, and at a heartbeat that finds the host settled; or right before a card
+that starts a turn. The host writes it with no `message_end`, so its frame counts as shown once
+the session's store holds its entry, on any branch of the session, under SQL session storage as
+under files (`storeHoldsSession`, `storedCheck`). While it waits for the store, held or handed,
+the extension records the card in the session's transcript (`envoy-stored-card`) and answers its
+frame `done` once that record is written, so the frame holds no place of the relay's frames in
+flight (an edge listener's relay holds at most 16 of a session's frames). Once the session's
+store holds the record, the record holds the card across a stop or a session change: a restore
+holds it again until the transcript shows it written (`heldStoredCards`). Oh My Pi writes a new
+session to its store only from its first assistant message, so before that the record is in
+memory alone, and a stop ends it with the session, which nothing can resume under its id. A card
+whose record cannot be written keeps its claim, and the stream keeps its copy, until the store
+holds it. No host event puts such a card on the agent stream: the
+extension records it there as it hands it over (`handCard`), so Dispatch's live view shows it,
+under either storage, before the turn that reads it. Its `details` carry the hand-over state
+`inert` and its urgency, and no card id, so no wake follows it and no unread count names it.
+
+A BTW that arrives late (delivered before, or stored before the connection's epoch began) starts
+no side turn: it is one inert card, a steer that starts no turn. A host that streams would steer
+it into the running turn, so the extension hands it only to a settled host too. One that comes
+during a turn is held, and handed at the first heartbeat that finds the host settled. While it is
+held, the extension records it in the session's transcript with the same entry, which says the
+card is handed `inert` (`deliver_as`), and answers its frame `done` once that record is written.
+So late BTWs held through a long turn hold no place of the relay's frames in flight. A restore
+holds such a card again and hands it inert, never as a `low` card. A held inert card whose record
+cannot be written keeps its claim, and the stream keeps its copy, until the host writes the card.
+
 ## Session identity
 
 Run `/whoami` to copy the active session ID to the clipboard. OMP copies through its host
@@ -372,7 +410,10 @@ any compaction summary, it sends the `dispatch-first` skill, whose text never ch
 sends what people wrote to the session in the last 72
 hours that Dispatch delivered to it: answers to its asks, replies on them and in its comment
 threads, comments on its documents and routed issues, mentions, and messages, newest first and
-word for word. A subagent reads its parent's list. The list stays under 8,000 characters (at most 7,999): the oldest
+word for word. Each item's words (the ask's question, the options chosen, Dispatch's words beside a
+decline and the person's own words) come in blocks of their own after the item's two lines that
+name the time, the person and the item, so no words close their block or stand as a line of the
+list's own. A subagent reads its parent's list. The list stays under 8,000 characters (at most 7,999): the oldest
 items that do not fit are left out, and its last line says how many and that `dispatch answers`
 prints them all. It is read on every request and waits at most 800 ms for Dispatch. Past that,
 or when the read fails, the read gives the last list read, with the time it was read and why

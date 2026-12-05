@@ -64,7 +64,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	opened, lookID := l.lookOpens(tester)
 	l.check("control-client-look-unnamed", func() {
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, nil)
-		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
+		if err := apiRefused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}
 		got := state()

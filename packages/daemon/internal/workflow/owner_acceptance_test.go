@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // owedBound is the silence bound the owner's facts below carry (config.Config.WorkerSilence).
@@ -94,8 +95,8 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 
 // The move into accepting of an issue on the default steps queues one owner-step to the issue's
 // own architect, beside the reviewer's phase-finished, which goes as before: the owner-step names
-// the run of step 5 the move started and holds the task of the acceptance, the text a start of
-// the step's agent is given, here with the move's reason. It starts no claim.
+// the run of step 5 the move started and holds the task of the acceptance, the phase-assignment
+// record a start of the step's agent is given, as the lines of its fields. It starts no claim.
 //
 // The control: before the owner-step, the move queued the phase-finished alone.
 func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
@@ -109,10 +110,11 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting || told[0].Role != "acceptance" {
 		t.Fatalf("the move into accepting told %+v, want one owner-step of run %+v in accepting", told, want)
 	}
-	for _, part := range []string{"Issue: " + root.Key + ".", string(phase.Accepting), "the step test's move"} {
-		if !strings.Contains(told[0].Reason, part) {
-			t.Fatalf("the owner-step's task is %q, want the task of the acceptance, holding %q", told[0].Reason, part)
-		}
+	if !hasLines(told[0].Reason, "kind: phase-assignment", "issue: "+root.Key, "phase: "+string(phase.Accepting)) {
+		t.Fatalf("the owner-step's task is %q, want the phase-assignment record of the acceptance of %s in accepting", told[0].Reason, root.Key)
+	}
+	if words, ok := told[0].Words["reason"]; !ok || words.By != texts.ByDaemon || !words.At.Equal(stepClock) {
+		t.Fatalf("the owner-step's words object is %+v, want its reason block by the daemon at the move's moment %s", told[0].Words, stepClock)
 	}
 	if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 1 || finished[0].Role != claim.RoleReviewer {
 		t.Fatalf("the move into accepting told the phase-finished notices %+v, want the reviewer's one", finished)
@@ -144,8 +146,8 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1))
 		told := ownerSteps(t, pool, root.Key)
 		want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
-		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
-			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the resume task of the acceptance", told, want)
+		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !hasLines(told[0].Reason, "kind: phase-resume", "issue: "+root.Key, "phase: accepting") {
+			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the phase-resume record of the acceptance", told, want)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
 			t.Fatalf("the pass queued the architect starts %+v, want none", starts)
@@ -271,7 +273,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return QueueCatchUp(ctx, tx, records, engine.cfg.Steps, *stored, 1, "", stepClock)
+				return QueueCatchUp(ctx, tx, records, engine.cfg.Steps, *stored, 1, nil, stepClock)
 			})
 			claimed := noticesOf(t, pool, root.Key, "catch-up")
 			if len(claimed) != 1 || claimed[0].CatchUp == nil || claimed[0].CatchUp.Kept == nil {
@@ -294,8 +296,8 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != run {
 				t.Fatalf("after the hand-over the outbox holds the owner-steps %+v, want exactly one of run %+v", told, run)
 			}
-			if !tc.queued && !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
-				t.Fatalf("the hand-over's owner-step holds %q, want the resume task of the acceptance", told[0].Reason)
+			if !tc.queued && !hasLines(told[0].Reason, "kind: phase-resume", "issue: "+root.Key, "phase: accepting") {
+				t.Fatalf("the hand-over's owner-step holds %q, want the phase-resume record of the acceptance", told[0].Reason)
 			}
 		})
 	}
@@ -340,7 +342,7 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 			t.Fatalf("the return queued the %s starts %+v, want none", role, starts)
 		}
 	}
-	if waits := noticesOf(t, pool, cwParent, AwaitingChildrenNoticeKind); len(waits) != 1 {
+	if waits := noticesOf(t, pool, cwParent, texts.AwaitingChildren); len(waits) != 1 {
 		t.Fatalf("the return told the awaiting-children notices %+v, want the one that says it waits on the sign_off", waits)
 	}
 }
@@ -392,7 +394,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 
 // Each failure of the child's own architect's claim at its acceptance queues, in the fact's one
 // transaction, the plain start of that claim (childArchitectStart) and one worker-died to the
-// architect above, whose reason says the daemon starts it again now. The fourth failure of one run
+// architect above, whose owner_restart says the daemon starts it again now. The fourth failure of one run
 // does the same as the first: no count of restarts stops it. A claim whose session no store holds
 // gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
 //
@@ -417,8 +419,8 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 					starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
 					t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of LEGION-209's architect", n, starts)
 				}
-				if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-					t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+				if len(died) != 1 || died[0].OwnerRestart != texts.OwnerRestartNow {
+					t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now (owner_restart: now)", n, died)
 				}
 			}
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Accepting {
@@ -432,7 +434,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 // the child's, and nothing else starts it while the root waits in accepting. So each failure of its
 // claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
 // the plain start of that same claim and one worker-died, with its copy to the controller, whose
-// reason says the daemon starts it again now. The fourth failure does the same as the first.
+// owner_restart says the daemon starts it again now. The fourth failure does the same as the first.
 //
 // The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
 // worker-died, queues no start.
@@ -450,12 +452,14 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
 		}
 		died := noticesOf(t, pool, root.Key, "worker-died")
-		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+		if len(died) != 1 || died[0].OwnerRestart != texts.OwnerRestartNow {
+			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now (owner_restart: now)", n, died)
 		}
-		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		// The controller writes a root's backlog only on a person's word. The notice carries no order
+		// of its own, so it names the restart alone (owner_restart); the controller's prompt says to
+		// ask whether to park the root.
+		if died[0].Reason != "" {
+			t.Fatalf("failure %d told the reason %q, want the restart as the field owner_restart alone", n, died[0].Reason)
 		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
@@ -468,7 +472,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
 	// A failure while the start the one before it queued still waits queues no second start, and
-	// its notice to the controller says the start is queued and how the owner is stopped.
+	// its notice to the controller says the start is queued (owner_restart: queued).
 	for n := 5; n <= 6; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
@@ -477,9 +481,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
-	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
-		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	if len(died) != 2 || died[1].OwnerRestart != texts.OwnerRestartQueued || died[1].Reason != "" {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says the start is queued (owner_restart: queued)", died)
 	}
 }
 

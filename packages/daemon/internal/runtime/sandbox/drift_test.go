@@ -45,7 +45,7 @@ func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
 	return drifted.Texts()
 }
 
-// driftReasonsOf is driftOf's reading with each reason's kind.
+// driftReasonsOf is driftOf's reading with each reason's kind and item.
 func driftReasonsOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.DriftReasons {
 	t.Helper()
 	name := loc.Sandbox.Name
@@ -330,7 +330,7 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(first, issuePod{}, nil)}},
 	}}}
 	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil)); len(drifted) > 0 {
-		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
+		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted.Texts())
 	}
 
 	// A runtime whose deployment defines a role of its own records the shape the release before
@@ -431,9 +431,11 @@ func TestPodDriftIsNothingForAPodALaunchJustCreated(t *testing.T) {
 	}
 }
 
-// Each key of a pod's shape reads as drifted on its own, and the reason names that key: a daemon
-// restarted onto another image, another reservation for the issue pod, an operator volume or mount
-// added, or another disk size, over the pod the release before it left running. A deployment
+// Each key of a pod's shape reads as drifted on its own, the item names that key and the reason
+// names it with both values: a daemon restarted onto another image, another reservation for the
+// issue pod, an operator volume or mount added, or another disk size, over the pod the release
+// before it left running. The image's item names the image a pod is built from now, and a
+// setting's item its key alone, which is all a text about the round names of it. A deployment
 // restarted on the configuration it already ran has drifted from nothing.
 func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 	t.Parallel()
@@ -452,15 +454,19 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 			g := newRig(t, nil, withOptions(tc.before))
 			loc := g.spawn(workerSpec(t))
 			r2 := secondRuntime(t, g, tc.now)()
-			drifted := driftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			switch {
 			case tc.key == "" && len(drifted) > 0:
-				t.Fatalf("PodDrift = %q, want nothing: the configuration did not move", drifted)
+				t.Fatalf("PodDrift = %+v, want nothing: the configuration did not move", drifted)
 			case tc.key == "":
-			case len(drifted) != 1 || !strings.HasPrefix(drifted[0], tc.key+" "):
-				t.Fatalf("PodDrift = %q, want exactly one reason naming %s", drifted, tc.key)
-			case !strings.Contains(drifted[0], ", now "):
-				t.Fatalf("PodDrift = %q, want it to name what the pod holds and what it would be handed now", drifted)
+			case len(drifted) != 1 || drifted[0].Key != tc.key || !strings.HasPrefix(drifted[0].Text, tc.key+" "):
+				t.Fatalf("PodDrift = %+v, want exactly one drift of the key %s, whose reason names it", drifted, tc.key)
+			case !strings.Contains(drifted[0].Text, ", now "):
+				t.Fatalf("PodDrift = %+v, want its reason to name what the pod holds and what it would be handed now", drifted)
+			case tc.key == string(runtime.DriftImage) && drifted[0].Image != nextImage:
+				t.Fatalf("PodDrift = %+v, want the image's item to name the image a pod is built from now, %s", drifted, nextImage)
+			case tc.key != string(runtime.DriftImage) && drifted[0].Image != "":
+				t.Fatalf("PodDrift = %+v, want the setting's item to name its key alone", drifted)
 			}
 		})
 	}
@@ -489,12 +495,12 @@ func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 			loc := g.spawn(workerSpec(t))
 			r2 := secondRuntime(t, g, tc.now)()
 			forgetPodShape(t, g, r2, loc.Sandbox.Name)
-			drifted := driftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			if (len(drifted) > 0) != tc.drifted {
-				t.Fatalf("PodDrift = %q, want drifted %t of a sandbox that records no shape", drifted, tc.drifted)
+				t.Fatalf("PodDrift = %+v, want drifted %t of a sandbox that records no shape", drifted, tc.drifted)
 			}
-			if tc.drifted && !strings.HasPrefix(drifted[0], "image ") {
-				t.Fatalf("PodDrift = %q, want its one reason to name the image", drifted)
+			if tc.drifted && (drifted[0].Key != string(runtime.DriftImage) || drifted[0].Image != nextImage || !strings.HasPrefix(drifted[0].Text, "image ")) {
+				t.Fatalf("PodDrift = %+v, want its one drift to be the image, %s now", drifted, nextImage)
 			}
 		})
 	}
@@ -744,22 +750,25 @@ func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
 // supervisor repoint it mid-turn. A deployment that enrolls with the broker only now moves no
 // address of the running generation either: that generation runs in a pod carrying no enrollment,
 // so it was handed no AGENT_SECRETS_URL and is handed none now (Runtime.enrollsIn,
-// movedEnvironment). Each role of such a pod is Alive until its round replaces the pod.
+// movedEnvironment). Each role of such a pod is Alive until its round replaces the pod. The drift's
+// item names the setting by its key alone (runtime.DriftItem), never by the overlay's file or in
+// words.
 func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 	t.Parallel()
 	const overlay = "/etc/legion-operator-extra/fallback.yml"
 	for name, tc := range map[string]struct {
 		now  func(*Options)
 		says string
+		key  string
 	}{
 		"a role's overlays": {now: func(o *Options) {
 			withOperatorMount(o)
 			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {overlay}}
-		}, says: "role_config_files.tester " + overlay},
+		}, says: "role_config_files.tester " + overlay, key: "role_config_files.tester"},
 		"the broker's enrollment": {now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-		}, says: agentSecretsTokenVolume},
-		"the session store": {now: func(o *Options) { o.SessionStore = cloudSQLStore }, says: "the session store"},
+		}, says: agentSecretsTokenVolume, key: agentSecretsTokenVolume},
+		"the session store": {now: func(o *Options) { o.SessionStore = cloudSQLStore }, says: "the session store", key: "session_store"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -770,9 +779,13 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			drifted := strings.Join(driftOf(t, g, r2, loc), "; ")
+			items := driftReasonsOf(t, g, r2, loc)
+			drifted := strings.Join(items.Texts(), "; ")
 			if !strings.Contains(drifted, tc.says+" ") {
 				t.Errorf("PodDrift = %q, want a reason naming %s", drifted, tc.says)
+			}
+			if !slices.ContainsFunc(items, func(d runtime.DriftReason) bool { return d.Key == tc.key && strings.HasPrefix(d.Text, tc.says+" ") }) {
+				t.Errorf("PodDrift = %+v, want the reason naming %s keyed %s", items, tc.says, tc.key)
 			}
 			obs := readopt(t, g.ctx, r2, loc)[0]
 			if strings.Contains(obs.Detail, tc.says) {
@@ -833,7 +846,7 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 			switch {
 			case tc.says == "" && len(drifted) > 0:
 				t.Errorf("PodDrift = %+v of a pod on the configured account, want nothing", drifted)
-			case tc.says != "" && !slices.Equal(drifted, runtime.DriftReasons{{Kind: runtime.DriftAccount, Text: tc.says}}):
+			case tc.says != "" && !slices.Equal(drifted, runtime.DriftReasons{{Kind: runtime.DriftAccount, DriftItem: runtime.DriftItem{Key: "account"}, Text: tc.says}}):
 				t.Errorf("PodDrift = %+v, want %q of the account's kind and nothing beside it", drifted, tc.says)
 			}
 		})
@@ -1450,6 +1463,8 @@ func stillDue(context.Context) error { return nil }
 // (PodSlotsDrift), each reason's phrase. A plan that cannot be read fails the test, and so does a
 // reason of another kind than runtime.DriftRoles: the agent of a slot the pod lacks cannot start in
 // it, so a slot drift drains and opens a round at once (runtime.DriftRoles is Drains and StartWaits).
+// So does a reason that does not name its item `slots`: the update ask of the round names the
+// drift by that key, and an ask whose reason names none would carry a setting with an empty key.
 func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID string) []string {
 	t.Helper()
 	drifted, err := r.PodSlotsDrift(ctx, issue, podUID)
@@ -1459,6 +1474,9 @@ func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID s
 	for _, reason := range drifted {
 		if reason.Kind != runtime.DriftRoles {
 			t.Errorf("PodSlotsDrift %s gives %q of the kind %q, want %q", issue, reason.Text, reason.Kind, runtime.DriftRoles)
+		}
+		if reason.DriftItem.Key != "slots" {
+			t.Errorf("PodSlotsDrift %s gives %q with the item %q, want the item `slots`, which the round's ask names", issue, reason.Text, reason.DriftItem.Key)
 		}
 	}
 	return drifted.Texts()

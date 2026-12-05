@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // slotsReadingVersion is the version of the migration this file tests.
@@ -59,8 +60,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if err := records.MarkSlotWait(ctx, tx, issue.Key, true, at.Add(-20*time.Minute)); err != nil {
 			return err
 		}
-		reading := record.SlotsReading{InUse: 1, Cap: 1, Stopped: record.StateCount{Count: 1}}
-		reading.Line = record.SlotsLine(reading)
+		reading := record.TickSlots{SlotsReading: texts.SlotsReading{InUse: 1, Cap: 1, Stopped: texts.StateCount{Count: 1}}}
 		for _, notice := range []record.OutboxPayload{
 			record.ControllerNotice{Kind: record.TickNotice, Slots: &reading},
 			record.ControllerNotice{Kind: record.TickNotice},

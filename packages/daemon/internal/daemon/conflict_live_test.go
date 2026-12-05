@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // conflictBase is the base branch of every pull request of these proofs, the repository's
@@ -207,6 +208,20 @@ func (r *conflictLive) published(issue string) {
 		}
 		return rows == 0
 	})
+}
+
+// requireToldAs fails the test unless told, what the listener took for the role who names, is the
+// message of kind for rec, the record of that kind, as the runner publishes it: under the summary
+// `<kind> on <KEY>`, with rec encoded as JSON for its payload.
+func (r *conflictLive) requireToldAs(told listenerPublish, who string, kind texts.Kind, rec any) {
+	r.t.Helper()
+	encoded, err := json.Marshal(rec)
+	if err != nil {
+		r.t.Fatalf("encode the record of the %s for the %s: %v", kind, who, err)
+	}
+	if want := noticeSummary(kind, r.key); told.Message != want || told.Payload != string(encoded) {
+		r.t.Fatalf("the %s was told %q with %s, want %q with %s", who, told.Message, told.Payload, want, encoded)
+	}
 }
 
 // mergeForwardsLogged is every line the daemon logged for a merge-forward message of issue, oldest

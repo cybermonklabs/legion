@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -130,10 +131,10 @@ func (w *outsideWalk) check() {
 	prompts := h.prompts()
 	for _, p := range prompts[min(w.seen, len(prompts)):] {
 		// A prompt may tell the earlier launch's end, which is real, and no other. The task
-		// the death took back goes behind that end's task instruction and the sent-again
-		// sentence. The earlier end in this walk did not interrupt the task.
-		earlier := w.earlierCause != "" && strings.Contains(p.Message, w.earlierCause) && !strings.Contains(p.Message, diedWords)
-		behind := earlier && strings.HasSuffix(p.Message, "Then continue the task.\n\n"+sentAgainTask+owedTask)
+		// the death took back goes behind that end's note in front of a task and the sent-again
+		// note. The earlier end in this walk did not interrupt the task.
+		earlier := w.earlierCause != "" && tellsCause(p.Message, w.earlierCause) && !strings.Contains(p.Message, diedWords)
+		behind := earlier && strings.HasSuffix(p.Message, "\ntask: true\n\n"+sentAgainTask+owedTask)
 		if w.alive && p.DeliveryID == w.sentAgain && behind {
 			w.earlierSentAgain++
 		}
@@ -170,7 +171,7 @@ func (w *outsideWalk) check() {
 // tells, and "" where it tells none: that death never came, so nothing may tell it (invariant 9).
 func (w *outsideWalk) toldOutlived(text string) string {
 	for _, cause := range w.outlived {
-		if strings.Contains(text, cause) {
+		if tellsCause(text, cause) {
 			return cause
 		}
 	}
@@ -178,10 +179,20 @@ func (w *outsideWalk) toldOutlived(text string) string {
 }
 
 // tellsEnd is whether a prompt tells its process that it ended, or that a turn of it was cut off:
-// a record's sentence or a take-back's, or the note of a pod that ran out of memory.
+// a record's note or a take-back's, or the note of a pod that ran out of memory.
 func tellsEnd(message string) bool {
-	return strings.Contains(message, "ended because") || strings.Contains(message, "interrupted") ||
-		strings.Contains(message, outOfMemoryGuidance)
+	for _, kind := range []texts.Kind{texts.RelaunchNote, texts.CutTurnNote, texts.OutOfMemoryNote} {
+		if strings.Contains(message, "kind: "+string(kind)+"\n") {
+			return true
+		}
+	}
+	return false
+}
+
+// tellsCause is whether text tells cause: a note's cause field, as its record renders it
+// (saysCause), or the cut-turn note's sentence, which names it as it stands.
+func tellsCause(text, cause string) bool {
+	return strings.Contains(text, cause) || strings.Contains(text, saysCause(cause))
 }
 
 // beyond is b less base, each count apart: what the walk charged beyond the death of an earlier

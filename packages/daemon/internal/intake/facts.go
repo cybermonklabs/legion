@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // Fact is a closed vocabulary of observations that can change Legion's workflow record. Each fact
@@ -773,6 +774,13 @@ func (f DispatchAskRestored) namedIssue() (string, bool) { return f.Key, true }
 // no defect to report — Dispatch resolves asks for several reasons and the daemon acts on this
 // one. It carries the person's own note and Dispatch's own words apart (record.AskDecline), each
 // as Dispatch recorded it.
+//
+// Words are the words of the close as its event carried them (record.ActWords), by its actor: an
+// answer's text and the options it chose, at the answer's time; a resolution's note (a decline's
+// among them), at the resolution's time. The event's own time stands where the payload gives
+// none. A close that reached the daemon as a payload_omitted stand-in keeps what the stand-in
+// kept, usually nothing, with More set: the ask itself holds the rest. The decoder sets Words on
+// every close.
 type DispatchAskClosed struct {
 	Key      string
 	Ask      string
@@ -780,6 +788,7 @@ type DispatchAskClosed struct {
 	Artifact string
 	State    string
 	Decline  *record.AskDecline
+	Words    *record.ActWords
 	Actor    dispatch.Actor
 	Mark     record.EventMark
 }
@@ -797,6 +806,13 @@ func (f DispatchAskClosed) namedIssue() (string, bool) { return f.Key, true }
 // the actor who made it, its event's place in the issue's Dispatch event log (Mark), and the
 // comment's own id (Comment, empty for a hand-back), which is where in Dispatch a person's reply
 // relayed to the controller was made (workflow's relayParkedDecision).
+//
+// Words are the comment's words as its event carried them (record.ActWords), by its actor at the
+// comment's time (the event's own where the payload gives none): its body, with More set where
+// the event marked the body cut (body_truncated) or reached the daemon as a payload_omitted
+// stand-in, which leaves the body out. The comment itself holds the rest. A hand-back writes no
+// words, and a reply its author deleted gives its body to no read (its event carries deleted_at
+// and deleted_by in place of the body), so the Words of each are nil.
 type DispatchAskReply struct {
 	Key       string
 	Ask       string
@@ -806,6 +822,7 @@ type DispatchAskReply struct {
 	Actor     dispatch.Actor
 	Mark      record.EventMark
 	Comment   string
+	Words     *record.ActWords
 }
 
 func (f DispatchAskReply) namedIssue() (string, bool) { return f.Key, true }
@@ -969,8 +986,9 @@ func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 // tick, which queues a tick notice, it queues none: a slot its pass's own release leaves free
 // wakes the controller as any fact's pass does (admit.Admission.wakeForFreeSlot), and nothing
 // else. The rows a re-admission freed while the pause held (admit's releaseTreeSlots) wake
-// nothing; the resume's notice tells the controller of that capacity. Where the pass fails, the
-// next pass the rule runs promotes the line, and any other fact that writes nothing runs none.
+// nothing; an operator's resume queues the controller's project-resumed notice, which names the
+// pause it ended, who resumed and when. Where the pass fails, the next pass the rule runs promotes
+// the line, and any other fact that writes nothing runs none.
 //
 // It carries nothing, as EntrySweep carries nothing: the pass reads the whole project. Its event
 // is keyed on the pause the resume ended (internal/daemon's applyResumePass), so a resume applies
@@ -1782,6 +1800,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
+// Document is the reference the route read the plan against (dispatch.DocumentRef, api's
+// registerPlan), which the version keeps (record.PlanVersion.Document).
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -1808,6 +1828,7 @@ type PlanGiven struct {
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	Document   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -1962,10 +1983,14 @@ type CloseRoot struct {
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
+// CloseRootLead is the daemon's own words that a close's message opens with (Message), before the
+// architect's reason.
+const CloseRootLead = "Closed by its architect before its first phase: "
+
 // Message is what the close posts on the issue: that its architect closed it before its first
 // phase, and the reason it gave.
 func (f CloseRoot) Message() string {
-	return "Closed by its architect before its first phase: " + f.Reason
+	return CloseRootLead + f.Reason
 }
 
 // ClaimFailed is the supervision terminal failure observation. Reason is the persisted cause when
@@ -1975,10 +2000,10 @@ func (f CloseRoot) Message() string {
 // different questions — a worker that kept dying and a worker that could never start — and the
 // failure record a notice of this fact carries, where the fact names a Cause, holds both whole,
 // since the architect reading it has no other way to learn either (dispatch://INFRA-714 R6;
-// workflow's noticeFailure). A worker-died's reason names neither whole: it names the first line
-// of Death only where its notice carries no failure record, Cause is supervise.CauseDied and no
-// PodEnd was read, which is the tree architect's notice alone, and StartFailure nowhere
-// (workflow's deathReason).
+// workflow's noticeFailure). A worker-died's own fields name neither whole: its death is the
+// first line of Death, only where the notice carries no failure record, Cause is
+// supervise.CauseDied and no PodEnd was read, which is the tree architect's notice alone, and
+// StartFailure is named nowhere else (workflow's diedOf).
 //
 // PodEnd is the pod end the claim's process was last observed to have died of, as the runtime
 // read it off the pod itself and the claim kept it (supervise.Claim.PodEnd,
@@ -2169,16 +2194,15 @@ type ClaimReady struct {
 	// of the same wake. A fact applies once for the row that wrote it (ApplyFact's id), so the row
 	// joins the pacing once per start row however often the row runs.
 	Paced bool
-	// Relaunch is the sentence that tells the claim's new process what the last let-go of its
-	// process ended (supervise.RelaunchSentence), while the claim's record of it is untold
-	// (supervise.EndedWork.Tells); "" otherwise. A record that still tells is one of the claim's
-	// current session's processes, since abandoning a session ends the record of its process
-	// (supervise's forgetStored). The first source alone sets it, from the claim its ready wrote
-	// (the daemon's applyTerminal): an architect's catch-up opens with it (workflow's
-	// QueueCatchUp), because the first turn of a relaunched architect can be that catch-up's
-	// rather than its prompt's. The catch-up's copy tells nothing: the record is told by the
-	// prompt the claim's machine sends, at that prompt's confirmation.
-	Relaunch string
+	// Relaunch is what the last let-go of the claim's process ended (supervise.EndedWork.Facts),
+	// while the claim's record of it is untold (supervise.EndedWork.Tells); nil otherwise. A record
+	// that still tells is one of the claim's current session's processes, since abandoning a
+	// session ends the record of its process (supervise's forgetStored). The first source alone
+	// sets it, from the claim its ready wrote (the daemon's applyTerminal): an architect's catch-up
+	// carries it (workflow's QueueCatchUp), because the first turn of a relaunched architect can be
+	// that catch-up's rather than its prompt's. The catch-up's copy tells nothing: the record is
+	// told by the prompt the claim's machine sends, at that prompt's confirmation.
+	Relaunch *texts.RelaunchFacts
 }
 
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
@@ -2297,19 +2321,22 @@ func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
 
 // CheckWakeDue is the wake of issue Issue's production check coming due (the check_wake row at
 // ProductionCheck.WakeAt): the next look starts, woken by Reason — what the checking agent named
-// its own next look for on a pending report, or the retry of a look nobody reported. Look is the
-// look the check stood at when the wake was named, so a row of a look the check has since left
-// starts nothing, and OpenedAt the check instance it was named for, so a row of a check a later
-// merge of the same issue replaced — whose looks count from one again — starts nothing either; a
-// zero OpenedAt names none. WakeAt is the wake the row was queued for, so a row whose wake the
-// check no longer records — a failure between looks named the next look later — starts nothing;
-// a zero WakeAt, a row a release before the field queued, is not fenced.
+// its own next look for on a pending report, which Pending marks, or the retry of a look nobody
+// reported, which Retry marks (record.CheckWakeDue's marks; a row an earlier release queued
+// carries neither). Look is the look the check stood at when the wake was named, so a row of a
+// look the check has since left starts nothing, and OpenedAt the check instance it was named for,
+// so a row of a check a later merge of the same issue replaced — whose looks count from one again
+// — starts nothing either; a zero OpenedAt names none. WakeAt is the wake the row was queued for,
+// so a row whose wake the check no longer records — a failure between looks named the next look
+// later — starts nothing; a zero WakeAt, a row a release before the field queued, is not fenced.
 type CheckWakeDue struct {
 	Issue    string
 	Look     int
 	OpenedAt time.Time
 	WakeAt   time.Time
 	Reason   string
+	Retry    bool
+	Pending  bool
 }
 
 func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
@@ -2317,7 +2344,8 @@ func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
 // CheckWakeOf is the fact a check_wake row of issue applies when it comes due (the daemon's
 // outbox), made here alone so that every field the row carries reaches the fact.
 func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
-	return CheckWakeDue{Issue: issue, Look: wake.Look, OpenedAt: wake.OpenedAt, WakeAt: wake.WakeAt, Reason: wake.Reason}
+	return CheckWakeDue{Issue: issue, Look: wake.Look, OpenedAt: wake.OpenedAt, WakeAt: wake.WakeAt, Reason: wake.Reason,
+		Retry: wake.Retry, Pending: wake.Pending}
 }
 
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
@@ -2543,12 +2571,14 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 		"the plan in force of %s is document %s; give a later version of that document.", issue, artifact)}
 }
 
-// GroupClause is the one text of a group: the sentence that names the variant of the experiment
-// issue was drawn into (group, the issue's row of the experiment that sets how it is done),
-// whose issues run the project's default steps, the one group of this release that sets how an
-// issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
-// (PlanNotTaken, TaskNotStopped) and the plan-not-taken notice of the issue's first step each
-// call it, and no other text states a group.
+// GroupClause is the one sentence of a group: the sentence that names the variant of the
+// experiment issue was drawn into (group, the issue's row of the experiment that sets how it is
+// done), whose issues run the project's default steps, the one group of this release that sets
+// how an issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
+// (PlanNotTaken, TaskNotStopped) each call it, and no other refusal states a group. The
+// plan-not-taken notice of the issue's first step names the same group by its experiment and its
+// variant, each a field of its record (texts.PlanNotTakenRecord, workflow's
+// GroupPlanNotTakenNotice).
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
 }
@@ -2782,8 +2812,8 @@ func HeldParentWaitsForChildren(issue, holding string) string {
 // HeldParentRetroStarts is what starts the retro of a parent held before it (record.HoldForChildren):
 // none of the three holds on its acceptance holding it any longer, which Legion reads again at the
 // settle of each fact and at each admission pass, with nobody acting (workflow's StartHeldRetro).
-// The reason beside a held root's set-back todo, the refusal of a release of the hold
-// (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
+// The reason beside a held root's set-back todo and the refusal of a release of the hold
+// (HeldParentWaitsForChildren) say it in these words; the architect's retro-held notice does not.
 const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
@@ -3081,7 +3111,8 @@ const LookIDRule = "A report gives check_opened_at and look_id from the task of 
 
 // LookIDLineOpen and LookIDLineClose are the text of a look-id line (LookIDLine) right before and
 // right after the look's id. The operator claim view finds each such line by them and withholds
-// the id between them (api's withheldTask), whatever look id the task's delivery holds.
+// the id between them (api's withheldLookIDLines), whatever look id the task's delivery holds. A
+// look's task of this release gives its id as a field instead (texts.LookIDKey).
 const (
 	LookIDLineOpen  = "This look has the look id `"
 	LookIDLineClose = "`"
@@ -3089,8 +3120,10 @@ const (
 
 // LookIDLine is the line of a look's task that gives the look's id, id, and says that the report
 // gives check_opened_at and look_id from the task: LookIDLineOpen, the id, LookIDLineClose and
-// that sentence. It is the one form of that line, which workflow's checkTask writes on a line of
-// its own.
+// that sentence. It is the form of that line in the task the release before wrote, which the
+// operator claim view still withholds from a delivery that release left, and no code writes it:
+// the tests of the view's sentence form build the line with it, so that they hold to the form
+// the view reads.
 func LookIDLine(id string) string {
 	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }

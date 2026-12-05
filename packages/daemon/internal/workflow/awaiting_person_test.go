@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // awaitingRoot is askRoot waiting on question ask-q, from the hand-back at since.
@@ -459,17 +459,19 @@ func TestARewordedChangesDetailDoesNotChangeWhetherTheResumeNamesTheReview(t *te
 	olderApproved := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: &olderVersion,
 		ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)}}
 	for _, waiting := range []record.Awaiting{*answered, reworded} {
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(approved), nil, true); !strings.Contains(task, "asks for no revision now") ||
-			strings.Contains(task, "revise the primary document as they ask") {
-			t.Errorf("resume task with the detail %q = %q, want the review the approval followed to ask for no revision", waiting.AnsweredDetail, task)
+		// A review the approval followed asks for no revision now (later_approval names that approval's
+		// version, and no reason is carried); a review named is the reason block of the person's words.
+		if task := RootResume("LEGION-208", waiting, record.DesignStepSpec, specGates(approved), nil, true); task.LaterApproval != 2 || task.Reason != nil {
+			t.Errorf("resume record with the detail %q = later_approval %d, reason %+v, want the review the approval followed to ask for no revision: later_approval 2 and no reason",
+				waiting.AnsweredDetail, task.LaterApproval, task.Reason)
 		}
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(closed), nil, true); !strings.Contains(task, "revise the primary document as they ask") {
-			t.Errorf("control: resume task with the detail %q and no approval = %q, want the review named", waiting.AnsweredDetail, task)
+		if task := RootResume("LEGION-208", waiting, record.DesignStepSpec, specGates(closed), nil, true); task.LaterApproval != 0 || task.Reason == nil {
+			t.Errorf("control: resume record with the detail %q and no approval = later_approval %d, reason %+v, want the review named in the reason block",
+				waiting.AnsweredDetail, task.LaterApproval, task.Reason)
 		}
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(olderApproved), nil, true); !strings.Contains(task, "revise the primary document as they ask") ||
-			strings.Contains(task, "asks for no revision now") {
-			t.Errorf("resume task with the detail %q and an approval of version 1 after it = %q, want the review of version 2 named: "+
-				"an approval of an older version answers nothing of it", waiting.AnsweredDetail, task)
+		if task := RootResume("LEGION-208", waiting, record.DesignStepSpec, specGates(olderApproved), nil, true); task.LaterApproval != 0 || task.Reason == nil {
+			t.Errorf("resume record with the detail %q and an approval of version 1 after it = later_approval %d, reason %+v, want the review of version 2 named in the reason block: "+
+				"an approval of an older version answers nothing of it", waiting.AnsweredDetail, task.LaterApproval, task.Reason)
 		}
 	}
 }
@@ -721,17 +723,12 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 			if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
 				t.Fatalf("wait = %#v, want it answered", got.Awaiting)
 			}
-			task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec,
-				specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}), nil, false)
-			for _, want := range []string{"no approval of your primary document version 3 is asked for", "closed at version 3", "register it at its current version, which opens the gate"} {
-				if !strings.Contains(task, want) {
-					t.Errorf("resume task = %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range []string{"is registered", "register_gate", "request approval"} {
-				if strings.Contains(task, not) {
-					t.Errorf("resume task = %q, want no %q: the gate is closed, and no approval is asked for", task, not)
-				}
+			gates := specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
+			got2 := RootResume("LEGION-208", *got.Awaiting, record.DesignStepSpec, gates, nil, false)
+			readTaskOf(t, resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec, gates, nil, false))
+			if got2.Act != texts.ActApproved || got2.Version != 3 || got2.DocumentVersion != 3 || got2.GateOpen == nil || *got2.GateOpen ||
+				got2.GateArmed == nil || *got2.GateArmed {
+				t.Errorf("resume task = %+v, want the wait answered at version 3 with the gate closed and not armed", got2)
 			}
 		})
 	}
@@ -770,17 +767,11 @@ func TestAGateWaitTheGateOffAnsweredClaimsNoApprovalOnceTheGateIsOnAgain(t *test
 	if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
 		t.Fatalf("wait = %#v, want it answered, as approved on the wire", got.Awaiting)
 	}
-	task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec, specGates(gate), nil, true)
-	for _, want := range []string{"design gate on LEGION-208 was off", "no person approved your primary document version 3 then;",
-		"Your primary document is not approved at version 3", "register that version with register_gate"} {
-		if !strings.Contains(task, want) {
-			t.Errorf("resume task = %q, want it to name %q", task, want)
-		}
-	}
-	for _, not := range []string{"was approved", "That approval no longer stands"} {
-		if strings.Contains(task, not) {
-			t.Errorf("resume task = %q, want no %q: no person approved the spec", task, not)
-		}
+	task := RootResume("LEGION-208", *got.Awaiting, record.DesignStepSpec, specGates(gate), nil, true)
+	readTaskOf(t, resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec, specGates(gate), nil, true))
+	if task.Act != texts.ActApproved || !task.GateOffAtAnswer || task.Version != 3 || task.DocumentVersion != 3 || task.GateOpen == nil || *task.GateOpen ||
+		task.GateArmed == nil || !*task.GateArmed {
+		t.Errorf("resume task = %+v, want the wait answered with the gate off at version 3, the gate armed and closed now: no person approved the spec", task)
 	}
 }
 

@@ -454,7 +454,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			}
 			machine.Wait()
 			if got := machine.Claim(); outboxRows(t, pool) != 0 || got.LastStartRow != row || got.Pending == nil || got.Pending.LookID != id ||
-				got.Pending.CheckLook.Look != 1 || !strings.Contains(got.Pending.Task, intake.LookIDLine(id)) {
+				got.Pending.CheckLook.Look != 1 || !strings.Contains(got.Pending.Task, "\nlook_id: "+id+"\n") {
 				t.Fatalf("after the %s's resume: %d rows, last start %d, pending %+v; want the boot's row %d run and look 1's new task held for the implementer",
 					by, outboxRows(t, pool), got.LastStartRow, got.Pending, row)
 			}
@@ -506,7 +506,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			machine.Wait()
 			got := machine.Claim()
 			if outboxRows(t, pool) != 0 || got.LastStartRow != row || len(resumesOf(rt, token)) != 1 || got.Pending == nil || got.Pending.LookID != id ||
-				!strings.Contains(got.Pending.Task, intake.LookIDLine(id)) || got.Pending.Task == olderTask {
+				!strings.Contains(got.Pending.Task, "\nlook_id: "+id+"\n") || got.Pending.Task == olderTask {
 				t.Fatalf("after both rows: %d rows, last start %d, %d resumes, pending %+v; want both run, the implementer resumed once by the boot's row %d, holding look 1's new task",
 					outboxRows(t, pool), got.LastStartRow, len(resumesOf(rt, token)), got.Pending, row)
 			}
@@ -975,9 +975,9 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 }
 
 // A check_wake row applies the wake it carries — the look it was named at, the check instance it
-// names and its reason — through the workflow's handlers. The same row run again is a duplicate
-// and applies nothing; the row the workflow queues again while the issue runs is a row of its
-// own, so its apply is fresh rather than this one's duplicate, as a deferred bound's is
+// names, its reason and its mark — through the workflow's handlers. The same row run again is a
+// duplicate and applies nothing; the row the workflow queues again while the issue runs is a row
+// of its own, so its apply is fresh rather than this one's duplicate, as a deferred bound's is
 // (checkBound).
 func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	t.Parallel()
@@ -992,7 +992,7 @@ func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	facts := &outboxFactHandler{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
 
-	due := record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, WakeAt: check.OpenedAt.Add(2 * time.Hour), Reason: "the deploy has not carried the merge"}
+	due := record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, WakeAt: check.OpenedAt.Add(2 * time.Hour), Reason: "the deploy has not carried the merge", Pending: true}
 	row := mustOutboxRow(t, root.Key, due, time.Now())
 	row.ID = 71
 	for range 2 {
@@ -1005,14 +1005,15 @@ func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	if err := runner.execute(ctx, again); err != nil {
 		t.Fatalf("the check_wake row queued again = %v", err)
 	}
-	want := intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, WakeAt: due.WakeAt, Reason: "the deploy has not carried the merge"}
+	want := intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, WakeAt: due.WakeAt, Reason: "the deploy has not carried the merge", Pending: true}
 	got := facts.facts()
 	if len(got) != 2 {
 		t.Fatalf("facts applied = %+v, want the row's once and the row queued again's", got)
 	}
 	for i, fact := range got {
 		wake, ok := fact.(intake.CheckWakeDue)
-		if !ok || wake.Issue != want.Issue || wake.Look != want.Look || !wake.OpenedAt.Equal(want.OpenedAt) || !wake.WakeAt.Equal(want.WakeAt) || wake.Reason != want.Reason {
+		if !ok || wake.Issue != want.Issue || wake.Look != want.Look || !wake.OpenedAt.Equal(want.OpenedAt) || !wake.WakeAt.Equal(want.WakeAt) || wake.Reason != want.Reason ||
+			wake.Pending != want.Pending || wake.Retry != want.Retry {
 			t.Fatalf("fact %d = %+v, want %+v", i, fact, want)
 		}
 	}
@@ -1034,7 +1035,7 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
 
-	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
+	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake", Pending: true}, time.Now())
 	orphan.ID = 73
 	if err := runner.execute(ctx, orphan); err != nil {
 		t.Fatalf("the replaced check's wake = %v, want it finished without acting", err)
@@ -1043,7 +1044,7 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 		t.Fatalf("the check after a replaced check's wake = look %d (open %t), want look 1 still ended", got.Looks, got.LookOpen)
 	}
 
-	row := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"}, time.Now())
+	row := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge", Pending: true}, time.Now())
 	row.ID = 74
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the check's own wake = %v", err)

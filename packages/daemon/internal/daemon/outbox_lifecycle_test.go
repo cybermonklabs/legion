@@ -491,7 +491,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		t.Helper()
 		count := 0
 		for _, prompt := range implementerConn.Prompts() {
-			if strings.Contains(prompt.Message, "Phase: implementing.") && strings.Contains(prompt.Message, reason) {
+			if strings.Contains(prompt.Message, "\nphase: "+string(phase.Implementing)) && strings.Contains(prompt.Message, reason) {
 				count++
 			}
 		}
@@ -612,8 +612,8 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	// gone and why its last start produced no agent (record.NoticeFailure, workflow's
 	// noticeFailure, dispatch://INFRA-714 R6). The deaths are not counted here — a parked agent
 	// holding no task dies uncounted — which the record says in as many words.
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
+	died := record.Notice{Kind: "worker-died", Issue: "LEGION-208", Role: claim.RolePlanner, Phase: phase.Implementing,
+		Working: phase.Implementing, NothingHeld: true,
 		Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: failed.Failure,
 			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
 			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2},
@@ -1108,7 +1108,7 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 }
 
 // A claim held after its agent kept dying in a turn of its task keeps that task, and the retry's
-// relaunch sends it, behind the sentence saying its turn was interrupted. The architect's retry
+// relaunch sends it, behind the note saying its turn was interrupted. The architect's retry
 // writes a start of its own for the same phase and run: its task would come behind the kept one as
 // a second prompt for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {

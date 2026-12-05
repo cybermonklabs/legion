@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // issueAndWalkOf is key as the store holds it now and the walk of its run.
@@ -170,8 +170,8 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	if len(linters) != 1 || linters[0].Phase != phase.Step {
 		t.Fatalf("the linter's starts = %+v, want one of step", linters)
 	}
-	if want := "and starts step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
-		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
+	if returned := readTaskOf(t, linters[0].Task); returned.fields["phase"] != string(phase.Step) || returned.fields["held_start"] != string(phase.Reviewing) {
+		t.Fatalf("the linter's task names %v, want it to start step in place of the start of reviewing it held (phase step, held_start reviewing)", returned.fields)
 	}
 	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {
 		if starts := roleStartsOf(t, pool, waiting.Key, role); len(starts) != 0 {
@@ -181,7 +181,7 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	if got := handoffOf(roleRowOf(t, pool, engine, waiting.Key, "linter")); got != (phaseHandoff{}) {
 		t.Fatalf("the linter's handoff after the return = %+v, want it cleared", got)
 	}
-	if told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind); len(told) != 0 {
+	if told := noticesOfKind(t, pool, waiting.Key, texts.AwaitingChildren); len(told) != 0 {
 		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the linter", told)
 	}
 }

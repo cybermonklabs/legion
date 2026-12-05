@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -239,7 +240,8 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		return r.runner.execute(r.ctx, removal)
 	}
 	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
+		role: role, what: "the held message of " + startsRoot, summary: "a held message", payload: "a held message", urgency: texts.Med,
+		claimEnded: "ended", delivered: "delivered"})
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is

@@ -634,18 +634,21 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 	return written
 }
 
-// senderStamp is the sender a send or a publish carries: the session, the machine and directory it
-// runs in (its interest record, or its session entry where that record cannot be read), the roles
-// whose claims name it (store.Registry.RolesHeldBy), and its title (its session entry). It only
-// enriches the envelope, so no read it makes may cost the message. The interest record is read
-// from the cache, and a miss - a sender that subscribed to nothing, or any sender while the cache
-// refills after a reconnect - is read through to the bucket within senderStampReadTimeout of ctx,
-// the route's own (store.Registry.Get bounds that read alone). A read that does not answer leaves
-// the stamp with what is already known, the session id and the title, machine and directory of
-// the entry the session cache holds, and leaves the rest of the budget to the publish that
-// follows, which meets the same silent bus itself and is answered as the named 503. The roles come
-// from the registry's watched view of the claims, with no bucket call, and a view that is not
-// complete (store.ErrRoleViewNotReady) leaves them out rather than refusing the send.
+// senderStamp is the sender a send or a publish carries, nil for a message with no sender: the
+// session that sends it (messageSender: the session a broker token proved, else the body's
+// source_session), the machine and directory it runs in (its interest record, or its session
+// entry where that record cannot be read), the roles whose claims name it
+// (store.Registry.RolesHeldBy), and its title (its session entry). It only enriches the envelope,
+// so no read it makes may cost the message, and it is how a role's kept copy still tells a
+// session's message from the daemon's (wakesItsRole). The interest record is read from the cache,
+// and a miss - a sender that subscribed to nothing, or any sender while the cache refills after a
+// reconnect - is read through to the bucket within senderStampReadTimeout of ctx, the route's own
+// (store.Registry.Get bounds that read alone). A read that does not answer leaves the stamp with
+// what is already known, the session id and the title, machine and directory of the entry the
+// session cache holds, and leaves the rest of the budget to the publish that follows, which meets
+// the same silent bus itself and is answered as the named 503. The roles come from the registry's
+// watched view of the claims, with no bucket call, and a view that is not complete
+// (store.ErrRoleViewNotReady) leaves them out rather than refusing the send.
 //
 // The machine and directory are the interest record's wherever its read answers it, and the
 // session entry's where that read finds no record, does not answer, or answers a record this build
@@ -679,25 +682,25 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // read's answer about the record (interestReadAnswered) is no failed read either, so the line is
 // never one a healthy bus writes per message; a record that does not decode is left to the
 // registry's own line.
-func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
-	if sourceSession == "" {
+func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, senderSession string) *contracts.EnvelopeSender {
+	if senderSession == "" {
 		return nil
 	}
-	sender := &contracts.EnvelopeSender{SessionID: sourceSession}
+	sender := &contracts.EnvelopeSender{SessionID: senderSession}
 	readBound := sendRequestBound(senderStampReadTimeout)
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, readBound)
 	defer cancel()
 	var unansweredInterest, titleErr error
-	interest, interestErr := registry.Get(readCtx, sourceSession)
+	interest, interestErr := registry.Get(readCtx, senderSession)
 	if interestErr != nil && !errors.Is(interestErr, nats.ErrKeyNotFound) && !interestReadAnswered(interestErr) {
 		unansweredInterest = interestErr
 	}
-	if held, err := registry.RolesHeldBy(sourceSession); err == nil {
+	if held, err := registry.RolesHeldBy(senderSession); err == nil {
 		sender.Roles = held
 	}
-	entry, entryErr := sessions.Get(sourceSession)
+	entry, entryErr := sessions.Get(senderSession)
 	if errors.Is(entryErr, nats.ErrKeyNotFound) {
-		entry, entryErr = sessions.Refresh(readCtx, sourceSession)
+		entry, entryErr = sessions.Refresh(readCtx, senderSession)
 		if entryErr != nil && !errors.Is(entryErr, nats.ErrKeyNotFound) {
 			titleErr = entryErr
 		}
@@ -713,7 +716,7 @@ func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry,
 	}
 	if readErr := errors.Join(unansweredInterest, titleErr); readErr != nil {
 		registry.Logger().Warn("listener sender stamp left out what a read-through did not answer within its bound",
-			slog.String("session_id", sourceSession),
+			slog.String("session_id", senderSession),
 			slog.Duration("bound", readBound),
 			slog.String("error", readErr.Error()),
 		)
@@ -1163,7 +1166,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else {
 			connected <- hasEntry
 		}
-		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, messageSender(r, item.SourceSession))
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = known.LastSeen
@@ -1495,6 +1498,14 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // of an earlier release sends no post, and its publish is answered that 404 as before, as is
 // every publish of this release's Dispatch to a listener of an earlier release, which ignores the
 // field.
+//
+// For a role with no live holder, a message at urgency low with no sender raises no wake report
+// for the role, on the 202 and on the 404 alike, and every other message raises one
+// (roleSend.noHolder, wakesItsRole). Such a message is a text of the Legion daemon's that its
+// reader acts on at its next turn: it names no source_session, and the shared listener bearer it
+// is published under proves no session. The session a broker token proved is the sender of a
+// message whose body names none, and the envelope's sender stamp names it (messageSender), so such
+// a message raises the report as one naming that session does.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
@@ -1681,7 +1692,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), messageSender(r, item.SourceSession), request, role, budgetArrived, warnings)
 			return
 		}
 		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
@@ -1693,7 +1704,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// branch counts: a role send names its holder, and a refused topic reaches nobody.
 		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
 		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
-		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, messageSender(r, item.SourceSession))
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}

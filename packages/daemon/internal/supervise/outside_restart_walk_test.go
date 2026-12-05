@@ -1053,7 +1053,7 @@ func (w *outsideWalk) relaunch() {
 	})
 	prompts := h.prompts()[before:]
 	switch {
-	case w.task == "" && (len(prompts) > 1 || len(prompts) == 1 && !strings.Contains(prompts[0].Message, "ended because")):
+	case w.task == "" && (len(prompts) > 1 || len(prompts) == 1 && !strings.HasPrefix(prompts[0].Message, "kind: relaunch-note\n")):
 		w.fail("the relaunched role was sent %+v, want nothing but the daemon's own delivery of a record that tells: it held no task", prompts)
 	case w.task != "" && (len(prompts) != 1 || !strings.HasSuffix(prompts[0].Message, w.task)):
 		w.fail("the relaunched role was sent %+v, want its task %q once", prompts, w.task)
@@ -1065,7 +1065,7 @@ func (w *outsideWalk) relaunch() {
 		if (w.relaunchedDisplacement || w.outside) && strings.Contains(p.Message, diedWords) {
 			w.fail("the relaunched role was sent %q, want a displacement or an end decided from outside the pod never told as a death", p.Message)
 		}
-		if !w.cutSince && strings.Contains(p.Message, "interrupted") {
+		if !w.cutSince && (strings.Contains(p.Message, saysTurnCut) || strings.Contains(p.Message, "kind: cut-turn-note\n")) {
 			w.fail("the relaunched role was sent %q, want no turn told interrupted where no end cut one off since the last running verdict, a read's or a sweep's", p.Message)
 		}
 	}

@@ -446,15 +446,15 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 // A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
 // relaunch ended (queueRelaunch), and a task carrying news that arrives while no prompt of that
 // delivery waits on a result takes its place (replaceable), as any newer task does. The relaunch
-// neither drops the news nor tells it twice, and the record's sentence is neither lost nor
+// neither drops the news nor tells it twice, and the record's note is neither lost nor
 // duplicated:
 //
 //   - a task whose news still stands is sent once at the end of the turn the agent is in, with
-//     the record's sentence in front of the text its news renders to then, and the one turn that
+//     the record's note in front of the text its news renders to then, and the one turn that
 //     takes it confirms both: the delivery carrying the news, and the record told by that delivery;
 //   - a task queued for its news alone that has nothing left to say at that send is retired
 //     unsent, and the drop gives the claim the daemon's own delivery of the record again
-//     (relaunchAfterDrop), which is sent at once, the sentence alone.
+//     (relaunchAfterDrop), which is sent at once, the note alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
 	// delivery of what that death ended, which its agent, in a turn of its own, answered busy at
@@ -484,7 +484,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		sent := h.prompts()[len(h.prompts())-1]
-		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
+		if want := h.relaunchNote(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
 			t.Fatalf("the task carrying news was sent as %+v, want %q under outbox:47", sent, want)
 		}
 		if len(answer.asked) != 1 {
@@ -509,8 +509,8 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 
 		ended := h.claim().EndedWork
 		sent := h.wantPrompts(before + 1)[before]
-		if !relaunchTask(sent.DeliveryID) || sent.Message != RelaunchSentence(ended) {
-			t.Fatalf("the send after the news-only task was retired = %+v, want the relaunch's record alone, %q", sent, RelaunchSentence(ended))
+		if !relaunchTask(sent.DeliveryID) || sent.Message != h.relaunchNote(ended, false) {
+			t.Fatalf("the send after the news-only task was retired = %+v, want the relaunch's record alone, %q", sent, h.relaunchNote(ended, false))
 		}
 		if p := h.pending(); p.ID != sent.DeliveryID {
 			t.Fatalf("the claim holds %+v, want the daemon's own delivery %s it was sent", p, sent.DeliveryID)

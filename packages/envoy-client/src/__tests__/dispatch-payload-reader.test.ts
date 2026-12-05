@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
+import { splitWordsBlocks } from "../words-block";
 
 // renderInbound reads every Dispatch payload through readDispatchPayload (packages/contracts), the
 // reader the edge listener's verdict is held to: fixtures/dispatch-frame-verdicts.json records that
@@ -39,10 +40,13 @@ describe("renderInbound shows a Dispatch payload as readDispatchPayload reads it
         own
       );
       // A card the renderer skips, or a notice it writes in place of a card, comes only of an
-      // event it read; a notice decodes to a string, which holds no `envoy`.
+      // event it read; a notice decodes to a string, which holds no `envoy`. The card's fields are
+      // the head the words blocks that end it are split from, which is the TOON `decode` reads.
       const card = rendered.skip
         ? undefined
-        : (decode(rendered.content) as { envoy?: Record<string, unknown> } | null);
+        : (decode(splitWordsBlocks(rendered.content).head) as {
+            envoy?: Record<string, unknown>;
+          } | null);
       const unrecognised = card?.envoy?.unrecognised === "payload";
       if (unrecognised === (kind === "event")) disagreements.push(`${name} (${kind})`);
       if (kind === "event") events += 1;

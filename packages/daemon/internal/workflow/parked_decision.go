@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
@@ -66,15 +66,16 @@ func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.I
 
 // ParkedDecisionTask is what root's architect is told at its start when the daemon kept a person's
 // decision on an issue of its tree while nobody in the tree could hear it (relayParkedDecision,
-// the outbox's parkDecision): each decision's ref, kind and author, newest first, so the architect
-// reads what brought it back, as ResumeAwaitedRoot names an answered root's answer. Admission's
-// start carries it as its task; every later launch's ready (claimReady: a relaunch, `legion claims
-// retry`) adds what was kept since to its catch-up. When the re-admission found the root's spec
-// approved at a version below its latest (the admission's readmit, Store.KeepReadmittedApproval: a
-// person approved a version the spec has since moved past), it also names both versions, so the
-// architect requests approval of the latest. It first forgets what is no longer the person's word,
-// and the kept approval once it stood on an open gate (ForgetSuperseded), then renders what is left
-// (KeptDecisionsTask).
+// the outbox's parkDecision): each decision's ref, kind, author and words, newest first, so the
+// architect reads what brought it back, as ResumeAwaitedRoot names an answered root's answer
+// (KeptDecisionsOf). Admission's start carries it as its task; every later launch's ready
+// (claimReady: a relaunch, `legion claims retry`) adds what was kept since to its catch-up. When
+// the re-admission found the root's spec approved at a version below its latest (the admission's
+// readmit, Store.KeepReadmittedApproval: a person approved a version the spec has since moved
+// past), it also names both versions, so the architect requests approval of the latest. It names
+// what keptOwed leaves: it first forgets what is no longer the person's word, and the kept
+// approval once it stood on an open gate (ForgetSuperseded), then names what is left
+// (keptStanding).
 //
 // What it may name is what root's tree is owed now: every row whose issue stands in that tree and
 // that no counting claim or hold holds (Store.UnclaimedKept). A claim or a hold an issue left
@@ -93,23 +94,38 @@ func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.I
 // one that reached no architect hands it over (HandOverKept). Both results are zero when there is
 // nothing to name.
 func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) (string, *record.KeptDecisions, error) {
-	decisions, approval, err := store.UnclaimedKept(ctx, tx, root.Key)
-	if err != nil {
+	kept, gates, err := keptOwed(ctx, tx, store, steps, root.Key)
+	if err != nil || kept == nil {
 		return "", nil, err
+	}
+	task, _ := KeptDecisionsTask(gates, steps, root.Key, *kept)
+	return task, kept, nil
+}
+
+// keptOwed is what tree is owed now and nothing claims (Store.UnclaimedKept), as a start's task
+// (ParkedDecisionTask) and a root's catch-up (QueueCatchUp) name it: it first forgets each kept
+// decision that is no longer the person's word (ForgetSuperseded), then keeps what still stands
+// (keptStanding), each kept decision and the approval a re-admission kept where a person approves
+// its step and it still stands. It is nil where nothing is left, and answers the gates it read
+// (KeptGates) beside what it names.
+func keptOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, tree string) (*record.KeptDecisions, KeptGates, error) {
+	decisions, approval, err := store.UnclaimedKept(ctx, tx, tree)
+	if err != nil {
+		return nil, nil, err
 	}
 	owed := record.KeptDecisions{KeptApproval: approval}
 	for _, d := range decisions {
 		owed.Decisions = append(owed.Decisions, d.Mark())
 	}
-	gates, err := ForgetSuperseded(ctx, tx, store, steps, root.Key, owed)
+	gates, err := ForgetSuperseded(ctx, tx, store, steps, tree, owed)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	task, kept := KeptDecisionsTask(gates, steps, root.Key, owed)
-	if task == "" {
-		return "", nil, nil
+	kept, _ := keptStanding(gates, steps, tree, owed)
+	if kept.Empty() {
+		return nil, gates, nil
 	}
-	return task, &kept, nil
+	return &kept, gates, nil
 }
 
 // KeptGates is the gates a list of kept decisions is asked of: those of each issue a decision was
@@ -135,10 +151,10 @@ func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree stri
 // ForgetSuperseded reads the gates owed is asked of (ReadKeptGates) and deletes in tx the row of
 // every decision of owed that is no longer the person's word (keptSuperseded, SupersedingApproval)
 // and the row of the approval a re-admission kept once it stood on an open gate, and returns the
-// gates it read, for the caller to render the task from (KeptDecisionsTask). It is the write half
-// of a kept-decisions task, and every caller that renders one at a start, a ready or a send calls
-// it first; the delivery of a catch-up, whose read is read-only, renders from ReadKeptGates and
-// deletes nothing.
+// gates it read, for the caller to name what is left from (keptStanding, KeptDecisionsTask). It is
+// the write half of a kept-decisions task, and every caller that names one at a start, a ready or
+// a send calls it first; the delivery of a catch-up, whose read is read-only, names from
+// ReadKeptGates and deletes nothing.
 //
 // A decision that is no longer the person's word is forgotten: a changes request that a later
 // approval followed, or an approval the gate no longer holds, since a later changes request or
@@ -174,7 +190,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && record.GateOpen(gates[tree][owed.Step.OrSpec()]) {
 		spent.KeptApproval = owed.KeptApproval
 	}
-	if len(spent.Decisions) > 0 || spent.Approved > 0 {
+	if !spent.Empty() {
 		if err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
 			return nil, err
 		}
@@ -182,33 +198,93 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	return gates, nil
 }
 
-// KeptDecisionsTask is the text that names owed to the architect of tree, and the part of owed it
-// names (kept), rendered from gates (ReadKeptGates) and writing nothing. It is the one wording a
-// start task and a catch-up both use (ParkedDecisionTask), the one a held task is written back to
-// when the task waits to be sent (supervise's Deps.RootTask, the daemon's rootTask, NarrowRootTask),
-// beside the roots that rest on the root's approval (ArchitectStart.Resting), and the one a
-// catch-up is written again in when it is delivered (the daemon's readNoticeTree): a task that
-// names nothing is "", which is retired rather than sent.
+// KeptDecisionsTask is the task that names owed to the architect of tree (KeptDecisionsOf), with
+// the approval's latest version at the greater of the one kept with it and the one the step's gate
+// records (keptLatest), and the part of owed it names (kept, keptStanding), from gates
+// (ReadKeptGates), writing nothing. It is the one task a start names its tree's kept decisions
+// with (ParkedDecisionTask), and the one a held task is written back to when the task waits to be
+// sent (supervise's Deps.RootTask, the daemon's rootTask, NarrowRootTask), beside the roots that
+// rest on the root's approval (ArchitectStart.Resting): a task that names nothing is "", which is
+// retired rather than sent. A catch-up names the same part of owed as fields when it is delivered
+// (CatchUpKept).
+func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
+	kept, _ := keptStanding(gates, steps, tree, owed)
+	if kept.Empty() {
+		return "", kept
+	}
+	task := KeptDecisionsOf(tree, kept)
+	if kept.Approved > 0 {
+		task.Latest = keptLatest(gates, tree, kept)
+	}
+	return taskText(task), kept
+}
+
+// CatchUpKept is what a catch-up tells of owed, what its row named of what its tree is owed, when
+// it is delivered, from gates (ReadKeptGates), writing nothing: the part of owed that is still the
+// person's word and that the told standing leaves to name (keptStanding), with the approval's
+// document as a link and its latest version at the greater of the one kept with it and the one the
+// step's gate records (keptLatest), as a kept-decisions task names the approval
+// (KeptDecisionsTask). So the architect is told no approval in a fill window, and the version the
+// owed digest settled once it has. words is the words object of the row's notice, which names each
+// decision's answer by its place in owed (keptAnswerPath); the words returned name the answer of
+// each decision told by its place in the kept returned. Both are nil where nothing is left to
+// tell. owed itself stays the row's: the settling of the row is keyed to everything the row
+// claimed, not to what this names.
+func CatchUpKept(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions,
+	words map[string]texts.WordsMeta) (*record.KeptDecisions, map[string]texts.WordsMeta) {
+	kept, places := keptStanding(gates, steps, tree, owed)
+	if kept.Empty() {
+		return nil, nil
+	}
+	var told map[string]texts.WordsMeta
+	for at, was := range places {
+		if meta, worded := words[keptAnswerPath(was)]; worded {
+			if told == nil {
+				told = map[string]texts.WordsMeta{}
+			}
+			told[keptAnswerPath(at)] = meta
+		}
+	}
+	if kept.Approved > 0 {
+		kept.Latest, kept.Document = keptLatest(gates, tree, kept), stepRef(tree, kept.Step.OrSpec())
+	}
+	return &kept, told
+}
+
+// keptLatest is the latest version of the document a kept approval names, which the architect
+// requests approval of: the greater of the one kept with it and the one the step's gate records
+// (a step with no gate row names the kept one), so a version written since the re-admission, one
+// that owes its digest included, is the one it asks for. kept itself stays as it was kept: the
+// store claims and forgets the row by both its versions.
+func keptLatest(gates KeptGates, tree string, kept record.KeptDecisions) int {
+	latest := kept.Latest
+	if gate, held := gates[tree][kept.Step.OrSpec()]; held {
+		latest = max(latest, gate.LatestVersion)
+	}
+	return latest
+}
+
+// keptStanding is the part of owed, what tree is owed, that is still the person's word, asked of
+// gates (ReadKeptGates) under steps, the steps the deployment gates, writing nothing.
 //
-// Each decision is asked in the loop that writes it whether it is still the person's word
-// (SupersedingApproval), so no task can name a kept decision that nobody asked about. A kept
-// decision is asked as its relay is: at the version reviewed, at its own place in Dispatch's log
-// and of the document reviewed (record.DecisionMark.Version, Seq, At and Artifact, which the
-// outbox's parkDecision keeps from the notice's Version, Review and Artifact). The approval is
-// the root's own, and it is named only while a person approves its step (record.TakesStep:
-// gates.design off asks no person, and a step the deployment stopped gating asks no person either,
-// unless it is criteria the root registered beside a deployment that gates spec and not criteria),
-// on the document of that step (record.DesignStep.Document), which is the document the person
-// reviewed and the one whose approval the architect requests again. It is asked through the one
-// ask the news makes of an approval it tells (StepApprovalStands, SupersedingApproval), as a
-// person's approval: of the document the re-admission kept it of (record.KeptApproval's Artifact;
-// a pair kept before that field is asked of whichever document the gate holds), at the version the
-// person approved, with no mark. It stands while the step has no gate, which records nothing
-// later, or while the gate holds that version of that document approved by a person. It is not
-// named once a later approval replaced it, which is the person's
-// word in its place, so the sentence would ask them again for what they already decided; nor once
-// a later changes request cleared it, which is the person's word against that version; nor once
-// the step's gate holds another document.
+// Each decision is asked whether it is still the person's word (SupersedingApproval), so no task
+// can name a kept decision that nobody asked about. A kept decision is asked as its relay is: at
+// the version reviewed, at its own place in Dispatch's log and of the document reviewed
+// (record.DecisionMark.Version, Seq, At and Artifact, which the outbox's parkDecision keeps from
+// the notice's Version, Review and Artifact). The approval is the root's own, and it is named only
+// while a person approves its step (record.TakesStep: gates.design off asks no person, and a step
+// the deployment stopped gating asks no person either, unless it is criteria the root registered
+// beside a deployment that gates spec and not criteria), on the document of that step, which is
+// the document the person reviewed and the one whose approval the architect requests again. It is
+// asked through the one ask the news makes of an approval it tells (StepApprovalStands,
+// SupersedingApproval), as a person's approval: of the document the re-admission kept it of
+// (record.KeptApproval's Artifact; a pair kept before that field is asked of whichever document
+// the gate holds), at the version the person approved, with no mark. It stands while the step has
+// no gate, which records nothing later, or while the gate holds that version of that document
+// approved by a person. It is not named once a later approval replaced it, which is the person's
+// word in its place, so the task would ask them again for what they already decided; nor once a
+// later changes request cleared it, which is the person's word against that version; nor once the
+// step's gate holds another document.
 //
 // Before the new generation registers the step there is no gate row, since the re-admission's
 // clear deleted it, so the kept approval stands and is named. What the registration records then
@@ -259,48 +335,95 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // that approval, so the kept approval is named where the verdict is not current, and not where it
 // is current.
 //
-// The sentence names as the latest version the higher of the pair's and the one the step's gate
-// records, so a version written since the re-admission, one that owes its digest included, is the
-// one the architect requests approval of; a step with no gate row names the pair's. kept is the
-// pair as it was kept all the same: the store claims and forgets the row by both its versions.
+// keptLatest, not this, chooses the latest version the approval names: the higher of the pair's
+// and the one the step's gate records, so a version written since the re-admission, one that owes
+// its digest included, is the one the architect requests approval of; a step with no gate row
+// names the pair's. kept is the pair as it was kept all the same: the store claims and forgets
+// the row by both its versions.
 //
 // The approval kept is a person's approval of an earlier version of the root's own document,
 // never the version an ancestor's approval opened a step at (Admission.keepStaleApproval reads
 // record.DesignGate.ApprovedByPerson), and it is asked as a person's (StepApprovalStands with no
 // basis), so the task names no approval of the root's document that a basis gave
-// (dispatch://INFRA-3320, R2 and R3). Beside the request of the latest version it names R1's path:
-// a registration on an approved ancestor's approval, where the root is written as a view on that
-// ancestor.
-func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
-	var kept record.KeptDecisions
-	named := make([]string, 0, len(owed.Decisions))
-	for _, d := range owed.Decisions {
+// (dispatch://INFRA-3320, R2 and R3).
+//
+// places is, for each decision of the kept part, the place that decision has in owed, in kept's
+// order, so a reader that holds a key by a decision's place in owed (keptAnswerPath) finds the
+// decision's key again by its place in the part that stays.
+func keptStanding(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (record.KeptDecisions, []int) {
+	kept := record.KeptDecisions{KeptApproval: standingApproval(gates, steps, tree, owed.KeptApproval)}
+	var places []int
+	for was, d := range owed.Decisions {
 		if keptSuperseded(gates[d.Issue], steps, d) != nil {
 			continue
 		}
 		kept.Decisions = append(kept.Decisions, d)
-		named = append(named, fmt.Sprintf("%s (%s by %s)", d.Ref, d.Decision, d.Actor))
+		places = append(places, was)
 	}
-	step := owed.Step.OrSpec()
-	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && !record.ToldStanding(gates[tree][step]) {
-		kept.KeptApproval = owed.KeptApproval
+	return kept, places
+}
+
+// standingApproval is owed, the approval a re-admission kept for tree, where it is still the
+// person's word and the step's told standing leaves it to name, and the zero approval otherwise
+// (keptStanding says when).
+func standingApproval(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) record.KeptApproval {
+	if keptApprovalStands(gates, steps, tree, owed) && !record.ToldStanding(gates[tree][owed.Step.OrSpec()]) {
+		return owed
 	}
-	var parts []string
-	if len(named) > 0 {
-		parts = append(parts, fmt.Sprintf("While nobody in %s's tree could hear it, a person decided on the tree: %s. Read each before you continue.",
-			tree, strings.Join(named, "; ")))
+	return record.KeptApproval{}
+}
+
+// KeptDecisionsOf is the kept-decisions task of root's tree, as the record of its kind: each
+// decision a person made on the tree while nobody in it could hear it, with its reference, the
+// issue it was made on, what the person did, who and when (the act's own time where the decision
+// carries its words, else the time the daemon kept it), the options an answer chose, and the
+// person's words in a block of their own, as the act's event carried them (record.DecisionMark):
+// cut to the bound keptBound gives, with the count of the rest or the mark that more follows where
+// the event did not carry them all (record.DecisionMark.Carry). The approval is the root's own, so
+// it is named whenever kept carries one (keptStanding asked whether it still stands) by its step,
+// its document as a dispatch:// link (stepRef), the version a person approved and the version the
+// document has reached since. The architect's prompt says what it does on it: request approval of
+// the latest version, or write the root as a view on an approved ancestor and register the step
+// on that ancestor's approval (R1's path, dispatch://INFRA-3320).
+func KeptDecisionsOf(root string, kept record.KeptDecisions) texts.KeptDecisionsRecord {
+	task := texts.KeptDecisionsRecord{TaskHead: texts.TaskHead{Kind: texts.KeptDecisions, Issue: root}}
+	bound := keptBound(kept.Decisions)
+	for _, mark := range kept.Decisions {
+		decided := texts.KeptDecision{Ref: mark.Ref, Issue: mark.Issue, Decision: string(mark.Decision), By: mark.Actor,
+			At: mark.At.UTC(), Options: strings.Join(mark.Options, ", ")}
+		if !mark.AnswerAt.IsZero() {
+			decided.At = mark.AnswerAt.UTC()
+		}
+		if mark.Answer != "" || mark.More {
+			words := mark.Carry(bound)
+			decided.Answer = &words
+		}
+		task.Kept = append(task.Kept, decided)
 	}
 	if kept.Approved > 0 {
-		document, latest := kept.Step.Document(), kept.Latest
-		if gate, held := gates[tree][step]; held {
-			latest = max(latest, gate.LatestVersion)
-		}
-		parts = append(parts, fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d. "+
-			"Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. "+
-			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says.",
-			kept.Approved, document, document, latest, latest, tree))
+		step := kept.Step.OrSpec()
+		task.ApprovalStep, task.ApprovalDocument, task.Approved, task.Latest = string(step), stepRef(root, step), kept.Approved, kept.Latest
 	}
-	return strings.Join(parts, " "), kept
+	return task
+}
+
+// keptBound is the bound of each decision's words where a text names decisions: texts.OneAct
+// where it carries the words of one decision at most, and texts.EachOfSeveral where it carries
+// those of several (dispatch://INFRA-3686/spec R1). Only a decision whose words the text carries
+// counts, one with an answer: an approval carries none, and neither does an act whose event
+// carried no words (a payload_omitted stand-in, More alone), as the resume counts its blocks
+// (eachOfSeveral).
+func keptBound(decisions []record.DecisionMark) int {
+	worded := 0
+	for _, mark := range decisions {
+		if mark.Answer == "" {
+			continue
+		}
+		if worded++; worded > 1 {
+			return texts.EachOfSeveral
+		}
+	}
+	return texts.OneAct
 }
 
 // keptApprovalStands is whether the approval a re-admission kept for tree (owed) is still the
@@ -329,7 +452,7 @@ func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string,
 // leaves it (ParkedDecisionTask), for the next start or ready to name once the owed digest
 // reports the approval not current and the step is told closed. The send of a held task asks it
 // of the gates it writes the task from (the daemon's rootTask), and the delivery of a catch-up of
-// the gates it writes Decided from (the daemon's readNoticeTree).
+// the gates it tells the kept decisions from (the daemon's readNoticeTree, CatchUpKept).
 func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
 	gate := gates[tree][owed.Step.OrSpec()]
 	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)
@@ -445,8 +568,8 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // queued for nobody would only be dropped by the ready that follows. No catch-up of a hand-over
 // is paced: it answers a person who is waiting, and it reaches an architect the daemon did not
 // wake, so it is due at once (the zero moment QueueCatchUp reads as now). Nor does one carry the
-// sentence of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
-// own machine sends carries that sentence whatever becomes of a catch-up. Each catch-up tells the
+// note of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
+// own machine sends carries that note whatever becomes of a catch-up. Each catch-up tells the
 // owner its owed acceptance after it by the ready's one rule (tellOwedAfterCatchUp), so a
 // hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
 // and none while an owner-step of the run is queued.
@@ -470,7 +593,7 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 		if !hears {
 			continue
 		}
-		if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *root, launches[key], "", now); err != nil {
+		if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *root, launches[key], nil, now); err != nil {
 			return err
 		}
 		if err := e.tellOwedAfterCatchUp(ctx, tx, *root, launches[key], toldByTreeCatchUp); err != nil {
@@ -541,22 +664,51 @@ func refStep(key, ref string) (record.DesignStep, bool) {
 
 // ChangesSuperseded says whether notice, a design-changes-requested notice on issue, is no longer
 // the changes request the gate of its document records as told, issue's gates being gates: the
-// gate records another (record.DesignGate.ToldChangesVersion and ToldChangesReason). The gate
-// records every changes request it applies as told (applyArtifact), and tells one a newer review
-// already replaced without recording it, as the person's words, when no approval followed it; so a
-// notice the gate's record does not match is of a request the person has since replaced. The
-// outbox's parkDecision relays no such notice to the controller: kept, it would take the place of
-// the newer decision kept under the same document's ref, and of the claim a start holds on it. A
-// gate that records no request, or no gate of the notice's document, says nothing against it.
-// It does not decide whether the request is still the person's word, which SupersedingApproval
-// decides and parkDecision asks first (NoticeSuperseded): a request a newer one replaced
-// still is, and the workflow tells it. It decides only which request holds the document's place
-// among what is kept and relayed.
+// gate records another (record.DesignGate.ToldChangesVersion, ToldChangesReason and
+// ToldChangesMark). The gate records every changes request it applies as told (applyArtifact), and
+// tells one a newer review already replaced without recording it, as the person's words, when no
+// approval followed it; so a notice the gate's record does not match is of a request the person
+// has since replaced. The outbox's parkDecision relays no such notice to the controller: kept, it
+// would take the place of the newer decision kept under the same document's ref, and of the claim
+// a start holds on it. A gate that records no request, or no gate of the notice's document, says
+// nothing against it. It does not decide whether the request is still the person's word, which
+// SupersedingApproval decides and parkDecision asks first (NoticeSuperseded): a request a newer one
+// replaced still is, and the workflow tells it. It decides only which request holds the document's
+// place among what is kept and relayed.
+//
+// The notice names the time of its review (record.Notice.At, from the review's mark), and the
+// gate the told review's place (ToldChangesMark), so where both carry a time a notice of another
+// time, read at the microseconds the store keeps a time at, is of another review: two changes
+// requests on one version whose reasons share their first texts.OneAct units carry the same cut
+// reason, and only their times tell them apart. The gate records the whole reason. A notice this
+// release cut carries the reason's head at texts.OneAct and counts the units the cut left off in
+// its words object (ChangesRequestedNotice, the reason's Rest), so it is of the told request where
+// its reason is the told reason's head at that bound and its count is what that bound leaves off
+// the told reason. Any other notice carries its reason whole: one this release did not cut, and a
+// row an older daemon queued, which carries no words object and no time. It is of the told request
+// only where its reason is the whole told reason, so an older request whose whole reason is the
+// head of a newer, longer one is not read as that newer one. A notice or a gate with no time, such
+// as a row an older daemon queued, is read by its version and its reason alone.
 func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue string, notice record.Notice) bool {
 	for step, gate := range gates {
-		if stepRef(issue, step) == notice.Ref {
-			return gate.ToldChangesVersion != nil && (*gate.ToldChangesVersion != notice.Version || gate.ToldChangesReason != notice.Reason)
+		if stepRef(issue, step) != notice.Ref {
+			continue
 		}
+		switch {
+		case gate.ToldChangesVersion == nil:
+			return false
+		case *gate.ToldChangesVersion != notice.Version:
+			return true
+		case !notice.At.IsZero() && !gate.ToldChangesMark.At.IsZero() &&
+			!notice.At.Truncate(time.Microsecond).Equal(gate.ToldChangesMark.At.Truncate(time.Microsecond)):
+			return true
+		}
+		cut := notice.Words["reason"].Rest
+		if cut == 0 {
+			return notice.Reason != gate.ToldChangesReason
+		}
+		head, rest := texts.Bound(gate.ToldChangesReason, texts.OneAct)
+		return notice.Reason != head || cut != rest
 	}
 	return false
 }

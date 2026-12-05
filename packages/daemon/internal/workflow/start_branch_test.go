@@ -174,7 +174,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, func(at Standing) string {
-							return resumeText(s.issue, at)
+							return taskText(PhaseResume(s.issue, at))
 						}, kind == "retry")
 					case "resume":
 						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.PhaseRow{})
@@ -200,7 +200,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				if got.Branch != branch {
 					t.Errorf("branch = %q, want %q", got.Branch, branch)
 				}
-				if !got.News && (!strings.Contains(got.Task, "branch "+branch+",") || !strings.Contains(got.Task, dir)) {
+				if !got.News && (!strings.Contains(got.Task, "\nbranch: "+branch+"\n") || !strings.Contains(got.Task, "\ndirectory: "+dir+"\n")) {
 					t.Errorf("task = %q, want working copy %s in %s", got.Task, branch, dir)
 				}
 				return

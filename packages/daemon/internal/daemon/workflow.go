@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1989,7 +1990,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // the gates as the record holds them now (workflow.SupersedingApproval): one that is no longer the
 // person's word — a changes request a later approval answered, or an approval a later approval
 // replaced or a later changes request cleared — would tell or ask them what they have since
-// decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
+// decided otherwise, so it is dropped (workflow.KeptDecisionsTask), and the row of such a
 // decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
 // gate holds while the step stands open is dropped and its row deleted the same way, whichever
 // approval opened the step: the person's own, or an ancestor's, beside which the gate keeps the
@@ -2012,7 +2013,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // What stays is written again from the gates as they stand at this send
 // (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
 // that text as this send writes it, not only where an item was dropped: the kept approval's
-// sentence names as the latest version the higher of the pair's and the one the step's gate
+// `latest` field is the higher of the pair's and the one the step's gate
 // records now, so a task held while a newer version was written names that version when it is
 // sent, where the step is told closed then. A task that carries the text as this send writes it,
 // and drops nothing, is answered with the bytes it holds.
@@ -2132,7 +2133,10 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// to write one from either, so the rewrite is the decisions' own alone there, as it always was.
 	task := decided
 	if root != nil {
-		task = workflow.NarrowRootTask(start, d.Entry, decided)
+		// The rewrite is derived from the record again, so a gate step whose document the record
+		// does not say the issue of is the bare artifact reference again, which is named from
+		// Dispatch here, after the transaction, as the outbox named it at the task's start.
+		task = workflow.NameStartDocuments(workflow.NarrowRootTask(start, d.Entry, decided), dispatchDocumentIssue(ctx, w.dispatch, w.log, c.Tree))
 	}
 	if task == "" {
 		return "", nil, nil, nil
@@ -2141,7 +2145,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// hold what it no longer says: the write above forgot or released each row the task named and
 	// this send dropped, but for the row of a kept approval that no longer stands.
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if !stays.Empty() {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
 			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)
@@ -3150,13 +3154,13 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 // (`controller: daemon`) holds a claim on no issue, so neither is a workflow fact for it: its
 // relaunch is the controller keeper's (controllerKeeper).
 //
-// The ready carries the sentence the claim's untold record of what its last let-go ended is told
-// in (supervise.RelaunchSentence, intake.ClaimReady.Relaunch), read from the claim the ready
-// wrote, so an architect's catch-up opens with it (workflow's QueueCatchUp). A record that
-// still tells here beside an abandoned session still to tell is one of the fresh session's own
-// processes (supervise's forgetStored), and the catch-up opens with its sentence as it would for
-// any claim. The boot's replay of a ready reads the stored claim, whose record is persisted, and
-// carries what is still untold.
+// The ready carries what the claim's untold record of its last let-go ended
+// (supervise.EndedWork.Facts, intake.ClaimReady.Relaunch), read from the claim the ready wrote,
+// so an architect's catch-up carries it (workflow's QueueCatchUp). A record that still tells here
+// beside an abandoned session still to tell is one of the fresh session's own processes
+// (supervise's forgetStored), and the catch-up carries its facts as it would for any claim. The
+// boot's replay of a ready reads the stored claim, whose record is persisted, and carries what is
+// still untold.
 //
 // The failure carries what a notice of it says beside the sentence: the cause the site that
 // failed the claim chose, the claim's budgets as that failure left them, and the limits those
@@ -3172,7 +3176,8 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	case supervise.StateReady:
 		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Launch: c.Generation}
 		if c.EndedWork.Tells() {
-			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
+			facts := c.EndedWork.Facts(false)
+			ready.Relaunch = &facts
 		}
 		fact = ready
 	case supervise.StateFailed:
@@ -3786,7 +3791,7 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
 	}
-	row, err := record.NewOutboxRow(c.Issue, startAtRefusedNotice(c, d, reason), time.Now().UTC())
+	row, err := noticeOutboxRow(c.Issue, StartAtRefusedNotice(c, d, reason), time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -3814,12 +3819,15 @@ func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
 }
 
-// startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
-// task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
-func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
-	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
-		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
-			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
+// StartAtRefusedNotice is the owning architect's notice of a start the shim refused
+// (texts.NextChangeWorkspaceRecord, texts.WorkspaceStartRefused): which role's task waits, its
+// phase, the branch, and the shim's words as the daemon keeps a far side's text
+// (storetext.FarSideError), quoted (strconv.Quote) in a field of their own, as readError quotes a
+// failed workspace read's, so no line of them can leave that field.
+func StartAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) texts.NextChangeWorkspaceRecord {
+	return texts.NextChangeWorkspaceRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChangeWorkspace, Issue: c.Issue},
+		Role: c.Role, Phase: d.Phase, Cause: texts.WorkspaceStartRefused, Branch: d.StartAt.Bookmark,
+		ShimAnswer: strconv.Quote(storetext.FarSideError(reason))}
 }
 
 // branchStarted reads whether the issue's mark that a start of its working copy at its branch
@@ -3923,7 +3931,8 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 //   - a run of a child's own architect's claim tells the architect above that child
 //     (record.NoticeStartsAtParent) and the controller.
 //
-// The machine counts the run and decides when to tell, and this names the notice kind, since
+// The machine counts the run, decides when to tell and builds the provider-errors record
+// (texts.ProviderErrorsRecord), and this converts it to the notice internal/record holds, since
 // supervise records nothing of internal/record. An architect is told in a notice row, which the
 // notice executor delivers, waking it where its pod was released (deliverNotice,
 // wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
@@ -3933,11 +3942,15 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // The machine calls it inside its own decision, so the notices are queued on a goroutine of their
 // own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
 // run goes on and the task is sent again either way.
-func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
+func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, told texts.ProviderErrorsRecord) {
 	if c.Issue == "" || w.admission == nil {
 		return
 	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
+	notice, err := record.NoticeOf(told)
+	if err != nil {
+		w.log.Warn("tell of a run of provider errors", "claim", c.Token, "error", err)
+		return
+	}
 	// The tree root's architect's own run tells no architect. The architect copy would reach the
 	// failing claim itself, since no architect stands above the root (OwningIssue's walk from the
 	// root ends at the root). Waking a session whose provider keeps refusing it adds one more

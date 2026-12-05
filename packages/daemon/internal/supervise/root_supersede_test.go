@@ -19,7 +19,7 @@ func startTask(token claim.Token, row int64, generation uint64, entry int64) Req
 }
 
 // wakeTask is the task a wake's start row gives the root architect's claim (the workflow's
-// wakeRow): of the root's run at generation, naming no phase and no entry, carrying the sentence
+// wakeRow): of the root's run at generation, naming no phase and no entry, carrying the record
 // that says why the pod came back.
 func wakeTask(row int64, generation uint64) RequestDeliver {
 	return RequestDeliver{Claim: rootToken, ID: fmt.Sprintf("outbox:%d", row), Row: row,
@@ -182,7 +182,7 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 // TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask starts with no entry, so it never
 // reaches the role test. So is a root architect's request of no entry, which hands the architect
 // no newer entry's work, and a root architect's request of a newer entry behind a wake's task,
-// which carries no entry (the workflow's wakeRow): it is the sentence that says why the pod came
+// which carries no entry (the workflow's wakeRow): it is the record that says why the pod came
 // back, which no entry's task says, so no entry's task takes its place (Delivery.SupersededBy).
 // In each the older task is the one the agent is sent once it comes up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
@@ -297,7 +297,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 // An entry's task refused behind a root architect's wake task (the table above) is not lost: its
 // row is retried, and once the turn that takes the wake's task has ended, the entry's task is
 // delivered and is the next prompt after the wake's. Retired in the wake's place instead, the
-// wake's sentence was never taken by a turn.
+// wake's record was never taken by a turn.
 func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testing.T) {
 	for _, held := range holdings {
 		t.Run(held.name, func(t *testing.T) {

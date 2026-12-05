@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // OwningArchitect is the architect claim of the issue the owner walk from issue ends at
@@ -55,8 +56,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // lands. On a root each walk ends at the root, as every walk from the root does.
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
-		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
+		(kind == texts.WorkerDied || kind == texts.WorkerStalled || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
+	return aboutItsArchitect || kind == texts.ChildClosed || kind == texts.ChildStatus || kind == texts.PRMergedIntoBase
 }
 
 // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above

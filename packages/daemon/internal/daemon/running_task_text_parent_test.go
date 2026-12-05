@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole daemon.
 // The implementer of a parent with a done child completes but keeps its turn open. The tester's
 // start waits with "Text one". The owner changes only the text to "Text two", then the implementer's
-// turn ends and the daemon sends the tester's task. The stored task's line after the closing fence
-// is the daemon's base-merge sentence, which workflow's
+// turn ends and the daemon sends the tester's task. The stored task's line after its task_text
+// block is the daemon's base-merge sentence, which workflow's
 // TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine checks word for word; the sent task
 // keeps that line unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
@@ -64,9 +65,9 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	}
 	stored := r.entryTask(claim.RoleTester)
 	holdsText(t, "stored tester", stored, one, two)
-	storedLine := lineAfterFence(t, "stored tester", stored, one)
-	if storedLine == "" || strings.ContainsAny(storedLine, "\r\n") {
-		t.Fatalf("the stored tester's start task has %q after the closing fence, want one non-empty line with no line ending", storedLine)
+	storedLine := afterTaskText(t, "stored tester", stored, one)
+	if line, joined := strings.CutPrefix(storedLine, "\n"); !joined || line == "" || strings.ContainsAny(line, "\r\n") {
+		t.Fatalf("the stored tester's start task has %q after its task_text block, want a line end and one non-empty line with no line ending", storedLine)
 	}
 
 	r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
@@ -81,20 +82,24 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	implementer.endTurn()
 	sent := takeText(tester)
 	holdsText(t, "tester", sent, two, one)
-	if sentLine := lineAfterFence(t, "sent tester", sent, two); sentLine != storedLine {
-		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
+	if sentLine := afterTaskText(t, "sent tester", sent, two); sentLine != storedLine {
+		t.Fatalf("the sent tester's start task after its task_text block = %q, want the stored line %q", sentLine, storedLine)
 	}
 }
 
-// lineAfterFence is what task holds after the closing fence of text. The task text in this test
-// has no backticks, so the fence has three.
-func lineAfterFence(t *testing.T, who, task, text string) string {
+// afterTaskText is what task, a task a record drew, holds after its task_text block of text: the
+// daemon's own line after the owner's words, which the task puts on a line of its own after its
+// record.
+func afterTaskText(t *testing.T, who, task, text string) string {
 	t.Helper()
-	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
-	if !found {
-		t.Fatalf("the %s's start task %q has no closing fence after %q", who, task, text)
+	_, blocks := texts.FirstRecord(task)
+	for _, block := range blocks {
+		if block.Name() == "task_text" && block.Words == text {
+			return task[block.End:]
+		}
 	}
-	return after
+	t.Fatalf("the %s's start task %q has no task_text block of %q", who, task, text)
+	return ""
 }
 
 // addDoneChildForParentTesting creates and closes a child as a person in scratch Dispatch. It

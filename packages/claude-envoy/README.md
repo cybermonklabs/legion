@@ -118,14 +118,16 @@ message from Dispatch's Agents page as that person's own turn.
   unavailable. A refusal or a lost relay subject after that notice is told once more, as Envoy
   inbound unavailable, and the accepted registration after it says that Envoy inbound is
   restored. An edge listener's 503 `repositories_unknown` (it could not read the repositories of
-  the session's projects) is told at once as Envoy GitHub topics withheld: the listener withholds
-  the messages of the session's GitHub topics. If the listener already held the session's
-  registration, it kept that registration and the session's consumer, so the session receives its
-  other messages; if it held none, the session receives nothing until a registration is accepted.
-  The notice and the stderr line say both. The accepted registration after it says that the
-  listener follows those topics again. A refusal or a lost relay subject after that notice is told
-  once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
-  and is told neither that Envoy inbound is unavailable nor that it is restored.
+  the session's projects) is told at once as the same notice, `Envoy inbound unavailable
+  (envoy_inbox)`, with `outage: github_withheld`: the listener withholds the messages of the
+  session's GitHub topics. If the listener already held the session's registration, it kept that
+  registration and the session's consumer, so the session receives its other messages; if it held
+  none, the session receives nothing until a registration is accepted. `envoy_inbox`'s
+  description and the stderr line say both. The accepted registration after it is told as `Envoy
+  inbound restored (envoy_inbox)` with `outage: github_withheld`, and the stderr line says that
+  the listener follows those topics again. A refusal or a lost relay subject after that notice is
+  told once more, as `Envoy inbound unavailable (envoy_inbox)`. A session whose shutdown has begun
+  registers nothing, and is told neither that Envoy inbound is unavailable nor that it is restored.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
@@ -235,11 +237,17 @@ message from Dispatch's Agents page as that person's own turn.
 
 Every line the server writes into the session is one Envoy envelope as the shared
 `@legion/envoy-client/delivery` renderer renders it; raw envelope bytes are never exposed.
-The rendering names the sender (`from`), the time (`at`) and the event's id (`id`), and, where the
-envelope carries them, `urgency`, `expects_reply` — what the sender wants back, as a string:
-`false` (nothing, so do not reply and do not acknowledge), `optional` or `required`, the old `none`
-reaching the reader as `false` — `re` for a correlated inbound event, and
-`reply_with`, the command that answers it.
+The rendering names the sender (`from`, its session id and title), each role the sender holds
+once (`role`, or `roles` where it holds more than one), the time (`at`) and the event's id (`id`),
+each once, and `to: you` on a message sent to this session directly. Where the envelope carries
+them it names `urgency`,
+`expects_reply` — what the sender wants back, as a string: `false` (nothing, so do not reply and
+do not acknowledge), `optional` or `required`, the old `none` reaching the reader as `false` — and
+`re` for a correlated inbound event. A card from another session carries no reply command: reply
+with `envoy_send` to the `from` session and `in_reply_to` the `id`, or with `envoy_publish` to
+`notifications.role.<role>` for one of its roles. The message's words come in a block after the
+fields. A daemon notice or role message shows its fields as lines under `message:`, each once,
+and another author's words in a block of their own. A Dispatch card keeps its reply command.
 
 Three envelope fields the server acts on and shows nowhere:
 
@@ -364,6 +372,8 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  The hook's text starts the plugin's own lines, its first line and each person's label, with a
+  mark minted for that text, so a message that holds a person's label is not read as theirs.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation

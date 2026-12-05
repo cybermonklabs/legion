@@ -14,11 +14,12 @@ package daemon
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
@@ -57,7 +58,9 @@ func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 				recordRound()
 			}
 
-			finish, err := rig.s.finishReplacement(rig.ctx, round, podUpdateIssue, podUpdatePod, true, func(recordedRead) string { return "the round's own words" })
+			finish, err := rig.s.finishReplacement(rig.ctx, round, podUpdateIssue, podUpdatePod, true, func(recordedRead) texts.WorkspaceTakenRecord {
+				return texts.WorkspaceTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkspaceTaken, Issue: podUpdateIssue}, TakenBy: texts.TakenByRound, Round: podUpdateRound}
+			})
 			if err != nil || !finish.Yielded {
 				t.Fatalf("the round's finish = %+v, %v; want it to yield to the launch's record", finish, err)
 			}
@@ -80,11 +83,11 @@ func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 				t.Fatalf("finish the launch's record: %v", err)
 			}
 			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) || strings.Contains(told[0].Reason, tc.not) {
+			if len(told) != 1 || !slices.Contains(told[0].CommitIDs, tc.says) || slices.Contains(told[0].CommitIDs, tc.not) {
 				t.Fatalf("the architect was told %+v, want one workspace-taken notice naming %s, the newer record's commit, and not %s", told, tc.says, tc.not)
 			}
-			if !strings.Contains(told[0].Reason, "read the issue branch of the repository `"+tc.repository+"`") {
-				t.Fatalf("the notice does not point to the selected read's repository %s: %s", tc.repository, told[0].Reason)
+			if told[0].Repo != tc.repository {
+				t.Fatalf("the notice does not name the selected read's repository %s: %+v", tc.repository, told[0])
 			}
 		})
 	}

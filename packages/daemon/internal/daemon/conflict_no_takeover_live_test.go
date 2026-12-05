@@ -71,6 +71,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // conflictTestedHead is the head the proof drives: the issue's seeded head, which the tester tests
@@ -162,7 +163,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
-	prompt := r.test.takeTask("Phase: testing")
+	prompt := r.test.takePhaseTask(phase.Testing)
 	r.note("read back: the tester was launched, registered and prompted its testing task (%s)", firstLine(prompt.Message))
 	working := r.d.claim(r.test.token)
 	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
@@ -244,11 +245,10 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	r.note("read back: the daemon logged %q for %s: head %v, phase %v, required %v, green %v",
 		confirmed.Message, r.key, confirmed.Attrs["head"], confirmed.Attrs["phase"], confirmed.Attrs["required"], confirmed.Attrs["green"])
 
-	notice := record.ConflictNotice(&record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: conflictTestedHead, Base: conflictBase})
-	if told := r.awaitHeard(claim.RoleTester, 1, bound); told[0].Message != notice {
-		t.Fatalf("the tester was told %q, want the conflict notice %q", told[0].Message, notice)
-	}
-	r.note("read back: one message on the tester's role topic — %s", notice)
+	told := r.awaitHeard(claim.RoleTester, 1, bound)
+	r.requireToldAs(told[0], "tester", texts.ConflictNotice,
+		record.ConflictNotice(r.key, &record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: conflictTestedHead, Base: conflictBase}))
+	r.note("read back: one message on the tester's role topic — %s: %s", told[0].Message, told[0].Payload)
 
 	r.test.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown, no prompt", liveSettle)

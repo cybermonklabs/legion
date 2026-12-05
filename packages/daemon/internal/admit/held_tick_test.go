@@ -144,6 +144,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	notice.Slots = nil
 	want := record.ControllerNotice{
 		Kind:             record.TickNotice,
+		Issue:            testProject,
 		OpenCapabilities: []string{"secrets"},
 		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
 		Held: []record.HeldIssue{

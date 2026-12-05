@@ -30,8 +30,7 @@ import {
   closeReplayedRemoval,
   createDeliveryLedger,
   type DeliveryLedger,
-  envoyNoticeText,
-  failureNoticeFields,
+  failureNoticeText,
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
@@ -1215,8 +1214,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // while it waited: a notice naming another session is refused, which the ledger reports
       // as a notice that could not be shown, and nothing is carded to a conversation the
       // message was never sent to.
-      showFailureNotice: (addressed, notice) =>
-        showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
+      showFailureNotice: (addressed, notice) => showNotice(failureNoticeText(notice), addressed),
       failureNoticeFailed: (notice, error) => {
         sessionStderr(
           `envoy-channel: message ${notice.eventId} from ${notice.sender} was not shown, nor was the notice naming it — ${messageFor(error)}\n`,

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // An open Dispatch child of a started parent stops the phase under way. It holds the start the
@@ -40,7 +41,7 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 			t.Fatalf("%s = phase %s, held start %+v; want awaiting_children holding reviewing, since %s is open",
 				key, got.Phase, got.ChildrenWait, child)
 		}
-		if told := noticesOfKind(t, pool, key, AwaitingChildrenNoticeKind); len(told) != 1 {
+		if told := noticesOfKind(t, pool, key, texts.AwaitingChildren); len(told) != 1 {
 			t.Fatalf("awaiting-children notices of %s = %+v, want one", key, told)
 		}
 	})

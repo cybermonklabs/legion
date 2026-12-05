@@ -33,7 +33,7 @@ package daemon
 //     records of one target at one sweep end the round once, and tell the architect once.
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -188,7 +188,7 @@ func TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce(t *
 		rig.tick()
 	}
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox") || !strings.Contains(told[0].Reason, launchReadCommit) {
+	if len(told) != 1 || told[0].Sandbox != keptSandboxUID || !slices.Contains(told[0].CommitIDs, launchReadCommit) {
 		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the Sandbox it deleted and the commit %s its read found",
 			told, launchReadCommit)
 	}
@@ -262,7 +262,7 @@ func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead(t *testi
 		t.Errorf("the round was logged over %d times, want once: %+v", len(over), over)
 	}
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, passedOverCommit) || strings.Contains(told[0].Reason, launchReadCommit) {
+	if len(told) != 1 || !slices.Contains(told[0].CommitIDs, passedOverCommit) || slices.Contains(told[0].CommitIDs, launchReadCommit) {
 		t.Fatalf("the architect was told %+v, want one workspace-taken notice naming the newer read's commit %s and not the older's %s",
 			told, passedOverCommit, launchReadCommit)
 	}

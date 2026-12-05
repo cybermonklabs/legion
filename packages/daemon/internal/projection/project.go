@@ -1115,7 +1115,7 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 		Role: string(check.Role), Looks: check.Looks, LookOpen: check.LookOpen, NextWakeAt: next, Last: check.Last,
 	}
 	if check.LastWakeAt != nil {
-		view.LastWake = &api.CheckWakeView{Kind: check.LastWakeKind, Detail: check.LastWakeDetail, At: *check.LastWakeAt}
+		view.LastWake = &api.CheckWakeView{Kind: check.WakeKindShown(), Detail: check.LastWakeDetail, At: *check.LastWakeAt}
 	}
 	return view
 }

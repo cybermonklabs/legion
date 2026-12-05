@@ -475,7 +475,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			h.wantState(StateLaunching)
 			h.rt.OnResume = nil
 			holds = tc.holds
-			h.advance(sessionStoreRetry)
+			h.advance(SessionStoreRetry)
 
 			h.wantCalls("Resume", tc.resumes)
 			if got := h.claim(); !tc.holds && (got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon) {

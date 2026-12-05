@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1558,7 +1559,7 @@ type plan struct {
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
-	providerErrorRunReached func(c supervise.Claim, reason string)
+	providerErrorRunReached func(c supervise.Claim, told texts.ProviderErrorsRecord)
 	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
 	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
 	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is
@@ -1779,23 +1780,24 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
-// The holding claim need not own the phase or be owed a prompt.
+// adoptionBackgroundStalled queues an architect notice for the running report holding adoption: the
+// worker-background-stalled record (texts.WorkerBackgroundStalledRecord) of the task that cannot
+// adopt, the claim it waits for, the claim whose session reports the work, each kind of work, and
+// how long ago it was reported. The holding claim need not own the phase or be owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
 	}
-	work := "background work"
-	if len(stall.Kinds) > 0 {
-		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	notice, err := record.NoticeOf(texts.WorkerBackgroundStalledRecord{
+		NoticeHead: texts.NoticeHead{Kind: texts.WorkerBackgroundStalled, Issue: waiting.Issue}, Role: waiting.Role, Phase: stall.Phase,
+		Work: stall.Kinds, ReportedAt: stall.Since.UTC(), StoodFor: stall.Age.Round(time.Second).String(),
+		Adopting: stall.DeliveryID, Claim: waiting.Token, Holder: stall.Holder})
+	if err != nil {
+		return false, fmt.Errorf("build the adoption notice of %s: %w", waiting.Issue, err)
 	}
 	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
 		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
-		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
-	})
+	return p.enqueueOnce(ctx, waiting.Issue, id, notice)
 }
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,

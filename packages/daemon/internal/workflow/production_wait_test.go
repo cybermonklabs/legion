@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The tests of the production check in verifying (D6): it opens at the first fresh read after the
@@ -118,12 +120,9 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	if len(starts) != 1 || starts[0].CheckLook != 1 || !starts[0].CheckOpenedAt.Equal(check.OpenedAt) {
 		t.Fatalf("the look starts = %+v, want look 1 of the check opened %s", starts, check.OpenedAt)
 	}
-	for _, want := range []string{
-		"Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit " + waitRootMerge + ".",
-		"Check c-live, when after_merge: record its result at the commit of the build the live system runs, which holds merge commit " + waitRootMerge + ".",
-	} {
-		if !strings.Contains(starts[0].Task, want) {
-			t.Fatalf("the look's task = %q, want it to say %q", starts[0].Task, want)
+	for _, row := range []string{"  c-after,after_merge," + texts.ResultAtMergeBranch, "  c-live,after_merge," + texts.ResultAtLiveBuild} {
+		if !hasLines(starts[0].Task, row) {
+			t.Fatalf("the look's task = %q, want the check row %q", starts[0].Task, row)
 		}
 	}
 	if strings.Contains(starts[0].Task, "c-ci") {
@@ -190,7 +189,7 @@ func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
+	if len(notices) != 1 || notices[0].Outcome != "not_run" || len(notices[0].NoPass) != 1 || notices[0].NoPass[0].Check != "c-after" {
 		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)
 	}
 }
@@ -266,44 +265,60 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	approval := &record.CheckApproval{Version: 1,
 		Approved: []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads"}},
 		Current:  []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads fast"}}}
+	// reported is when the case "a reason" reported its defect, which is the time the reason
+	// stands since.
+	var reported time.Time
 	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		setUp func(t *testing.T, rig *waitRig)
-		says  string
+		name   string
+		role   claim.Role
+		setUp  func(t *testing.T, rig *waitRig)
+		states func(record.Notice) bool
 	}{
-		{"unread", "", func(t *testing.T, rig *waitRig) {}, "Its checks are unread since"},
+		{"unread", "", func(t *testing.T, rig *waitRig) {}, func(n record.Notice) bool { return n.Unread != nil && !n.Unread.Since.IsZero() }},
 		{"unapproved", "", func(t *testing.T, rig *waitRig) {
 			answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
 			answer.Approval = approval
 			rig.read(waitRoot, answer)
-		}, "changed without a person's approval: c-after"},
+		}, func(n record.Notice) bool {
+			return n.Unapproved != nil && slices.Equal(n.Unapproved.Checks, []string{"c-after"}) && !n.Unapproved.Since.IsZero()
+		}},
 		{"beneath", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
-		}, waitChild + " beneath it is in the workflow"},
+		}, func(n record.Notice) bool {
+			return len(n.Beneath) == 1 && n.Beneath[0].Key == waitChild && n.Beneath[0].Status == "in_progress" && !n.Beneath[0].Since.IsZero()
+		}},
 		{"openChildren", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
-		}, "Its child LEGION-300 is open in Dispatch"},
+		}, func(n record.Notice) bool {
+			return len(n.OpenChildren) == 1 && n.OpenChildren[0].Key == "LEGION-300" && n.OpenChildren[0].Status == "backlog" && !n.OpenChildren[0].Since.IsZero()
+		}},
 		{"a check without a pass", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		}, "Check c-after has no pass since"},
+		}, func(n record.Notice) bool {
+			return len(n.NoPass) == 1 && n.NoPass[0].Check == "c-after" && !n.NoPass[0].Since.IsZero()
+		}},
 		{"the production check", claim.RoleTester, func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "Its production check of generation 3 at merge commit " + waitRootMerge},
+		}, func(n record.Notice) bool {
+			return n.Production != nil && n.Production.Generation == waitGeneration && n.Production.MergeCommit == waitRootMerge
+		}},
 		// A reason of a live tree waits only until the next change starts, which is the hour after
 		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
-		// a tree that does not run: the daily notice names the reason itself here, and the sentence
-		// about the tree in the case below.
+		// a tree that does not run: the daily notice names the reason here, with the time it was
+		// reported, and that the tree lingers in the case below.
 		{"a reason", "", func(t *testing.T, rig *waitRig) {
+			reported = rig.now
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02")},
+		}, func(n record.Notice) bool {
+			return len(n.Reasons) == 1 && n.Reasons[0].Since.Equal(reported)
+		}},
 		{"a reason in a parked tree", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "does not run while its root lingers"},
+		}, func(n record.Notice) bool { return n.TreeLingers && len(n.Reasons) == 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
@@ -316,8 +331,8 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			rig.fact(intake.ControllerTick{})
 			rig.fact(intake.ControllerTick{})
 			told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) {
-				t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want one saying %q", told, tc.says)
+			if len(told) != 1 || !tc.states(told[0]) {
+				t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want the fields of %s", told, tc.name)
 			}
 			rig.now = rig.now.Add(24 * time.Hour)
 			rig.fact(intake.ControllerTick{})
@@ -335,7 +350,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 2 || strings.Contains(told[1].Reason, "c-after") || !strings.Contains(told[1].Reason, "LEGION-300") {
+		if len(told) != 2 || len(told[1].NoPass) != 0 || len(told[1].OpenChildren) != 1 || told[1].OpenChildren[0].Key != "LEGION-300" {
 			t.Fatalf("the second day's notice = %+v, want it to name LEGION-300 and not c-after, which passes now", told)
 		}
 	})
@@ -727,8 +742,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		}
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") || !strings.Contains(told[0].Reason, "Its way out is") {
-			t.Fatalf("the daily notice = %+v, want it to name the production check, not_run, and its way out", told)
+		if len(told) != 1 || told[0].Production == nil || told[0].Production.Outcome != "not_run" || told[0].Production.MergeCommit != waitRootMerge {
+			t.Fatalf("the daily notice = %+v, want its production check closed not_run at %s; the prompt gives its way out", told, waitRootMerge)
 		}
 	})
 	t.Run("no check of the issue's generation", func(t *testing.T) {
@@ -760,9 +775,8 @@ func TestAnOffProjectIsToldAtTheEntryWhichChecksNeedAnAgent(t *testing.T) {
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "- c-after") || strings.Contains(told[0].Reason, "c-done") ||
-			!strings.Contains(told[0].Reason, "eligible agent") {
-			t.Fatalf("close-wait-no-result notices = %+v, want one naming c-after alone and an eligible agent", told)
+		if len(told) != 1 || !told[0].NoCheckRole || len(told[0].NoPass) != 1 || told[0].NoPass[0].Check != "c-after" {
+			t.Fatalf("close-wait-no-result notices = %+v, want c-after alone and no_check_role, whose prompt asks an eligible agent", told)
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
 		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result"); len(told) != 1 {
@@ -789,7 +803,7 @@ func TestAnOffProjectIsToldAtTheEntryWhichChecksNeedAnAgent(t *testing.T) {
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), passing("c-done", waitRootMerge)))
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "- c-after") || strings.Contains(told[0].Reason, "c-done") {
+		if len(told) != 1 || !told[0].NoCheckRole || len(told[0].NoPass) != 1 || told[0].NoPass[0].Check != "c-after" {
 			t.Fatalf("close-wait-no-result notices at the first read that counts = %+v, want one naming c-after alone", told)
 		}
 	})

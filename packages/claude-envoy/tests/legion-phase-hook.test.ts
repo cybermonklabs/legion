@@ -14,6 +14,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { noticeFields } from "@legion/test-fixtures/notice-fields"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -1173,7 +1174,11 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   try {
     boot()
     await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
-    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
+    expect(noticeFields(inbox[0] ?? "")).toEqual({
+      notice: "workspace recreated",
+      issue: "LEGION-208",
+      branch: "legion/LEGION-208",
+    })
     // Recorded in the record the rhythm and count live in, so a server Claude Code restarts
     // inside the same process does not repeat it.
     expect(await record()).toEqual({

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -149,7 +150,7 @@ func relaunched(machine *supervise.Machine) error {
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") {
+	if len(delivered) != 1 || !reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", "acme/widgets")) {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -457,7 +458,7 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 // freshSessionTold brings machine's launch 2 up on fresh, a session its claim never recorded,
 // which registers and comes ready; runs the row's attempts while the session of launch 1 still
 // holds the role, then once fresh holds it; and answers how many times fresh was told want.
-func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, machine *supervise.Machine, fresh, want string) int {
+func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, machine *supervise.Machine, fresh string, want any) int {
 	t.Helper()
 	token := machine.Claim().Token
 	for _, ev := range []supervise.Event{
@@ -477,7 +478,7 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	_, delivered := publisher.snapshot()
 	told := 0
 	for _, published := range delivered {
-		if published.message == want && published.holder == fresh {
+		if reflect.DeepEqual(published.payload, want) && published.holder == fresh {
 			told++
 		}
 	}
@@ -499,7 +500,7 @@ func TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole(t 
 	publisher.holdBy(func() string { return "ses-implementer" })
 	retriedIntoAFreshSession(t, runner, machine)
 	drainAt(t, runner, 0, "the ask's attempt while launch 2 comes up")
-	want := owedAsk.Message("LEGION-208", "acme/widgets")
+	want := owedAsk.Record("LEGION-208", "acme/widgets")
 	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-implementer", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of launch 2 was told the ask %d times (every delivery: %+v), want once", told, delivered)
@@ -536,7 +537,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Message("LEGION-208", "acme/widgets")); told != 1 {
+	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Record("LEGION-208", "acme/widgets")); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
 	}
@@ -664,8 +665,8 @@ type publishedThen struct {
 	then func()
 }
 
-func (p *publishedThen) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	holder, err := p.holderPublisher.Publish(ctx, topic, message, payload, key)
+func (p *publishedThen) Publish(ctx context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (string, error) {
+	holder, err := p.holderPublisher.Publish(ctx, topic, message, payload, urgency, key)
 	if then := p.then; err == nil && then != nil {
 		p.then = nil
 		then()
@@ -698,8 +699,8 @@ func endedAndRetried(machine *supervise.Machine, ready bool) error {
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	want := owedAsk.Message("LEGION-208", "acme/widgets")
-	if len(delivered) != 2 || delivered[0].message != want || delivered[1].message != want {
+	want := owedAsk.Record("LEGION-208", "acme/widgets")
+	if len(delivered) != 2 || !reflect.DeepEqual(delivered[0].payload, want) || !reflect.DeepEqual(delivered[1].payload, want) {
 		t.Errorf("the implementer was told %d messages (%+v), want the ask once at its launch %d and once at its launch %d",
 			len(delivered), delivered, first, second)
 	}

@@ -462,6 +462,142 @@ export function targetedDispatchEnvelope(
   });
 }
 
+/** A notice or role message the daemon published, as the listener relays it: `agent` its source,
+ *  as the listener writes for a publish that names none, no sender session unless `fields` name
+ *  one, and the urgency `fields` name. */
+export function daemonEnvelope(
+  summary: string,
+  label: string,
+  fields: { readonly urgency?: string; readonly source_session?: string } = {}
+) {
+  return JSON.stringify({
+    event_id: `evt-${label}`,
+    source: "agent",
+    source_event_id: `source-${label}`,
+    topic: "notifications.role.legion-controller",
+    dedupe_key: `daemon-${label}`,
+    issued_at: 1,
+    payload_summary: summary,
+    trace_id: `trace-${label}`,
+    ...fields,
+  });
+}
+
+export type DispatchCardActor = {
+  readonly act?: { readonly session?: string };
+  readonly kind: string;
+  readonly id: string;
+};
+
+/** A Dispatch comment delivery frame addressed to ses_delivery, on issue CORE-1, written by
+ *  `actor` (a person by default). `bodyTruncated` says the event carries the body's first part
+ *  alone, so the session reads the comment whole before it renders it (`wholeCarriedBody`). */
+export function targetedCommentEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: { readonly actor?: DispatchCardActor; readonly bodyTruncated?: boolean } = {}
+): string {
+  const actor = frame.actor ?? { id: "alice", kind: "user" };
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: "CORE-1",
+        payload: {
+          artifact_id: null,
+          artifact_name: "spec.md",
+          artifact_slug: "spec",
+          author: actor,
+          body: `Comment ${dedupeKey}`,
+          ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
+          created_at: "2026-09-12T00:00:00Z",
+          deliveries: [],
+          mentions: [],
+          id: "22222222-2222-4222-8222-222222222222",
+          issue_key: "CORE-1",
+          project_key: "CORE",
+          reply_to: null,
+          ask_id: null,
+        },
+        type: "comment.created",
+      },
+      delivery: {
+        attempt: 1,
+        mode,
+        comment_id: "33333333-3333-4333-8333-333333333333",
+        target: "session:ses_delivery",
+      },
+    }),
+    payload_summary: `Comment ${dedupeKey}`,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
+    trace_id: dedupeKey,
+  });
+}
+
+export const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
+export const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
+
+/**
+ * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
+ * session its delivery frame: no issue, the person as the event's actor, `attempt` (1 unless
+ * given) in `mode`. `actor` is who the frame claims sent it and `body` what it claims the message
+ * says, which any publisher on the subject can write. `bodyTruncated` says the event carries the
+ * body's first part alone, so the session reads the message whole before it renders it
+ * (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent subject
+ * unless a row names the lane the listener forwarded the frame from.
+ */
+export function directDispatchEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: {
+    readonly actor?: { readonly kind: string; readonly id: string };
+    readonly attempt?: number;
+    readonly body?: string;
+    readonly bodyTruncated?: boolean;
+    readonly broadcastID?: string;
+    readonly messageID?: string;
+    readonly topic?: string;
+  } = {}
+): string {
+  const actor = frame.actor ?? { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        payload: {
+          author: actor,
+          body,
+          ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
+          ...(frame.broadcastID === undefined ? {} : { broadcast_id: frame.broadcastID }),
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          id: frame.messageID ?? DIRECT_MESSAGE_ID,
+          in_reply_to: null,
+          issue_key: null,
+          target: "session:ses_delivery",
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: frame.attempt ?? 1, mode },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: frame.topic ?? "notifications.agent.ses_delivery",
+    trace_id: dedupeKey,
+  });
+}
+
 /** The client instance id one extension instance mints, read by its shape alone: a test that
  *  needs the id itself reads it off a request the extension made. */
 export const ANY_CLIENT_INSTANCE = expect.stringMatching(/^[0-9a-f]{32}$/);

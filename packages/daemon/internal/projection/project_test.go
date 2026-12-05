@@ -580,6 +580,28 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	}
 }
 
+// The retry of a look nobody reported is recorded as such (record.WakeRetry), so the boot tells its
+// new task's cause, and the state shows it as a check wake, as it shows the checking agent's own
+// wake and as it showed every check_wake row before.
+func TestProjectShowsTheRetryOfALookAsACheckWake(t *testing.T) {
+	opened := projectedAt.Add(-2 * time.Hour)
+	woke := projectedAt.Add(-time.Hour)
+	store := projectionStore{
+		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "done", Phase: phase.Done}},
+		checks: []record.ProductionCheck{{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour),
+			Role: claim.RoleTester, Looks: 2, LookOpen: true, LookWakeAt: &woke, LastWakeKind: record.WakeRetry,
+			LastWakeDetail: "the retry of a look nobody reported: look bound", LastWakeAt: &woke}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	want := &api.CheckWakeView{Kind: "check wake", Detail: "the retry of a look nobody reported: look bound", At: woke}
+	if check := got.Issues["LEGION-208"].Check; check == nil || !reflect.DeepEqual(check.LastWake, want) {
+		t.Fatalf("LEGION-208's last wake = %+v, want %+v", check, want)
+	}
+}
+
 // The state shows an open production check without the look id of its current look
 // (record.ProductionCheck.LookID): only that look's task gives the id to the checking role, so no
 // field of the projected state, marshalled to the JSON the state route serves, holds the id. The

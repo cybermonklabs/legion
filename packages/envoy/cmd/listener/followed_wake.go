@@ -103,9 +103,11 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
 // settles the message. A failed store needs redelivery unless this is the last delivery or the
 // message has no delivery count. At that point each failed store is logged and fan-out settles
-// the message normally. Private subjects and a session's own publishes do not wake it this way.
+// the message normally. Private subjects and a session's own publishes do not wake it this way,
+// and neither does a message that wakes no role (wakesItsRole: a low one that no session sent),
+// since a low text wakes no released pod (R5 of dispatch://INFRA-3686).
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
-	if cfg.edge != nil {
+	if cfg.edge != nil || !wakesItsRole(item) {
 		return false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)

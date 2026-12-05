@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -199,8 +201,9 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
-		claimEnded: "ended", delivered: "delivered"}
+		summary: noticeSummary(payload.Kind(), "LEGION-208"), payload: payload.Record("LEGION-208", "acme/widgets"),
+		urgency:    texts.UrgencyOf(payload.Kind(), payload.Role, texts.Variant{Phase: payload.Phase}),
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
 	attempt := func() error {
 		t.Helper()
 		err := runner.deliverHeld(ctx, row, held)
@@ -234,7 +237,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	if err := attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.summary || !reflect.DeepEqual(delivered[0].payload, held.payload) {
 		t.Fatalf("delivered %+v, want the message once", delivered)
 	}
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {

@@ -372,7 +372,7 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			}
 			const detail = "head1 failed build"
 			start, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-				Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease),
+				Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(rig.issue.Key, pods.WakeChecks, detail, workflow.StoppedByRelease),
 				WakeKind: pods.WakeChecks, WakeDetail: detail}, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("encode the wake's start: %v", err)
@@ -586,9 +586,9 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 		t.Fatalf("queued starts = %+v, want the backstop's one start of the implementer", starts)
 	}
 	start := starts[0]
-	if want := workflow.WakeTask(start.WakeKind, start.WakeDetail, workflow.StoppedByRelease); start.Task != want || start.Pause != 0 {
+	if want := workflow.WakeTask(rig.issue.Key, start.WakeKind, start.WakeDetail, workflow.StoppedByRelease); start.Task != want || start.Pause != 0 {
 		t.Fatalf("the backstop's start = task %q held by pause %d; want the task %q and no pause: the release took the pod after the pause's stop (the pause's words are %q)",
-			start.Task, start.Pause, want, workflow.WakeTask(start.WakeKind, start.WakeDetail, workflow.StoppedByPause))
+			start.Task, start.Pause, want, workflow.WakeTask(rig.issue.Key, start.WakeKind, start.WakeDetail, workflow.StoppedByPause))
 	}
 	if _, held, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, claim.RoleImplementer); err != nil || !open || held != 0 {
 		t.Fatalf("the implementer's open resume = pause %d, open %t, %v; want the backstop's wake, held by no pause", held, open, err)

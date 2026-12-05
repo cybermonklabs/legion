@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The log lines of the merge-forward executor (mergeForwardMessage) these tests read.
@@ -106,7 +109,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != noticeSummary(texts.MergeForwardAsk, "LEGION-208") ||
+			!reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -170,7 +174,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != noticeSummary(texts.MergeForwardLanded, "LEGION-208") ||
+			!reflect.DeepEqual(delivered[0].payload, told.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -183,8 +188,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// A stored review row is delivered as written: its paired merger task waits for that review's
-	// approval, though nothing queues a review (record.MergeForwardReview).
+	// A stored review row is delivered as written, though nothing queues a review
+	// (record.MergeForwardReview).
 	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
@@ -196,7 +201,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", "acme/widgets") {
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != noticeSummary(texts.MergeForwardReview, "LEGION-208") ||
+			!reflect.DeepEqual(delivered[0].payload, review.Record("LEGION-208", "acme/widgets")) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -204,9 +210,10 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging tells it to merge the new head once the checks the repository
-	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
-	// no new review.
+	// The merger's landed in merging names the head the merge left (landed), on which the merger
+	// follows the repository's required checks and reviews: the record carries no approval to wait
+	// for (no approval_owed key), since a forward merge after the reviewer's approval needs no new
+	// review.
 	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
@@ -222,12 +229,19 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != noticeSummary(texts.MergeForwardLanded, "LEGION-208") {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
-		const merge = "at head sha-2 once the checks that the repository requires pass. It needs no new review."
-		if said := delivered[0].message; !strings.Contains(said, merge) || strings.Contains(said, "approval") {
-			t.Fatalf("the merger was told %q, want it to merge %s with no wait for an approval", said, merge)
+		encoded, err := json.Marshal(delivered[0].payload)
+		if err != nil {
+			t.Fatalf("encode what the merger was told: %v", err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(encoded, &keys); err != nil {
+			t.Fatalf("decode what the merger was told, %s: %v", encoded, err)
+		}
+		if _, owed := keys["approval_owed"]; owed || keys["landed"] != "sha-2" {
+			t.Fatalf("the merger was told %s, want the landed record naming sha-2 as the head the merge left, with no approval_owed", encoded)
 		}
 	})
 
@@ -343,7 +357,8 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != noticeSummary(texts.MergeForwardAsk, "LEGION-208") ||
+			!reflect.DeepEqual(delivered[0].payload, toMerger.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

@@ -2,11 +2,13 @@ package record
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
@@ -48,78 +50,80 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// The merger's ask tells it that the merge and its conflict are its own and that, once its merge
-// lands, the new head needs no new review and merges once the checks the repository requires pass.
-// The implementer's ask in merging says none of that.
+// The merger's ask is the merge-forward ask's record, with the facts of the implementer's: the
+// pull request, the head that conflicts with the base, the base, that the head conflicts with it,
+// that two reads of GitHub found it so, the phase the issue stays in, why the daemon acted and the
+// branch the merge is pushed to. What the merger's ask said beside them - that the merge and its conflict
+// are its own to resolve, and that, once its merge lands, the new head needs no new review and
+// merges once the checks the repository requires pass - is a step its prompt gives
+// (internal/prompts/go/merger.md), so the record holds neither sentence. An ask of the
+// implementer that a daemon before that change queued in merging reads as the same record, on the
+// implementer's own topic.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
-	said := merger.Message("LEGION-208", "sjawhar/legion")
-	for _, want := range []string{
-		"LEGION-208: pull request sjawhar/legion#42 at head c0de conflicts with its base branch main",
-		"The issue stays in merging.",
-		"Merge main forward in the issue workspace",
-		"The merge and its conflict are yours to resolve, as your role says.",
-		"When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.",
-	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("the merger's ask reads %q, want it to say %q", said, want)
-		}
+	want := texts.MergeForwardAskRecord{RoleHead: texts.RoleHead{Kind: texts.MergeForwardAsk, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42",
+		Head: "c0de", ConflictsWith: "main", HeadConflictsWithBase: true, ConflictReads: texts.ConflictReadsConfirmed, Phase: phase.Merging,
+		Why: string(ConflictMergeNext), PushTo: claim.IssueBranch("LEGION-208")}
+	got := merger.Record("LEGION-208", "sjawhar/legion")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the merger's ask is %+v, want %+v", got, want)
 	}
-	if strings.Contains(said, "approv") {
-		t.Errorf("the merger's ask reads %q, want no approval named", said)
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encode the merger's ask: %v", err)
+	}
+	for _, step := range []string{"yours to resolve", "new review", "approv"} {
+		if strings.Contains(string(encoded), step) {
+			t.Errorf("the merger's ask %s says %q, a step the merger's prompt gives", encoded, step)
+		}
 	}
 	implementer := merger
 	implementer.Role = claim.RoleImplementer
-	if said := implementer.Message("LEGION-208", "sjawhar/legion"); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
-		t.Fatalf("the implementer's ask in merging reads %q, want none of the merger's sentences", said)
+	if got := implementer.Record("LEGION-208", "sjawhar/legion"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the implementer's ask in merging is %+v, want the same record as the merger's %+v", got, want)
 	}
 }
 
 // The hold tells the worker of the phase the issue stays in that the implementer merges the base
-// forward in the issue workspace. Every worker but the reviewer works that workspace, and is told
-// it shares it, to stop writing it, and to keep its session and its turn's jobs. The reviewer works
-// in a clone of its own, so its hold says its $LEGION_WORKSPACE is that clone, which the merge does
-// not change, that it is started again in a clone at the new head before it is told that head, and
-// to stop its review; it says nothing of a workspace it shares. That relaunch keeps its session and
-// ends its process with the jobs of its turn, so the hold says that, and does not tell it to keep
-// those jobs. The control is the tester's hold, which keeps the shared workspace's words.
+// forward. Every worker but the reviewer works the issue workspace the merge is made in, so its
+// hold has no field that says otherwise. The reviewer works in a clone of its own, which the merge
+// does not change, and the daemon starts it again in a clone at the new head before it tells it
+// that head, so its hold alone carries workspace: own_clone and relaunch: at_new_head, and what it
+// does with them (stop its review, keep its session, lose its process and its turn's jobs to the
+// relaunch) is its prompt's. The control is the tester's hold, which carries neither.
 func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: ConflictCheckNotGreen}
-	said := reviewer.Message("LEGION-208", "sjawhar/legion")
-	for _, want := range []string{
-		"The implementer is asked to merge main forward in the issue workspace.",
-		"Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it.",
-		"Before the daemon tells you the new head, it starts your process again in a clone at that head.",
-		"The issue stays in reviewing. Stop your review now.",
-		"Do not complete your phase at head c0de.",
-		"Your session is kept. The relaunch at the new head ends this process and the jobs of your turn.",
-	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("the reviewer's hold reads %q, want it to say %q", said, want)
-		}
+	want := texts.MergeForwardHoldRecord{RoleHead: texts.RoleHead{Kind: texts.MergeForwardHold, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42",
+		Head: "c0de", ConflictsWith: "main", Phase: phase.Reviewing, Why: string(ConflictCheckNotGreen), Asked: claim.RoleImplementer,
+		Workspace: texts.HoldWorkspaceOwnClone, Relaunch: texts.HoldRelaunchAtNewHead}
+	got := reviewer.Record("LEGION-208", "sjawhar/legion")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reviewer's hold is %+v, want %+v", got, want)
 	}
-	for _, never := range []string{"share", "Stop writing the workspace", "Keep your session and the jobs of your turn"} {
-		if strings.Contains(said, never) {
-			t.Errorf("the reviewer's hold reads %q, want no %q: its workspace is its own clone, and its relaunch ends its jobs", said, never)
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encode the reviewer's hold: %v", err)
+	}
+	for _, field := range []string{`"workspace":"own_clone"`, `"relaunch":"at_new_head"`, `"asked":"implementer"`} {
+		if !strings.Contains(string(encoded), field) {
+			t.Errorf("the reviewer's hold %s lacks %s", encoded, field)
 		}
 	}
 	tester := reviewer
 	tester.Role, tester.Phase = claim.RoleTester, phase.Testing
-	said = tester.Message("LEGION-208", "sjawhar/legion")
-	for _, want := range []string{
-		"The implementer is asked to merge main forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.",
-		"The issue stays in testing. Stop writing the workspace now.",
-		"Keep your session and the jobs of your turn.",
-	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("control: the tester's hold reads %q, want it to say %q", said, want)
-		}
+	want.Phase, want.Workspace, want.Relaunch = phase.Testing, "", ""
+	got = tester.Record("LEGION-208", "sjawhar/legion")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("control: the tester's hold is %+v, want %+v, with none of the reviewer's fields", got, want)
 	}
-	for _, never := range []string{"own clone", "The relaunch at the new head"} {
-		if strings.Contains(said, never) {
-			t.Errorf("control: the tester's hold reads %q, want none of the reviewer's words", said)
+	if encoded, err = json.Marshal(got); err != nil {
+		t.Fatalf("encode the tester's hold: %v", err)
+	}
+	for _, field := range []string{"workspace", "relaunch"} {
+		if strings.Contains(string(encoded), `"`+field+`"`) {
+			t.Errorf("control: the tester's hold %s carries %s, a field of the reviewer's hold alone", encoded, field)
 		}
 	}
 }

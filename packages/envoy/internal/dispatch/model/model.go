@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/issuestatus"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -254,6 +255,14 @@ type Actor struct {
 	// Reader keeps it.
 	Viewer *Viewer `json:"-"`
 }
+
+// LegionDaemonSessionPrefix starts the session id the Legion daemon writes an issue's status and
+// lifecycle messages under (legion-daemon:<PROJECT>, packages/daemon's DaemonSession). It holds no
+// conversation: it is nobody to ask and never a collaborator (internal/dispatch/api), and the
+// outbox sends its events at urgency low, apart from the types that must be heard at once
+// (internal/dispatch/outbox, envelope). It is the broker's spelling (oauthwire), the one string
+// for both ends of this module.
+const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
 // Recorded is the actor as a write records it: the request's credential and viewer dropped. A
 // stored actor is decoded from JSON, which carries neither, so neither ever reaches a row.
@@ -5044,21 +5053,15 @@ type Route struct {
 
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
 // work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
-// who owns the status only there), and one spelling is better than two.
-const IssueStatusTriage = "triage"
+// who owns the status only there), and it is the spelling IssueStatuses holds
+// (issuestatus.Triage), since one spelling is better than two.
+const IssueStatusTriage = issuestatus.Triage
 
-// IssueStatuses is the canonical Legion issue lifecycle.
-var IssueStatuses = []string{
-	IssueStatusTriage,
-	"icebox",
-	"backlog",
-	"todo",
-	"in_progress",
-	"testing",
-	"needs_review",
-	"retro",
-	"done",
-}
+// IssueStatuses is the canonical Legion issue lifecycle, in the order Dispatch lists issues in.
+// The list is the public package issuestatus's (issuestatus.Order), the one source of it: the
+// Legion daemon, which is a Go module of its own and cannot import this package, sorts a parent's
+// open children by the same list.
+var IssueStatuses = issuestatus.Order
 
 // IssueStatusesInFlight is the four statuses work is running in, and IssueStatusesParked the two
 // an issue stands parked in. They are groupings of IssueStatuses, named here because the reading

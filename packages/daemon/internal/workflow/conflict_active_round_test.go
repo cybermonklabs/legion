@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -215,7 +216,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
 					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
 				})
-				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {
+				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != texts.StuckByAnswer {
 					t.Errorf("review-stuck notices after the reviewer's answer = %+v, want the read and the answer", got)
 				}
 			}

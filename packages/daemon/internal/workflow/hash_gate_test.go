@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // hashFill is Dispatch's fill, which gives each verdict (artifact.digest). The root's architect
@@ -221,22 +223,25 @@ func assertNothingSent(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertTreeTold holds the role messages of LEGION-208's tree (hashTree) to bodies, in order: each
-// is the move told to its planner, its architect and the tester of LEGION-209, in that order.
-func assertTreeTold(t *testing.T, pool *pgxpool.Pool, bodies ...[3]string) {
+// assertTreeTold holds the role messages of LEGION-208's tree (hashTree) to moves, in order: each
+// is the move told to its planner, its architect and the tester of LEGION-209, in that order, as
+// the gate-moved record each reader is sent.
+func assertTreeTold(t *testing.T, pool *pgxpool.Pool, moves ...[3]texts.GateMovedRecord) {
 	t.Helper()
-	var root, child []record.RoleMessage
-	for _, body := range bodies {
-		root = append(root, record.RoleMessage{Role: treeRoleToken(t, gatedRoot, claim.RolePlanner), Body: body[0]},
-			record.RoleMessage{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: body[1]})
-		child = append(child, record.RoleMessage{Role: treeRoleToken(t, "LEGION-209", claim.RoleTester), Body: body[2]})
+	var root, child []roleTold
+	for _, move := range moves {
+		root = append(root, toldMed(treeRoleToken(t, gatedRoot, claim.RolePlanner), move[0]),
+			toldMed(treeRoleToken(t, gatedRoot, claim.RoleArchitect), move[1]))
+		child = append(child, toldMed(treeRoleToken(t, "LEGION-209", claim.RoleTester), move[2]))
 	}
 	assertRoleMessages(t, pool, gatedRoot, root)
 	assertRoleMessages(t, pool, "LEGION-209", child)
 }
 
-// toEveryone is body as told alike to the planner, the architect and the tester (assertTreeTold).
-func toEveryone(body string) [3]string { return [3]string{body, body, body} }
+// toEveryone is move as told alike to the planner, the architect and the tester (assertTreeTold).
+func toEveryone(move texts.GateMovedRecord) [3]texts.GateMovedRecord {
+	return [3]texts.GateMovedRecord{move, move, move}
+}
 
 // assertWait holds LEGION-208's wait to its gate version waited, answered by by ("" for
 // unanswered), with detail and the version reviewed (0 for none) where answered.
@@ -292,10 +297,12 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 // openedWithVerdict is the opened message of LEGION-208's spec, the role message tellGateMoved
 // sends and gateAtSend writes, where a person approved version approved and Dispatch reports that
 // approval current for version current.
-func openedWithVerdict(approved, current int) string {
-	return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its spec document (artifact-208), "+
-		"which Dispatch reports current for version %d, and every step the deployment gates now stands open, "+
-		"so the design you are working to is the approved one. A merge the closed gate held is released.", approved, current)
+func openedWithVerdict(approved, current int) texts.GateMovedRecord {
+	opened := gateMoved(record.DesignStepSpec, gateDoc, current, true)
+	if approved < current {
+		opened.ApprovedVersion = approved
+	}
+	return opened
 }
 
 // The workflow follows Dispatch's verdict on whether the approval of a gated document stands
@@ -369,7 +376,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		apply("digest-6", digestOf(t, gatedRoot, gateDoc, 6, 21, false, 0))
 
 		assertHashGate(t, pool, gatedRoot, false, false, 5)
-		assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 6, false)))
+		assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 6, false)))
 		assertOutboxCount(t, pool, string(record.OutboxKindNotice), 0)
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 	})
@@ -398,8 +405,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 
 			assertHashGate(t, pool, gatedRoot, true, true, 5)
 			opened := openedWithVerdict(5, 7)
-			assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 6, false)),
-				[3]string{opened + " " + nothingChangedClause(5), opened + " " + treeNothingChangedClause(5), opened + " " + nothingChangedClause(5)})
+			told := unchangedSince(opened, 5)
+			assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 6, false)), toEveryone(told))
 			approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 			if len(approved) != 1 || approved[0].Version != 5 || approved[0].Actor != "" || approved[0].Review != hashMark(10) || approved[0].Artifact != gateDoc {
 				t.Fatalf("design-approved notices = %+v, want one of version 5, no actor, at the approval's mark m10", approved)
@@ -486,7 +493,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatalf("design-changes-requested notices = %+v, want the person's request", changes)
 		}
 		assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
-		assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 6, false)))
+		assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 6, false)))
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 	})
 
@@ -608,14 +615,16 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	t.Run("W10", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name, verdict string
-			fact          func(t *testing.T) intake.DispatchArtifact
+			name           string
+			verdictVersion int
+			fact           func(t *testing.T) intake.DispatchArtifact
 		}{
-			{"the ancestor's digest", "Dispatch's verdict on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is that the approval that stood for its version 4 no longer stands.",
+			// A digest's verdict is of the version it names, a read's of the latest version it shows.
+			{"the ancestor's digest", 4,
 				func(t *testing.T) intake.DispatchArtifact {
 					return digestOf(t, basisAncestor, basisDoc, 4, 50, false, 0)
 				}},
-			{"a read of the ancestor's document", "Dispatch reports that the approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) that stood for its version 4 does not stand for its latest version 5.",
+			{"a read of the ancestor's document", 5,
 				func(*testing.T) intake.DispatchArtifact {
 					return gateSeedRead(basisAncestor, basisDoc, 4, 5, hashMark(20), false, false, hashMark(50))
 				}},
@@ -632,13 +641,12 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 					t.Fatalf("the spec row = %+v, want its basis ended and its rest on %s kept", gate, basisAncestor)
 				}
 				ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-				if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Role != claim.RoleArchitect ||
-					ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, tc.verdict) ||
-					!strings.Contains(ended[0].Reason, "The step stays closed") {
-					t.Fatalf("basis-ended notices = %+v, want one naming %q", ended, tc.verdict)
+				if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Ref != "dispatch://LEGION-100/spec" ||
+					ended[0].EndedBy != texts.EndedByAncestorVerdict || ended[0].VerdictVersion != tc.verdictVersion {
+					t.Fatalf("basis-ended notices = %+v, want one of version 4 ended by the ancestor's verdict on version %d", ended, tc.verdictVersion)
 				}
 				assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
-				assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 4, false)))
+				assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 4, false)))
 			})
 		}
 	})
@@ -701,15 +709,13 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil || len(gate.RestsOn) != 1 {
 			t.Fatalf("the spec row = %+v, want its basis ended and its rest on %s kept", gate, basisAncestor)
 		}
-		const verdict = "Dispatch's verdict on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is that the approval that stood for its version 4 no longer stands."
 		ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-		if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Role != claim.RoleArchitect ||
-			ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, verdict) ||
-			!strings.Contains(ended[0].Reason, "The step stays closed") {
-			t.Fatalf("basis-ended notices = %+v, want one naming %q", ended, verdict)
+		if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Ref != "dispatch://LEGION-100/spec" ||
+			ended[0].EndedBy != texts.EndedByAncestorVerdict || ended[0].VerdictVersion != 4 {
+			t.Fatalf("basis-ended notices = %+v, want one of version 4 ended by the ancestor's verdict on version 4", ended)
 		}
 		assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
-		assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 4, false)))
+		assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 4, false)))
 	})
 
 	// A newer version of the root's own document ends the basis of a step open on an ancestor's
@@ -732,7 +738,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil {
 			t.Fatalf("the spec row = %+v, want its basis ended", gate)
 		}
-		assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 4, false)))
+		assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 4, false)))
 		assertNoticeCount(t, pool, "basis-ended", 0)
 	})
 
@@ -773,9 +779,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatalf("the spec row = %+v, want its wait ended", gate)
 		}
 		ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-		const own = "Dispatch reports the approval of version 2 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document, current for version 3."
-		if len(ended) != 1 || ended[0].Actor != "" || !strings.Contains(ended[0].Reason, own) || !strings.Contains(ended[0].Reason, "no longer waits on approval request ask-100") {
-			t.Fatalf("basis-ended notices = %+v, want one saying %q", ended, own)
+		if len(ended) != 1 || ended[0].Actor != "" || ended[0].EndedBy != texts.EndedByOwnVerdict || ended[0].OwnVersion != 2 ||
+			ended[0].OwnCurrentFor != 3 || ended[0].Ask != "ask-100" {
+			t.Fatalf("basis-ended notices = %+v, want one ended by the verdict on the root's own approval of version 2, current for version 3, of ask-100, with no actor", ended)
 		}
 		approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 		if len(approved) != 1 || approved[0].Version != 2 || approved[0].Actor != "" || approved[0].Review != hashMark(4) {
@@ -802,9 +808,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil {
 			t.Fatalf("the spec row = %+v, want its wait ended", gate)
 		}
-		const newer = "Version 4 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document, is newer than version 3, which the step was registered at."
-		if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || ended[0].Actor != "" || !strings.Contains(ended[0].Reason, newer) {
-			t.Fatalf("basis-ended notices = %+v, want one saying %q", ended, newer)
+		if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || ended[0].Actor != "" ||
+			ended[0].EndedBy != texts.EndedByOwnNewerVersion || ended[0].OwnVersion != 4 || ended[0].RegisteredVersion != 3 {
+			t.Fatalf("basis-ended notices = %+v, want one ended by the root's own version 4, newer than version 3 the step was registered at", ended)
 		}
 	})
 
@@ -837,9 +843,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatalf("the copy = %+v, want it still a carried copy", gate)
 		}
 		opened := noticesOfKind(t, pool, "LEGION-209", "carried-gate-opened")
-		const verdict = "Dispatch reports the approval of LEGION-208's spec document current for version 4, which opens the gate LEGION-209 carried"
-		if len(opened) != 1 || opened[0].Actor != "" || opened[0].Version != 3 || !strings.Contains(opened[0].Reason, verdict) {
-			t.Fatalf("carried-gate-opened notices = %+v, want one with no actor whose reason says %q", opened, verdict)
+		if len(opened) != 1 || opened[0].Actor != "" || opened[0].Version != 3 || opened[0].CurrentFor != 4 {
+			t.Fatalf("carried-gate-opened notices = %+v, want one of the approval of version 3, current for version 4, with no actor", opened)
 		}
 		if outcome := relayOfParked(t, pool, steps, "LEGION-209", opened[0]); outcome != record.RelayNoPerson {
 			t.Fatalf("the relay of the opening on a parked tree = %v, want RelayNoPerson", outcome)
@@ -904,9 +909,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil {
 			t.Fatalf("the spec step = %#v, want its wait ended", gate)
 		}
-		const newer = "Version 5 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is newer than version 4, which the request asks a person to approve."
-		if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, newer) {
-			t.Fatalf("basis-ended notices = %+v, want one naming %q", ended, newer)
+		if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || ended[0].EndedBy != texts.EndedByNewerVersion || ended[0].NewerVersion != 5 {
+			t.Fatalf("basis-ended notices = %+v, want one ended by version 5 of the ancestor's document, newer than the version the request asks a person to approve", ended)
 		}
 		assertNoticeCount(t, pool, "design-approved", 0)
 	})
@@ -998,27 +1002,32 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		open := openAt(7, 5, 10, 31)
 		window := openAt(7, 5, 10, 31)
 		window.LatestVersion = 8
+		const spec = "dispatch://LEGION-208/spec"
 		for _, tc := range []struct {
 			name string
 			gate record.DesignGate
-			want string
+			// want is the whole resume record: the approval's version and the document's, the open
+			// standing, and the approval's versions where a person approved one below the version the
+			// gate stands at.
+			want texts.RootResumeRecord
 		}{
-			{"open on the approval of 5 at 7", open,
-				" Your primary document is approved at version 5, which Dispatch reports current for version 7, and the design gate is open: " + DesignApprovedWake},
-			{"told open while version 8 owes its digest", window,
-				" Your primary document is approved at version 5, which Dispatch reports current for version 7, and the design gate is open: " + DesignApprovedWake},
-			{"closed at 7 on a verdict that the approval does not stand", editClosed(7, 31),
-				" The approval of version 5 stands, and the primary document is now at version 7, for which Dispatch does not report that approval current."},
+			{"open on the approval of 5 at 7", open, texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 5,
+				DocumentVersion: 7, GateOpen: new(true), GateArmed: new(true), ApprovedVersion: 5, CurrentFor: 7}},
+			{"told open while version 8 owes its digest", window, texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec,
+				Version: 5, DocumentVersion: 8, GateOpen: new(true), GateArmed: new(true), ApprovedVersion: 5, CurrentFor: 7}},
+			{"closed at 7 on a verdict that the approval does not stand", editClosed(7, 31), texts.RootResumeRecord{TaskHead: resumeHead,
+				Act: texts.ActApproved, Document: spec, Version: 5, DocumentVersion: 7, GateOpen: new(false), GateArmed: new(true),
+				ApprovalStands: true, ApprovalNotCurrent: true}},
 		} {
-			task := resumeTask(gatedRoot, waiting, record.DesignStepSpec, specGates(tc.gate), nil, true)
-			if !strings.Contains(task, tc.want) || strings.Contains(task, "which is not approved") {
-				t.Errorf("%s: resume task = %q, want it to say %q and never \"which is not approved\"", tc.name, task, tc.want)
+			if got := resumeRecordOf(t, waiting, record.DesignStepSpec, &tc.gate, nil, true); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: resume record = %+v, want %+v", tc.name, got, tc.want)
 			}
 		}
-		const standing = "its primary document is registered at version 7 and a person has approved it at version 5, which Dispatch reports current for version 7"
+		standing := []texts.ArchitectGate{{Step: "spec", Document: "dispatch://LEGION-208/spec", Version: 7, State: texts.GateApproved,
+			ApprovedVersion: 5, CurrentFor: 7}}
 		gate := record.TreeGate{Steps: steps, Rows: specGates(open)}
-		if said := gateStanding(gate); said != standing || !gate.ToldOpen() {
-			t.Errorf("the architect's start says %q (open %t), want %q, open", said, gate.ToldOpen(), standing)
+		if said := gateSteps(ArchitectStart{Root: admittedRoot(), Gate: gate}); !reflect.DeepEqual(said, standing) || !gate.ToldOpen() {
+			t.Errorf("the architect's start says %+v (open %t), want %+v, open", said, gate.ToldOpen(), standing)
 		}
 		if (record.TreeGate{Steps: steps, Rows: specGates(editClosed(7, 31))}).ToldOpen() {
 			t.Error("the architect's start reads a gate told closed as open")
@@ -1027,7 +1036,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		seedIssue(t, pool, askRoot())
 		seedGate(t, pool, window)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			caught, _, err := TreeCatchUp(t.Context(), tx, record.NewStore(), steps, askRoot())
+			caught, err := TreeCatchUp(t.Context(), tx, record.NewStore(), steps, askRoot())
 			if err == nil && (len(caught.Gates) != 1 || !caught.Gates[0].Open || caught.Gates[0].Approved != 5 || caught.Gates[0].Version != 8) {
 				t.Errorf("the catch-up states %+v, want the spec open as told, approved 5 at version 8", caught.Gates)
 			}
@@ -1059,7 +1068,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			apply("version-6", version(gatedRoot, gateDoc, 6, 20))
 			assertHashGate(t, pool, gatedRoot, false, false, 5)
 			inVersionMode(t, pool, gatedRoot)
-			assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 6, false)))
+			assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 6, false)))
 			assertOutboxCount(t, pool, string(record.OutboxKindNotice), 0)
 			assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 		})
@@ -1093,7 +1102,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			assertHashGate(t, pool, gatedRoot, false, false, 0)
 			inVersionMode(t, pool, gatedRoot)
 			assertNoticeCount(t, pool, "design-changes-requested", 1)
-			assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 6, false)))
+			assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 6, false)))
 			assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 		})
 		t.Run("W5", func(t *testing.T) {
@@ -1142,7 +1151,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil {
 				t.Fatalf("the spec row = %+v, want its basis ended at once", gate)
 			}
-			assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 4, false)))
+			assertTreeTold(t, pool, toEveryone(gateMoved(record.DesignStepSpec, gateDoc, 4, false)))
 		})
 		t.Run("W12c", func(t *testing.T) {
 			t.Parallel()
@@ -1153,9 +1162,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); gate.Basis != nil {
 				t.Fatalf("the spec row = %+v, want its wait ended at once", gate)
 			}
-			const newer = "Version 4 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document, is newer than version 3, which the step was registered at."
-			if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, newer) {
-				t.Fatalf("basis-ended notices = %+v, want one saying %q", ended, newer)
+			if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || ended[0].EndedBy != texts.EndedByOwnNewerVersion ||
+				ended[0].OwnVersion != 4 || ended[0].RegisteredVersion != 3 {
+				t.Fatalf("basis-ended notices = %+v, want one ended by the root's own version 4, newer than version 3 the step was registered at", ended)
 			}
 		})
 		t.Run("W13", func(t *testing.T) {
@@ -1328,13 +1337,13 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if len(approved) != 1 || approved[0].Ref != "dispatch://LEGION-100/spec" || approved[0].Version != 3 || approved[0].Actor != "user:alice" {
 			t.Fatalf("design-approved notices = %+v, want one naming LEGION-100's document at version 3 as the basis", approved)
 		}
-		rows, err := pool.Query(t.Context(), `select payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id`, gatedRoot)
-		if err != nil {
-			t.Fatalf("read the role messages: %v", err)
+		messages := roleMessageRows(t, pool, gatedRoot)
+		if len(messages) == 0 || messages[0].Kind != texts.GateMoved {
+			t.Fatalf("role messages = %+v, want the opening told to the tree", messages)
 		}
-		bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || len(bodies) == 0 || !strings.HasPrefix(bodies[0], "The design gate of LEGION-208 opened") {
-			t.Fatalf("role messages = %q (%v), want the opening told to the tree", bodies, err)
+		first, err := messages[0].Record()
+		if opened, ok := first.(*texts.GateMovedRecord); err != nil || !ok || opened.Gate != texts.GateOpened {
+			t.Fatalf("the first role message = %+v (%v), want the opening told to the tree", first, err)
 		}
 		if took := toldVersions(t, pool, gatedRoot)[gatedRoot+"/architect"]; took[record.DesignStepSpec] != 4 {
 			t.Fatalf("the root architect's row takes %v, want the baseline of version 4 the first opening took", took)
@@ -1581,7 +1590,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 
 		assertHashGate(t, pool, gatedRoot, true, true, 4)
 		opened := openedWithVerdict(4, 5)
-		assertTreeTold(t, pool, [3]string{opened + " " + nothingChangedClause(4), opened + " " + treeNothingChangedClause(4), opened + " " + nothingChangedClause(4)})
+		assertTreeTold(t, pool, toEveryone(unchangedSince(opened, 4)))
 		approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 		if len(approved) != 1 || approved[0].Version != 4 || approved[0].Actor != askPerson.Name() || approved[0].Review != hashMark(10) ||
 			approved[0].Artifact != gateDoc {

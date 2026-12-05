@@ -4,6 +4,9 @@ Each fixture here is one answer of the Envoy listener's `POST /v1/messages/publi
 publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
 `dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
+A request the capture program makes also carries `urgency`, the one the daemon's outbox gives
+an owner-step notice to the architect; the requests saved here carry none, which the listener reads
+as `med`, and a test that sends one again sends none.
 
 The fixtures come from live listeners: every answer the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of

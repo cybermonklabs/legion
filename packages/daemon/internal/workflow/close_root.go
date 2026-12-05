@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -116,7 +115,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return nil, err
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
-		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
+		hold := heldBy(signOffChildInWorkflow, beneath)
 		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
 		return refusal.Refusal, nil
 	}

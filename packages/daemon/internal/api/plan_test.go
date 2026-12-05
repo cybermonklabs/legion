@@ -92,10 +92,12 @@ func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reason
 	}
 }
 
-// givenPlan is the fact a plan of one task a with steps records.
+// givenPlan is the fact a plan of one task a with steps records: read against issue's primary
+// document, dispatch://<issue>/spec, which the reference names, since the fake gives a document of
+// no slug and no role as its issue's primary one (statusRecorder.Approval).
 func givenPlan(issue string, generation uint64, by claim.Token, artifactID string, version int, steps ...plan.Step) intake.PlanGiven {
 	return intake.PlanGiven{Issue: issue, Generation: generation, GivenBy: by, Plan: plan.Plan{ArtifactID: artifactID, Version: version,
-		Tasks: []plan.Task{{ID: "a", Steps: steps, Text: "Do the change."}}}}
+		Tasks: []plan.Task{{ID: "a", Steps: steps, Text: "Do the change."}}}, Document: "dispatch://" + issue + "/spec"}
 }
 
 var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}

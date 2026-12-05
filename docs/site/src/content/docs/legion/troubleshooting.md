@@ -575,7 +575,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   `controller_told`): the root's status changed after a person approved its spec, so the approval
   queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
   the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
+  got a kept decision that says this in its fields (`not_queued`, `approval_seq`,
+  `status_change_seq`, `status`, `set_todo`). For a root the daemon does not record,
   `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
   that version or a later one after the decision, so the controller is not told of a decision the
@@ -800,12 +801,13 @@ constraint, as it files a clear defect.
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
 `tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
-notice names the program by its executable, with none of its arguments, and its pid, the memory
-it held, the pod's reading and the pod's limit. The controller's session and the pod's other
+notice names, as fields, what stopped the program (`cause: guard`), the program by its executable,
+with none of its arguments (`process`), its `pid`, the memory it held (`size`), the pod's reading
+(`pod_memory`) and the pod's limit (`limit`). The controller's session and the pod's other
 processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
-sends twice is still one notice. The notice's own reason tells the controller what to do: not to
-run the same program again unchanged, but to bound its output or send heavy work where the
-deployment's instructions say. An `eval` cell of the controller that answered
+sends twice is still one notice. The controller's prompt tells it what to do: not to run the same
+program again unchanged, but to bound its output or send heavy work where the deployment's
+instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution; completion is uncertain` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
@@ -1282,18 +1284,19 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     phase twice.
   - **`suspendedBy: operator`, otherwise:** deliver its phase's resume task. An operator's
     delivery resumes the claim and hands it the task. The task is the one the workflow gives a
-    worker resuming its phase, with the issue's title, key and phase as `legion state` shows them,
-    and it opens with its working copy line, which ends with a line break before the continue
-    line. An operator's delivery names no phase, so the daemon writes no working copy line into
-    it: write the line yourself. `<dir>` is the issue's workspace, where `<owner>/<repo>` is the
-    issue's repository: under tmux `<state_dir>/workspaces/<owner>/<repo>/<issue in lower case>`,
-    and under Kubernetes the pod's `/legion/workspaces/<owner>/<repo>/<issue in lower case>`. The
-    shell's `$'…'` quoting turns the `\n` into that line break; inside it, write each `'` of the
-    title or of `<dir>` as `\'`, and each `\` as `\\`:
+    worker resuming its phase, a `phase-resume` record of one field to a line: its kind, then the
+    issue's key, title and phase as `legion state` shows them, then its working copy, the issue's
+    branch and its workspace's directory. An operator's delivery names no phase, so the daemon
+    writes no working copy into it: write those two lines yourself. `<dir>` is the issue's
+    workspace, where `<owner>/<repo>` is the issue's repository: under tmux
+    `<state_dir>/workspaces/<owner>/<repo>/<issue in lower case>`, and under Kubernetes the pod's
+    `/legion/workspaces/<owner>/<repo>/<issue in lower case>`. The shell's `$'…'` quoting turns each
+    `\n` into a line break; inside it, write each `'` of the title or of `<dir>` as `\'`, and each
+    `\` as `\\`:
 
     ```sh
     legion claims deliver --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-12-implementer \
-      --task $'Working copy: branch legion/WIDGETS-12, directory <dir>.\nContinue <title>. Issue: WIDGETS-12. Phase: implementing. Resume the existing phase work.'
+      --task $'kind: phase-resume\nissue: WIDGETS-12\ntitle: <title>\nphase: implementing\nbranch: legion/WIDGETS-12\ndirectory: <dir>'
     ```
   - **`suspendedBy: controller`** (the project's controller suspended it through its `legion`
     tool): it is the controller's move, and it waits for the controller's `resume_agent`. Ask the
@@ -1817,26 +1820,28 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   A suspension that lands over a process the daemon had already found gone, as a fresh session
   over a dead role does, records the death in the runtime's words, not the suspension. The claim
   records it (the `ended_work` column of its row), and the first prompt the next process is sent
-  carries a sentence naming it: in front of the task the claim holds, or, for a claim that holds
-  none, alone
+  carries a `relaunch-note` naming it, a record of the `cause`, whether a turn was cut off
+  (`in_turn`, and `task_turn` where it was the task's turn), the background work that stopped
+  (`stopped`, `background`) and whether a report covers the last turn (`reported`): in front of
+  the task the claim holds, or, for a claim that holds none, alone
   in a delivery of the daemon's own (`supervise: the claim holds no task; a delivery of the
   daemon's own tells its agent what the relaunch ended`, whose id starts `relaunch:` and which a
   newer task replaces while no prompt of it is outstanding). That delivery is also given when the
   claim's held task is dropped at its send: the issue left the task's phase, the task is an ask
   an older daemon queued for an update round, or a root architect's held task names nothing any
   more. A root
-  architect's catch-up opens with the same sentence, and the daemon-launched controller reads it
-  in front of its start message. Every turn cut off is told that its subagents and background
-  jobs are gone. A process whose newest activity report is older than the start of its last
-  turn is told the background work that report named, and that the daemon has no report of what
-  that turn started. A process in no turn that has no report of its last turn (it left no report,
-  or only one older than that turn) is told that the daemon has no report of the background work
-  of its last turn, and so that every subagent and background job it started is gone. Nothing to
-  do; the agent checks what that work did before it repeats it.
+  architect's catch-up carries the same facts in its `relaunch` field, and the daemon-launched
+  controller reads the note in front of its start message. Every turn cut off is told that its
+  subagents and background jobs are gone. A process whose newest activity report is older than
+  the start of its last turn is told the background work that report named, and that the daemon
+  has no report of what that turn started. A process in no turn that has no report of its last
+  turn (it left no report, or only one older than that turn) is told that the daemon has no report
+  of the background work of its last turn, and so that every subagent and background job it
+  started is gone. Nothing to do; the agent checks what that work did before it repeats it.
 - **`supervise: a turn took the prompt that told the agent what its relaunch ended`** and
   **`supervise: a turn took the prompt that told the agent of the session its claim abandoned`**
   at Info, each with the `delivery`, mark the claim's record told. A record is told when a turn
-  confirms a prompt that carried its sentence, and never when Oh My Pi only acknowledges the
+  confirms a prompt that carried its note, and never when Oh My Pi only acknowledges the
   prompt, since it can acknowledge and then answer busy. Nothing to do.
 
 - **`supervise: the confirmation of the prompt that told the agent what became of its earlier
@@ -1847,7 +1852,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   that confirmed the task before the prompt's result came (while its send was in flight or it
   waited on its result), since only that result says the turn was
   the prompt's.
-  The record is untold again, and the next prompt carries the sentence.
+  The record is untold again, and the next prompt carries the note.
   Nothing to do.
 
 - **`supervise: the claim abandons its session, so the record of what the old session's process
@@ -1855,7 +1860,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   gone`** at Info is a fresh session: the claim's first task names the session it left behind,
   and the record of the old process's end is marked told with no prompt.
   A record written later, of the fresh session's own process, is told after the abandoned session's
-  sentence, in the same prompt.
+  note, in the same prompt.
   Nothing to do.
 
 - **`supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that
@@ -1903,11 +1908,15 @@ These arrive as messages on the Dispatch issue:
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
   daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
   task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
-- **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
-  conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
-  of the issue's current phase and the implementer, and judges none of them. Re-run a check that
-  failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
-  holds the merge under the base branch's own required checks.
+- **A red check.** Nothing moves for it. The daemon names each check that failed or was cancelled,
+  with the conclusion GitHub gave it, counts the checks that passed and names the `gh pr checks`
+  command that lists them, in one message each to the architect that owns the issue, the worker
+  of the issue's current phase and the implementer, and judges none of them. That message is `med`
+  for the worker that holds the issue's current phase, and `low` for each other reader, which
+  reads it at its next turn. Where no worker holds the phase (`admitted`, `accepting`, `held`,
+  `awaiting_person`), it is `med` for the architect. Re-run a check that failed on itself, have
+  the implementer fix code that is at fault, or leave it to GitHub, which holds the merge under
+  the base branch's own required checks.
 - **A review round that no review decides.** Legion's reviewer must approve the head or request
   changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
   for the decision. Only the review App or an account with write access to the repository decides a
@@ -2517,9 +2526,9 @@ or take its `legion` label off: the next attempt reads no log for it, and the li
 
 ## An architect is told `pull-request-missing`
 
-The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
-implementer completed at <commit>, and GitHub shows no open pull request on <owner>/<repo>
-legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue — made at its own start and after
+The notice names the issue (`issue`), the handoff commit (`handoff_commit`), the repository
+(`repo`), the branch (`branch`) and the implementer's role topic (`topic`), as fields of its
+record. The daemon's read of that issue — made at its own start and after
 every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
 open or merged pull request recorded and none GitHub lists open on its branch. That happens
 when the implementer's completion was applied without GitHub's answer (the read failed), or when
@@ -2532,13 +2541,13 @@ step. When the work should not go on, the architect decides the issue's phase as
 request closed without merging. The notice comes once per handoff commit, from whichever read
 finds it first.
 
-The same notice tells of a completion that waits on a pull request open at another head:
-`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
-legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
+The same notice tells of a completion that waits on a pull request open at another head: it
+also names that pull request (`pull_request`, `<owner>/<repo>#<n>`) and the head it is open at
+(`head`), and only this case carries those two fields. The
 daemon moves an issue on only on a pull request at the commit its implementer's completion
 reports, so a pull request that opens, reopens or is pushed at another head after that completion
 leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
+applied without GitHub's answer. The architect's prompt gives the way on for the two heads: where the
 pull request's head holds the completion's commit, the implementer stands on that head
 (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record that
 names it; where the completion's commit is newer, GitHub did not move the pull request onto the

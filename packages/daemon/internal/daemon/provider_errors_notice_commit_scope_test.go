@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -77,7 +78,8 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.providerErrorRunReached(supervise.Claim{Token: implementer, Project: token, Tree: "CAPTURE-7", Issue: "CAPTURE-7",
-		Role: claim.RoleImplementer, Generation: 1}, "three provider errors in a row")
+		Role: claim.RoleImplementer, Generation: 1}, texts.ProviderErrorsRecord{
+		NoticeHead: texts.NoticeHead{Kind: texts.ProviderErrors, Issue: "CAPTURE-7"}, Role: claim.RoleImplementer, Turns: 3, RetryEvery: "10m0s"})
 
 	testwait.Eventually(t, "the two provider-errors notices to commit and wake their lanes", func() bool {
 		mu.Lock()
@@ -104,7 +106,9 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 // which still holds its role, so the controller relays nothing for it either.
 func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testing.T) {
 	t.Parallel()
-	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
+	// The run is six turns on claude-opus-4-8 that ended in the provider's reasoning_extraction
+	// content filter, which answers no HTTP status.
+	const turns, model = 6, "claude-opus-4-8"
 	for _, tc := range []struct {
 		name      string
 		issue     string
@@ -143,8 +147,9 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
+			told := supervise.ProviderErrorsNotice(tc.issue, tc.role, turns, model, 0, "", false)
 			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
-				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
+				Issue: tc.issue, Role: tc.role, Generation: 1}, told)
 			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
@@ -167,7 +172,10 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 
 			_, delivered := publisher.snapshot()
-			want := record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: reason}
+			want, err := record.NoticeOf(told)
+			if err != nil {
+				t.Fatalf("the provider-errors notice of the run: %v", err)
+			}
 			byTopic := map[string]outboxPublish{}
 			for _, published := range delivered {
 				byTopic[published.topic] = published

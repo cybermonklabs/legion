@@ -155,12 +155,33 @@ func (k DriftKind) declaration() DriftDeclaration {
 	return DriftDeclaration{}
 }
 
-// DriftReason is one reason a pod has drifted: its kind, and the phrase an operator reads in a task
-// and in a log line.
+// DriftReason is one reason a pod has drifted: its kind, the item that names the part in a text
+// that tells the round (DriftItem), and the phrase an operator reads in a task and in a log line.
 type DriftReason struct {
 	Kind DriftKind
+	DriftItem
 	Text string
 }
+
+// MovedSetting is the drift of kind in the setting key, which its item names by its key alone,
+// with the text an operator reads.
+func MovedSetting(kind DriftKind, key, text string) DriftReason {
+	return DriftReason{Kind: kind, DriftItem: DriftItem{Key: key}, Text: text}
+}
+
+// SlotsDriftKey is the key of the item of a reason that a pod was built without a slot
+// (DriftItem.Key, of DriftRoles): the slots of the pod, its launchers, one for each slot, which a
+// round's ask names by this key alone. The Sandbox runtime's slotsDrift names a slot of the plan by
+// it, and internal/daemon's waitingStartDrift the slot of a start that waits on the pod
+// (PodLack.Slot), as both name a role the pod lacks by the key of DriftRoles.
+const SlotsDriftKey = "slots"
+
+// TaskBranchDriftKey is the key of the item of a reason that a pod was built without task-branch
+// adoption (DriftItem.Key, of DriftRoles): the pod's maker recorded a contract below the first one
+// whose shim adopts the working copy of a task's own branch, or none (IssuePodTaskBranches), so a
+// start on such a branch waits on the pod, and a round's ask names that by this key alone.
+// internal/daemon's waitingStartDrift names a start on a task's branch that waits on the pod by it.
+const TaskBranchDriftKey = "task_branch_adoption"
 
 // DriftReasons is every reason one read of a pod's drift gave.
 type DriftReasons []DriftReason
@@ -197,6 +218,20 @@ func (rs DriftReasons) Kinds() []DriftKind {
 		}
 	}
 	return kinds
+}
+
+// Items is each reason's item, in the order String writes the reasons (roundOrder), so an item
+// stands beside its reason in the round's record.
+func (rs DriftReasons) Items() []DriftItem {
+	if len(rs) == 0 {
+		return nil
+	}
+	order := roundOrder(rs.Marked())
+	items := make([]DriftItem, len(order))
+	for i, at := range order {
+		items[i] = rs[at].DriftItem
+	}
+	return items
 }
 
 // Texts is each reason's phrase, in order.

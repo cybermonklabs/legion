@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -91,13 +92,15 @@ type podUpdateSweep struct {
 }
 
 // podUpdateOpening is one opening of this daemon's own that the claims of its issue have not
-// recorded yet: the round it opened and the reasons its post carries, which a claim records when
-// its machine takes the post (supervise's openPodUpdate). The reasons are kept for the
-// controller's request (requestPodUpdate), which answers such an opening as the round open over
-// the issue's pod before any claim can say so.
+// recorded yet: the round it opened and the reasons and drift items its post carries, which a
+// claim records when its machine takes the post (supervise's openPodUpdate). A repost of the
+// opening carries both again, so every claim records one set of them (openPodUpdateUnderLimits).
+// The reasons are kept for the controller's request (requestPodUpdate) too, which answers such an
+// opening as the round open over the issue's pod before any claim can say so.
 type podUpdateOpening struct {
 	round   string
 	reasons string
+	drift   []runtime.DriftItem
 }
 
 // holds is whether a limit of the project holds this issue's opening back, and which limit, and
@@ -299,20 +302,20 @@ func (s *supervision) podUpdateOpenings(byIssue map[string][]supervise.Claim, pr
 }
 
 // recordPodUpdateOpening charges one opening that reached a worker to this sweep and to this
-// daemon's record of its own openings, with the reasons its post carries. The time written is
-// the sweep's own now, the one every opening of the sweep shares: the per-minute limit is a
-// budget for a sweep, not a gap between the openings inside one, and the sweep that follows
+// daemon's record of its own openings, with the reasons and drift items its post carries. The time
+// written is the sweep's own now, the one every opening of the sweep shares: the per-minute limit
+// is a budget for a sweep, not a gap between the openings inside one, and the sweep that follows
 // measures its gap from the sweep that opened rather than from whatever the openings' own
 // replacements took afterwards. An opening the controller asked for is charged the same way,
 // against a sweep read for that one request (requestPodUpdate).
-func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round, reasons string, now time.Time) {
+func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round, reasons string, drift []runtime.DriftItem, now time.Time) {
 	sweep.charge(issue)
 	s.podUpdateMu.Lock()
 	defer s.podUpdateMu.Unlock()
 	if s.podUpdateOpened == nil {
 		s.podUpdateOpened = map[string]podUpdateOpening{}
 	}
-	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons}
+	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons, drift: drift}
 	s.podUpdateOpenedAt = now
 }
 

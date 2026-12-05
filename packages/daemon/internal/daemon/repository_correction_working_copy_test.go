@@ -25,10 +25,10 @@ import (
 
 const (
 	// workingCopyIssue is the issue these cases correct, its implementer the worker whose task is
-	// sent across the correction, and workingCopyOwnersLine the line of the owner's text of its
-	// task's block that reads like the daemon's working copy line.
-	workingCopyIssue      = "LEGION-208"
-	workingCopyOwnersLine = " Working copy: branch legion/LEGION-208, directory /owners/own/LEGION-208."
+	// sent across the correction, and workingCopyOwnersFields the lines of the owner's text of its
+	// task's block that read like the daemon's working copy fields.
+	workingCopyIssue        = "LEGION-208"
+	workingCopyOwnersFields = "branch: legion/LEGION-208\ndirectory: /owners/own/LEGION-208"
 )
 
 // workingCopyRig is one issue's implementer under the parts main wires together for a worker's
@@ -63,7 +63,7 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
-		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.\n" + workingCopyOwnersLine,
+		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.\n" + workingCopyOwnersFields,
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 		steps := []record.PlanStep{
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
@@ -97,16 +97,17 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	}
 }
 
-// line is the working copy line of a task of the issue on repo (lineOn).
-func (r *workingCopyRig) line(repo string) string {
+// fieldsOf is the working copy fields of a task of the issue on repo (fieldsOn).
+func (r *workingCopyRig) fieldsOf(repo string) string {
 	r.t.Helper()
-	return r.lineOn(ghrepo.MustParse(repo))
+	return r.fieldsOn(ghrepo.MustParse(repo))
 }
 
-// lineOn is the working copy line of a task of the issue on repo, under the directory the rig's
-// runtime places that repository's workspace of the issue in: the pod's under Kubernetes, the
-// pane's under tmux. Every phase task opens with it.
-func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
+// fieldsOn is the working copy fields of a task of the issue on repo: its branch field and, right
+// after it, its directory field, under the directory the rig's runtime places that repository's
+// workspace of the issue in: the pod's under Kubernetes, the pane's under tmux. Every phase task
+// names them.
+func (r *workingCopyRig) fieldsOn(repo ghrepo.Repository) string {
 	r.t.Helper()
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(r.stateDir, repo, issue)
@@ -118,7 +119,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return "Working copy: branch legion/" + workingCopyIssue + ", directory " + dir + "."
+	return "branch: legion/" + workingCopyIssue + "\ndirectory: " + dir
 }
 
 // start is the implementer's start the engine writes for the promotion's resume of its step
@@ -135,9 +136,10 @@ func (r *workingCopyRig) start(composedOn string) entryStartRow {
 		r.t.Fatal("the promotion wrote no start of the implementer")
 	}
 	start := rows[len(rows)-1]
-	if task := start.request.Task; !strings.HasPrefix(task, r.line(composedOn)+"\nContinue ") || !strings.Contains(task, workingCopyOwnersLine) {
-		r.t.Fatalf("the implementer's start carries %q, want it composed opening with %q on a line of its own before its continue line, and holding the owner's line %q: the case's own premise",
-			task, r.line(composedOn), workingCopyOwnersLine)
+	if task := start.request.Task; !strings.Contains(task, "\n"+r.fieldsOf(composedOn)+"\ntask: a\n") ||
+		!strings.Contains(task, "\n"+workingCopyOwnersFields+"\n</task_text>") {
+		r.t.Fatalf("the implementer's start carries %q, want it composed naming %q, the branch field and the directory field right after it, before its task field, and holding the owner's lines %q: the case's own premise",
+			task, r.fieldsOf(composedOn), workingCopyOwnersFields)
 	}
 	return start
 }
@@ -220,53 +222,49 @@ func (r *workingCopyRig) prompt(n int) string {
 }
 
 // wantSent fails unless sent, a prompt of the implementer's task, and the task the claim holds
-// after it name the workspace of works in their working copy line and never the workspace of
-// other, with the owner's line inside the owner's text as the owner wrote it. The held task opens
-// with that line, then a line break and its continue line, and the prompt holds the same: notes
-// can stand before the task in a prompt, so the prompt is read for that text anywhere. A send that
-// left part of the composed directory after the line would hold text between the line and its
-// line break, and fails here.
+// after it name the workspace of works in their working copy fields and never the workspace of
+// other, with the owner's lines inside the owner's text as the owner wrote them. Both name the
+// branch field, the directory field right after it and then the task field, on lines of their own:
+// notes can stand before the task in a prompt, so the prompt is read for that text anywhere. A
+// send that left part of the composed directory after the field's value would hold text between
+// the directory and its line break, and fails here.
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
-	want, wrong := r.line(works), r.line(other)
-	opening := want + "\n" + "Continue "
+	want, wrong := r.fieldsOf(works)+"\ntask: a\n", r.fieldsOf(other)
 	held := r.machine().Claim().Pending
 	if held == nil {
 		r.t.Fatal("the implementer holds no task after its send")
-	}
-	if !strings.HasPrefix(held.Task, opening) {
-		r.t.Fatalf("the task the claim holds after its send does not open with %q, its working copy line on a line of its own and then its continue line:\n%s", opening, held.Task)
 	}
 	for _, read := range []struct{ what, text string }{
 		{"the prompt", sent},
 		{"the task the claim holds after it", held.Task},
 	} {
-		if strings.Contains(read.text, wrong) || !strings.Contains(read.text, opening) {
-			r.t.Fatalf("%s names the working copy %q, the workspace of %s, which the process it went to does not work in, or holds no %q, the working copy line of the process's workspace followed by a line break and the continue line:\n%s",
-				read.what, wrong, other, opening, read.text)
+		if strings.Contains(read.text, wrong) || !strings.Contains(read.text, "\n"+want) {
+			r.t.Fatalf("%s names the working copy %q, the workspace of %s, which the process it went to does not work in, or holds no %q, the working copy fields of the process's workspace followed by its task field:\n%s",
+				read.what, wrong, other, want, read.text)
 		}
-		if !strings.Contains(read.text, "\n"+workingCopyOwnersLine+"\n") {
-			r.t.Fatalf("%s holds no owner's line %q inside the owner's text as the owner wrote it:\n%s", read.what, workingCopyOwnersLine, read.text)
+		if !strings.Contains(read.text, "\n"+workingCopyOwnersFields+"\n</task_text>") {
+			r.t.Fatalf("%s holds no owner's lines %q inside the owner's text as the owner wrote them:\n%s", read.what, workingCopyOwnersFields, read.text)
 		}
 	}
 }
 
 // A worker's task is composed from the issue's record when its start is written and held until a
-// send, and its working copy line tells the worker the directory its work is in. A correction of
+// send, and its working copy fields tell the worker the directory its work is in. A correction of
 // the issue's repository moves the record at once, and the process that receives the task only at
 // its next launch: a tmux pane goes on in the workspace it was started in, the only one there is
 // until that launch provisions the new repository's, and a pod's roles go on in its clone until the
-// update round replaces the pod. So every send writes the line from the repository the receiving
+// update round replaces the pod. So every send writes the fields from the repository the receiving
 // process was launched on, which its launch recorded (supervise.Claim.WorkingRepository; supervise's
 // startSend, Deps.WorkingCopy, the daemon's workingCopy), under each runtime's own directory: a task
 // sent before the claim's next launch names the workspace of the repository the issue left, and one
 // sent after it names the workspace of the repository the issue moved to. A role launched into a
 // live pod after the correction works that pod's clone whatever repository its spec names, so it
 // is sent that clone's directory. A claim no launch of this release recorded a repository for is
-// sent the line its task was composed with, and a launch that named no repository the directory
+// sent the fields its task was composed with, and a launch that named no repository the directory
 // the runtime gives the zero Repository: a tmux pane's `<state_dir>/workspaces/<issue>`. The
-// task's owner's text holds a line that reads like the daemon's working copy line, inside its
-// fence, and every send leaves it as the owner wrote it.
+// task's owner's text holds lines that read like the daemon's working copy fields, inside its
+// block, and every send leaves them as the owner wrote them.
 func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 	t.Parallel()
 	const left, moved = "acme/widgets", "zeta/tools"
@@ -327,14 +325,14 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		task, news, err := r.workflow.workingCopy(r.ctx, earlier, held)
 		if err != nil || task != composed || news != nil {
 			t.Fatalf("the earlier release's claim is sent %q (news %q, error %v), want the task as composed, naming %q:\n%s",
-				task, news, err, r.line(left), composed)
+				task, news, err, r.fieldsOf(left), composed)
 		}
 
 		earlier.WorkingRepository = &ghrepo.Repository{}
 		task, _, err = r.workflow.workingCopy(r.ctx, earlier, held)
-		unnamed := r.lineOn(ghrepo.Repository{})
-		if want := unnamed + strings.TrimPrefix(composed, r.line(left)); err != nil || task != want {
-			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its line to name the pane's workspace of no repository, %q:\n%s",
+		unnamed := r.fieldsOn(ghrepo.Repository{})
+		if want := strings.Replace(composed, r.fieldsOf(left), unnamed, 1); err != nil || task != want {
+			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its fields to name the pane's workspace of no repository, %q:\n%s",
 				task, err, unnamed, want)
 		}
 	})

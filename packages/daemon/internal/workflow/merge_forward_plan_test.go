@@ -20,12 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
-
-// mergeOnChecks is the words that send the merger to merge the head a merge forward left once the
-// checks the repository requires pass, with no new review, in the landed
-// message (record.MergeForwardMessage) and in its task (task).
-const mergeOnChecks = "once the checks that the repository requires pass"
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
 // are steps, with task a running at the place of at (the step whose role runs as at, its retro or
@@ -159,9 +155,14 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if want := []string{"merger landed"}; !reflect.DeepEqual(toldWho(got), want) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
+				// The record is built as the outbox builds it at delivery: with the repository of the
+				// pull request as the record holds it (the daemon's mergeForwardMessage). The head the
+				// merger merges once the checks the repository requires pass is the landed record's
+				// landed field, as it is the task's landed field below; that it needs no new review is
+				// the merger's prompt's.
 				recorded := recordedPR(t, pool, "LEGION-208")
-				if told := got[0].Message("LEGION-208", recorded.Repo); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
-					t.Fatalf("the merger was told %q, want it to merge the new head %s, with no wait for an approval", told, mergeOnChecks)
+				if landed, ok := got[0].Record("LEGION-208", recorded.Repo).(texts.MergeForwardLandedRecord); !ok || landed.Landed != forwardHead {
+					t.Fatalf("the merger was told %+v, want the landed record that names the new head %s (landed)", got[0].Record("LEGION-208", recorded.Repo), forwardHead)
 				}
 				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
 					t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
@@ -192,8 +193,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 				}
-				if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" "+mergeOnChecks) || strings.Contains(task, "approval") {
-					t.Fatalf("the merger's task reads %q, want it to merge head %s %s, with no wait for an approval", task, forwardHead, mergeOnChecks)
+				task := startTask(t, pool, claim.RoleMerger)
+				if fields := readTaskOf(t, task).fields; task == "" || fields["merged_forward"] != "main" || fields["landed"] != forwardHead {
+					t.Fatalf("the merger's task reads %q, want the base the merge brought forward (merged_forward) and the head it left (landed) %s", task, forwardHead)
 				}
 			})
 		})
@@ -448,8 +450,8 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 			if told := capNotices(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("the architect has %d checks-red notices, want one", told)
 			}
-			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-				t.Fatalf("the checks-red notice names phase %q with reason %q, want merging and the merger asked", named, reason)
+			if red := checksRedNotice(t, pool); red.Phase != phase.Merging || red.Asked != claim.RoleMerger || red.ConflictsWith != "main" {
+				t.Fatalf("the checks-red notice names phase %q, asked %q and base %q, want merging, the merger asked and main", red.Phase, red.Asked, red.ConflictsWith)
 			}
 		})
 	}
@@ -511,7 +513,7 @@ func TestAPlannerAfterTheImplementerIsReadForAConflictAndAskedTheMerge(t *testin
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("merge-forward messages %+v, want %+v: the planning after the implementer asks again and holds the planner", got, want)
 		}
-		if _, stays := checksRedNotice(t, pool); stays != phase.Planning {
+		if stays := checksRedNotice(t, pool).Phase; stays != phase.Planning {
 			t.Fatalf("the checks-red notice names %s, want planning, the phase the issue stays in", stays)
 		}
 	})

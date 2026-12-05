@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // closeView is one reading of what a merged issue's close waits for: the facts the predicate
@@ -412,26 +413,29 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.askCloseRead(ctx, tx, issue); err != nil {
 		return err
 	}
-	number := issue.Merge.Number
+	repo, number := issue.Merge.Repo, issue.Merge.Number
 	if pr != nil {
-		number = pr.Number
+		repo, number = pr.Repo, pr.Number
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
 		"pullRequest", number, "beneath", view.wait.Beneath)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: closeWaitsReason(issue, number, view.wait)})
+	return e.notice(ctx, tx, issue.Key, CloseWaitsEntered(issue.Key, texts.PullRequestRef(repo, number), view.wait.Beneath))
 }
 
-// closeWaitsReason is the close-waits notice of an entry into verifying: the merge, that the issue
-// waits there with the status testing, each issue beneath it the close waits for, and where the
-// wait is read.
-func closeWaitsReason(issue record.Issue, number int, wait record.CloseWait) string {
-	reason := fmt.Sprintf("Pull request #%d of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", number, issue.Key, issue.Key)
-	if len(wait.Beneath) > 0 {
-		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
-	} else {
-		reason += " "
-	}
-	return reason + "Read what the close waits for in close-wait.md and in legion state."
+// CloseWaitsEntered is the close-waits notice of an entry into verifying (texts.CloseWaitsRecord):
+// the pull request that merged (pullRequest, owner/name#n), the status the issue waits with
+// (record's VerifyingStatus, testing), and each issue beneath it the close also waits for.
+func CloseWaitsEntered(issue, pullRequest string, beneath []string) texts.CloseWaitsRecord {
+	return texts.CloseWaitsRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaits, Issue: issue}, PullRequest: pullRequest,
+		Status: PhaseStatus(phase.Verifying), WaitingFor: beneath}
+}
+
+// CloseWaitsSetBack is the close-waits notice of an architect's done on issue, a merged child,
+// that the daemon set back (architectsDoneSetBack, texts.CloseWaitsRecord.SetBack): the session
+// that wrote it where that session holds no architect claim of the tree (session, "" where the
+// notice goes to that architect's own issue).
+func CloseWaitsSetBack(issue, session string) texts.CloseWaitsRecord {
+	return texts.CloseWaitsRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaits, Issue: issue}, SetBack: record.DoneStatus, Session: session}
 }
 
 // bulleted is items one to a line, each after a dash, so a notice that names many items keeps each
@@ -582,8 +586,13 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
 	e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
 		"check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-	return e.startLook(ctx, tx, issue, check, wakeResult, fmt.Sprintf("%s, recorded after the check closed as not run", fact.Check), true)
+	return e.startLook(ctx, tx, issue, check, wakeResult, fact.Check+resultAfterNotRun, true)
 }
+
+// resultAfterNotRun ends the detail of a look a result woke after the check closed as not run
+// (lookAfterNotRun), after the check's block id: the record's last wake keeps the whole detail,
+// and the look's task names the check alone (CheckLook's result_of).
+const resultAfterNotRun = ", recorded after the check closed as not run"
 
 // lookAfterNotRunRead opens one more look of issue's production check, the last, where the check
 // of the issue's generation and newest merge closed not_run, no look is open, and read, a read
@@ -631,7 +640,7 @@ func (e *Engine) lookAfterNotRunRead(ctx context.Context, tx pgx.Tx, issue recor
 // which waits in verifying, where the check closed as not run or a check still has no pass in the
 // newest read: each such check with its answer and reason, and the check's outcome (D5, D6).
 func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) error {
-	var without []string
+	var without []texts.CheckAnswer
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -641,7 +650,7 @@ func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
 			for _, block := range answer.Results.Checks {
 				if block.PassStands.Answer != dispatch.PassStandsYes {
-					without = append(without, fmt.Sprintf("%s (%s)", block.BlockID, strings.Trim(block.PassStands.Answer+", "+block.PassStands.Reason, ", ")))
+					without = append(without, texts.CheckAnswer{Check: block.BlockID, Answer: block.PassStands.Answer, Reason: block.PassStands.Reason})
 				}
 			}
 		}
@@ -649,14 +658,27 @@ func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.
 	if check.Outcome != record.CheckNotRun && len(without) == 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("The production check of %s closed as %s, at generation %d and merge commit %s.", issue.Key, check.Outcome, check.Generation, check.MergeSHA)
-	if len(without) > 0 {
-		reason += " These checks have no pass:" + bulleted(without) + "\n"
-	} else {
-		reason += " "
+	return e.notice(ctx, tx, issue.Key, ProductionClosedNoResult(issue.Key, check, without))
+}
+
+// ProductionClosedNoResult is the close-wait-no-result notice of issue at the close of its
+// production check (closeWaitNoResult, texts.CloseWaitNoResultRecord): how the check closed, its
+// generation and its merge commit, and each check with no pass in the newest read (without).
+func ProductionClosedNoResult(issue string, check record.ProductionCheck, without []texts.CheckAnswer) texts.CloseWaitNoResultRecord {
+	return texts.CloseWaitNoResultRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitNoResult, Issue: issue},
+		Outcome: string(check.Outcome), Generation: check.Generation, MergeCommit: check.MergeSHA, NoPass: without}
+}
+
+// NoCheckRoleNoResult is the close-wait-no-result notice of issue under `production_check: off`
+// at the first read that counts after the entry (tellAtOnce, texts.CloseWaitNoResultRecord
+// .NoCheckRole): each check of the stored wait with no pass.
+func NoCheckRoleNoResult(issue string, checks []record.WaitCheck) texts.CloseWaitNoResultRecord {
+	without := make([]texts.CheckAnswer, 0, len(checks))
+	for _, check := range checks {
+		without = append(without, texts.CheckAnswer{Check: check.ID, Answer: check.Answer, Reason: check.Reason})
 	}
-	reason += fmt.Sprintf("%s stays open in verifying. Read what its close waits for in close-wait.md.", issue.Key)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: reason})
+	return texts.CloseWaitNoResultRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitNoResult, Issue: issue},
+		NoCheckRole: true, NoPass: without}
 }
 
 // askAncestorsRead queues a read of the checks of each issue above issue that stands in
@@ -801,46 +823,50 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		switch {
 		case check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonFail:
-			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "check-failed", Role: claim.RoleArchitect,
-				Reason: checkFailedReason(issue, check.ID, wait)}); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, CheckFailedNotice(issue.Key, check.ID, wait)); err != nil {
 				return err
 			}
 		case check.Answer == dispatch.PassStandsUnknown && check.Reason == dispatch.PassStandsReasonPassAndFail:
-			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "check-unknown", Role: claim.RoleArchitect,
-				Reason: fmt.Sprintf("Check %s of %s has a pass and a fail at one commit. Dispatch counts no pass of it, and no later pass at that commit ends it.", check.ID, issue.Key)}); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, CheckUnknownNotice(issue.Key, check.ID)); err != nil {
 				return err
 			}
 		}
 	}
 	if e.checkRole() == "" && old.Unread != nil && stored.Unread == nil && len(stored.Checks) > 0 {
-		var ids []string
-		for _, check := range stored.Checks {
-			ids = append(ids, fmt.Sprintf("%s (%s)", check.ID, strings.Trim(check.Answer+", "+check.Reason, ", ")))
-		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"No role of this project runs a check after the merge of %s. These checks have no pass:%s\nHave an eligible agent run each check and record its result.",
-			issue.Key, bulleted(ids))}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, NoCheckRoleNoResult(issue.Key, stored.Checks)); err != nil {
 			return err
 		}
 	}
 	if stored.Unapproved != nil && (old.Unapproved == nil || !slices.Equal(old.Unapproved.Checks, stored.Unapproved.Checks)) {
-		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-unapproved", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("These checks of %s changed since the approved Verification document:%s\nA person must approve its current version before %s closes.",
-				issue.Key, bulleted(stored.Unapproved.Checks), issue.Key)})
+		return e.notice(ctx, tx, issue.Key, ChecksUnapprovedNotice(issue.Key, stored.Unapproved.Checks))
 	}
 	return nil
 }
 
-// checkFailedReason is the check-failed notice of a check Dispatch computes as failed: the check,
-// its deciding result and the commit it was recorded at, as the newest read answers them (wait).
-func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) string {
+// CheckFailedNotice is the check-failed notice of check, which Dispatch computes as failed after
+// issue's merge (texts.CheckFailedRecord): the check, and its deciding result and the commit it was
+// recorded at where the newest read (wait) names them.
+func CheckFailedNotice(issue, check string, wait record.CloseWait) texts.CheckFailedRecord {
+	notice := texts.CheckFailedRecord{NoticeHead: texts.NoticeHead{Kind: texts.CheckFailed, Issue: issue}, Check: check}
 	for _, failed := range wait.Checks {
 		if failed.Check == check && failed.Result != "" {
-			return fmt.Sprintf("Dispatch computes check %s of %s as failed after its merge. Its deciding result is %s, at commit %s.",
-				check, issue.Key, failed.Result, failed.Commit)
+			notice.Result, notice.Commit = failed.Result, failed.Commit
+			break
 		}
 	}
-	return fmt.Sprintf("Dispatch computes check %s of %s as failed after its merge. Read its deciding result with dispatch results %s.", check, issue.Key, issue.Key)
+	return notice
+}
+
+// CheckUnknownNotice is the check-unknown notice of check, which has a pass and a fail at one
+// commit (texts.CheckUnknownRecord).
+func CheckUnknownNotice(issue, check string) texts.CheckUnknownRecord {
+	return texts.CheckUnknownRecord{NoticeHead: texts.NoticeHead{Kind: texts.CheckUnknown, Issue: issue}, Check: check}
+}
+
+// ChecksUnapprovedNotice is the checks-unapproved notice of the checks of issue that changed since
+// the approved Verification document (texts.ChecksUnapprovedRecord).
+func ChecksUnapprovedNotice(issue string, checks []string) texts.ChecksUnapprovedRecord {
+	return texts.ChecksUnapprovedRecord{NoticeHead: texts.NoticeHead{Kind: texts.ChecksUnapproved, Issue: issue}, Checks: checks}
 }
 
 // closeOnChecks closes issue, which waits in verifying for nothing any more (judgeClose): the
@@ -929,7 +955,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
+	return e.notice(ctx, tx, issue.Key, ChildClosedNotice(issue.Key, texts.LeftBehind{}))
 }
 
 // judgeEachVerifying reads again and judges the close of each live issue of the project in
@@ -993,12 +1019,11 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if err != nil {
 			return err
 		}
-		terms := standingTerms(*issue, stored, lingers)
-		if len(terms) == 0 {
+		standing, ok := CloseWaitStandingNotice(issue.Key, stored, lingers)
+		if !ok {
 			continue
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-standing", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("%s still waits in verifying for its close. Each term that holds it:", issue.Key) + bulleted(terms) + "\nRead the whole wait in close-wait.md."}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, standing); err != nil {
 			return err
 		}
 		toldAt := now
@@ -1010,47 +1035,74 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 	return nil
 }
 
-// standingTerms is one sentence for each term of stored, the issue's stored wait, that holds its
-// close, with its cause and since when it stands (D11): the read that does not count, the checks
-// changed without approval, each issue beneath and each open child, each check without a pass,
-// the production check where it holds the close with its way out, each reported reason, and a
-// reason that waits in a tree that does not run.
-func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) []string {
-	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
-	var terms []string
+// CloseWaitStandingNotice is the close-wait-standing notice of issue (texts.CloseWaitStandingRecord):
+// each term of stored, the issue's stored wait, that holds its close, with its cause and since when
+// it stands (D11): the read that does not count, the checks changed without approval, each issue
+// beneath and each open child, each check without a pass, the production check where it holds the
+// close, each reason (its text by its author, reasonAuthor, cut at reasonsBound with the count of
+// the rest), and, where a reason waits, that the tree does not run (lingers). It answers false
+// where no term holds the close.
+func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers bool) (texts.CloseWaitStandingRecord, bool) {
+	notice := texts.CloseWaitStandingRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitStanding, Issue: issue},
+		TreeLingers: lingers && len(stored.Defects) > 0}
 	if unread := stored.Unread; unread != nil {
-		terms = append(terms, fmt.Sprintf("Its checks are unread since %s: %s.", since(unread.Since), unread.Cause))
+		notice.Unread = &texts.WaitUnread{Since: unread.Since.UTC(), Cause: unread.Cause}
 	}
 	if unapproved := stored.Unapproved; unapproved != nil {
-		terms = append(terms, fmt.Sprintf("Since %s these checks changed without a person's approval: %s.", since(unapproved.Since), strings.Join(unapproved.Checks, ", ")))
+		notice.Unapproved = &texts.WaitUnapproved{Since: unapproved.Since.UTC(), Checks: unapproved.Checks}
 	}
-	for _, beneath := range stored.Beneath {
-		terms = append(terms, fmt.Sprintf("%s beneath it is in the workflow at %s since %s.", beneath.Key, beneath.Status, since(beneath.Since)))
-	}
-	for _, child := range stored.OpenChildren {
-		terms = append(terms, fmt.Sprintf("Its child %s is open in Dispatch at %s since %s.", child.Key, child.Status, since(child.Since)))
-	}
+	notice.Beneath, notice.OpenChildren = standingIssues(stored.Beneath), standingIssues(stored.OpenChildren)
 	for _, check := range stored.Checks {
-		terms = append(terms, fmt.Sprintf("Check %s has no pass since %s: %s.", check.ID, since(check.Since), strings.Trim(check.Answer+", "+check.Reason, ", ")))
+		notice.NoPass = append(notice.NoPass, texts.CheckAnswer{Check: check.ID, Answer: check.Answer, Reason: check.Reason, Since: check.Since.UTC()})
 	}
 	if production := stored.Production; production != nil {
-		state := production.State
-		switch {
-		case production.Outcome != "":
-			state = "closed as " + string(production.Outcome)
-		case production.NextLookAt != nil:
-			state = "open, its next look at " + since(*production.NextLookAt)
+		notice.Production = &texts.WaitProduction{Generation: production.Generation, MergeCommit: production.MergeSHA,
+			State: production.State, Outcome: string(production.Outcome), Since: production.Since.UTC()}
+		if production.NextLookAt != nil {
+			notice.Production.NextLookAt = production.NextLookAt.UTC()
 		}
-		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.MergeSHA, state, since(production.Since)),
-			"Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.")
 	}
-	for _, defect := range stored.Defects {
-		terms = append(terms, fmt.Sprintf("Reason %d waits since %s: %s.", defect.ID, since(defect.Since), defect.Text))
+	withText := 0
+	for _, reason := range stored.Defects {
+		if reason.Text != "" {
+			withText++
+		}
 	}
-	if lingers && len(stored.Defects) > 0 {
-		terms = append(terms, fmt.Sprintf("The tree of %s does not run while its root lingers, so no next change starts.", issue.Key))
+	bound := reasonsBound(withText)
+	if len(stored.Defects) > 0 {
+		notice.Reasons = make([]texts.NoticeReason, 0, len(stored.Defects))
 	}
-	return terms
+	for i, reason := range stored.Defects {
+		text, rest := texts.Bound(reason.Text, bound)
+		notice.Reasons = append(notice.Reasons, texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind),
+			Text: text, Check: reason.Check, Since: reason.Since.UTC()})
+		if reason.Text == "" {
+			continue
+		}
+		if notice.Words == nil {
+			notice.Words = map[string]texts.WordsMeta{}
+		}
+		meta := texts.WordsMeta{By: reasonAuthor(record.Defect{Role: reason.Role}), Rest: rest}
+		if !reason.Since.IsZero() {
+			meta.At = reason.Since.UTC()
+		}
+		notice.Words["reasons["+strconv.Itoa(i)+"].text"] = meta
+	}
+	held := notice.Unread != nil || notice.Unapproved != nil || len(notice.Beneath) > 0 || len(notice.OpenChildren) > 0 ||
+		len(notice.NoPass) > 0 || notice.Production != nil || len(notice.Reasons) > 0
+	return notice, held
+}
+
+// standingIssues is each issue of a stored wait as close-wait-standing names it, nil for none.
+func standingIssues(issues []record.WaitIssue) []texts.WaitIssue {
+	if len(issues) == 0 {
+		return nil
+	}
+	named := make([]texts.WaitIssue, 0, len(issues))
+	for _, issue := range issues {
+		named = append(named, texts.WaitIssue{Key: issue.Key, Status: issue.Status, Since: issue.Since.UTC()})
+	}
+	return named
 }
 
 // waitedFor is what a person's done on an issue in verifying closed past: each item of its stored
@@ -1176,12 +1228,11 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 	if err != nil {
 		return err
 	}
-	told, set := issue.Key, fmt.Sprintf("Session %s set %s to done, and the daemon set it back.", session, issue.Key)
+	told, wrote := issue.Key, session
 	if held {
-		told, set = writer, fmt.Sprintf("The daemon set your done on %s back.", issue.Key)
+		told, wrote = writer, ""
 	}
-	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-		Reason: set + " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."}); err != nil {
+	if err := e.notice(ctx, tx, told, CloseWaitsSetBack(issue.Key, wrote)); err != nil {
 		return err
 	}
 	return e.judgeClose(ctx, tx, *issue)

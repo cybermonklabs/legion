@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -246,25 +247,34 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		if gate := specGateOf(t, h); gate == nil || !record.GateOpen(*gate) || !record.ToldStanding(*gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 1 {
 			t.Fatalf("the spec step = %+v, want it open at version 2 on the approval of version 1", gate)
 		}
-		const named = "a person approved version 1 of its spec document (" + hashGateDocument + "), which Dispatch reports current for version 2,"
-		var bodies []string
+		var messages []record.RoleMessage
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, `select payload->>'body' from outbox where kind = 'role_message' order by id`)
+			rows, err := tx.Query(ctx, `select payload from outbox where kind = 'role_message' order by id`)
 			if err != nil {
 				return err
 			}
-			bodies, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			messages, err = pgx.CollectRows(rows, pgx.RowTo[record.RoleMessage])
 			return err
 		}); err != nil {
 			t.Fatalf("read the role messages: %v", err)
 		}
 		// The registration of version 2 at a row that held nothing told the gate closed; the
 		// opening the digest gives is told after it.
-		opened := slices.DeleteFunc(slices.Clone(bodies), func(body string) bool { return !strings.HasPrefix(body, "The design gate of LEGION-208 opened") })
-		if len(opened) == 0 || slices.ContainsFunc(opened, func(body string) bool {
-			return !strings.Contains(body, named) || strings.Contains(body, "approved version 2")
+		var opened []*texts.GateMovedRecord
+		for _, message := range messages {
+			rec, err := message.Record()
+			if err != nil {
+				t.Fatalf("decode the role message %+v: %v", message, err)
+			}
+			if moved, ok := rec.(*texts.GateMovedRecord); ok && moved.Gate == texts.GateOpened {
+				opened = append(opened, moved)
+			}
+		}
+		if len(opened) == 0 || slices.ContainsFunc(opened, func(moved *texts.GateMovedRecord) bool {
+			return moved.Step != string(record.DesignStepSpec) || moved.Artifact != hashGateDocument || moved.Version != 2 || moved.ApprovedVersion != 1
 		}) {
-			t.Fatalf("the role messages = %q, want the opening's each to say %q and none an approval of version 2", bodies, named)
+			t.Fatalf("the opened messages = %+v, want each to name the approval of version 1 of the spec document %s, which Dispatch reports current for version 2",
+				opened, hashGateDocument)
 		}
 	})
 

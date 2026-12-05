@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
+)
+
+// The two documents of the gated steps as a resume record names them (stepRef): the Verification
+// document of the criteria step and the primary document of the spec step.
+const (
+	resumeVerification = `"dispatch://LEGION-208/artifact/verification-md"`
+	resumeSpec         = `"dispatch://LEGION-208/spec"`
 )
 
 // The documents of the steps these tests gate. gateDoc is the root's primary document, which the
@@ -419,9 +428,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			waitDoc: gateDoc,
 			answer:  stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 8}),
 			by:      record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{"Your primary document version 4 on LEGION-208 was approved.",
-				"Your Verification document is approved at version 5 and the design gate is open", DesignApprovedWake},
-			not: []string{"no longer stands", "Verification document version 4"},
+			want: []string{"act: approved", "act_document: " + resumeSpec, "version: 4", "document: " + resumeVerification, "document_version: 5", "gate_open: true",
+				texts.DesignApprovedWake},
+			not: []string{"approval_ended:"},
 		},
 		{
 			name:    "the primary document approved first, the Verification document's approval opens the last closed step",
@@ -429,9 +438,8 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			waitDoc: criteriaDoc,
 			answer:  stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 8}),
 			by:      record.AnsweredByApproval, reviewed: record.DesignStepCriteria, reviewedDoc: criteriaDoc, reviewedAt: 5,
-			want: []string{"Your Verification document version 5 on LEGION-208 was approved.",
-				"Your Verification document is approved at version 5 and the design gate is open", DesignApprovedWake},
-			not: []string{"no longer stands"},
+			want: []string{"act: approved", "document: " + resumeVerification, "version: 5", "document_version: 5", "gate_open: true", texts.DesignApprovedWake},
+			not:  []string{"approval_ended:", "act_document:"},
 		},
 		{
 			name:    "a wait on the Verification document, answered by the primary document's approval a registration carries",
@@ -439,8 +447,8 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			answer: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4,
 				ApprovedMark: record.EventMark{Seq: 9}, Since: record.EventMark{Seq: 9}},
 			by: record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{"Your primary document version 4 on LEGION-208 was approved.", "Your Verification document is not approved at version 5"},
-			not:  []string{"no longer stands", "Verification document version 4", DesignApprovedWake},
+			want: []string{"act: approved", "act_document: " + resumeSpec, "version: 4", "document: " + resumeVerification, "document_version: 5", "gate_open: false"},
+			not:  []string{"approval_ended:", texts.DesignApprovedWake},
 		},
 		{
 			// The criteria step is still closed, so it is the step in question, and the registration
@@ -454,9 +462,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 				ApprovedMark: record.EventMark{Seq: 9}, Since: record.EventMark{Seq: 9}},
 			after: []intake.Fact{intake.GateRegistered{Issue: gatedRoot, ArtifactID: "artifact-other", Version: 1, Since: record.EventMark{Seq: 10}}},
 			by:    record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4, superseded: true,
-			want: []string{"Your primary document version 4 on LEGION-208 was approved. That approval no longer stands: " +
-				"another document, artifact-other, is now registered as your primary document.", "Your Verification document is not approved at version 5"},
-			not: []string{"Your Verification document version 4", "artifact-criteria", "a later changes request", DesignApprovedWake},
+			want: []string{"act: approved", "act_document: " + resumeSpec, "version: 4", "approval_ended: other_document", "other_document: artifact-other",
+				"document: " + resumeVerification, "document_version: 5", "gate_open: false"},
+			not: []string{"later_changes_version:", texts.DesignApprovedWake},
 		},
 		{
 			name:    "a wait on the primary document, answered by the Verification document's approval a registration carries",
@@ -465,8 +473,8 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			answer: intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 6,
 				ApprovedVersion: 6, ApprovedMark: record.EventMark{Seq: 9}, Since: record.EventMark{Seq: 9}},
 			by: record.AnsweredByApproval, reviewed: record.DesignStepCriteria, reviewedDoc: criteriaDoc, reviewedAt: 6,
-			want: []string{"Your Verification document version 6 on LEGION-208 was approved.", "Your primary document is not approved at version 4"},
-			not:  []string{"no longer stands", "primary document version 6", DesignApprovedWake},
+			want: []string{"act: approved", "document: " + resumeSpec, "act_document: " + resumeVerification, "version: 6", "document_version: 4", "gate_open: false"},
+			not:  []string{"approval_ended:", texts.DesignApprovedWake},
 		},
 		{
 			// The Verification document's approval of version 5 stands below its version 6, so the
@@ -481,9 +489,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			answer: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ChangesRequestedVersion: 4,
 				ChangesReason: "name the rollback path", ChangesRequestedMark: record.EventMark{Seq: 10}, Since: record.EventMark{Seq: 10}},
 			by: record.AnsweredByChanges, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{`A person requested changes to your primary document on LEGION-208 at version 4: "name the rollback path"`,
-				"revise the primary document as they ask", "Your Verification document is not approved at version 6"},
-			not: []string{"asks for no revision now", "changes to your Verification document"},
+			want: []string{"act: changes_requested", "document: " + resumeVerification, "act_document: " + resumeSpec, "version: 4", "document_version: 6",
+				"gate_open: false", "<reason>", "name the rollback path"},
+			not: []string{"later_approval:"},
 		},
 		{
 			// Both steps are closed, so the step in question is criteria; the person's approval of
@@ -492,8 +500,8 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			question: true,
 			answer:   stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 10}),
 			by:       record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{"Your primary document version 4 on LEGION-208 was approved.", "Your Verification document is not approved at version 5"},
-			not:  []string{"no longer stands", "Verification document version 4", DesignApprovedWake},
+			want: []string{"act: approved", "act_document: " + resumeSpec, "version: 4", "document: " + resumeVerification, "document_version: 5", "gate_open: false"},
+			not:  []string{"approval_ended:", texts.DesignApprovedWake},
 		},
 		{
 			// The Verification document's approval of version 5 stands below its version 6, so the
@@ -505,9 +513,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			answer: intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 4,
 				Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 10}},
 			by: record.AnsweredByChanges, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{`A person requested changes to your primary document on LEGION-208 at version 4: "name the rollback path"`,
-				"revise the primary document as they ask", "Your Verification document is not approved at version 6"},
-			not: []string{"asks for no revision now", "changes to your Verification document"},
+			want: []string{"act: changes_requested", "act_document: " + resumeSpec, "version: 4", "document: " + resumeVerification, "document_version: 6",
+				"gate_open: false", "<reason>", "name the rollback path"},
+			not: []string{"later_approval:"},
 		},
 		{
 			// A newer version of the primary document answers the wait on it; the person's changes
@@ -521,9 +529,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			after: []intake.Fact{intake.DispatchArtifact{Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactChangesRequested,
 				Version: 5, Reason: "tighten the checks", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 9}}},
 			by: record.AnsweredByVersion, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc,
-			want: []string{"A newer version of your primary document on LEGION-208, version 5, handed the approval request back to you.",
-				"Your Verification document is not approved at version 5"},
-			not: []string{"newer version of your Verification document", DesignApprovedWake},
+			want: []string{"act: version", "act_document: " + resumeSpec, "version: 5", "document: " + resumeVerification, "document_version: 5", "gate_open: false",
+				"request_open: true"},
+			not: []string{texts.DesignApprovedWake},
 		},
 		{
 			// INFRA-3136 R29: the architect registers another document on the spec step after the
@@ -536,9 +544,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			answer:  stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 8}),
 			after:   []intake.Fact{intake.GateRegistered{Issue: gatedRoot, ArtifactID: "artifact-other", Version: 1, Since: record.EventMark{Seq: 9}}},
 			by:      record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4, superseded: true,
-			want: []string{"Your primary document version 4 on LEGION-208 was approved. That approval no longer stands: " +
-				"another document, artifact-other, is now registered as your primary document.", "Your primary document is not approved at version 1"},
-			not: []string{"a later changes request", "a later approval", DesignApprovedWake},
+			want: []string{"act: approved", "document: " + resumeSpec, "version: 4", "approval_ended: other_document", "other_document: artifact-other",
+				"document_version: 1", "gate_open: false"},
+			not: []string{"later_changes_version:", "later_approval:", texts.DesignApprovedWake},
 		},
 		{
 			// INFRA-3136 R29: the same registration after the person's changes request of the
@@ -551,10 +559,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 				Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 8}},
 			after: []intake.Fact{intake.GateRegistered{Issue: gatedRoot, ArtifactID: "artifact-other", Version: 1, Since: record.EventMark{Seq: 9}}},
 			by:    record.AnsweredByChanges, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
-			want: []string{`A person requested changes to your primary document on LEGION-208 at version 4: "name the rollback path"`,
-				"The review was of a document since replaced: another document, artifact-other, is now registered as your primary document.",
-				"Your primary document is not approved at version 1"},
-			not: []string{"asks for no revision now"},
+			want: []string{"act: changes_requested", "document: " + resumeSpec, "version: 4", "other_document: artifact-other", "document_version: 1", "gate_open: false",
+				"<reason>", "name the rollback path"},
+			not: []string{"approval_ended:", "later_approval:"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -625,14 +632,16 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 					t.Fatalf("SupersedingApproval(the %s gate, %+v) = %+v, want it superseded: %t", tc.reviewed, review, superseded, tc.superseded)
 				}
 			}
+			// Each want is a line of the resume record, and each not the start of a line it holds none
+			// of.
 			for _, want := range tc.want {
-				if !strings.Contains(task, want) {
-					t.Errorf("resume task %q, want it to name %q", task, want)
+				if !hasLine(task, want) {
+					t.Errorf("resume task %q, want it to hold the line %q", task, want)
 				}
 			}
 			for _, not := range tc.not {
-				if strings.Contains(task, not) {
-					t.Errorf("resume task %q, want no %q", task, not)
+				if slices.ContainsFunc(strings.Split(task, "\n"), func(line string) bool { return strings.HasPrefix(line, not) }) {
+					t.Errorf("resume task %q, want no line that starts %q", task, not)
 				}
 			}
 		})
@@ -699,8 +708,9 @@ func gatesOf(t *testing.T, pool *pgxpool.Pool, issue string) map[record.DesignSt
 // A hand-over carries a copy of every step of its old root's gate, and each copy holds the new
 // root's work until it is open. The carry itself is admission's (internal/admit's test of this
 // name drives it); here the new root holds the two copies the carry left, its architect's
-// catch-up says the gate was carried and names both steps, and the approval of the old root's
-// Verification document opens the copy that was closed, which starts the new root's first phase.
+// catch-up says the gate was carried and names both steps, each on the old root's document the
+// copy is bound to, and the approval of the old root's Verification document opens the copy that
+// was closed, which starts the new root's first phase.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -729,8 +739,8 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 		t.Fatalf("the catch-up says handed over %t, carried %t; want both of a root whose gate came with it", caught.HandedOver, caught.Carried)
 	}
 	want := []record.CatchUpGate{
-		{Step: record.DesignStepCriteria, Gated: true, Artifact: criteriaDoc, Version: 2, Approved: 1},
-		{Step: record.DesignStepSpec, Gated: true, Artifact: gateDoc, Version: 4, Approved: 4, Open: true},
+		{Step: record.DesignStepCriteria, Gated: true, Document: "dispatch://" + gatedRoot + "/artifact/verification-md", Artifact: criteriaDoc, Version: 2, Approved: 1},
+		{Step: record.DesignStepSpec, Gated: true, Document: "dispatch://" + gatedRoot + "/spec", Artifact: gateDoc, Version: 4, Approved: 4, Open: true},
 	}
 	if fmt.Sprint(caught.Gates) != fmt.Sprint(want) {
 		t.Fatalf("the catch-up states %#v, want one entry for each carried step: %#v", caught.Gates, want)
@@ -1116,20 +1126,17 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
-	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	closed := []roleTold{
+		toldMed(treeRoleToken(t, gatedRoot, claim.RoleMerger), gateMoved(record.DesignStepCriteria, criteriaDoc, 2, false)),
+		toldMed(treeRoleToken(t, gatedRoot, claim.RoleArchitect), gateMoved(record.DesignStepCriteria, criteriaDoc, 2, false)),
+	}
+	assertRoleMessages(t, pool, gatedRoot, closed)
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {
 		t.Fatal("the standing gate is open under a new Verification version nobody approved, want it closed: the merge waits")
 	}
 
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	assertRoleMessages(t, pool, gatedRoot, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed once the new Verification version is approved, want it open")

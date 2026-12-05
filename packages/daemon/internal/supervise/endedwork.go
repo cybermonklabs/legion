@@ -15,12 +15,12 @@ import (
 // turn was cut off and whether that turn was the pending task's, what background work the
 // process's own activity report named, whether the daemon held a report of that process that
 // speaks of its last turn at all, and whether the record has been told. The next process is told
-// it in a prompt: the sentence RelaunchSentence composes from it, in front of the task the claim
-// holds or as a delivery of the daemon's own when it holds none (Delivery.message,
+// it in a prompt: the relaunch note built from it (RelaunchNote, EndedWork.Facts), in front of the
+// task the claim holds or as a delivery of the daemon's own when it holds none (Delivery.message,
 // queueRelaunch), and marked told at the confirmation of the prompt that carried it
-// (confirmCarrying). This is the record that sentence is built from, written where the machine
-// lets the process go (letGo, recordEnd) and persisted on the claim's row (store's ended_work),
-// since that prompt can be a relaunch, a wake and a daemon restart away.
+// (confirmCarrying). This is the record that note is built from, written where the machine lets
+// the process go (letGo, recordEnd) and persisted on the claim's row (store's ended_work), since
+// that prompt can be a relaunch, a wake and a daemon restart away.
 //
 // A let-go that ended nothing worth telling — no turn running, no task taken back, no background
 // work reported, and a report of the process's last turn or no turn run in it (recordEnd) —
@@ -62,11 +62,18 @@ type EndedWork struct {
 	// Death is the kind of the cause the runtime read of the death this record is of, where Cause
 	// opens with the daemon's plain sentence of it (runtime.DeathCause, plainCause, endDied), and
 	// "" for every other let-go. It is what the record is decided and read by where that sentence
-	// matters: a death of a claim holding a task is recorded whatever it cut off (recordEnd), and
-	// the out-of-memory note in front of a task keeps only its guidance where the record already
-	// names the `roles` container's memory limit (outOfMemoryNote). It is stored in the claim's
-	// JSON with the rest of the record, and an earlier daemon reading the row passes over the key.
+	// matters: a death of a claim holding a task is recorded whatever it cut off (recordEnd), the
+	// out-of-memory note in front of a task keeps only its guidance where the record already
+	// names the `roles` container's memory limit (OutOfMemoryNote), and the notes that tell the
+	// record state it (EndedWork.Facts, CutTurnNote), which the role's prompt reads for what a
+	// disk eviction asks of it. It is stored in the claim's JSON with the rest of the record, and
+	// an earlier daemon reading the row passes over the key.
 	Death runtime.DeathCauseKind `json:"death,omitempty"`
+	// TestDatabaseCounted is the runtime's read that the disk limit of a disk-limit death counted
+	// the pod's test database (runtime.DeathCause.TestDatabaseCounted), which the notes that tell
+	// the record state beside Death, and false for every other let-go. It goes with Death wherever
+	// Death is written. It is stored in the claim's JSON, and an earlier daemon passes over the key.
+	TestDatabaseCounted bool `json:"testDatabaseCounted,omitempty"`
 	// FromOutside is whether the end this record is of was one from outside the pod: the runtime
 	// read it so (runtime.PodEndNotOurs) and the daemon recorded it so (endedFromOutside), before
 	// the take-back and the decision that follow. It is written where the record is made
@@ -297,16 +304,17 @@ func (e EndedWork) clone() EndedWork {
 }
 
 // retype makes e, the record of the claim's launch that no judgement types (unjudgedRecord), the
-// record of the end judged now: at its moment, under its cause and death kind, and no longer one
-// a running verdict outlived. The caller writes the judgement's type. The record keeps its told
+// record of the end judged now: at its moment, under its cause and death kind, with whether that
+// death's disk limit counted the pod's test database, and no longer one a running verdict outlived.
+// The caller writes the judgement's type. The record keeps its told
 // state. A record a running verdict marked told (Outlived) stays told: recordEnd records afresh
 // over it any end that ended work worth telling, so the end judged here ended none, and the
 // verdict left the record no fact of the false death (reportedProcess), so the next process is
 // told nothing of this end, as with no false death before it (EndedWork lists the case). The mark
 // of a task sent again stays (EndedWork.SentAgain): this judgement can be a false death too, and
 // the let-go of the process ends the mark (letGo).
-func (e *EndedWork) retype(at time.Time, cause string, death runtime.DeathCauseKind) {
-	e.At, e.Cause, e.Death, e.Outlived = at, cause, death, false
+func (e *EndedWork) retype(at time.Time, cause string, death runtime.DeathCause) {
+	e.At, e.Cause, e.Death, e.TestDatabaseCounted, e.Outlived = at, cause, death.Kind, death.TestDatabaseCounted, false
 }
 
 // ActivityReport is one launch's last activity report as the store holds it
@@ -341,11 +349,11 @@ type ActivityReport struct {
 // that something outside the pod made (runtime.PodEndNotOurs, endedFromOutside), which the daemon
 // did not make and so never tells as a replacement.
 //
-// The cause is read into an agent's prompt as it stands (RelaunchSentence), so every word of it
-// that is not the daemon's own — the runtime's account of a death, the failure sentence that can
-// carry a provider's or a launcher's text — is quoted as a Go string (strconv.Quote), as
-// abandonedTask quotes the provider's reason: the quotes bound it, and a newline or a quote inside
-// it is escaped rather than read as a sentence of the daemon's own.
+// The cause is read into an agent's prompt as it stands (the relaunch note's cause, EndedWork.Facts,
+// and the cut-turn note's sentence, CutTurnNote), so every word of it that is not the daemon's own
+// — the runtime's account of a death, the failure sentence that can carry a provider's or a
+// launcher's text — is quoted as a Go string (strconv.Quote): the quotes bound it, and a newline
+// or a quote inside it is escaped rather than read as a sentence of the daemon's own.
 const (
 	noEnd          = ""
 	endRetired     = "the daemon retired it after its prompts came to nothing"
@@ -358,35 +366,31 @@ const (
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is
-// that sentence (plainCause), the daemon's own and unquoted, then, for an eviction for the pod's
-// own disk, the note of what the kubelet counted and where the role's large files belong, and then
-// the runtime's own account of the death (deathAccount), quoted; a death of any other cause is the
-// account alone, quoted, behind "the process died". An eviction for the pod's disk limit gets the
-// note of what that limit counts, the pod's test database among it where the pod kept that on a
-// counted volume (diskLimitTask); one over its ephemeral-storage request keeps the note of R9
-// alone (diskTask), since the kubelet's message there names only the container's own layer and
-// logs. The record's sentence carries it into the role's next task (RelaunchSentence,
-// interruptedTask), so that task reads what ended the process and its number before the
-// runtime's detail (dispatch://INFRA-1117 R9, R11).
+// that sentence (plainCause), the daemon's own and unquoted, and then the runtime's own account of
+// the death (deathAccount), quoted; a death of any other cause is the account alone, quoted,
+// behind "the process died". The record's note carries it into the role's next task (the relaunch
+// note's cause, EndedWork.Facts, and the cut-turn note's sentence, CutTurnNote), so that task reads
+// what ended the process and its number before the runtime's detail (dispatch://INFRA-1117 R9).
+// What a disk eviction asks of the role — what the kubelet counted, the pod's test database among
+// it where the pod kept that on a counted volume, and where the role's large files belong (R9,
+// R11) — is no part of the cause: the notes state the death's kind, that count, and R9's
+// large-files step as fields beside it (EndedWork.Death, TestDatabaseCounted, diskLargeFiles), and
+// the role's prompt says what each means.
 func endDied(observation runtime.Observation) string {
 	account := strconv.Quote(deathAccount(observation))
 	plain := plainCause(observation.Cause)
 	if plain == "" {
 		return "the process died: " + account
 	}
-	told := plain + ". "
-	if note := diskNote(observation.Cause); note != "" {
-		told += note + " "
-	}
-	return told + runtimeDetail + account
+	return plain + ". " + runtimeDetail + account
 }
 
 // endStalled is the stall backstop's cause, with the bound the claim's last step passed. It names
 // a turn only where the stop finds one (inTurn: the claim reads working, endState). The daemon's
 // sweep posts over any claim stored working past its bound (the daemon's backstopStalledTurns),
 // and that includes a claim working for a compaction with no turn started under it, which endState
-// reads as no turn: there it is the claim that showed no progress, so the sentence the next process
-// reads never says a turn stalled and then that it was in none (relaunchSentence).
+// reads as no turn: there it is the claim that showed no progress, so the note the next process
+// reads never says a turn stalled and then that it was in none (EndedWork.Facts).
 func endStalled(bound time.Duration, inTurn bool) string {
 	if inTurn {
 		return fmt.Sprintf("its turn showed no progress for %s", bound)
@@ -438,14 +442,14 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // ran a turn, a report read before that turn began (Claim.LastTurnStart) is no report of that
 // turn, as the idle rule holds (claim.ReadSessionWork): the record is not Reported, rather than
 // reading the turn before's "nothing runs" as this one's. It still takes that report's background
-// work, which the report saw running in this process, so the sentence of a turn cut off names
-// that work and then says that the daemon has no report of what the turn started
-// (relaunchSentence). Nothing is written when no turn was running, no task was taken back and a
+// work, which the report saw running in this process, so the note of a turn cut off names that
+// work and then that the daemon has no report of what the turn started (EndedWork.Facts).
+// Nothing is written when no turn was running, no task was taken back and a
 // report of the last turn says nothing runs, or when no turn was running, no task was taken back
 // and none had run in this process, which can have started no background work; a process that
 // ran a turn and left no report of it is recorded as unreported rather than as having ended
 // nothing. A take-back always leaves a record of its let-go, since the task it took is sent again
-// behind that record's sentence (Delivery.message). A record still untold is replaced as the
+// behind that record's note (Delivery.message). A record still untold is replaced as the
 // union of the two (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
@@ -459,7 +463,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //
-// A record written here is new words, so a prompt that carried the sentence of the record it
+// A record written here is new words, so a prompt that carried the note of the record it
 // replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
 // prompt sent from here on tells this record when its turn begins (confirmCarrying).
 //
@@ -476,11 +480,12 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // of an end from outside the pod (endedFromOutside) — carries it, and the untelling with it. So it
 // costs the relaunch one read and waits for nothing else.
 //
-// death is the kind of the cause the runtime read of a death this let-go records, whose cause
-// opens with the daemon's plain sentence of it (endDied, EndedWork.Death), and "" for every other
-// let-go. Such a death of a claim that holds a task is recorded whatever the let-go cut off,
-// though no turn ran and nothing was taken back: the death is charged (chargeDeath) and the task
-// is the role's next one, which must say what killed the process (dispatch://INFRA-1117 R9). A
+// death is the cause the runtime read of a death this let-go records, whose cause opens with the
+// daemon's plain sentence of it (endDied, EndedWork.Death, TestDatabaseCounted), and the zero
+// value for every other let-go. Such a death of a claim that holds a task is recorded whatever the
+// let-go cut off, though no turn ran and nothing was taken back: the death is charged
+// (chargeDeath) and the task is the role's next one, which must say what killed the process
+// (dispatch://INFRA-1117 R9). A
 // task the agent never confirmed, of a claim in no turn, is in no turn the death cut off, and
 // without this the record would be skipped. A claim holding no task is left to the rule above:
 // its death is not charged, and a record kept for it would wake a parked agent with a delivery of
@@ -496,7 +501,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // untold record, or replaces one told already, keeps that record whole, its told state included
 // (EndedWork.Earlier), so a verdict that finds the process running puts it back as it stood
 // (reportedProcess): a false death erases nothing.
-func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
+func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCause, fromOutside, displaced, died bool) {
 	m.untellInFlight()
 	if cause == noEnd || m.claim.Locator == nil {
 		return
@@ -510,12 +515,12 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		return
 	}
 	state := m.endState()
-	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
-		Generation: m.claim.Generation, Turn: state == StateWorking}
+	ended := EndedWork{Cause: cause, Death: death.Kind, TestDatabaseCounted: death.TestDatabaseCounted, FromOutside: fromOutside,
+		Displaced: displaced, Died: died, Generation: m.claim.Generation, Turn: state == StateWorking}
 	// The pending task's turn was cut off where this let-go's own decision takes the task back
 	// (interrupted, cutTurnOf), whatever the claim's state: a turn that ended before its prompt's
 	// result came leaves the claim idle with the task confirmed, and a take-back from there sends
-	// it again as interrupted, behind this record's sentence (Delivery.message). Where a turn was
+	// it again as interrupted, behind this record's note (Delivery.message). Where a turn was
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
 	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
 	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
@@ -556,9 +561,9 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		// running to put back as it stood (reportedProcess), or untold where the death's take-back
 		// clears the confirmation that told it with no clean result of that prompt taken since the
 		// daemon started (interrupted). So a prompt after that verdict that tells the earlier end
-		// tells it in its own sentence, with its cause and its background work, and with the
+		// tells it in its own note, with its cause and its background work, and with the
 		// out-of-memory note its death kind gives where the task carries that end's out-of-memory
-		// mark (relaunchSentence, outOfMemoryNote), and none tells the false death. That record is
+		// mark (RelaunchNote, OutOfMemoryNote), and none tells the false death. That record is
 		// of an earlier launch, so no verdict reads the Earlier it kept itself.
 		held.Earlier = nil
 		ended.Earlier = &held
@@ -579,7 +584,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 // a verdict that finds the process running, after which a later end records afresh
 // (EndedWork.Outlived), clears the mark with the judgement it ends (reportedProcess).
 // death, fromOutside, displaced and died are recordEnd's.
-func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
+func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCause, fromOutside, displaced, died bool) {
 	if p := m.claim.Pending; p != nil && !p.ConfirmedAt.IsZero() {
 		m.cutTurnOf = p.ID
 	}

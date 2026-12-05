@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The pass lists GitHub before it applies what it found, and the record can change in between, so
@@ -70,27 +70,28 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 // the architect as a missing pull request is (pull-request-missing) when the pull request it waits
 // on stands at another head: one recorded there after the completion, by its opened or by a push,
 // and one the record held there when a completion the route applied with GitHub unread arrived.
-// The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
-// the pull request's head holds the completion's commit, the implementer stands on that head and
-// completes there; where the commit is newer, it carries the pull request with an empty commit,
-// pushes it and completes there. A synchronize that moves no head tells nothing
+// The notice names both heads as its fields, the handoff commit (handoff_commit) and the head the
+// pull request stands at (head), with the pull request (pull_request), its branch and the issue;
+// what moves the issue on in a way the `legion` tool takes is the architect's prompt's
+// (go/architect-common.md, which the reviewer reads against the daemon package's goldenSteps rows
+// of pull-request-missing): where the pull request's head
+// holds the completion's commit, the implementer stands on that head and completes there; where
+// the commit is newer, it carries the pull request with an empty commit, pushes it and completes
+// there. A synchronize that moves no head tells nothing
 // again, and the push of the completion's commit moves the issue on and tells nothing.
 func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	const handoff, pushed, later = "handoff", "pushed", "later"
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
-	told := func(t *testing.T, pool *pgxpool.Pool) []string {
+	told := func(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 		t.Helper()
-		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+		return noticesOfKind(t, pool, "LEGION-208", texts.PullRequestMissing)
 	}
-	namesBoth := func(t *testing.T, reason, head string) {
+	namesBoth := func(t *testing.T, notice record.Notice, head string) {
 		t.Helper()
-		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
-			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write its handoff record with `head` set to " + head,
-			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
-			if !strings.Contains(reason, want) {
-				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
-			}
+		got := []string{notice.HandoffCommit, notice.Head, notice.PullRequest, notice.Branch, notice.Issue}
+		if want := []string{handoff, head, "sjawhar/legion#42", "legion/LEGION-208", "LEGION-208"}; !slices.Equal(got, want) {
+			t.Fatalf("the pull-request-missing notice names handoff_commit, head, pull_request, branch and issue %q, want %q: %+v", got, want, notice)
 		}
 	}
 	seed := func(t *testing.T, implementer record.PhaseRow) *pgxpool.Pool {
@@ -110,25 +111,25 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		}
 		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushed, UpdatedAt: opened})
 		assertPhase(t, pool, phase.Implementing)
-		reasons := told(t, pool)
-		if len(reasons) != 1 {
-			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %q", pushed, len(reasons), reasons)
+		notices := told(t, pool)
+		if len(notices) != 1 {
+			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %+v", pushed, len(notices), notices)
 		}
-		namesBoth(t, reasons[0], pushed)
+		namesBoth(t, notices[0], pushed)
 
 		// The synchronize of the head the record holds moves nothing and tells nothing again; the
 		// one that moves it to another head tells that head.
 		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
 		assertPhase(t, pool, phase.Implementing)
-		if reasons = told(t, pool); len(reasons) != 2 {
-			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %q", pushed, later, len(reasons), reasons)
+		if notices = told(t, pool); len(notices) != 2 {
+			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %+v", pushed, later, len(notices), notices)
 		}
-		namesBoth(t, reasons[1], later)
+		namesBoth(t, notices[1], later)
 
 		applyRefusingNothing(t, pool, engine, synchronized(later, handoff, 3*time.Minute))
 		assertPhase(t, pool, phase.Testing)
-		if reasons = told(t, pool); len(reasons) != 2 {
-			t.Fatalf("after #42 moved to %s the architect was told pull-request-missing %d times, want the two before it: %q", handoff, len(reasons), reasons)
+		if notices = told(t, pool); len(notices) != 2 {
+			t.Fatalf("after #42 moved to %s the architect was told pull-request-missing %d times, want the two before it: %+v", handoff, len(notices), notices)
 		}
 	})
 	t.Run("a completion applied with GitHub unread on a pull request recorded at another head", func(t *testing.T) {
@@ -139,11 +140,11 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
 			Claim: "implement-claim", Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true})
 		assertPhase(t, pool, phase.Implementing)
-		reasons := told(t, pool)
-		if len(reasons) != 1 {
-			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %q", handoff, len(reasons), reasons)
+		notices := told(t, pool)
+		if len(notices) != 1 {
+			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %+v", handoff, len(notices), notices)
 		}
-		namesBoth(t, reasons[0], pushed)
+		namesBoth(t, notices[0], pushed)
 	})
 }
 
@@ -173,13 +174,12 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
-			var reason string
-			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
+			var topic string
+			if err := pool.QueryRow(context.Background(), `select payload->>'topic' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&topic); err != nil {
 				t.Fatalf("read the notice: %v", err)
 			}
-			// The topic is the one the notice names in backticks, whatever words it says around it.
-			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
-				t.Fatalf("the notice names no topic %q: %q", want, reason)
+			if want := notify.RoleTopicPrefix + tc.topic; topic != want {
+				t.Fatalf("the notice names topic %q, want %q", topic, want)
 			}
 		})
 	}

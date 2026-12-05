@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -234,15 +235,15 @@ type keptPublisher struct {
 	genErr    error
 }
 
-func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, payload, key, false)
+func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (string, error) {
+	return "", p.publish(topic, message, payload, urgency, key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, payload, key, true)
+func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (bool, error) {
+	return false, p.publish(topic, message, payload, urgency, key, true)
 }
 
-func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
+func (p *keptPublisher) publish(topic, message string, payload any, urgency texts.Urgency, key string, keep bool) error {
 	notice, isNotice := payload.(record.Notice)
 	catchUp := isNotice && notice.CatchUp != nil
 	var raced *keptRace
@@ -274,7 +275,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 	if err != nil {
 		return err
 	}
-	p.delivered = append(p.delivered, outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: keep})
+	p.delivered = append(p.delivered, outboxPublish{topic: topic, message: message, key: key, payload: payload, urgency: urgency, keep: keep})
 	return nil
 }
 
@@ -3717,7 +3718,7 @@ func keptRefs(decisions []record.ParkedDecision) string {
 //
 // One prompt comes from no row at all: the daemon's own delivery of what a relaunch ended, which a
 // claim holding no task is given at its ready (supervise's queueRelaunch, dispatch://INFRA-3276
-// R3). Its text is the relaunch's sentence alone, so it tells no decision, and the invariant holds
+// R3). Its text is the relaunch's note alone, so it tells no decision, and the invariant holds
 // it to that: a reference in it is a telling no row accounts for.
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {
@@ -3774,7 +3775,7 @@ func (r *keptRun) observe() {
 			r.fatalf("the catch-up published under %s to the architect of %s was taken by the listener without its root's generation read",
 				delivered.key, tree.key)
 		}
-		for _, ref := range r.refsIn(notice.CatchUp.Decided) {
+		for _, ref := range r.refsIn(catchUpKeptRefs(notice.CatchUp)) {
 			r.tell(keptTelling{ref: ref, named: notice.CatchUp.Generation, root: generation, row: keptRowOfKey(delivered.key), tree: tree.key,
 				issueTree: r.treeOf(r.refIssue[ref]), step: r.step,
 				how: fmt.Sprintf("the catch-up published under %s", delivered.key)})

@@ -215,16 +215,16 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 
 		retire(h)
 		p := h.pending()
-		if !relaunchTask(p.ID) || p.Task != RelaunchSentence(ended) || p.Phase != "" {
+		if !relaunchTask(p.ID) || p.Task != partText(RelaunchNote(h.claim().Issue, ended, false)) || p.Phase != "" {
 			t.Fatalf("after the retirement the claim holds %+v, want the daemon's own delivery of the record", p)
 		}
 		if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry); err != nil || retired {
 			t.Fatalf("the row's retry = %t, %v; want the record's delivery, which names no phase, left where it is", retired, err)
 		}
 
-		// The connection comes back: the agent reads the record's sentence alone.
+		// The connection comes back: the agent reads the record's note alone.
 		h.connect()
-		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
+		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != partText(RelaunchNote(h.claim().Issue, ended, false)) {
 			t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
 		}
 		h.must(StreamTurnStart{Claim: testToken})

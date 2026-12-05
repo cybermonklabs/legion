@@ -273,7 +273,7 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	r.t.Helper()
 	for key, token := range r.tokens {
 		if key.issue == issue {
-			r.rt.ScriptPodDrift(token, reasons...)
+			r.rt.ScriptPodDrift(token, withItems(reasons)...)
 		}
 	}
 }

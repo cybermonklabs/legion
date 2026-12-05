@@ -275,7 +275,7 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 
 	person := dispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), implementerStart(nil), "alice")
 	expectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
-	for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
+	for _, session := range []string{model.LegionDaemonSessionPrefix + "OTHER", "ses_agent"} {
 		refused := putStep(t, handler, issue, uuid.NewString(), implementerStart(map[string]any{"kind": "session", "id": session}))
 		expectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
 	}
@@ -999,7 +999,7 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 	caller := newBrokerCaller(t)
 	const token = "a-named-token-proving-a-daemon-session"
 	answer := liveNamedToken(caller.jkt)
-	answer.Session = legionDaemonSessionPrefix + brokerTestProject
+	answer.Session = model.LegionDaemonSessionPrefix + brokerTestProject
 	rig.broker.Says(token, answer)
 	createAdviceProject(t, rig.handler, brokerTestProject)
 	createAdviceProject(t, rig.handler, "OTH")

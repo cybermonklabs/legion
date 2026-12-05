@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A child-closed or a child-status notice is about the child, and the architect above it decides
@@ -78,8 +79,8 @@ func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
 		fromParent  bool
 	}{
 		{child, child, "pr-merged", false},
-		{child, root, PRMergedIntoBaseNotice, true},
-		{root, root, PRMergedIntoBaseNotice, true},
+		{child, root, texts.PRMergedIntoBase, true},
+		{root, root, texts.PRMergedIntoBase, true},
 	} {
 		fromParent := NoticeStartsAtParent(tc.kind, claim.RoleArchitect)
 		if fromParent != tc.fromParent {

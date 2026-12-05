@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // deploymentChecker is a role the deployment defines: no phase of Legion's is its, so a step of
@@ -121,13 +122,13 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(deploymentChecker, 1)); err != nil {
 					t.Fatalf("apply the silence: %v", err)
 				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, texts.WorkerSilent)
 				if held && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want none", silenceIssue, rows, len(notices), workerSilentNotice)
+					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want none", silenceIssue, rows, len(notices), texts.WorkerSilent)
 				}
 				if !held && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != deploymentChecker || rows[0].task == "" || len(notices) != 1) {
 					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						silenceIssue, rows, len(notices), workerSilentNotice)
+						silenceIssue, rows, len(notices), texts.WorkerSilent)
 				}
 			})
 

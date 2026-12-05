@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A hook prompt past its hour, or to a role whose claim failed, is never published, even to a role
@@ -150,7 +151,7 @@ func TestTwoPromptsThatEndTogetherOpenOneWindow(t *testing.T) {
 				leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now())),
 				leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", loopHook, time.Now())),
 			}
-			cause := &keptRoleMessageUndelivered{why: "the implementer's claim failed", cause: notify.ErrNoHolder}
+			cause := &keptRoleMessageUndelivered{why: "the implementer's claim failed", end: texts.UndeliveredClaimEnded, claimState: "failed", cause: notify.ErrNoHolder}
 			if !concurrent {
 				for _, row := range rows {
 					if err := runner.finishRefused(ctx, row, cause); err != nil {
@@ -206,7 +207,7 @@ func TestAHookPromptWindowIsFoundByItsDataAndNotByItsWords(t *testing.T) {
 	t.Parallel()
 	runner, _, pool := hookRunner(t, &holderPublisher{})
 	ctx := context.Background()
-	cause := &keptRoleMessageUndelivered{why: "the implementer's claim failed", cause: notify.ErrNoHolder}
+	cause := &keptRoleMessageUndelivered{why: "the implementer's claim failed", end: texts.UndeliveredClaimEnded, claimState: "failed", cause: notify.ErrNoHolder}
 	if err := runner.finishRefused(ctx, leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now())), cause); err != nil {
 		t.Fatal(err)
 	}

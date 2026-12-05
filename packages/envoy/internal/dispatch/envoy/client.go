@@ -30,16 +30,17 @@ import (
 var ErrUnavailable = errors.New("envoy listener unavailable")
 
 // ErrUnreachable marks the ErrUnavailable failures no listener answered: the request found no
-// connection, lost it, or ran out of time before an answer, or a listener outage status came back
-// (listenerwire.Outage: a 408, a 429, a 5xx but 500) - a gateway in front of a listener that is
-// gone, a listener behind its starting gate (cmd/listener/starting_gate.go startingGate), a proxy
-// that did not take the request in time or that limits how often it is asked. Those are what a
-// listener being replaced or overloaded gives for a few seconds, so asking again a little later
-// may be answered. Every other ErrUnavailable - a status the listener chose, such as the 401 it
-// gives a token it refuses or the 500 of a record it cannot decode, or an answer that does not
-// decode - is the listener's own answer, which asking again only repeats. An ErrUnreachable
-// failure is ErrUnavailable too, with the same text, so a caller that asks only
-// errors.Is(err, ErrUnavailable) reads it exactly as before.
+// connection, lost it, or ran out of time before an answer - for a read, before its whole answer,
+// body included (get) - or a listener outage status came back (listenerwire.Outage: a 408, a 429,
+// a 5xx but 500) - a gateway in front of a listener that is gone, a listener behind its starting
+// gate (cmd/listener/starting_gate.go startingGate), a proxy that did not take the request in time
+// or that limits how often it is asked. Those are what a listener being replaced or overloaded
+// gives for a few seconds, so asking again a little later may be answered. Every other
+// ErrUnavailable - a status the listener chose, such as the 401 it gives a token it refuses or the
+// 500 of a record it cannot decode, or a whole answer that does not decode - is the listener's own
+// answer, which asking again only repeats. An ErrUnreachable failure is ErrUnavailable too, with
+// the same text, so a caller that asks only errors.Is(err, ErrUnavailable) reads it exactly as
+// before.
 var ErrUnreachable = errors.New("envoy listener unreachable")
 
 // unreachableError marks the ErrUnavailable failure it wraps as ErrUnreachable without adding to
@@ -509,13 +510,21 @@ func (b windowedBody) Close() error {
 // without it is not copied when the role moves: it ends with the second try's answer, logged at
 // Error, and the delivery records that failure. A 401 is answered before the listener's route runs
 // (cmd/listener, apiAuth), so a try it answered did nothing and the next is no repeat.
+//
+// The fetch of the identity token is bounded by the client's window, measured once from the
+// call's start (windowEnd, authorize): roundTrip's window bounds each try's exchange with the
+// listener and nothing of the fetch, and a Google identity's mint waits on the metadata server
+// up to googleMintTimeout. So a metadata server that hangs costs the call that window and no
+// more before its tries end as ErrAccountToken, the second try's fetch finding the window spent,
+// rather than a mint's wait on each try.
 func (c *Client) do(route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+	window := c.windowEnd()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
 		if err != nil {
 			return nil, err
 		}
-		if err := c.authorize(request, shared); err != nil {
+		if err := c.authorize(request, shared, window); err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
 		response, err := c.roundTrip(request)
@@ -542,6 +551,18 @@ func (c *Client) do(route string, marked bool, build func() (*http.Request, erro
 	c.logger.Warn("dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token",
 		"route", route, "refusal", identityRefusal(response, err))
 	return try(true)
+}
+
+// windowEnd is the moment, on the wall clock, the client's window ends for a call that starts now:
+// the end a test set (WithCallDeadline), or the client's window (CallWindow, or what WithTimeout
+// names) from now, and the zero time for a window with no end. authorize bounds the fetch of the
+// identity token by it, on the wall clock that fetch runs on.
+func (c *Client) windowEnd() time.Time {
+	span, bounded := c.callDeadline.Within(clock.Real(), c.window)
+	if !bounded {
+		return time.Time{}
+	}
+	return time.Now().Add(span)
 }
 
 // transportCause is err, a call's failure roundTrip answered, as do hands it to transport:
@@ -590,13 +611,12 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.status != http.StatusOK {
 		return nil, listFailure(response, "GET "+route)
 	}
 
 	var rows []listenerwire.SessionInfo
-	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
+	if err := json.Unmarshal(response.body, &rows); err != nil {
 		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	// Each row's topics are left behind: Dispatch keeps every row of this answer in its route
@@ -622,13 +642,12 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.status != http.StatusOK {
 		return nil, listFailure(response, "GET "+route)
 	}
 
 	var interests []listenerwire.InterestRow
-	if err := json.NewDecoder(response.Body).Decode(&interests); err != nil {
+	if err := json.Unmarshal(response.body, &interests); err != nil {
 		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	if interests == nil {
@@ -654,8 +673,7 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
-	defer response.Body.Close()
-	switch response.StatusCode {
+	switch response.status {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.InterestRow{}, ErrNotFound
@@ -664,7 +682,7 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 	}
 
 	var interest listenerwire.InterestRow
-	if err := json.NewDecoder(response.Body).Decode(&interest); err != nil {
+	if err := json.Unmarshal(response.body, &interest); err != nil {
 		return listenerwire.InterestRow{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	if interest.Topics == nil {
@@ -731,12 +749,11 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.status != http.StatusOK {
 		return c.lapsedRoleHolder(ctx, response)
 	}
 	var answer listenerwire.RoleHolder
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+	if err := json.Unmarshal(response.body, &answer); err != nil {
 		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	// An older listener names no holder_state, which normalize reads as live.
@@ -757,8 +774,8 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	return holder, nil
 }
 
-// lapsedRoleHolder answers a role lookup the listener refused, having read nothing of its body
-// yet. The refusal is listenerwire.RoleRefusal: a reason, and for a lapsed holder the holder's id,
+// lapsedRoleHolder answers a role lookup the listener refused, from its whole answer (get). The
+// refusal is listenerwire.RoleRefusal: a reason, and for a lapsed holder the holder's id,
 // the state its record puts it in, and claim_released false.
 //
 // A holder that is only unresponsive keeps its claim, so the role still has a holder and this
@@ -770,10 +787,10 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 // calls gone, and a holder whose record could not be read at all. A holder whose record has gone
 // between the two reads is the same answer, so a role is never resolved to a session the
 // listener no longer holds.
-func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) (Session, error) {
+func (c *Client) lapsedRoleHolder(ctx context.Context, response listenerAnswer) (Session, error) {
 	var refusal listenerwire.RoleRefusal
-	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
-		return Session{}, listenerRefusal(response, "")
+	if err := json.Unmarshal(response.body, &refusal); err != nil {
+		return Session{}, listenerRefusal(response.status, "")
 	}
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
@@ -784,7 +801,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 			return Session{}, err
 		}
 	}
-	err := listenerRefusal(response, refusal.Error)
+	err := listenerRefusal(response.status, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
 		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
@@ -795,30 +812,30 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 // (listenerwire.SessionSuccessors, GET /v1/sessions/<session_id>/successors): the sessions whose
 // claims named it as the session they replace, to which the listener copies what it had not
 // read, sorted, none for a session nobody replaced, and the principal each of them and sessionID
-// last registered as. A transport failure, a 5xx and a listener outage (listenerwire.Outage: a
-// 408, a 429, a 5xx but 500) are ErrUnavailable, carrying the listener's reason, and
-// ErrUnreachable too where nothing answered or the status came from in front of the listener
-// (unavailableGetStatus): who replaced the session was not read, so a proxy's 408 or 429 reads
-// as "ask again" rather than as "nobody replaced that session". A body that does not decode is
-// ErrUnavailable as well. Any other status is the listener's own answer that it names no
-// successor, an error that is not ErrUnavailable: a listener that predates the route answers its
-// GET 405 through the session delete route, and that listener copies no message to a successor.
+// last registered as. A transport failure - a body that did not come whole included (get) - a
+// 5xx and a listener outage (listenerwire.Outage: a 408, a 429, a 5xx but 500) are
+// ErrUnavailable, carrying the listener's reason, and ErrUnreachable too where nothing answered or
+// the status came from in front of the listener (unavailableGetStatus): who replaced the session
+// was not read, so a proxy's 408 or 429 reads as "ask again" rather than as "nobody replaced that
+// session". A whole body that does not decode is ErrUnavailable as well. Any other status is the
+// listener's own answer that it names no successor, an error that is not ErrUnavailable: a
+// listener that predates the route answers its GET 405 through the session delete route, and that
+// listener copies no message to a successor.
 func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
 	route := "/v1/sessions/" + url.PathEscape(sessionID) + "/successors"
 	response, err := c.get(ctx, route, "")
 	if err != nil {
 		return listenerwire.SessionSuccessors{}, err
 	}
-	defer response.Body.Close()
 	switch {
-	case response.StatusCode == http.StatusOK:
-	case listenerwire.Outage(response.StatusCode) || response.StatusCode >= http.StatusInternalServerError:
+	case response.status == http.StatusOK:
+	case listenerwire.Outage(response.status) || response.status >= http.StatusInternalServerError:
 		return listenerwire.SessionSuccessors{}, unavailableGetStatus(response, route)
 	default:
-		return listenerwire.SessionSuccessors{}, fmt.Errorf("envoy listener: GET %s returned %d: it names no successor", route, response.StatusCode)
+		return listenerwire.SessionSuccessors{}, fmt.Errorf("envoy listener: GET %s returned %d: it names no successor", route, response.status)
 	}
 	var answer listenerwire.SessionSuccessors
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+	if err := json.Unmarshal(response.body, &answer); err != nil {
 		return listenerwire.SessionSuccessors{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	return answer, nil
@@ -838,11 +855,12 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 // being refilled is absent from the list while its record is there to be read, and a missing
 // row cannot tell the two apart. A session the listener knows only by its known-session record,
 // one that is not running, is ErrNotFound here (SessionIncludingStopped reads it). Every other
-// status, a body that does not decode and a transport failure alike are ErrUnavailable carrying
-// the listener's own reason, so a read the message bus did not answer reads as "ask again", never
-// as "that session is gone"; only a transport failure and a listener outage (listenerwire.Outage:
-// a 408, a 429, a 5xx but 500) are also ErrUnreachable, because a status the listener chose - a
-// 401 for a token it refuses, say - is its answer and asking again repeats it.
+// status, a whole body that does not decode and a transport failure alike are ErrUnavailable
+// carrying the listener's own reason, so a read the message bus did not answer reads as "ask
+// again", never as "that session is gone"; only a transport failure - a body that ran out of time,
+// was cut short or lost its connection included (get) - and a listener outage
+// (listenerwire.Outage: a 408, a 429, a 5xx but 500) are also ErrUnreachable, because a status the
+// listener chose - a 401 for a token it refuses, say - is its answer and asking again repeats it.
 func (c *Client) Session(ctx context.Context, sessionID string) (Session, error) {
 	return c.readSession(ctx, sessionID, includeUnresponsive)
 }
@@ -888,8 +906,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
 	}
-	defer response.Body.Close()
-	switch response.StatusCode {
+	switch response.status {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.SessionInfo{}, ErrNotFound
@@ -898,7 +915,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 	}
 
 	var info listenerwire.SessionInfo
-	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
+	if err := json.Unmarshal(response.body, &info); err != nil {
 		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	return info, nil
@@ -907,7 +924,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 // Agent returns the Legion agent registry's entry for one session (listenerwire.LegionAgentAnswer,
 // whose Live is never read as "that agent has stopped"), or ErrNotFound when the registry holds
 // none: a 404, or an id the listener refuses (a 400 or 413), under which no entry can be recorded.
-// Every other status, a body that does not decode and a transport failure are ErrUnavailable
+// Every other status, a whole body that does not decode and a transport failure are ErrUnavailable
 // carrying the listener's reason: a read the registry did not answer says nothing about whether
 // the session was recorded.
 func (c *Client) Agent(ctx context.Context, sessionID string) (listenerwire.LegionAgentAnswer, error) {
@@ -916,8 +933,7 @@ func (c *Client) Agent(ctx context.Context, sessionID string) (listenerwire.Legi
 	if err != nil {
 		return listenerwire.LegionAgentAnswer{}, err
 	}
-	defer response.Body.Close()
-	switch response.StatusCode {
+	switch response.status {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.LegionAgentAnswer{}, ErrNotFound
@@ -925,7 +941,7 @@ func (c *Client) Agent(ctx context.Context, sessionID string) (listenerwire.Legi
 		return listenerwire.LegionAgentAnswer{}, unavailableGetStatus(response, route)
 	}
 	var agent listenerwire.LegionAgentAnswer
-	if err := json.NewDecoder(response.Body).Decode(&agent); err != nil {
+	if err := json.Unmarshal(response.body, &agent); err != nil {
 		return listenerwire.LegionAgentAnswer{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	return agent, nil
@@ -951,12 +967,11 @@ func (c *Client) legionAgents(ctx context.Context, route, query string) ([]liste
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.status != http.StatusOK {
 		return nil, unavailableGetStatus(response, route)
 	}
 	var body listenerwire.LegionAgentList
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(response.body, &body); err != nil {
 		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	if body.Entries == nil {
@@ -965,12 +980,30 @@ func (c *Client) legionAgents(ctx context.Context, route, query string) ([]liste
 	return body.Entries, nil
 }
 
-// get makes one authorized GET of route+query, the one shape every read of the listener takes.
+// maxAnswerBytes bounds the body of the listener's answer to a GET (get). The largest it writes are
+// its two lists (Sessions, ListInterests), a row per session it holds.
+const maxAnswerBytes = 32 << 20
+
+// listenerAnswer is the listener's whole answer to one GET (get): its status, its headers and its
+// body, read to its end.
+type listenerAnswer struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// get makes one authorized GET of route+query through do, the one shape every read of the
+// listener takes, and reads its answer whole, body included, before a caller decodes any of it.
 // route names the read in each error this returns, without query's selector, so the same read
 // reads alike however it was asked. A transport failure is ErrUnavailable and ErrUnreachable
-// both: no listener answered it (unreachable).
-func (c *Client) get(ctx context.Context, route, query string) (*http.Response, error) {
-	return c.do("GET "+route, false, func() (*http.Request, error) {
+// both: no listener answered it (unreachable). So is a body that did not come whole, whatever its
+// status: one still coming when the client's window ends (roundTrip's window bounds the body as it
+// bounds the headers), one cut short of its length, and one whose connection was lost. A body
+// that then does not decode is one the listener finished, so it is the listener's own answer. A
+// body past maxAnswerBytes is ErrUnavailable alone: the listener answered, with more than a read
+// takes. Only the answer do returns is read: a try that do makes again closes the answer before it.
+func (c *Client) get(ctx context.Context, route, query string) (listenerAnswer, error) {
+	response, err := c.do("GET "+route, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+query, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, route, err)
@@ -979,6 +1012,20 @@ func (c *Client) get(ctx context.Context, route, query string) (*http.Response, 
 	}, func(err error) error {
 		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, err))
 	})
+	if err != nil {
+		return listenerAnswer{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes+1))
+	if err != nil {
+		return listenerAnswer{}, unreachable(fmt.Errorf("%w: GET %s returned %d and its body did not come whole: %v",
+			ErrUnavailable, route, response.StatusCode, err))
+	}
+	if len(body) > maxAnswerBytes {
+		return listenerAnswer{}, fmt.Errorf("%w: GET %s returned %d with a body over %d bytes",
+			ErrUnavailable, route, response.StatusCode, maxAnswerBytes)
+	}
+	return listenerAnswer{status: response.StatusCode, header: response.Header, body: body}, nil
 }
 
 // unavailableGetStatus is ErrUnavailable for a GET of route the listener answered with a status
@@ -986,14 +1033,14 @@ func (c *Client) get(ctx context.Context, route, query string) (*http.Response, 
 // ErrUnreachable too when that status is an outage (unavailableStatus). The two list reads answer
 // their refusals through listFailure instead, which tells a refilling listener from an
 // unavailable one.
-func unavailableGetStatus(response *http.Response, route string) error {
+func unavailableGetStatus(response listenerAnswer, route string) error {
 	var failure listenerwire.APIError
-	if err := json.NewDecoder(response.Body).Decode(&failure); err == nil && failure.Error != "" {
-		return unavailableStatus(response.StatusCode,
-			fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, response.StatusCode, failure.Error))
+	if err := json.Unmarshal(response.body, &failure); err == nil && failure.Error != "" {
+		return unavailableStatus(response.status,
+			fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, response.status, failure.Error))
 	}
-	return unavailableStatus(response.StatusCode,
-		fmt.Errorf("%w: GET %s returned %d", ErrUnavailable, route, response.StatusCode))
+	return unavailableStatus(response.status,
+		fmt.Errorf("%w: GET %s returned %d", ErrUnavailable, route, response.status))
 }
 
 // sendSource is the source every send Dispatch makes through the listener names itself by.
@@ -1155,7 +1202,7 @@ func sendTransportError(err error, requestWritten bool) error {
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return listenerRefusal(response, "")
+		return listenerRefusal(response.StatusCode, "")
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
@@ -1163,7 +1210,7 @@ func listenerResponseError(response *http.Response) error {
 	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
 		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
-	return listenerRefusal(response, body.Error)
+	return listenerRefusal(response.StatusCode, body.Error)
 }
 
 // ErrStoreUnconfirmed reports a send the listener answered 503 with the code that says the
@@ -1173,13 +1220,12 @@ func listenerResponseError(response *http.Response) error {
 // did answer; it is ErrUnavailable and ErrUnreachable too, as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
 
-// listenerRefusal is a refused answer as its caller reports it: the listener's own reason when
-// its body named one, and its status when the body named nothing a caller could act on. A
-// listener outage (listenerwire.Outage: a 408, a 429, a 5xx but 500) is ErrUnavailable and
-// ErrUnreachable whatever its body says, reason and all, since it says the listener could not
+// listenerRefusal is a refused answer, of status code, as its caller reports it: the listener's
+// own reason when its body named one, and its status when the body named nothing a caller could
+// act on. A listener outage (listenerwire.Outage: a 408, a 429, a 5xx but 500) is ErrUnavailable
+// and ErrUnreachable whatever its body says, reason and all, since it says the listener could not
 // answer now rather than decide about the request.
-func listenerRefusal(response *http.Response, reason string) error {
-	code := response.StatusCode
+func listenerRefusal(code int, reason string) error {
 	if reason != "" {
 		if listenerwire.Outage(code) {
 			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, reason))
@@ -1194,16 +1240,16 @@ func listenerRefusal(response *http.Response, reason string) error {
 // body names one, and ErrUnreachable too when the status is a listener outage (listenerwire.Outage:
 // a 408, a 429, a 5xx but 500), which says the listener could not answer now rather than give a
 // verdict on the read.
-func listFailure(response *http.Response, route string) error {
+func listFailure(response listenerAnswer, route string) error {
 	var body listenerwire.APIError
-	decoded := json.NewDecoder(response.Body).Decode(&body) == nil
-	if decoded && response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerRefillingCode {
-		return &RefillingError{RetryAfter: response.Header.Get("Retry-After"), route: route, reason: body.Error}
+	decoded := json.Unmarshal(response.body, &body) == nil
+	if decoded && response.status == http.StatusServiceUnavailable && body.Code == listenerRefillingCode {
+		return &RefillingError{RetryAfter: response.header.Get("Retry-After"), route: route, reason: body.Error}
 	}
 	if !decoded || body.Error == "" {
-		return unavailableStatus(response.StatusCode,
-			fmt.Errorf("%w: %s returned %d", ErrUnavailable, route, response.StatusCode))
+		return unavailableStatus(response.status,
+			fmt.Errorf("%w: %s returned %d", ErrUnavailable, route, response.status))
 	}
-	return unavailableStatus(response.StatusCode,
-		fmt.Errorf("%w: %s returned %d: %s", ErrUnavailable, route, response.StatusCode, body.Error))
+	return unavailableStatus(response.status,
+		fmt.Errorf("%w: %s returned %d: %s", ErrUnavailable, route, response.status, body.Error))
 }

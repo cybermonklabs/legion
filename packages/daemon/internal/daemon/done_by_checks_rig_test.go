@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1059,14 +1060,11 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	t := r.t
 	t.Helper()
 	prompt := r.taskWithin(c, bound)
-	opened, err := checkOpenedAt(prompt.Message)
+	opened, err := time.Parse(time.RFC3339Nano, testfield.Of(t, prompt.Message, "check_opened_at"))
 	if err != nil {
 		t.Fatalf("the task of look %d of %s's production check %v", look, r.key, err)
 	}
-	lookID, err := lookIDOf(prompt.Message)
-	if err != nil {
-		t.Fatalf("the task of look %d of %s's production check %v: %s", look, r.key, err, prompt.Message)
-	}
+	lookID := testfield.Of(t, prompt.Message, "look_id")
 	check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 	if check.Looks != look || !check.LookOpen || !check.Open() || !check.OpenedAt.Equal(opened) {
 		t.Fatalf("%s's production check at its task is %+v, want look %d open of the check opened at %s", r.key, check, look, opened)

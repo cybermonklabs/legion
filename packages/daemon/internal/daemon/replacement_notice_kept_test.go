@@ -12,7 +12,7 @@ package daemon
 // still there (roundKeptVolume reads when the round opened from the claims).
 
 import (
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,9 +62,15 @@ func (r *podUpdateRig) wantToldOnceNaming(what, naming string) {
 		r.tick()
 	}
 	told := r.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, naming) {
+	if len(told) != 1 || !noticeNames(told[0], naming) {
 		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice naming %s", told, what, naming)
 	}
+}
+
+// noticeNames says whether a workspace-taken notice names naming: a commit its read found
+// (commit_ids), the working copy's change it found (head) or the Sandbox its act deleted (sandbox).
+func noticeNames(notice record.Notice, naming string) bool {
+	return slices.Contains(notice.CommitIDs, naming) || notice.Head == naming || notice.Sandbox == naming
 }
 
 func TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt(t *testing.T) {
@@ -156,7 +162,7 @@ func TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound(t *testin
 	rig.wantToldOnce("once the store takes the row")
 	rig.wantRoundEnded()
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if reason := told[0].Reason; !strings.Contains(reason, "the volume is still there") {
-		t.Fatalf("the architect was told %q, want the notice the replacement built: the work is on the kept volume, which is still there", reason)
+	if !told[0].VolumeKept {
+		t.Fatalf("the architect was told %+v, want the notice the replacement built: the work is on the kept volume, which is still there (volume_kept)", told[0])
 	}
 }

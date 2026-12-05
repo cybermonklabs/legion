@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -131,7 +132,7 @@ func spPhaseRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) r
 // spNotices is every awaiting-children notice queued for key, in outbox order.
 func spNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
-	return gateNotices(t, pool, key, workflow.AwaitingChildrenNoticeKind)
+	return gateNotices(t, pool, key, texts.AwaitingChildren)
 }
 
 // spRetired is every task retirement queued for key (a `retire_task` supervise row), in outbox
@@ -204,14 +205,14 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		if got.Phase != phase.AwaitingChildren || wait == nil || wait.Start != phase.Accepting || !wait.Since.Equal(fixedNow) {
 			t.Fatalf("the parent = phase %s, held start %+v; want awaiting_children holding accepting since %s", got.Phase, wait, fixedNow)
 		}
-		if !strings.Contains(wait.Task, "Phase: accepting.") || !strings.Contains(wait.Reason, "the head the step before accepting passed waited in accepting") ||
+		if !hasLines(wait.Task, "phase: accepting") || !strings.Contains(wait.Reason, "the head the step before accepting passed waited in accepting") ||
 			!strings.Contains(wait.Reason, spChild+" (todo)") {
 			t.Fatalf("the held start = %+v, want accepting's task and a reason naming the wait and %s", wait, spChild)
 		}
 		if got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
 			t.Fatalf("the parent = status %s, waited at %v; want in_progress, %s", got.Status, got.ChildrenWaitedAt, fixedNow)
 		}
-		if told := spNotices(t, pool, spParent); len(told) != 1 || !strings.Contains(told[0].Reason, spChild+" (todo)") {
+		if told := spNotices(t, pool, spParent); len(told) != 1 || len(told[0].Children) != 1 || told[0].Children[0].Key != spChild || told[0].Children[0].Status != "todo" {
 			t.Fatalf("awaiting-children notices = %+v, want one naming %s", told, spChild)
 		}
 		if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
@@ -287,9 +288,9 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 		ended := pwPayloads[record.PhaseEnded](t, pool, spParent)
 		if len(ended) != 1 || ended[0].Role != claim.RoleImplementer || ended[0].From != phase.Implementing ||
-			ended[0].To != phase.AwaitingChildren || !strings.Contains(ended[0].Reason, spChild+" (backlog)") ||
-			!strings.Contains(ended[0].Reason, "the admission pass stopped the implementer's implementing phase") {
-			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s", ended, spChild)
+			ended[0].To != phase.AwaitingChildren || !reflect.DeepEqual(ended[0].Children, []texts.NotDoneIssue{{Key: spChild, Status: "backlog"}}) ||
+			ended[0].Project != testProject || ended[0].Reason != "the admission pass stopped the implementer's implementing phase" {
+			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s (backlog) in a field of its own", ended, spChild)
 		}
 		// The phase stops at this pass and the slot goes with it: awaiting_children keeps none.
 		assertSlots(t, pool, nil)
@@ -446,11 +447,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				t.Fatalf("the %s's task = %q, want the held task %q", role, work, heldTask)
 			}
 			if tc.to == phase.Testing {
-				for _, want := range []string{"Phase: testing.", "start of " + string(tc.held), reason} {
-					if !strings.Contains(work, want) {
-						t.Fatalf("the tester's task = %q, want it to name %q", work, want)
-					}
-				}
+				pnHasLines(t, "the tester's task", work, append(pnHeldFields(tc.held, reason), "phase: testing")...)
 				pnBaseMergeTimes(t, "the tester's task", work, 1)
 			}
 			row := spPhaseRow(t, pool, spParent, role)
@@ -491,9 +488,9 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want testing as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		starts := startsOf(t, pool, spParent)
-		if len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].task != heldTask+" "+pnBaseMerge {
-			t.Fatalf("starts of %s = %+v, want one tester start on the held task ending with the base-merge sentence once: %q", spParent,
-				starts, heldTask+" "+pnBaseMerge)
+		if len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].task != heldTask+"\n"+pnBaseMerge {
+			t.Fatalf("starts of %s = %+v, want one tester start on the held task ending with the base-merge sentence once, on a line of its own: %q", spParent,
+				starts, heldTask+"\n"+pnBaseMerge)
 		}
 		if told := spNotices(t, pool, spParent); len(told) != 0 {
 			t.Fatalf("awaiting-children notices = %+v, want none: the tester's start is what the return gives", told)
@@ -517,8 +514,8 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("starts of %s = %+v, want none: no worker starts in accepting", spParent, starts)
 		}
-		want := record.Notice{Kind: workflow.AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
-			Reason: "LEGION-300 left awaiting_children: no Dispatch child of it is open now, and its pull request merged during the wait, so it is back in accepting with no forward merge. It waits on your sign_off, as an issue in accepting does."}
+		want := record.Notice{Kind: texts.AwaitingChildren, Issue: spParent, Phase: phase.AwaitingChildren, To: phase.Accepting, HeldStart: phase.Accepting,
+			Why: texts.ReturnMerged}
 		if told := spNotices(t, pool, spParent); len(told) != 1 || !reflect.DeepEqual(told[0], want) {
 			t.Fatalf("awaiting-children notices = %+v, want the one %+v", told, want)
 		}

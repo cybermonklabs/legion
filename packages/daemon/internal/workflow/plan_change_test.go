@@ -22,6 +22,11 @@ import (
 // planArtifact is the plan document every version of these tests is a version of.
 const planArtifact = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
 
+// planRef is the reference register_plan reads a plan of key against, planArtifact as Dispatch
+// files it on key, under the slug of plan.md, and the store keeps with the version
+// (record.PlanVersion.Document).
+func planRef(key string) string { return "dispatch://" + key + "/artifact/plan-md" }
+
 // givenTask is the task block a of a version: its steps as words, `role` or `role:key` (none for
 // a block that names no steps), and its text, as plan.FromBlocks reads such a block.
 func givenTask(t *testing.T, text string, words ...string) plan.Task {
@@ -38,11 +43,12 @@ func givenTask(t *testing.T, text string, words ...string) plan.Task {
 }
 
 // ownersPlan is register_plan's fact for key at generation: version of planArtifact, holding
-// tasks, given by the architect of LEGION-208, the tree's root, as the route records it.
+// tasks, given by the architect of LEGION-208, the tree's root, read against planRef, as the route
+// records it.
 func ownersPlan(t *testing.T, key string, generation uint64, version int, tasks ...plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: planArtifact, Version: version, Tasks: tasks}}
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: version, Tasks: tasks}, Document: planRef(key)}
 }
 
 // planID is the id the route names that registration by (api's registerPlan).
@@ -183,7 +189,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the versions of %s = %v, want the owner's version 1 alone", root.Key, after.versions)
 		}
 		got, want := after.plan.Version, record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: planArtifact,
-			Source: record.PlanSourceOwner, GivenBy: architectOf(t), GivenAt: stepClock}
+			Source: record.PlanSourceOwner, GivenBy: architectOf(t), GivenAt: stepClock, Document: planRef(root.Key)}
 		if !got.GivenAt.Equal(want.GivenAt) {
 			t.Fatalf("version 1 was given at %s, want the engine's clock %s", got.GivenAt, want.GivenAt)
 		}
@@ -451,10 +457,13 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			t.Fatalf("version 6 fired %d hook prompts, want none", got-prompts)
 		}
 		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
-		const told = "Reason: the owner gave version 6 of the plan while task a was stopped."
-		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, told) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, told)
+		// The task names the restart as fields: restarted by the plan, its version and the task
+		// that was stopped (an earlier release's "Reason: the owner gave version 6 of the plan while task a was
+		// stopped.").
+		told := readTaskOf(t, row.EntryTask).fields
+		if row.Entry != entry+1 || !row.EntryMovedBack || told["restarted"] != RestartedByPlan || told["plan_version"] != "6" || told["stopped_tasks[1]"] != "a" {
+			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task names restarted: plan, plan_version: 6 and stopped_tasks a",
+				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1)
 		}
 		// The start of step 1 takes the place of the implementer's start the issue still owes,
 		// since no outbox ran here (Store.EnqueueStart): the last start is the one at the new entry.
@@ -621,9 +630,10 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("%s after version 1 stands in %s with hold %+v, want implementing, the phase of a's step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
 		}
 		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
-		const told = "Reason: the owner gave version 1 of the plan while task default was stopped."
-		if row.Entry != 1 || !strings.Contains(row.EntryTask, told) {
-			t.Fatalf("the implementer's row has entry %d and task %q, want entry 1, raised, whose task holds %q", row.Entry, row.EntryTask, told)
+		// The task names the restart as fields (an earlier release's "Reason: the owner gave version 1 of the
+		// plan while task default was stopped.").
+		if told := readTaskOf(t, row.EntryTask).fields; row.Entry != 1 || told["restarted"] != RestartedByPlan || told["plan_version"] != "1" || told["stopped_tasks[1]"] != "default" {
+			t.Fatalf("the implementer's row has entry %d and task %q, want entry 1, raised, whose task names restarted: plan, plan_version: 1 and stopped_tasks default", row.Entry, row.EntryTask)
 		}
 		if row.StepTask != "a" || row.StepPlace != 1 {
 			t.Fatalf("the implementer's row names step %d of task %q, want step 1 of task a, the step its start raised it for", row.StepPlace, row.StepTask)

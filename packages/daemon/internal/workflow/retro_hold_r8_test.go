@@ -15,15 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // heldParentNeverReleased is a Dispatch child of LEGION-208 its architect filed and never
 // released: the daemon keeps no record of it, only its mirror of what Dispatch shows.
 const heldParentNeverReleased = "LEGION-211"
 
-// retroHeldStarts is the sentence every retro-held notice, every refusal of a release of the hold
-// and every reason beside a todo set back on a held root says what starts the retro with
-// (intake.HeldParentRetroStarts), written out so the words are held here.
+// retroHeldStarts is the sentence every refusal of a release of the hold and every reason beside a
+// todo set back on a held root says what starts the retro with (intake.HeldParentRetroStarts),
+// written out so the words are held here. The retro-held notice carries none of it.
 const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
@@ -140,10 +141,8 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 0 {
 		t.Fatalf("R was told %+v, want no basis-ended notice: its wait on P stands", ended)
 	}
-	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-100 passed its last step, and Legion holds it before its retro " +
-		"while these roots that rest on its approval are still in the workflow: LEGION-208 (its spec step, in admitted). " +
-		"The design-gate step of each rests on an approval of LEGION-100, so LEGION-100 is accepted after them. " +
-		"Each is a tree of its own: its own architect, or a person, moves it. " + retroHeldStarts}}
+	want := []record.Notice{{Kind: texts.RetroHeld, Issue: basisAncestor, Role: claim.RoleImplementer, Phase: phase.Retro, Hold: signOffRestingRoot,
+		WaitingFor: []string{"LEGION-208 (its spec step, in admitted)"}}}
 	if got := noticesOf(t, pool, basisAncestor, "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices of P = %+v, want %+v", got, want)
 	}
@@ -222,13 +221,8 @@ func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	approveReview(t, pool, engine)
 
 	heldBeforeItsRetro(t, pool, engine, "LEGION-208", "after the reviewer's pass")
-	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its retro " +
-		"while these Dispatch children of it are open: LEGION-211 (backlog). " +
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it. " +
-		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}}
+	want := []record.Notice{{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro, Hold: signOffChildOpen,
+		WaitingFor: []string{heldParentNeverReleased + " (backlog)"}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}}
 	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 	}
