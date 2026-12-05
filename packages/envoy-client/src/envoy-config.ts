@@ -250,7 +250,8 @@ export type EnvoyConfig =
       readonly checkout: CheckoutEnvoyConfig | null;
       /** Set when the chosen file does not exist. */
       readonly missing: MissingConfig | null;
-      /** A checkout's `.opencode/envoy.json` while it has no `.envoy/envoy.json`. */
+      /** Files found and not read, each naming its move: a checkout's `.opencode/envoy.json` while
+       * the checkout has no `.envoy/envoy.json`. */
       readonly warnings: readonly string[];
     };
 
@@ -761,7 +762,10 @@ export function askgateSetting(filePath: string): Promise<SessionSwitchSetting> 
 
 /**
  * Read only `askNudge` from the session's envoy.json, as `askgateSetting` reads its own section.
- * Missing settings leave the self-check on. Invalid settings leave it on with a file/key error.
+ * Missing or invalid settings return `enabled: true` for the file switch.
+ * Invalid settings also return an `error` naming the file and `askNudge.enabled`.
+ * The error does not state the effective check state.
+ * The caller combines this file setting with the environment switch.
  */
 export function askNudgeSetting(filePath: string): Promise<SessionSwitchSetting> {
   return sessionSwitchSetting(filePath, "askNudge");
