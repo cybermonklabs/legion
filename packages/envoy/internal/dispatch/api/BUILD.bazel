@@ -1527,6 +1527,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        # The workspace and module files the host go reads where a test runs it: go run of
+        # cmd/cipher-refgen, go list of cmd/dispatch and go test -c of this package.
+        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1833,7 +1836,8 @@ go_test_part(
 # The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# api_test parts. The guards' graph lists and type-checks cmd/dispatch with the host go
+# (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -1870,6 +1874,7 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/envoy:tree",
     ],
 )

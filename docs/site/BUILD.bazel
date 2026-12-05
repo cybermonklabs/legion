@@ -65,7 +65,8 @@ step_test(
         # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
         "//packages/envoy/internal/cipher/secretstore:tree",
         "//scripts/e2e/lib:held-port.py",
-        "//skills:tree",
+        # generators/legion-skills.ts reads each skill's SKILL.md, and no other file of skills/.
+        "//skills:skill_files",
     ],
     tags = [
         "no-sandbox",
