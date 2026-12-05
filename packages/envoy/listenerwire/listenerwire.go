@@ -3,16 +3,17 @@
 // /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
 // /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
-// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
-// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
-// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
+// starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
+// subscribe answer's uncaptured-topic warning, the hand-off the listener publishes for a stopped
+// Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
+// and the envelope and the states they carry. The listener (cmd/listener) writes and reads these
+// types, and so does each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's
+// client (internal/dispatch/envoy), the load-test harness's listener client
+// (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), and the Legion
+// daemon's publisher, controller probe and agent registry writer, which are another module and so
+// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the
+// bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -102,7 +103,8 @@ type TmuxPlace struct {
 
 // APIError is the body of a /v1 error answer. Code names an answer a caller acts on beyond its
 // status (the list routes' refilling 503, code refilling; a send's or publish's 503 that may have
-// stored the message, CodeMaybeStored; a role claim's 503 that stands with no handover recorded,
+// stored the message, CodeMaybeStored; the 503 of an identity token the listener could not check,
+// CodeIdentityUnchecked; a role claim's 503 that stands with no handover recorded,
 // CodeHandoverUnrecorded; the Legion agent registry's 500 for a record it cannot decode,
 // CodeMalformedRecord; and the 404 of a send marked with a role that kept nothing,
 // CodeRoleNotKept, whose body is a RoleRefusal); every other answer leaves it out. Expected names
@@ -118,6 +120,11 @@ type APIError struct {
 	Error    string   `json:"error"`
 	Expected []string `json:"expected,omitempty"`
 }
+
+// ServiceStarting is the error of the 503 APIError a listener pod answers while it starts: every
+// /v1 and webhook route until the pod serves them, and a broker access token's check until the pod
+// can introspect one. A caller sends the request again; a client classes it by its status alone.
+const ServiceStarting = "service starting"
 
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
 // listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
@@ -142,6 +149,14 @@ type SenderRateLimited struct {
 // same idempotency key is recognised - and not as a send that stored nothing. Every other 503 of
 // those routes leaves the code out.
 const CodeMaybeStored = "maybe_stored"
+
+// CodeIdentityUnchecked is the code of the 503 a /v1 request gets when the listener could not check
+// its identity token: it has not read the token's issuer's discovery document or key set within the
+// check's budget, from its start while that issuer cannot be read or during a key rotation. The
+// answer carries Retry-After: 1, and it is given before any route runs, so the request did nothing
+// and the same request made again after that wait is no repeat; it is answered once the listener
+// has read the issuer.
+const CodeIdentityUnchecked = "identity_unchecked"
 
 // CodeHandoverUnrecorded is the code of POST /v1/roles/set's 503 for a claim that landed and
 // stands, and names the session it replaces (previous_session_id), whose handover of that
@@ -992,9 +1007,10 @@ func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
 
-// The values of Health.Status.
+// The values of Health.Status. A probe that takes any 200 keeps a healthy or degraded pod in
+// service and takes a starting or unhealthy one out.
 const (
-	// HealthStarting: the pod does not serve yet.
+	// HealthStarting (503): the pod does not serve yet.
 	HealthStarting = "starting"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
@@ -1004,13 +1020,27 @@ const (
 	HealthUnhealthy = "unhealthy"
 )
 
-// Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone, and an
-// answer about one failed dependency Status and Error beside them alone; every other answer
-// carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names; a new field keeps that order. A group of fields some answers carry at their
-// zero values is an embedded pointer, set on every answer that carries the group.
+// The values of Health.Role: every pod of a machine id serves /v1, the webhooks and the role
+// lane, and only the active one receives the machine's durable consumer.
+const (
+	// RoleActive is the pod that receives the durable: it holds the delivery lease and is
+	// subscribed, or it runs without a lease and receives.
+	RoleActive = "active"
+	// RoleStandby is every other pod, the lease's holder while it does not receive yet among them.
+	RoleStandby = "standby"
+)
+
+// Health is the body of every GET /healthz answer, the readiness answer of each listener pod of a
+// machine id. Every answer carries Google and OIDC, which report and never decide its status. A
+// 503 starting answer carries Status beside them alone, and an answer about one failed dependency
+// Status and Error beside them alone; every other answer carries the pod's Role and the fields
+// below that apply to it. The fields are declared in the alphabetical order of their JSON names; a
+// new field keeps that order. A group of fields some answers carry at their zero values is an
+// embedded pointer, set on every answer that carries the group.
 type Health struct {
+	// ActiveInstance is the instance the delivery lease names as its holder, on a standby's answer
+	// when the lease names one.
+	ActiveInstance string `json:"active_instance,omitempty"`
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.
 	CICache string `json:"ci_cache,omitempty"`
@@ -1021,24 +1051,33 @@ type Health struct {
 	// Google identity tokens are checked against: false until it has, when it answers each of them
 	// 503, true after, and null on a listener that takes no Google identity token.
 	Google *bool `json:"google"`
-	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
-	// keeps its fields.
+	// Lease says that the listener's NATS user may not use the listener state bucket, so it
+	// delivers without a lease.
+	Lease string `json:"lease,omitempty"`
+	// DurableLag is the active pod's durable consumer lag, when its read answered.
 	*DurableLag
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
-	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
-	// degraded one that keeps its fields.
+	// Receive is what a pod that holds the lease and does not receive yet waits for.
+	Receive string `json:"receive,omitempty"`
+	// ReceiveFailingMS is how long a pod that holds the lease, or runs without one, has failed to
+	// read, create, correct or subscribe to the durable.
+	ReceiveFailingMS *int64 `json:"receive_failing_ms,omitempty"`
+	// Role is RoleActive or RoleStandby.
+	Role string `json:"role,omitempty"`
+	// RoleClaimRepair is the role claim copy's last whole read, on every 200 answer that carries
+	// the pod's role.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
-	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
-	// keeps its fields.
+	// SessionCache is the session cache's state, on every answer that carries the pod's role but
+	// an active pod's unsubscribed one.
 	*SessionCache
 	// Status is one of the Health constants.
 	Status string `json:"status"`
 }
 
-// DurableLag is the durable consumer as its last info read gave it: the messages it has not
-// delivered and those it delivered and waits on an acknowledgement for.
+// DurableLag is the active pod's durable consumer as its last info read gave it: the messages it
+// has not delivered and those it delivered and waits on an acknowledgement for.
 type DurableLag struct {
 	NumAckPending int    `json:"num_ack_pending"`
 	NumPending    uint64 `json:"num_pending"`

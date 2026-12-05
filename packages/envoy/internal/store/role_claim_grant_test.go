@@ -193,7 +193,9 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			}
 			marked := storedRoleClaim(t, reg, role)
 			want := stored
-			want.HandedBack, want.Revision = true, marked.Revision
+			// Revision and Created belong to the entry rather than to the record, and the mark's
+			// own write moves both.
+			want.HandedBack, want.Revision, want.Created = true, marked.Revision, marked.Created
 			if marked.Revision == stored.Revision || !reflect.DeepEqual(marked, want) {
 				t.Fatalf("the claim after the hand-back is %+v, want %+v marked handed back and nothing else changed", marked, stored)
 			}

@@ -819,9 +819,10 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 // route's read of the target session, its reads of the sender's interest record and session entry
 // (senderStamp), its connection probe of the target (connectionProbeTimeout) and its publish share
 // it, and GET /v1/roles/<role> resolves its holder within it too. The publish route spends it on
-// the publish of a topic the stream captures, and a role send's first resolution of the role's
-// holder (sendToRole, every attempt of that resolution) is answered within it too; a role send
-// then runs on within publishDeliveryWindow (confirmed.go). GET
+// its fresh judgement of whether the stream captures the topic and on the publish of one it
+// captures, and a role send's first resolution of the role's holder (sendToRole, every attempt of
+// that resolution) is answered within it too; a role send then runs on within
+// publishDeliveryWindow (confirmed.go). GET
 // /v1/sessions, GET /v1/registry/<session_id> and GET /v1/interests/<session_id> read within it as
 // well, and every route that writes does its store work within it: subscribe, unsubscribe, POST
 // /v1/roles/set, and DELETE of /v1/interests/<session_id> and /v1/sessions/<session_id>. The one
@@ -2304,6 +2305,32 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 // caller's attempt (writeStoreError). The store's own answers keep the answers they had: a held
 // role is a 409, a refused key a 413 or 400, and an unreadable claim the 503 or 500 it was.
 //
+// A hard claim of a role no claim has held, by a claimant whose registration this listener's
+// cache does not hold yet, makes eight NATS round trips up to and including its claim write: the
+// read of the claimant's session; the refresh of its registration, which is the stream leader's
+// read of the record and the write (session.SessionRegistry.PutClearingGap), and
+// whose leader read is also the read of the claimant's record the predecessor rule's fallback
+// takes its client instance id from where that record is the session's own; the claim read and
+// the read of the delete marker a role with no claim record may hold
+// (store.Registry.roleClaimToWrite, bus.KeyValue.GetLatest); the read and the write of the
+// claimant's interest record with the role's topic (store.Registry.UpsertWithin); and the claim
+// write. One more, the read that confirms that topic, runs in the reserve after the claim's tries,
+// as do the trips that narrow a former holder (below). A claimant the cache holds saves the first
+// read; a role a claim holds saves the marker read and spends the write of a takeover record
+// instead (takeoverTries.beforeTry); each conflict of a hard claim's write adds a read and a
+// write; and a soft claim adds the reads of its decision. The eight must land before the claim's
+// tries end (store's claimTriesContext): at the request's deadline, sendRequestBudget (3.5 s)
+// after it began, less a reserve of 1 s, or of a third of the time left when the store is reached
+// if that is less. At a latency of L a round trip, the three trips before the store take 3L, so
+// the tries end 2.5 s in while L is at most 166 ms and (7 s + 3L)/3 in above that. The claim
+// write fits while 8L is within that end, so while L is at most 333 ms; at 350 ms it would land at
+// 2.8 s, past the tries' end at 2.68 s. A claimant the cache holds makes seven, two of them before
+// the store, and fits while 7L is within (7 s + 2L)/3, so while L is at most 368 ms.
+// TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite runs that claim behind a 250 ms link
+// and TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails this one behind a 150 ms link; each
+// counts the claim's requests up to its write, at most seven and eight, since a trip more still
+// lands inside the tries at those links.
+//
 // A claim that carries if_claim_revision is conditional: it lands only while the role's claim
 // record is still at that revision, the one GET /v1/roles/<role> reported as claim_revision, and
 // 0 names a role with no record at all. A revision the bucket no longer holds - when the claim is
@@ -2396,14 +2423,16 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 // notice published once the claim is answered reaches the new holder alone. What stays open: a
 // notice published between the claim's write and that filter write still reaches the former
 // holder. Everything after the claim's write - the claimant's topic merged again, the old holder's
-// topic taken off its row, the record write, the wait for the former holder's session lock (which
-// a registration holds across its consumer call and its writes) and the fenced filter write - runs
-// inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
-// the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
-// the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// topic taken off its row, and the narrowing's round trips, up to seven in its first filter pass:
+// the row read and the record write (recordFollowedTopics), then, after the wait for the former
+// holder's session lock (which a registration holds across its consumer call and its writes), the
+// row read, a leader read of the lane's claim where the row still names the lane, the consumer's
+// read and its update, and the row read again (storedFilterWrite) - runs inside this route's
+// budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after the request arrived.
+// A narrowing that did not land by then is logged at WARN naming the role, the lane and both
+// sessions, and the lane stays on the former holder's consumer until its next registration (a
+// heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no entry, so its
+// record keeps the lane, which the publish count judges by the claim (recipientCounts).
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role

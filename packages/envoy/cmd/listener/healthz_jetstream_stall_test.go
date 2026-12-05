@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -178,30 +178,28 @@ func (r *subjectStallRelay) close() {
 // armed past that moment is still pending after the move, which fails the row naming the 503 that
 // did not come.
 func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	if healthzBudget >= healthzWithin {
 		t.Fatalf("healthzBudget is %s, want it inside a probe's own timeout of %s", healthzBudget, healthzWithin)
 	}
 	for _, stall := range []struct {
-		name     string
-		prefixes []string
+		name      string
+		machineID string
+		prefixes  []string
 		// request is the subject prefix of the request /healthz makes that the stall holds.
 		request string
 		want    string
 	}{
-		{"every JetStream request", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
-		{"the durable consumer's info read", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},
+		{"every JetStream request", "box-stall-all", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
+		{"the durable consumer's info read", "box-stall-info", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},
 	} {
 		t.Run(stall.name, func(t *testing.T) {
-			t.Parallel()
 			relay := startSubjectStallRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
-			if err != nil {
-				t.Fatalf("connect the listener's bus through the relay: %v", err)
-			}
-			t.Cleanup(client.Close)
-			const consumer = "listener-healthz-jetstream-stall"
-			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			// The pod receiving the durable, through the relay: its bus client, its lease's bucket
+			// connection and its receive loop, which binds the durable as the lease holder.
+			rig := startReceiverRig(t, relay.relayed, stall.machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			client := rig.client
 			ctx := testwait.Context(t)
 			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 			if err != nil {
@@ -219,9 +217,10 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			if err := sessions.WaitForCacheReady(ctx); err != nil {
 				t.Fatalf("wait for the session cache: %v", err)
 			}
+			subscribeRoleLane(t, client)
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, clock: fake})
+			state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), receiver: rig.receiver, clock: fake})
 			handler := healthzHandler(&state, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))

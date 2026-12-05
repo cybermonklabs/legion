@@ -328,7 +328,7 @@ func deleteStreams(t testing.TB, uri string) {
 }
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and startIn is the only thing
+// Every helper of this package that starts a server returns one, and newServerIn is the only thing
 // that makes one.
 type Server struct {
 	// store is the server's JetStream store, configPath its configuration file and args the
@@ -749,9 +749,30 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 }
 
 // startIn is start with the server's directory made in parent, or in the default directory for
-// temporary files when parent is "". It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem.
+// temporary files when parent is "". It is newServerIn launched: every helper of this package that
+// starts a server is a call on it, through start but for StartOnMemoryFilesystem, and a cluster
+// member a test starts later is newServer alone (StartClusterPart).
 func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
+	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs)
+	server.launch(t)
+	return server
+}
+
+// newServer is newServerIn with the server's directory in the default directory for temporary
+// files: what makes each member of a cluster (startCluster).
+func newServer(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return newServerIn(t, "", config, serverArgs)
+}
+
+// newServerIn makes a server whose whole configuration is config, with serverArgs as its command
+// line after it, behind a relay holding the port of its URL on a loopback address of its own
+// (testport.LoopbackIP), and does not start it: the relay refuses every connection until Start
+// does, as it refuses one to a stopped server. It makes the server's directory in parent, or in
+// the default directory for temporary files when parent is "". It is the one place a server of
+// this package is made, and the cleanup start describes is registered here.
+func newServerIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
@@ -793,7 +814,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t)
 	return server
 }
 

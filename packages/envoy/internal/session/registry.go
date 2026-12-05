@@ -124,7 +124,9 @@ type SessionEntry struct {
 	// session as its predecessor takes the role only when the claimant carries the same id, or
 	// when either side carries none: the same conversation continues inside the instance that
 	// held it, while another instance's live session keeps its role however it is named. Empty
-	// for a client that predates the field.
+	// for a client that predates the field. It is the client's own id, not the listener pod's,
+	// and every pod of the machine reads it from this one bucket, so a claim is weighed alike
+	// whichever pod serves the registration or the claim.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 	// Projects is the projects the token that wrote this registration lists: the broker
 	// token's own list, sorted, each once, and [] for a registration that presented none or

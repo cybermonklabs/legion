@@ -75,10 +75,10 @@ const (
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
-	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
-	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
-	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
-	// narrower than KVWrite (natsgrant.ListenerState).
+	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
+	// 20 minutes past their last write (cmd/listener's listenerStateMaxAge); no listener of this
+	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
+	// list: its grant is narrower than KVWrite (natsgrant.ListenerState).
 	ListenerStateBucket = "envoy_listener"
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so

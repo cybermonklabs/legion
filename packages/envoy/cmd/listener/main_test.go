@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 func TestStartingGate_Closed_Returns503(t *testing.T) {
@@ -124,28 +125,160 @@ func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 	}
 }
 
-func TestHealthz_Starting_Returns200WithJSON(t *testing.T) {
+// /healthz answers 503 "starting" until main publishes the listener's dependencies, and until the
+// interest copy's first read has completed, so a readiness probe sends a pod no traffic before it
+// can serve. An identity token issuer the listener has not read yet holds nothing back: the pod
+// serves everything else, and answers that issuer's tokens 503 itself (refuseIdentityToken).
+func TestHealthzAnswersStartingUntilTheListenerIsReady(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		deps *listenerDeps
+	}{
+		{name: "dependencies not published"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state atomic.Pointer[listenerDeps]
+			state.Store(tc.deps)
+			rr := httptest.NewRecorder()
+			healthzHandler(&state, nil).ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
+			if rr.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503, got %d", rr.Code)
+			}
+			if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+				t.Fatalf("expected Content-Type application/json, got %q", ct)
+			}
+			var body map[string]string
+			if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+				t.Fatalf("failed to decode JSON: %v", err)
+			}
+			if body["status"] != "starting" {
+				t.Fatalf("expected status 'starting', got %q", body["status"])
+			}
+		})
+	}
+}
+
+// serveHealthz serves one /healthz request over state, on a listener with no identity token
+// issuer, and returns its status and body.
+func serveHealthz(state *atomic.Pointer[listenerDeps]) (int, map[string]any) {
+	recorder := httptest.NewRecorder()
+	healthzHandler(state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var body map[string]any
+	_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+	return recorder.Code, body
+}
+
+// subscribeRoleLane subscribes client's role lane as main does on the lane's own connection
+// (bus.ConnectRoleLane), so /healthz over a listenerDeps whose roleLane is client finds it.
+func subscribeRoleLane(t *testing.T, client *bus.Client) {
+	t.Helper()
+	if _, err := client.SubscribeCore(contracts.RoleTopicPrefix+">", func(*natsgo.Msg) {}, bus.ListenerQueue("healthz")); err != nil {
+		t.Fatalf("subscribe the role lane: %v", err)
+	}
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush the role lane: %v", err)
+	}
+}
+
+// The role lane is a core subscription every pod holds on a connection of its own, active and
+// standby alike, so /healthz answers 503 while that connection holds no valid one: role messages
+// for this machine then reach no pod of it.
+func TestHealthzAnswersUnhealthyWithoutTheRoleLane(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
 	var state atomic.Pointer[listenerDeps]
-	handler := healthzHandler(&state, nil)
+	state.Store(&listenerDeps{client: client, roleLane: client})
+	if code, body := serveHealthz(&state); code != http.StatusServiceUnavailable || body["status"] != "unhealthy" || body["error"] != "role lane subscription inactive" {
+		t.Fatalf("/healthz without the role lane = %d %v, want 503 unhealthy with error \"role lane subscription inactive\"", code, body)
+	}
+}
 
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
+// hangingCache is a cache whose WatchErr does not answer until the test ends, and then reports
+// nothing. /healthz reads WatchErr in process before any bus check, outside healthzBudget, so only
+// healthzDeadline bounds it; a Ping that hangs is answered by healthzBudget's 3 s instead
+// (TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget).
+type hangingCache struct{ released <-chan struct{} }
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rr.Code)
+func (hangingCache) Rewatch(context.Context, *natsgo.Conn) error { return nil }
+func (c hangingCache) WatchErr() error {
+	<-c.released
+	return nil
+}
+func (hangingCache) NeedsRead() bool          { return false }
+func (hangingCache) Disconnected()            {}
+func (hangingCache) Ping() error              { return nil }
+func (hangingCache) StopWatch()               {}
+func (hangingCache) EndWatch(context.Context) {}
+
+// /healthz answers within healthzDeadline (5 s) whatever a dependency does: a check that has not
+// answered by then, one healthzBudget does not bound among them, makes the answer 503, so a
+// readiness probe never times out on it.
+func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
+	// Not parallel: /healthz must answer within 1 s of its 5 s healthzDeadline.
+	client := setupPublishTestClient(t)
+	subscribeRoleLane(t, client)
+	released := make(chan struct{})
+	t.Cleanup(func() { close(released) })
+	var state atomic.Pointer[listenerDeps]
+	state.Store(&listenerDeps{client: client, roleLane: client, caches: []listenerCache{{name: "hanging", cache: hangingCache{released}}}})
+	started := time.Now()
+	code, body := serveHealthz(&state)
+	elapsed := time.Since(started)
+	if code != http.StatusServiceUnavailable || body["status"] != "unhealthy" || !strings.Contains(fmt.Sprint(body["error"]), "within 5s") {
+		t.Fatalf("/healthz over a hanging dependency = %d %v, want 503 unhealthy naming the 5s deadline", code, body)
 	}
-	ct := rr.Header().Get("Content-Type")
-	if ct != "application/json" {
-		t.Fatalf("expected Content-Type application/json, got %q", ct)
+	if elapsed < healthzDeadline-100*time.Millisecond || elapsed > healthzDeadline+time.Second {
+		t.Fatalf("/healthz over a hanging dependency answered after %s, want about %s", elapsed, healthzDeadline)
 	}
-	var body map[string]string
-	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
-		t.Fatalf("failed to decode JSON: %v", err)
+}
+
+// The start retries what a later attempt can get past, NATS not answering or not ready yet, and
+// ends on anything else: a refused credential or a configuration the connect refuses before it
+// dials would fail every attempt the same way. A server that ended the handshake because the
+// CONNECT came after its auth_timeout, a slow link's doing, is one a later dial gets past, and so
+// is the version read an owning client's ensure makes finding its connection closed
+// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there).
+func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
+	t.Parallel()
+	closed := testnats.Connect(t, testnats.URL(t))
+	closed.Close()
+	_, closedVersion := natsversion.ConnectedVersion(context.Background(), closed)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{name: "connection closed during the handshake", err: io.EOF, retry: true},
+		{name: "no server answered", err: natsgo.ErrNoServers, retry: true},
+		{name: "a request timed out", err: fmt.Errorf("open bucket: %w", natsgo.ErrTimeout), retry: true},
+		{name: "a JetStream request ran out of time", err: context.DeadlineExceeded, retry: true},
+		{name: "no responders", err: natsgo.ErrNoResponders, retry: true},
+		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
+		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
+		{name: "the version read found the connection closed", err: closedVersion, retry: true},
+		{name: "a refused credential", err: natsgo.ErrAuthorization},
+		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
+		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := natsConnectionError(tc.err); got != tc.retry {
+				t.Fatalf("natsConnectionError(%v) = %t, want %t", tc.err, got, tc.retry)
+			}
+		})
 	}
-	if body["status"] != "starting" {
-		t.Fatalf("expected status 'starting', got %q", body["status"])
-	}
+}
+
+// serverProtocolError is an -ERR the server sent in the connect's handshake as nats.go returns it,
+// in place of the PONG the handshake waits for (natsProtoErr in nats.go v1.55.0, which it does not
+// export): "nats: " and the server's words, with an Is method that matches a target by that text
+// lowered.
+type serverProtocolError string
+
+func (e serverProtocolError) Error() string { return "nats: " + string(e) }
+
+func (e serverProtocolError) Is(target error) bool {
+	return strings.ToLower(e.Error()) == target.Error()
 }
 
 func TestDependencyHealthStatus(t *testing.T) {
@@ -181,11 +314,11 @@ func TestFullMux_StartingState(t *testing.T) {
 
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
-	t.Run("healthz returns 200 starting", func(t *testing.T) {
+	t.Run("healthz returns 503 starting", func(t *testing.T) {
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rr.Code)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", rr.Code)
 		}
 	})
 
@@ -359,9 +492,9 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 // test that drives the registration route: a listener without one refuses every registration
 // (consumer_error), as a session receives only what its own consumer holds. Its relay records
 // what it is told and relays nothing, since no test here reads a frame. client is the rig's
-// listener client, whose read of the deployed stream's subjects both the registration's stored
-// topics and its consumer filter are judged on (sessionDelivery.stream), as main's listener
-// judges them.
+// listener client, whose read of the deployed stream's subjects decides only which topics the
+// registration's answer warns that no stream subject captures (sessionDelivery.stream), as main's
+// listener's does.
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
@@ -2238,172 +2371,77 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 	}
 }
 
+// A pod that stops leaves the durable and its cursor, and the next pod to receive resumes from it:
+// the messages published while no pod received are delivered, and the one acked before is not.
 func TestDurableConsumerRestart(t *testing.T) {
-	t.Parallel()
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect publisher bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, publisher) })
-	firstListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect first listener bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, firstListener) })
-
-	consumer := "listener-durable-restart-test"
-	_ = publisher.JS().DeleteConsumer(bus.Stream, consumer)
-
-	var (
-		mu        sync.Mutex
-		delivered []string
-	)
-	handler := func(msg *natsgo.Msg) {
-		var item contracts.Envelope
-		if err := json.Unmarshal(msg.Data, &item); err != nil {
-			t.Errorf("failed to decode envelope: %v", err)
-			_ = msg.Ack()
-			return
-		}
-		mu.Lock()
-		delivered = append(delivered, item.EventID)
-		mu.Unlock()
-		_ = msg.Ack()
-	}
-
-	_, err = startListenerSubscription(firstListener, consumer, handler)
-	if err != nil {
-		t.Fatalf("first subscribe failed: %v", err)
-	}
-	freshInfo, err := publisher.JS().ConsumerInfo(bus.Stream, consumer)
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	uri := testnats.URL(t)
+	const machineID = "durable-restart"
+	handle, received := recordingHandler()
+	first := startReceiverRig(t, uri, machineID, "pod-first", handle, testReceiveTiming(), testLeaseTiming())
+	first.awaitState(t, receiveActive, 10*time.Second)
+	freshInfo, err := first.client.JS().ConsumerInfo(bus.Stream, first.consumer)
 	if err != nil {
 		t.Fatalf("read fresh consumer: %v", err)
 	}
 	if freshInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("fresh consumer inactive threshold = %v, want %v", freshInfo.Config.InactiveThreshold, consumerInactiveThreshold)
 	}
-
-	first := contracts.Envelope{
-		EventID:        "evt-restart-1",
-		Source:         "test",
-		SourceEventID:  "src-restart-1",
-		Topic:          "notifications.github.acme.widgets.restart",
-		DedupeKey:      "dedupe-restart-1",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "first",
-		TraceID:        "trace-restart-1",
-	}
-	if err := publisher.Publish(first); err != nil {
-		t.Fatalf("publish first failed: %v", err)
+	publishDurable(t, first.client, "first")
+	if message := awaitReceived(t, received, listenerWaitBound(t), "the first pod"); message.data != "first" {
+		t.Fatalf("the first pod received %q", message.data)
 	}
 
-	testwait.Until(t, "the first delivery before the restart", func() (string, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 1
-	})
-	mu.Lock()
-	firstCount := len(delivered)
-	mu.Unlock()
-	if firstCount != 1 {
-		t.Fatalf("expected first delivery before restart, got %d", firstCount)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	first.receiver.Stop(ctx)
+	awaitPushBound(t, first.client, first.consumer, false, "the durable to read unbound after the first pod stopped")
+	publishDurable(t, first.client, "second")
+	publishDurable(t, first.client, "third")
 
-	bustest.Close(t, firstListener)
-	awaitPushBound(t, publisher, consumer, false, "the durable consumer to be released once the first listener closed")
-
-	second := contracts.Envelope{
-		EventID:        "evt-restart-2",
-		Source:         "test",
-		SourceEventID:  "src-restart-2",
-		Topic:          "notifications.github.acme.widgets.restart",
-		DedupeKey:      "dedupe-restart-2",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "second",
-		TraceID:        "trace-restart-2",
+	startReceiverRig(t, uri, machineID, "pod-second", handle, testReceiveTiming(), testLeaseTiming())
+	for _, want := range []string{"second", "third"} {
+		message := awaitReceived(t, received, listenerWaitBound(t), "the second pod")
+		if message.data != want || message.delivered != 1 {
+			t.Fatalf("the second pod received %q as delivery %d, want %q delivered once", message.data, message.delivered, want)
+		}
 	}
-	third := contracts.Envelope{
-		EventID:        "evt-restart-3",
-		Source:         "test",
-		SourceEventID:  "src-restart-3",
-		Topic:          "notifications.github.acme.widgets.restart",
-		DedupeKey:      "dedupe-restart-3",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "third",
-		TraceID:        "trace-restart-3",
-	}
-	if err := publisher.Publish(second); err != nil {
-		t.Fatalf("publish second failed: %v", err)
-	}
-	if err := publisher.Publish(third); err != nil {
-		t.Fatalf("publish third failed: %v", err)
-	}
-
-	secondListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect second listener bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, secondListener) })
-
-	resub, err := startListenerSubscription(secondListener, consumer, handler)
-	if err != nil {
-		t.Fatalf("second subscribe failed: %v", err)
-	}
-	defer resub.Unsubscribe()
-
-	testwait.Until(t, "the durable consumer to resume the pending messages after the restart", func() (string, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 3
-	})
-
-	mu.Lock()
-	got := append([]string(nil), delivered...)
-	mu.Unlock()
-	if len(got) != 3 {
-		t.Fatalf("expected durable consumer to resume pending messages after restart, got %d deliveries: %v", len(got), got)
-	}
+	noneReceived(t, received, time.Second, "after the second pod resumed")
 }
 
-// TestDurableConsumerSurvivesUnsubscribe pins server ownership of the listener
-// durable: nats.go deletes consumers the library itself created on
-// Unsubscribe()/Drain(), and the bus reconnect recovery unsubscribes the old
-// subscription before re-subscribing. A fresh consumer must therefore be
-// created server-side and bound, so that unsubscribe never resets the cursor.
+// TestDurableConsumerSurvivesUnsubscribe pins server ownership of the listener durable: nats.go
+// deletes consumers the library itself created on Unsubscribe()/Drain(), so the durable is
+// created server-side and the receive loop subscribes to its deliver subject, and a receive loop
+// that ends its subscription leaves the durable, cursor and all, for the next to resume.
 func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	handle, _ := recordingHandler()
+	rig := startReceiverRig(t, testnats.URL(t), "survives-unsubscribe", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	created, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
 	if err != nil {
-		t.Fatalf("connect bus: %v", err)
+		t.Fatalf("consumer info: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rig.receiver.Stop(ctx)
 
-	consumer := "listener-survives-unsubscribe"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
-	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
-
-	sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	info, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
 	if err != nil {
-		t.Fatalf("subscribe failed: %v", err)
+		t.Fatalf("consumer was deleted when its subscription ended: %v", err)
 	}
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe failed: %v", err)
+	if !info.Created.Equal(created.Created) || info.Config.InactiveThreshold != consumerInactiveThreshold {
+		t.Fatalf("consumer after the unsubscribe: created %s, inactive threshold %v; want the one created at %s with %v",
+			info.Created, info.Config.InactiveThreshold, created.Created, consumerInactiveThreshold)
 	}
-	info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+	// The next receive loop resumes it rather than recreating it.
+	again, err := ensureListenerDurable(ctx, rig.client, rig.consumer)
 	if err != nil {
-		t.Fatalf("consumer was deleted by unsubscribe of its own subscription: %v", err)
+		t.Fatalf("read the durable again: %v", err)
 	}
-	if info.Config.InactiveThreshold != consumerInactiveThreshold {
-		t.Fatalf("consumer inactive threshold = %v, want %v", info.Config.InactiveThreshold, consumerInactiveThreshold)
+	if !again.Created.Equal(created.Created) {
+		t.Fatalf("the durable was recreated at %s, want the one created at %s", again.Created, created.Created)
 	}
-
-	// The consumer must be rebindable after the unsubscribe, resuming rather
-	// than recreating.
-	resub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("rebind after unsubscribe failed: %v", err)
-	}
-	_ = resub.Unsubscribe()
 }
 
 // A durable carrying a setting the listener's consumer policy fixes and NATS cannot change in place
@@ -2438,7 +2476,7 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 			_ = client.JS().DeleteConsumer(bus.Stream, consumer)
 			t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
 			config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
-			applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+			applyListenerConsumerPolicy(&config)
 			config.AckWait = 30 * time.Second
 			tc.apply(&config)
 			created, err := client.JS().AddConsumer(bus.Stream, &config)
@@ -2446,10 +2484,12 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 				t.Fatalf("add a durable with a %v the policy forbids: %v", tc.settings, err)
 			}
 
-			sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			_, err = ensureListenerDurable(context.Background(), client, consumer)
 			if err == nil {
-				_ = sub.Unsubscribe()
-				t.Fatalf("the listener bound a durable whose %v the policy forbids", tc.settings)
+				t.Fatalf("the listener took a durable whose %v the policy forbids", tc.settings)
+			}
+			if !errors.Is(err, errListenerDurableRefused) {
+				t.Fatalf("refusal = %v, want errListenerDurableRefused", err)
 			}
 			if !strings.Contains(err.Error(), consumer) {
 				t.Fatalf("refusal = %q, want it to name the consumer", err)
@@ -2473,18 +2513,17 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 	}
 }
 
-// No retry can bind a refused durable, so the listener exits at once instead of retrying the bind.
-// While a listener starts, /healthz answers 200 "starting", so a rolling deploy that waited out a
-// retry, or the interest and session cache warm-ups (30 s each), would take the replacement for
-// healthy and stop the task it replaces. The refusal therefore comes right after the NATS connect:
-// on a NATS that holds no KV bucket yet, a refused listener exits without having opened one, the CI
-// bucket included, which a listener mounting the GitHub route opens first.
+// No retry can receive from a refused durable, so the listener exits at once instead of starting.
+// The refusal comes right after the NATS connect, before the interest and session cache warm-ups
+// (30 s each): on a NATS that holds no KV bucket yet, a refused listener exits without having
+// opened one, the CI bucket, which a listener mounting the GitHub route opens first, and the
+// listener state bucket included.
 func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
 	consumer := "listener-refused-durable-startup"
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
-	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+	applyListenerConsumerPolicy(&config)
 	config.Heartbeat = 5 * time.Second
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("add a durable with a heartbeat: %v", err)
@@ -2496,7 +2535,7 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("exit code = %d, want 1:\n%s", code, output.String())
 	}
-	if strings.Contains(output.String(), "subscribe failed, retrying") {
+	if strings.Contains(output.String(), "durable consumer read failed; retrying") {
 		t.Fatalf("the listener retried a refused durable:\n%s", output.String())
 	}
 	if !strings.Contains(output.String(), consumer) || !strings.Contains(output.String(), "heartbeat") {
@@ -2505,124 +2544,141 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 	if strings.Contains(output.String(), "envoy-listener /v1 open") {
 		t.Fatalf("the listener opened /v1 before it refused the durable:\n%s", output.String())
 	}
-	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.CIStateBucket} {
+	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.CIStateBucket, bus.ListenerStateBucket} {
 		if _, err := client.JS().KeyValue(bucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
 			t.Fatalf("KV bucket %s after the refused start: %v, want not found: the refusal came after the cache warm-ups", bucket, err)
 		}
 	}
 }
 
-// A self-health rebuild that recreates a lost durable consumer replaces the listener's
-// subscription rather than adding one beside it. The subscription bound to the lost consumer's
-// deliver inbox can never deliver again; left subscribed, each rebuild adds one more SUB the
-// connection carries until the process exits.
-func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
-	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+// A durable an operator replaces while the listener runs, with one the policy refuses (here one
+// with an idle heartbeat), is refused when the next term reads it (durableReceiver.serve, prepare),
+// and the listener stops by itself: it logs durableRefusedLine at ERROR naming the durable and the
+// setting, sends itself SIGTERM and shuts down in order, within 3 s of what began that term. The
+// term begins with the lease's loss: the operator also deletes the lease record, so the holder's
+// next renewal, at most a second away (leaseRenewEvery), finds it gone, and the pod steps down and
+// takes the absent record again at once; the refusal and the shutdown after it took 0.06 s
+// measured. A main.go whose refused callback sends no signal fails the row: the listener logs the
+// line and runs on, receiving nothing.
+func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
+	// Not parallel: it must stop within 3 s of a deletion found up to 1 s later.
+	const machineID = "refused-durable-mid-term"
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID)
+	listener.waitHealthy(t)
+
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
-		t.Fatalf("connect bus: %v", err)
+		t.Fatalf("connect the operator: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	consumer := "listener-rebuild-replaces-subscription"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
-	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
+	consumer := bus.ListenerDurable(machineID)
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		t.Fatalf("delete the listener's durable: %v", err)
+	}
+	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
+	applyListenerConsumerPolicy(&config)
+	config.Heartbeat = 5 * time.Second
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("recreate the durable with a heartbeat: %v", err)
+	}
+	state, err := client.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	if err := state.Delete(bus.ListenerLeaseKey(machineID)); err != nil {
+		t.Fatalf("delete the lease record: %v", err)
+	}
 
-	var deliveries atomic.Int32
-	handler := func(msg *natsgo.Msg) {
-		deliveries.Add(1)
-		_ = msg.Ack()
+	const bound = 3 * time.Second
+	select {
+	case <-listener.Exited:
+	case <-time.After(bound):
+		t.Fatalf("the listener was still running %s after its lease record was deleted over a refused durable, want it stopped by itself:\n%s",
+			bound, listener.Output.String())
 	}
-	if _, err := startListenerSubscription(client, consumer, handler); err != nil {
-		t.Fatalf("subscribe: %v", err)
+	output := listener.Output.String()
+	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("exit code = %d, want 1 (-1 is a death by the signal, with no ordered shutdown):\n%s", code, output)
 	}
-	subscriptions := client.Conn.NumSubscriptions()
-	durableProbe := func() error {
-		_, err := client.JS().ConsumerInfo(bus.Stream, consumer)
-		return err
+	refusals := linesIn(output, durableRefusedLine, map[string]any{"level": "ERROR"})
+	if len(refusals) != 1 {
+		t.Fatalf("the listener logged %d %q lines at ERROR, want one:\n%s", len(refusals), durableRefusedLine, output)
 	}
+	if text, _ := refusals[0]["error"].(string); !strings.Contains(text, "durable consumer "+consumer+" has an idle heartbeat of 5s") {
+		t.Fatalf("the refusal %v does not name the durable %s and its heartbeat", refusals[0], consumer)
+	}
+	for _, line := range []string{shutdownSignalLine, "envoy-listener shutdown complete"} {
+		if !strings.Contains(output, line) {
+			t.Fatalf("the listener's output has no %q:\n%s", line, output)
+		}
+	}
+}
+
+// A self-health rebuild that finds the holder's durable consumer lost recreates it and moves the
+// holder's subscription onto the new consumer's deliver inbox rather than adding one beside it.
+// The subscription on the lost consumer's inbox can never deliver again; left subscribed, each
+// rebuild adds one more SUB the connection carries until the process exits.
+func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	handle, received := recordingHandler()
+	rig := startReceiverRig(t, testnats.URL(t), "rebuild-replaces-subscription", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscriptions := rig.client.Conn.NumSubscriptions()
+	ctx := context.Background()
+	probe := func() error { return rig.receiver.probe(ctx) }
 	for rebuild := 1; rebuild <= 2; rebuild++ {
-		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		if err := rig.client.JS().DeleteConsumer(bus.Stream, rig.consumer); err != nil {
 			t.Fatalf("rebuild %d: lose the durable consumer: %v", rebuild, err)
 		}
-		if err := rebuildListenerDependencies(context.Background(), client, nil, durableProbe, consumer, handler, nil); err != nil {
+		if err := probe(); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Fatalf("rebuild %d: the probe of a lost durable: %v, want nats.ErrConsumerNotFound", rebuild, err)
+		}
+		if err := rebuildListenerDependencies(ctx, rig.client, nil, probe, rig.receiver.resubscribe); err != nil {
 			t.Fatalf("rebuild %d: %v", rebuild, err)
 		}
-		if got := client.Conn.NumSubscriptions(); got != subscriptions {
+		if got := rig.client.Conn.NumSubscriptions(); got != subscriptions {
 			t.Fatalf("rebuild %d: the connection carries %d subscriptions, want the %d it had before any rebuild", rebuild, got, subscriptions)
+		}
+		if err := probe(); err != nil {
+			t.Fatalf("rebuild %d: the probe after the rebuild: %v", rebuild, err)
 		}
 	}
 
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", []byte(`{}`)); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-	testwait.Eventually(t, "the rebuilt subscription to deliver", func() bool { return deliveries.Load() > 0 })
-}
-
-// TestBoundDurableConsumerIsNotStolen pins the rolling-deploy contract: a
-// second listener attaching to a consumer that is still push-bound by a live
-// listener must be rejected, not delete the consumer to steal the binding —
-// stealing drops the durable's cursor, and the durable created in its place
-// starts at deliver policy new, so it skips every message the old one had not
-// acknowledged.
-func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
-	t.Parallel()
-	first, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect first bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, first) })
-
-	consumer := "listener-not-stolen"
-	_ = first.JS().DeleteConsumer(bus.Stream, consumer)
-
-	firstSub, err := startListenerSubscription(first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("first subscribe failed: %v", err)
-	}
-	t.Cleanup(func() { _ = firstSub.Unsubscribe(); _ = first.JS().DeleteConsumer(bus.Stream, consumer) })
-	// Subscribe returns before the server has processed the SUB, and the consumer is push-bound
-	// only once it has; the property under test is about a consumer that is already bound.
-	awaitPushBound(t, first, consumer, true, "the first listener's consumer to become push-bound")
-
-	second, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect second bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, second) })
-
-	_, err = startListenerSubscription(second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err == nil {
-		t.Fatal("second listener bound a consumer that was already push-bound")
-	}
-	// A bind race is retried at startup until the old listener lets go; a refusal would make every
-	// replacement in a rolling deploy exit while the task it replaces still holds the binding.
-	if errors.Is(err, errListenerDurableRefused) {
-		t.Fatalf("a bind race was classified as a refusal, so startup would exit instead of retrying: %v", err)
-	}
-	info, err := first.JS().ConsumerInfo(bus.Stream, consumer)
-	if err != nil {
-		t.Fatalf("consumer disappeared after rejected second bind: %v", err)
-	}
-	if !info.PushBound {
-		t.Fatalf("first listener lost its binding after rejected second bind: %+v", info)
+	publishDurable(t, rig.client, "after the rebuilds")
+	if message := awaitReceived(t, received, listenerWaitBound(t), "the rebuilt subscription"); message.data != "after the rebuilds" {
+		t.Fatalf("the rebuilt subscription delivered %q", message.data)
 	}
 }
 
-// durableHeldElsewhere creates consumer as a listener creates it and binds it from a client of its
-// own on uri, as the task a rolling deploy replaces holds the durable, and waits until the server
-// shows it push-bound. Closing the returned client is that task's exit.
+// durableHeldElsewhere creates consumer as a listener build from before the delivery lease created
+// it (its policy filtered on its build's stream subjects and waited 60 s for an ack) and binds it
+// from a client of its own on uri with nats.Bind, as that build holds the durable, and waits until
+// the server shows it push-bound. Closing the returned client is that build's exit.
 func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *natsgo.Subscription) {
 	t.Helper()
 	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
-		t.Fatalf("connect the old task: %v", err)
+		t.Fatalf("connect the old build: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, old) })
-	holder, err := startListenerSubscription(old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("bind the durable as the old task: %v", err)
+	if _, err := old.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable:           consumer,
+		DeliverSubject:    natsgo.NewInbox(),
+		FilterSubjects:    bus.StreamSubjects(),
+		AckPolicy:         natsgo.AckExplicitPolicy,
+		AckWait:           60 * time.Second,
+		MaxAckPending:     consumerMaxAckPending,
+		MaxDeliver:        consumerMaxDeliver,
+		InactiveThreshold: consumerInactiveThreshold,
+	}); err != nil {
+		t.Fatalf("create the durable as the old build: %v", err)
 	}
-	awaitPushBound(t, old, consumer, true, "the old task's durable to become push-bound")
+	holder, err := old.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	if err != nil {
+		t.Fatalf("bind the durable as the old build: %v", err)
+	}
+	awaitPushBound(t, old, consumer, true, "the old build's durable to become push-bound")
 	return old, holder
 }
 
@@ -2669,217 +2725,6 @@ func listenerWaitBound(t *testing.T) time.Duration {
 	return testwait.Bounded(t, time.Minute, time.Second)
 }
 
-// bindOutcome is what a bindListenerDurable run in a goroutine returned.
-type bindOutcome struct {
-	bind durableBind
-	err  error
-}
-
-// startBind runs bindListenerDurable on clk for consumer on client, at interval up to deadline, on
-// a goroutine of its own, as the listener's start runs it, and returns the channel its outcome
-// comes on. A row moves clk past each retry wait the bind arms on it, or leaves clk where it is,
-// so that a bind which waited for a retry or its deadline would never return.
-func startBind(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, interval, deadline time.Duration) <-chan bindOutcome {
-	done := make(chan bindOutcome, 1)
-	go func() {
-		bind, err := bindListenerDurable(ctx, clk, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
-			logging.NewWithWriter("test", io.Discard), interval, deadline)
-		done <- bindOutcome{bind, err}
-	}()
-	return done
-}
-
-// awaitBindRetry waits through the shared wait until the bind whose outcome comes on done has armed
-// a retry wait due at at on clk, and fails at once, naming the outcome, when the bind returned
-// instead: a bind that bound or gave up before that retry never arms it. what names the retry.
-func awaitBindRetry(t *testing.T, clk *clocktest.Fake, done <-chan bindOutcome, at time.Time, what string) {
-	t.Helper()
-	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool) {
-		select {
-		case outcome := <-done:
-			t.Fatalf("the bind returned before %s was armed, after %d attempts having waited %s: %v", what, outcome.bind.attempts, outcome.bind.waited, outcome.err)
-		default:
-		}
-		armed := clk.Armed()
-		return fmt.Sprintf("%v armed, the fake at %v", armed, clk.Now()), slices.ContainsFunc(armed, at.Equal)
-	})
-}
-
-// The replacement polls the durable while the old task holds it, so it binds within one interval of
-// the old task's exit rather than at the end of a backoff that grows with each attempt, however
-// many attempts the old task refuses first. The bind runs on a fake clock at the listener's own
-// interval and deadline: each attempt the old task's binding refuses is followed by a retry wait
-// one interval long, and the attempt that wait ends in after the old task's exit binds the durable
-// it released. The old task holds the durable through six refusals, so a bind that stopped polling
-// after a count of attempts of its own, five say, inside its deadline, returns while the old task
-// holds the durable.
-func TestBindListenerDurableBindsWithinOneIntervalOfRelease(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	const consumer = "listener-bind-on-release"
-	old, _ := durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the replacement: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, replacement) })
-
-	start := time.Now()
-	clk := clocktest.New(start)
-	done := startBind(context.Background(), clk, replacement, consumer, durableBindInterval, durableBindDeadline)
-	// The old task holds the durable through six attempts: the bind arms its next one an interval
-	// after each refusal, never further out.
-	const refused = 6
-	for attempt := 1; attempt <= refused; attempt++ {
-		if attempt > 1 {
-			clk.Advance(durableBindInterval)
-		}
-		awaitBindRetry(t, clk, done, start.Add(time.Duration(attempt)*durableBindInterval),
-			fmt.Sprintf("the bind's retry wait an interval after its attempt %d, which the old task's binding refused", attempt))
-	}
-	select {
-	case outcome := <-done:
-		t.Fatalf("the replacement returned while the old task held the durable: %+v", outcome)
-	default:
-	}
-	bustest.Close(t, old)
-	awaitPushBound(t, replacement, consumer, false, "the server to release the old task's binding once the old task exited")
-	clk.Advance(durableBindInterval)
-	outcome := testwait.Receive(t, "the replacement to bind the released durable at its retry", done)
-	if outcome.err != nil {
-		t.Fatalf("bind after the old task's exit: %v", outcome.err)
-	}
-	if want := refused + 1; outcome.bind.attempts != want || outcome.bind.waited != refused*durableBindInterval {
-		t.Fatalf("the bind took %d attempts and waited %s, want %d in %s: the %d the old task's binding refused, each followed by one %s retry wait, and the one after its exit that bound",
-			outcome.bind.attempts, outcome.bind.waited, want, refused*durableBindInterval, refused, durableBindInterval)
-	}
-	if !replacement.SubOK() {
-		t.Fatal("SubOK is false after the bind")
-	}
-}
-
-// A durable still held at the deadline ends the bind with the exhaustion sentinel, carrying the
-// bind's own refusal, and the holder keeps its binding: the bind never deletes the durable to take
-// it (TestBoundDurableConsumerIsNotStolen). The deadline is ten and a half intervals, so the bind's
-// last retry wait is the part of an interval its deadline leaves and its give-up comes at the
-// deadline itself, not at an attempt an interval's multiple puts there.
-func TestBindListenerDurableGivesUpAtTheDeadline(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	const consumer = "listener-bind-deadline"
-	old, holder := durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the replacement: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, replacement) })
-
-	// At a 50 ms interval and a 525 ms deadline, bindListenerDurable (durable.go) makes attempt k at
-	// (k-1) x 50 ms on the fake and, each refused, waits min(interval, deadline - waited): attempts 1
-	// to 10, at 0 to 450 ms, are each followed by a 50 ms retry wait, due at 50 to 500 ms; attempt 11,
-	// at 500 ms, has waited less than the deadline, and its retry wait is the 25 ms the deadline
-	// leaves, due at 525 ms; attempt 12, at 525 ms, has waited the deadline, so the bind gives up
-	// there: 12 attempts, and exactly 525 ms waited. A bind that gave up once the next wait would
-	// pass the deadline (waited + interval > deadline) would give up at attempt 11, at 500 ms.
-	const interval, deadline = 50 * time.Millisecond, 525 * time.Millisecond
-	const wantAttempts, wantWaited = 12, 525 * time.Millisecond
-	start := time.Now()
-	clk := clocktest.New(start)
-	done := startBind(context.Background(), clk, replacement, consumer, interval, deadline)
-	// Every attempt is refused, so the bind arms a retry wait after each, an interval after it up
-	// to the deadline and the rest of the deadline after the last; the fake moves past each once
-	// the bind has armed it.
-	retries := []time.Duration{}
-	for retry := interval; retry < deadline; retry += interval {
-		retries = append(retries, retry)
-	}
-	retries = append(retries, deadline)
-	for _, retry := range retries {
-		awaitBindRetry(t, clk, done, start.Add(retry), fmt.Sprintf("the bind's retry wait %s after its start", retry))
-		clk.Set(start.Add(retry))
-	}
-	outcome := testwait.Receive(t, "the bind to give up at its deadline", done)
-	bind, err := outcome.bind, outcome.err
-	if !errors.Is(err, errListenerDurableBindExhausted) {
-		t.Fatalf("bind against a durable held past the deadline: %v, want errListenerDurableBindExhausted", err)
-	}
-	if !strings.Contains(err.Error(), "consumer is already bound to a subscription") {
-		t.Fatalf("the exhaustion %q does not carry the bind's own refusal", err)
-	}
-	if bind.attempts != wantAttempts || bind.waited != wantWaited {
-		t.Fatalf("the bind gave up after %d attempts in %s, want %d in exactly %s over the %s deadline: one at its start, one after each of its %d retry waits of %s, and one after the last wait, the %s the deadline left",
-			bind.attempts, bind.waited, wantAttempts, wantWaited, deadline, len(retries)-1, interval, deadline-retries[len(retries)-2])
-	}
-	if !holder.IsValid() {
-		t.Fatal("the old task's subscription is gone")
-	}
-	info, err := old.JS().ConsumerInfo(bus.Stream, consumer)
-	if err != nil || !info.PushBound {
-		t.Fatalf("the old task's durable after the replacement gave up: %+v %v, want still push-bound", info, err)
-	}
-	if replacement.SubOK() {
-		t.Fatal("SubOK reports a durable the replacement never bound")
-	}
-}
-
-// A signal during the wait ends the bind at once, without waiting for the next attempt, so the
-// listener's ordered shutdown starts while ECS's stop timeout still runs. The bind's clock is a
-// fake no one moves, so its retry wait could end only by the context's end.
-func TestBindListenerDurableStopsWhenTheContextEnds(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	const consumer = "listener-bind-cancelled"
-	durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the replacement: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, replacement) })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	start := time.Now()
-	clk := clocktest.New(start)
-	done := startBind(ctx, clk, replacement, consumer, durableBindInterval, durableBindDeadline)
-	clk.AwaitArmedAt(t, "the bind's retry wait after the attempt the old task's binding refused", start.Add(durableBindInterval))
-	cancel()
-	outcome := testwait.Receive(t, "the bind to return once its context ended", done)
-	if !errors.Is(outcome.err, context.Canceled) {
-		t.Fatalf("bind after the context ended: %v, want context.Canceled", outcome.err)
-	}
-	if outcome.bind.attempts != 1 || outcome.bind.waited != 0 {
-		t.Fatalf("the bind returned after %d attempts, having waited %s on a clock no one moved, want 1 and none: at once rather than at its next %s attempt", outcome.bind.attempts, outcome.bind.waited, durableBindInterval)
-	}
-}
-
-// A durable no retry can bind ends the bind at the first attempt with the refusal, which main exits
-// on at once, never with the exhaustion that waits out the deadline.
-func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
-	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	const consumer = "listener-bind-refused"
-	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
-	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
-	config.Heartbeat = 5 * time.Second
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
-		t.Fatalf("add a durable with a heartbeat: %v", err)
-	}
-
-	// The bind's clock is a fake no one moves, so a bind that retried would never return.
-	outcome := testwait.Receive(t, "the bind of a refused durable to return", startBind(context.Background(), clocktest.New(time.Now()), client, consumer, 50*time.Millisecond, 10*time.Second))
-	bind, err := outcome.bind, outcome.err
-	if !errors.Is(err, errListenerDurableRefused) || errors.Is(err, errListenerDurableBindExhausted) {
-		t.Fatalf("bind of a refused durable: %v, want errListenerDurableRefused alone", err)
-	}
-	if bind.attempts != 1 {
-		t.Fatalf("the bind made %d attempts at a refused durable, want 1", bind.attempts)
-	}
-}
-
 // deniedGrantClient is a client of a server whose listener user may publish anything but deny
 // (testnats.StartNkeyDenied), and the stream that server holds, created by the server's admin. It
 // is the listener's own client (bus.Connect), so the server's refusal of a request reaches it as
@@ -2912,69 +2757,22 @@ func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...st
 	return client
 }
 
-// A durable whose create the listener's grant refuses ends the bind at the first attempt with the
-// server's refusal, which main exits on at once (durableRefused), rather than polling it every
-// interval until the deadline: the grant refuses it again however often it is sent. It once ended
-// after 2m15s and 69 attempts with "listener durable bind exhausted".
-func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
-	t.Parallel()
-	const consumer = "listener-bind-denied"
-	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
-	client := deniedGrantClient(t, create, create+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+bus.Stream+"."+consumer)
-
-	started := time.Now()
-	bind, err := bindListenerDurable(context.Background(), clock.Real(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
-		logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second)
-	took := time.Since(started)
-	if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, errListenerDurableBindExhausted) || !durableRefused(err) {
-		t.Fatalf("bind of a durable the grant refuses: %v, want bus.ErrPublishDenied alone", err)
-	}
-	if want := `Permissions Violation for Publish to "` + create; !strings.Contains(err.Error(), want) {
-		t.Fatalf("bind of a durable the grant refuses: %v, want it to name %q", err, want)
-	}
-	if bind.attempts != 1 || took > 3*time.Second {
-		t.Fatalf("the bind made %d attempts in %s at a durable the grant refuses, want 1 within 3s", bind.attempts, took.Round(time.Millisecond))
-	}
-}
-
-// A rebuild's wait for its durable ends at once when the grant refuses the durable's read, naming
-// the refusal, rather than reading it again every interval until the deadline.
-func TestAwaitDurableBoundEndsAtTheGrantsRefusal(t *testing.T) {
-	t.Parallel()
-	const consumer = "listener-await-denied"
-	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
-	client := deniedGrantClient(t, info)
-
-	// The wait's clock is a fake no one moves, so a wait that read the durable again after an
-	// interval, or ran out its deadline, would never return.
-	var err error
-	testwait.Returns(t, "the wait for a durable whose read the grant refuses to return", func() {
-		err = awaitDurableBound(context.Background(), clocktest.New(time.Now()), client, consumer, 50*time.Millisecond, 10*time.Second)
-	})
-	if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, errDurableUnbound) {
-		t.Fatalf("the wait for a durable whose read the grant refuses = %v, want bus.ErrPublishDenied alone", err)
-	}
-}
-
-// A listener waiting out the task that holds its durable already serves /v1 and its role lane from
-// the interest, session and role stores, which its reconnect hook moves onto each new connection.
-// When nats.go gives up on the connection and the bus dials a replacement during that wait, the
-// durable's bind is still refused there, and the stores must move all the same: left on the closed
-// connection, every role lookup fails with "nats: connection closed", so the role lane reports
-// each role message it takes as delivery_failed until the durable binds.
-func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
+// A standby serves /v1 and its role lane from the interest, session and role stores, which its
+// reconnect hook moves onto each new connection. When nats.go gives up on the connection and the
+// bus dials a replacement, the stores must move all the same: left on the closed connection, every
+// role lookup fails with "nats: connection closed", so the role lane reports each role message it
+// takes as delivery_failed.
+func TestTheStoresFollowAConnectionReplacedOnAStandby(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const (
-		machineID = "replaced-during-bind"
-		holderID  = "ses_replaced_during_bind"
-		role      = "replaced-during-bind-role"
+		machineID = "replaced-on-standby"
+		holderID  = "ses_replaced_on_standby"
+		role      = "replaced-on-standby-role"
 	)
-	consumer := "listener-" + machineID
-	durableHeldElsewhere(t, uri, consumer)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
-		t.Fatalf("connect the replacement: %v", err)
+		t.Fatalf("connect the standby: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
@@ -2992,9 +2790,6 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if _, err := client.SubscribeCore(contracts.RoleTopicPrefix+">", func(*natsgo.Msg) {}, "envoy-listener-"+machineID); err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
-	if _, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
-		t.Fatal("bound a durable the old task holds")
-	}
 	if _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
 		t.Fatalf("claim %s: %v", role, err)
 	}
@@ -3007,13 +2802,14 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 		}
 		return fmt.Sprintf("holder %q", holder), holder == holderID
 	})
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while the old task holds it")
-	}
 }
 
-func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
-	t.Parallel()
+// A durable an older listener created (a filter, no inactive threshold, a long ack wait) is taken
+// over in place: the holder corrects it to the consumer policy, whose filter is every subject, and
+// receives from it, and the role lane beside it works as ever. An update that cleared the filter
+// would leave the durable delivering nothing on nats-server 2.10.
+func TestTheHolderMigratesALegacyDurableConsumer(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
 	legacyJS, err := legacyConn.JetStream()
@@ -3030,9 +2826,9 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create legacy stream: %v", err)
 	}
-	const consumer = "listener-migration"
+	const machineID = "migration"
 	legacySub, err := legacyJS.Subscribe("notifications.>", func(*natsgo.Msg) {},
-		natsgo.Durable(consumer),
+		natsgo.Durable(bus.ListenerDurable(machineID)),
 		natsgo.DeliverNew(),
 		natsgo.AckExplicit(),
 		natsgo.ManualAck(),
@@ -3043,61 +2839,37 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	_ = legacySub
 	legacyConn.Close()
 
-	client, err := bus.ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("boot migrated listener bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	// nats-server releases a push binding on the consumer's own goroutine, after the client's
-	// Close is answered, so only the consumer's own report tells this row that the legacy
-	// durable may be bound again: startListenerSubscription binds once and does not retry a
-	// "consumer is already bound" refusal, which is what took pull request #2817 out of the
-	// merge queue (run 42117898395). Production never binds through that primitive; its boot
-	// calls bindListenerDurable, which retries the bind every durableBindInterval up to
-	// durableBindDeadline. internal/bus/stream_config_test.go waits the same way.
-	testwait.Until(t, "the server to report the legacy durable consumer no longer push-bound after the legacy connection closed", func() (string, bool) {
-		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			t.Fatalf("read the legacy durable consumer: %v", err)
-		}
-		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
-	})
-	durableReceived := make(chan struct{}, 1)
-	durableSub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) {
-		durableReceived <- struct{}{}
-		_ = msg.Ack()
-	})
-	if err != nil {
-		t.Fatalf("boot migrated durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = durableSub.Unsubscribe() })
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+	handle, received := recordingHandler()
+	rig := startReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, listenerWaitBound(t))
+	consumerInfo, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
 	if err != nil {
 		t.Fatalf("read migrated consumer: %v", err)
 	}
-	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
-		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
+	if consumerInfo.Config.FilterSubject != consumerFilterAll || len(consumerInfo.Config.FilterSubjects) != 0 {
+		t.Fatalf("migrated consumer filters = %#v, want %q alone", consumerInfo.Config, consumerFilterAll)
 	}
-	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
-		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
+	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold || consumerInfo.Config.AckWait != consumerAckWait {
+		t.Fatalf("migrated consumer inactive threshold %v, ack wait %v; want %v and %v",
+			consumerInfo.Config.InactiveThreshold, consumerInfo.Config.AckWait, consumerInactiveThreshold, consumerAckWait)
 	}
 
 	roleReceived := make(chan struct{}, 1)
-	roleSub, err := client.SubscribeCore("notifications.role.migration", func(*natsgo.Msg) {
+	roleSub, err := rig.client.SubscribeCore("notifications.role.migration", func(*natsgo.Msg) {
 		roleReceived <- struct{}{}
 	}, "envoy-listener-test-machine")
 	if err != nil {
 		t.Fatalf("boot migrated role lane: %v", err)
 	}
 	t.Cleanup(func() { _ = roleSub.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := rig.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush migrated listener subscriptions: %v", err)
 	}
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable")); err != nil {
-		t.Fatalf("publish durable migration message: %v", err)
+	publishDurable(t, rig.client, "durable")
+	if message := awaitReceived(t, received, listenerWaitBound(t), "the migrated durable"); message.data != "durable" {
+		t.Fatalf("migrated durable delivered %q", message.data)
 	}
-	testwait.Receive(t, "the migrated durable listener to receive a non-role message", durableReceived)
-	if err := client.Publish(contracts.Envelope{
+	if err := rig.client.Publish(contracts.Envelope{
 		EventID:        "evt-listener-migration-role",
 		Source:         "agent",
 		SourceEventID:  "source-listener-migration-role",
@@ -3580,7 +3352,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 			} else {
 				consumer := "listener-no-holder-" + id.New()
-				sub, err = startListenerSubscription(harness.client, consumer, handler)
+				sub, err = subscribeListenerDurable(harness.client, consumer, handler)
 			}
 			if err != nil {
 				t.Fatalf("start listener subscription: %v", err)
@@ -3800,6 +3572,9 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 
 	body := metricsBody(t, harness)
+	// The two skips counted here are the two consumers' relays: the fan-out counts a session
+	// skipped when session.Resolve answers nil, which it does only for a message the session's own
+	// consumer holds (session.SessionEntry.ConsumerRelaysStored).
 	if got := counterValue(t, body, deliveredSeries("skipped")); got != 2 {
 		t.Fatalf("%s = %d, want 2 - the untagged message is both subscribers' own consumers' to relay:\n%s", deliveredSeries("skipped"), got, body)
 	}
@@ -4101,6 +3876,28 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	}
 }
 
+// uncancelled is the durable's handler as a plain NATS one, for a test that drives it with no
+// handling context of its own: main gives each message the receive term's context, which only a
+// shutdown cancels.
+func uncancelled(handler durableHandler) natsgo.MsgHandler {
+	return func(msg *natsgo.Msg) { handler(context.Background(), msg) }
+}
+
+// startListenerSubscription creates or corrects the machine's durable consumer as the receive loop
+// does (ensureListenerDurable) and subscribes handler to the deliver subject the server holds for
+// it, for the tests that drive the durable without a lease and without a receive loop.
+func startListenerSubscription(client *bus.Client, consumer string, handler natsgo.MsgHandler) (*natsgo.Subscription, error) {
+	info, err := ensureListenerDurable(context.Background(), client, consumer)
+	if err != nil {
+		return nil, err
+	}
+	subscription, err := client.Conn.Subscribe(info.Config.DeliverSubject, handler)
+	if err != nil {
+		return nil, err
+	}
+	return subscription, client.Conn.Flush()
+}
+
 // durableTestHandler is the durable's handler for a test that hands it messages itself: a message
 // without a subject is given its envelope's topic as one, the subject a publisher stores it on.
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
@@ -4115,7 +3912,7 @@ func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.
 			}
 			msg.Subject = stored.Topic
 		}
-		handler(msg)
+		handler(context.Background(), msg)
 	}
 }
 
@@ -5336,7 +5133,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 		client.Connected,
 		func() error {
 			rebuilds.Add(1)
-			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil)
+			return rebuildListenerDependencies(context.Background(), client, caches, nil, nil)
 		},
 	)
 	if rebuilds.Load() == 0 {
@@ -5362,9 +5159,10 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 // does for a dead session or CI watcher. Without that branch the registry's Ping reports the
 // watcher's error as a transient KV failure and /healthz answers 200 degraded over a frozen cache.
 func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	bindBoundDurable(t, client, "listener-healthz-interest", func(msg *natsgo.Msg) { _ = msg.Ack() })
+	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-interest", "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
 	registry, conn := openInterestRegistryAlone(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
@@ -5372,15 +5170,10 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
+	subscribeRoleLane(t, client)
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
-	get := func() (int, map[string]any) {
-		recorder := httptest.NewRecorder()
-		healthzHandler(&state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-		var body map[string]any
-		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-		return recorder.Code, body
-	}
+	state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, receiver: rig.receiver})
+	get := func() (int, map[string]any) { return serveHealthz(&state) }
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("before the watcher ends: /healthz = %d %v, want 200 healthy", code, body)
 	}
@@ -5441,9 +5234,10 @@ func consumerCreates(t *testing.T, observer, publisher *natsgo.Conn, consumer st
 }
 
 // The drift correction writes a durable only when the policy would change it: a new durable is
-// created once and a healthy one is left alone on every later start, and a durable drifted in a
-// setting NATS can update is corrected once and then left alone. A correction that updated on
-// every start would pass every other test, while every listener start rewrote its durable.
+// created once and a healthy one is left alone on every later acquisition of the lease, and a
+// durable drifted in a setting NATS can update is corrected once and then left alone. A correction
+// that updated on every acquisition would pass every other test, while every take-over rewrote the
+// durable.
 func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -5457,12 +5251,8 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 
 	bind := func(consumer string) {
 		t.Helper()
-		sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-		if err != nil {
-			t.Fatalf("startListenerSubscription(%s): %v", consumer, err)
-		}
-		if err := sub.Unsubscribe(); err != nil {
-			t.Fatalf("unsubscribe %s: %v", consumer, err)
+		if _, err := ensureListenerDurable(context.Background(), client, consumer); err != nil {
+			t.Fatalf("ensureListenerDurable(%s): %v", consumer, err)
 		}
 	}
 	// settle reads how many create requests the binds since the last settle sent: a marker
@@ -5489,7 +5279,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 	_ = client.JS().DeleteConsumer(bus.Stream, drifted)
 	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, drifted) })
 	config := natsgo.ConsumerConfig{Durable: drifted, DeliverSubject: natsgo.NewInbox()}
-	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+	applyListenerConsumerPolicy(&config)
 	config.AckWait = 30 * time.Second
 	config.MaxDeliver = 5
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {

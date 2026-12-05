@@ -22,11 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,8 +32,8 @@ import (
 )
 
 // relayRig is a listener's /v1 routes over the in-process server, its session consumers relayed as
-// main relays them, by a listener holding its machine's durable binding (relays, which a test that
-// orders the paths itself hands the binding to when it chooses).
+// main relays them, by a listener serving its machine's receive term (relays, which a test that
+// orders the paths itself gives the term to when it chooses).
 type relayRig struct {
 	*sessionConsumerRig
 	relays *sessionRelays
@@ -72,8 +70,8 @@ func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 	return rig, fake
 }
 
-// newRelayRigUnowned bounds the same backoff, for a task that does not hold its machine's durable
-// binding yet: it relays nothing, and no relay starts, until the test calls
+// newRelayRigUnowned bounds the same backoff, for a task that does not serve its machine's receive
+// term yet: it relays nothing, and no relay starts, until the test calls
 // rig.relays.setOwned(true). A test can set the relay's clock and first nak delay before that call.
 // A test that must run the durable path before any relay orders them this way rather than by timing.
 func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
@@ -117,12 +115,12 @@ func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first,
 func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
 	relay := startUnownedRelayRig(t, rig, url, edge)
-	// Set before gaining the binding, which starts the first relay.
+	// Set before the term's start, which starts the first relay.
 	relay.relays.pauseFirst, relay.relays.pauseMax = first, max
 	return relay
 }
 
-// startUnownedRelayRig starts the relay manager for a rig without giving it the durable binding.
+// startUnownedRelayRig starts the relay manager for a rig without giving it the receive term.
 func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edge *edgeGrant) *relayRig {
 	t.Helper()
 	config := rig.harness.config
@@ -808,9 +806,9 @@ func TestRelayRunRetryWaitEndsOnAWake(t *testing.T) {
 	}
 }
 
-// newRestartableRun registers a session in consumer mode on a relay rig that does not hold its
-// machine's durable binding, so no relay of the rig's own pulls the session's consumer, and
-// returns a run of that session's relay for the test to drive itself.
+// newRestartableRun registers a session in consumer mode on a relay rig that does not serve its
+// machine's receive term, so no relay of the rig's own pulls the session's consumer, and returns
+// a run of that session's relay for the test to drive itself.
 func newRestartableRun(t *testing.T, prefix string) (*relayRig, *relayRun) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -837,7 +835,8 @@ func (rig *relayRig) restartRun(t *testing.T, run *relayRun) {
 // costs the run no step of its retry backoff: that restart read the session's stored topics after
 // the registration, so the retry wait of a failure after it runs in full (relayRun.dropWake).
 // Kept, the wake ended that wait at once, the restart after it met the same failure, and the
-// session waited the doubled backoff.
+// session waited the doubled backoff: after a 2 s cut of a pod's links its sessions had their
+// messages 4 s after the cut rather than at the reconnect (TestTwoPodsShortDropKeepsTheActivePod).
 func TestRelayRunWakeFromBeforeARestartCostsNoRetryStep(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_before_restart_")
@@ -1130,7 +1129,7 @@ func TestSessionConsumerRelayLosingItsSessionReturnsTheMessageItHolds(t *testing
 	delays := recordRelayNaks(t, rig, frames)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	// Losing the machine's durable binding cancels the run that holds the message
+	// The machine's receive term ending cancels the run that holds the message
 	// (sessionRelays.stopAll). A session moving to another listener cancels it through
 	// sessionRelays.apply instead; both end in the run's one deferred release, which is what this
 	// row exercises. The cancelled run returns the frame it holds, so the session's next owner --
@@ -1935,7 +1934,7 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
 	defer pull.Stop()
-	// Losing the machine's durable binding cancels the run that holds the frames
+	// The machine's receive term ending cancels the run that holds the frames
 	// (sessionRelays.stopAll), as a session moving to another listener does through
 	// sessionRelays.apply; both end in the run's one deferred hand-over, which is what this row
 	// exercises.
@@ -2135,7 +2134,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
 	}
-	subscription, err := rig.harness.client.Subscribe(subject, jetStreamDeliveryHandler(rig.harness.config), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	subscription, err := rig.harness.client.Subscribe(subject, uncancelled(jetStreamDeliveryHandler(rig.harness.config)), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the listener's durable: %v", err)
 	}
@@ -2279,84 +2278,64 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	}
 }
 
-// The main client and role lane fill the account's two connection slots. On the held
-// clock, the session-consumer step logs the failure, closes the main connection,
-// and calls the exit callback once with status 1 after ten waits.
-func TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart(t *testing.T) {
+// Every session takes its messages from a session consumer this listener manages on a connection
+// of its own, so a listener that cannot open that connection waits for it by the start rule
+// (openStartConnection) and serves nothing meanwhile. The connection is refused here by the
+// account's connection limit, four: the test's two connections and the listener's main client
+// and lease connection (openDeliveryLease) take them all, and the session consumers' is the
+// fifth. The server refuses each of its dials, a refusal of the server's and not of the
+// listener's settings, so the listener stays up and not ready, /livez 204 and /healthz 503
+// "starting", and logs the failure at ERROR at each try, after a wait of 1 s and then 2 s
+// (nextRefusedWait). Once the test closes its two connections, a later try connects, the role
+// lane after it, and the listener is ready. Before, the start exited 1 at the refusal.
+func TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()
 	serverConfig := `jetstream {}
 accounts {
   LISTENER: {
     jetstream: enabled
     users: [ { user: listener, password: listener } ]
-    limits: { max_connections: 2 }
+    limits: { max_connections: 4 }
   }
 }
 `
 	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	var held []*natsgo.Conn
+	for range 2 {
+		conn, err := natsgo.Connect(uri)
+		if err != nil {
+			t.Fatalf("hold a connection of the account: %v", err)
+		}
+		t.Cleanup(conn.Close)
+		held = append(held, conn)
+	}
 
-	start, clock := heldStart(t, "")
-	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}, NATSReplicas: 1}
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test", logs)
-	type outcome struct {
-		err          error
-		exitCodes    []int
-		closedAtExit bool
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "session-consumers-refused")
+	const (
+		while = "its account refused the session consumers' connection"
+		line  = "session consumer connection failed; retrying"
+	)
+	failures := func() []map[string]any {
+		return linesIn(listener.Output.String(), line, map[string]any{"level": "ERROR"})
 	}
-	returned := make(chan outcome, 1)
-	clock.goStart(func() {
-		client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
-		if err != nil {
-			returned <- outcome{err: fmt.Errorf("open the main client: %w", err)}
-			return
-		}
-		defer client.Close()
-		lane, err := startRoleLane(cfg, nil, func(*natsgo.Msg) {}, nil, metrics.New(), logger, start)
-		if err != nil {
-			returned <- outcome{err: fmt.Errorf("open the role lane: %w", err)}
-			return
-		}
-		defer lane.client.Close()
-		defer lane.stopWatch()
-		mainConn := client.Connection()
-		var got outcome
-		exit := func(code int) {
-			got.exitCodes = append(got.exitCodes, code)
-			got.closedAtExit = mainConn.IsClosed()
-		}
-		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start, testnats.SeedOnly(""), exit)
-		if err == nil {
-			delivery.close()
-		}
-		got.err = err
-		returned <- got
-	})
-	got, waits := heldFinish(t, clock, returned, "the session-consumer start step", 10*time.Second)
-	err := got.err
-	if err == nil {
-		t.Fatal("the session-consumer start step succeeded, want an error at the account's connection limit")
-	}
-	wantWaits := slices.Repeat([]time.Duration{time.Second}, 10)
-	if !slices.Equal(waits, wantWaits) {
-		t.Fatalf("the session-consumer start step waited %v, want ten waits of 1s: %v", waits, err)
-	}
-	if !slices.Equal(got.exitCodes, []int{1}) {
-		t.Fatalf("the session-consumer start step called exit with %v, want exactly one call with 1", got.exitCodes)
-	}
-	if !got.closedAtExit {
-		t.Fatal("the session-consumer start step left the main client connection open at exit")
-	}
-	const message = "session consumer connection failed: every session is delivered through a consumer of its own"
-	for line := range strings.SplitSeq(logs.String(), "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil &&
-			record["level"] == "ERROR" && record["msg"] == message && record["error"] == err.Error() {
-			return
+	for deadline := time.Now().Add(60 * time.Second); len(failures()) < 2; time.Sleep(200 * time.Millisecond) {
+		requireLiveAndStarting(t, listener, while)
+		if time.Now().After(deadline) {
+			t.Fatalf("the listener named the refused connection %d times at ERROR within 60 s, want it named at each try:\n%s",
+				len(failures()), listener.Output.String())
 		}
 	}
-	t.Fatalf("no ERROR record with message %q and error %q:\n%s", message, err.Error(), logs.String())
+	for index, wait := range []string{"1s", "2s"} {
+		if record := failures()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "maximum account active connections exceeded") {
+			t.Fatalf("failure %d = %v, want retry_in %s and the server's refusal", index+1, record, wait)
+		}
+	}
+	requireLiveAndStarting(t, listener, while)
+	for _, conn := range held {
+		conn.Close()
+	}
+	listener.waitHealthy(t)
 }
 
 // nakLadderAcker is the acker of a frame whose naks are read rather than sent: it records the

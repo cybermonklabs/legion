@@ -300,7 +300,7 @@ type sessionDelivery struct {
 	deleteMu   sync.Mutex
 	deletes    inflight
 	deletesOff bool
-	// grantMu guards the refusal episode below.
+	// grantMu guards the refusal episode below, and grantProbe's first build (grantTurn).
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for
 	// want of it; zero while no refusal episode runs. noGrantLogged is set once the episode's one
@@ -310,9 +310,12 @@ type sessionDelivery struct {
 	noGrantUntil  time.Time
 	noGrantLogged bool
 	grantedAt     time.Time
-	// grantProbeMu holds one probe of the grant at a time (holdsConsumerGrant), so callers that ask
-	// together, a sweep and the handovers of claims granted at once, send one read between them.
-	grantProbeMu sync.Mutex
+	// grantProbe is the one slot a caller of holdsConsumerGrant holds from before its read of
+	// grantKnown through its probe, so one probe of the grant runs at a time and callers that ask
+	// together, a sweep and the handovers of claims granted at once, send one read between them. A
+	// caller that waits for the slot leaves when its own context ends. grantTurn builds it on first
+	// use, so a delivery built without it has one too.
+	grantProbe chan struct{}
 	// grantHeld is closed, once (grantHeldOnce), when a session consumer call of this listener has
 	// succeeded: its NATS user holds the session consumers' calls, so this listener gives its
 	// sessions consumer delivery (consumerGrantHeld).
@@ -367,11 +370,11 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
 // credential wait (startSessionDelivery, natsStart.options).
 //
-// Every session takes its messages from the consumer this connection manages, so a failure is
-// the whole start's: main ends the process with it, as it does for the live topics lane. main
-// opens it through startSessionDelivery, as a connect of the start, so a refusal of the
-// credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
-// under the start's bound before it fails; any other failure ends the start as before.
+// Every session takes its messages from the consumer this connection manages, so the start waits
+// until it opens: main tries it again, with the relay's reply subscription on it, by the start rule
+// (openStartConnection; cmd/listener/README.md, "Start"). Each try's connect waits out a refusal of
+// the credential, as a hub that has yet to reload a new nkey on every server makes, under the
+// start's bound, and a refusal that outlasts the bound ends the start.
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
@@ -464,6 +467,18 @@ func (m *sessionDelivery) clk() clock.Clock {
 // for that budget's two gaps (subscribeHandler): each read of the connection's state made once ctx
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
+//
+// One gap is left open on purpose. nats-server v2.15.1 can refuse the create of a one-copy
+// consumer that the delete of a same-name consumer just preceded, with code 500 and err_code
+// 10012: a late state write of the deleted consumer's flusher renames away the o.dat.tmp that the
+// create wrote (testnats.AwaitConsumerStored). repairRegistered, which this call and
+// deleteConsumer both run, does not retry that create. The registration is answered 200 whatever
+// the repair did. The session's relay pauses until the session's next heartbeat creates the
+// consumer again, which comes within one heartbeat interval (contracts.SessionHeartbeat, 90 s,
+// unless the client's ENVOY_HEARTBEAT_MS sets another). dispatch://INFRA-4015 owns the server
+// race and its other outcome, a create that succeeds with the old consumer's state, and its child
+// dispatch://INFRA-4230 gives each creation a fresh consumer name, which removes the same-name
+// create.
 func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) {
 	if m == nil || m.consumers == nil {
 		return
@@ -1144,22 +1159,42 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 	return false, false
 }
 
+// grantTurn is grantProbe, built under grantMu on the first call, so every sessionDelivery,
+// whichever way it was built, hands its callers the same one slot.
+func (m *sessionDelivery) grantTurn() chan struct{} {
+	m.grantMu.Lock()
+	defer m.grantMu.Unlock()
+	if m.grantProbe == nil {
+		m.grantProbe = make(chan struct{}, 1)
+	}
+	return m.grantProbe
+}
+
 // holdsConsumerGrant reports whether this listener's NATS user may make the session consumers'
 // calls, which a takeover pass needs and Dispatch's user and every host's hold none of
 // (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
 // A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
-// that list once per episode, and an answer counts as a call that succeeded. A
-// read that did not answer is no, and the caller's next pass asks again. Callers hold
-// grantProbeMu from entry, so those that ask together take the one probe's answer. A delivery with
-// no consumer connection manages no session consumer, and answers no.
+// that list once per episode, and an answer counts as a call that succeeded. A read that did not
+// answer is no, and the caller's next pass asks again. One probe runs at a time: a caller takes
+// grantProbe's one slot (grantTurn) before it reads grantKnown and holds it through its probe, so
+// a caller that gets the slot after a probe that drew an answer takes that answer with no read of
+// its own, and callers that ask together take the one probe's answer. A caller whose context ends
+// while it waits for the slot answers no, as a probe that did not answer does, and the probe it
+// waited behind runs on under the context of the caller that sent it. A delivery with no consumer
+// connection manages no session consumer, and answers no.
 func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 	if m == nil || m.consumers == nil {
 		return false
 	}
-	m.grantProbeMu.Lock()
-	defer m.grantProbeMu.Unlock()
+	turn := m.grantTurn()
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-turn }()
 	if holds, known := m.grantKnown(); known {
 		return holds
 	}

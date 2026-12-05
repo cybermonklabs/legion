@@ -384,8 +384,8 @@ func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 	}
 }
 
-// A summary loop started again on one store once the loop before it is done takes the store over.
-// A loop cancelled while its pass is still publishing detaches only once that pass returns,
+// A listener starts the summary loop again on one store each time it takes the delivery lease
+// back. A loop cancelled while its pass is still publishing detaches only once that pass returns,
 // and the channel StartSummaryLoop returns closes after it has: a loop started then attaches
 // without the second-attach panic, and settles a record written after it started.
 func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testing.T) {

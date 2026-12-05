@@ -217,7 +217,7 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	t.Parallel()
 	const target = "ses_cut_bus_target"
-	// The relay the reconnect test uses (reconnect_shutdown_test.go): cut below closes every live
+	// The relay the reconnect test uses (reconnect_shutdown_test.go): sever below closes every live
 	// link and refuses every connection after it, as the hub's virtual machine being recreated
 	// (2026-10-23) did to the listener's bus connection.
 	relay := startListenerRelay(t, testnats.URL(t))
@@ -242,7 +242,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 		t.Fatalf("the same send with the bus reachable: status %d, body %s; want 200", reachable.Code, reachable.Body.String())
 	}
 
-	relay.cut()
+	relay.sever()
 	testwait.Until(t, "the NATS client to notice the severed link", func() (string, bool) {
 		status := client.Conn.Status()
 		return status.String(), status == nats.RECONNECTING
