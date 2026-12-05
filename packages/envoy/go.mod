@@ -192,6 +192,8 @@ require (
 // Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
 // waits out the WebSocket closing handshake, up to 5 s, before the connection closes
 // (closeHandshakeTimeout).
+// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
+// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
