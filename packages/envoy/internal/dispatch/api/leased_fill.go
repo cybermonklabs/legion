@@ -4,24 +4,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// leasedFill is what one boot fill names of its own for the loop that makes its pass, a pass the
+// fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/main.go) and that is over for good once the fill's
 // record reads done. Four functions build one, each running its fill on a given clock:
 // runEmbeddingProjectKeyFillOn (the project_key labels of embeddings) and runSearchItemsFillOn
-// (search_items) hand theirs to runLeasedFill, which makes the pass under the lease the fill
-// names; runPriorityMembersFillOn (priority_members) and runIssueResolvedFillOn (issue_resolved)
-// hand theirs to runUnleasedFill, which takes no lease, so those two leave lease empty.
-type leasedFill struct {
-	// lease is the lease runLeasedFill makes the pass under; runUnleasedFill never reads it.
-	lease string
+// (search_items) hand theirs to runLeasedFill with the lease the pass is made under;
+// runPriorityMembersFillOn (priority_members) and runIssueResolvedFillOn (issue_resolved) hand
+// theirs to runUnleasedFill, which takes no lease.
+type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
 	// failure line carries: the rows it wrote for a leased fill, the issues it processed for an
 	// unleased one. done reads whether the pass has recorded itself finished.
@@ -40,7 +36,7 @@ type leasedFill struct {
 	failedLine, doneFailedLine, goneLine string
 }
 
-// runLeasedFill makes fill's pass under its lease, and keeps trying for that lease until the pass
+// runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
 // between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill) and
 // the search items fill (RunSearchItemsFill) make their passes through it.
@@ -81,10 +77,10 @@ type leasedFill struct {
 // failure, since ctx ending is how every background pass stops. The one failure it does not try
 // again on is the progress row not being there to read - the row gone, or the table it lives in
 // gone (progressRowGone) - which is the loop's third way out.
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, fill leasedFill) {
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
 	for {
 		finished, gone := false, false
-		duty.Exclusive(ctx, nil, leases, fill.lease, time.Time{}, 0, func(ctx context.Context) {
+		duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
 			// The rows it had written are on the failure line: every batch before the one that
 			// failed is committed and the cursor records them, so the count says how much of the
 			// pass the next try has left rather than how much it lost.
@@ -119,7 +115,7 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, fill 
 // is each loop's other way out: one row read, no lease taken, and no "nothing to do" line of a pass
 // that never had anything to do. A read of the record that fails is logged, and the loop tries the
 // fill again.
-func (fill leasedFill) waitThenDone(ctx context.Context, c clock.Clock) bool {
+func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 	if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
 		return true
 	}
@@ -165,7 +161,7 @@ func (fill leasedFill) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // and the listings that read issue_resolved (issueResolvedFilled) by the walk, as each does
 // whenever a read of its fill's record fails (fillRecordRead.done); and nothing in this release
 // reads search_items (RunSearchItemsFill).
-func (fill leasedFill) progressRowGone(err error) bool {
+func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false
 	}
@@ -178,9 +174,8 @@ func (fill leasedFill) progressRowGone(err error) bool {
 const unleasedFillRetry = 30 * time.Second
 
 // runUnleasedFill makes fill's pass with no lease, until the pass records itself done, its progress
-// row is gone, or ctx ends; its wait between two tries runs on c, and fill.lease is unread. The
-// fills of priority_members (RunPriorityMembersFill) and issue_resolved (RunIssueResolvedFill) make
-// their passes through it.
+// row is gone, or ctx ends; its wait between two tries runs on c. The fills of priority_members
+// (RunPriorityMembersFill) and issue_resolved (RunIssueResolvedFill) make their passes through it.
 //
 // Why it takes no lease and reserves no connection of store.LeasePoolSize: a session lease exists
 // to keep a second process from walking the same range for hours behind the first (as the
@@ -190,7 +185,7 @@ const unleasedFillRetry = 30 * time.Second
 // cursor row for update, holding no connection between batches. Two processes running at boot
 // therefore serialize batch by batch, share the remaining cursor range without repeating work, and
 // both exit as soon as the record reads done.
-func runUnleasedFill(ctx context.Context, c clock.Clock, fill leasedFill) {
+func runUnleasedFill(ctx context.Context, c clock.Clock, fill fillLoop) {
 	for {
 		issues, err := fill.fill(ctx)
 		if err == nil {
@@ -207,50 +202,4 @@ func runUnleasedFill(ctx context.Context, c clock.Clock, fill leasedFill) {
 			return
 		}
 	}
-}
-
-// fillRecordReread is how long a server keeps an answer that a fill has not recorded itself done
-// before it reads the fill's record again (fillRecordRead.done).
-const fillRecordReread = time.Second
-
-// fillRecordRead is what a server has read of one fill's record: whether it reads done, which it
-// keeps once read for the life of the process, since nothing sets a finished fill's record back;
-// and the moment, on the server's clock in nanoseconds, before which it reads the record no more
-// after it read it not done. The server keeps one for the fill of priority_members
-// (priorityMembersFilled) and one for the fill of issue_resolved (issueResolvedFilled).
-type fillRecordRead struct {
-	filled   atomic.Bool
-	rereadAt atomic.Int64
-}
-
-// done answers whether a read of the present may take the projection the fill writes: the request
-// is of no cut, and read, the fill's record, has said done, now or before. A read at a cut keeps
-// the walk, since the projection holds the present and no shadow gives it at a cut (asof). A true
-// answer is kept for the life of the process, so a filled deployment pays no read of the record per
-// request; a false one is read again at most once a fillRecordReread, by the first request after
-// that, on c. A read of the record that fails answers false, since the walk answers right on any
-// store, and logs warning unless the request has ended.
-func (r *fillRecordRead) done(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) bool {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return false
-	}
-	if r.filled.Load() {
-		return true
-	}
-	now := c.Now().UnixNano()
-	at := r.rereadAt.Load()
-	if now < at || !r.rereadAt.CompareAndSwap(at, now+int64(fillRecordReread)) {
-		return false
-	}
-	done, err := read(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn(warning, "error", err)
-		}
-		return false
-	}
-	if done {
-		r.filled.Store(true)
-	}
-	return done
 }

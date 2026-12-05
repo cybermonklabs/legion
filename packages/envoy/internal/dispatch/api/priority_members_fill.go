@@ -17,7 +17,7 @@ func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 // runPriorityMembersFillOn is RunPriorityMembersFill with its retry wait on c, so a test can
 // advance a fake clock without waiting wall time.
 func runPriorityMembersFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
-	runUnleasedFill(ctx, c, leasedFill{
+	runUnleasedFill(ctx, c, fillLoop{
 		fill:           database.FillPriorityMembers,
 		done:           database.PriorityMembersFillDone,
 		retry:          unleasedFillRetry,

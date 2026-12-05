@@ -17,7 +17,7 @@ func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 // runIssueResolvedFillOn is RunIssueResolvedFill with its retry wait on c, so a test can advance a
 // fake clock without waiting wall time.
 func runIssueResolvedFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
-	runUnleasedFill(ctx, c, leasedFill{
+	runUnleasedFill(ctx, c, fillLoop{
 		fill:           database.FillIssueResolved,
 		done:           database.IssueResolvedFillDone,
 		retry:          unleasedFillRetry,

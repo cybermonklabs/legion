@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 // ErrPriorityMembersProgressGone is the progress row 20261203101734 creates for the
@@ -18,15 +17,6 @@ var ErrPriorityMembersProgressGone = errors.New("the priority_members fill has n
 // At 500 issues per batch, production's ~17,646 issues finish in ~36 short transactions, each
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
 const PriorityMembersBatch = 500
-
-// priorityMembersBatchSize is the batch size FillPriorityMembers uses, and
-// priorityMembersProgressEvery how often a running fill logs where it has got to. They are
-// variables only so a test can force multi-batch passes over a small fixture and observe progress
-// lines without seeding a large deployment (setCursorFillPace).
-var (
-	priorityMembersBatchSize     = PriorityMembersBatch
-	priorityMembersProgressEvery = 30 * time.Second
-)
 
 const (
 	priorityMembersFillBeganLine    = "dispatch: the priority_members fill began"
@@ -48,8 +38,8 @@ var priorityMembersFill = cursorFill{
 	fillingLine:   priorityMembersFillFillingLine,
 	finishedLine:  priorityMembersFillFinishedLine,
 	nothingLine:   priorityMembersFillNothingLine,
-	batchSize:     &priorityMembersBatchSize,
-	progressEvery: &priorityMembersProgressEvery,
+	batchSize:     PriorityMembersBatch,
+	progressEvery: cursorFillProgressEvery,
 }
 
 // PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself
