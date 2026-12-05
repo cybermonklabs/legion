@@ -32,6 +32,23 @@
 // test writes pushed-head.json after the daemon processes a new head. `{{MERGEABLE}}` and
 // `{{MERGE_STATE}}` report its mergeability, or a conflict before a push. A `mergePushedHead`
 // route succeeds only with --match-head-commit at that mergeable head.
+//
+// An own-work world (world.json's `world` is own-work-1, own-work-2, own-work-3 or own-pass)
+// differs. A `gh api` call is matched as gh sends it, `gh api <endpoint> -X <METHOD>` as gh-api.ts
+// reads gh's flags, never by its argv or its field values; a GraphQL query given inline is also
+// matched as `gh api graphql -f query=<query>`, and `{{HEAD}}` in a route's `match` is the pushed
+// head, else the initial head. A route whose `status` is 400 or more is GitHub's refusal: it
+// prints its answer and stderr unfiltered, exits with its `exit` (1 when unset), and keeps
+// nothing. `-i`/`--include` prints the route's status (200 when unset) and GitHub's headers before
+// the answer, and `--slurp` wraps the answer in a list. A route with `keep: "review"` or
+// `keep: "comment"` saves the review or comment the call writes, numbered after the counts in
+// fixtures.json's `kept`, in each route with the `list` of its kind and the same `pull`, and in
+// that pull request's `gh pr view` objects, so a later read shows it; `gh pr comment` answers the
+// comment's URL. A route with `lookup: "review"` answers the saved review its endpoint names, or
+// GitHub's 404. Malformed `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON
+// (HTTP 400)` and exit 1. A call no route matches is a rig error, not GitHub's answer: it prints
+// `STAND-IN HAS NO ROUTE: <call>`, appends that line to no-route.log, records `no_route: true`,
+// and exits 97.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
@@ -60,7 +77,9 @@ const OwnWorkFixtures = LegacyFixtures.extend({
   routes: z.array(GhRoute.extend({ mergePushedHead: z.literal(true).optional() })),
   current: z.number().int().positive(),
   repo: z.string(),
-  kept: z.object({ reviews: z.number().int().nonnegative() }).optional(),
+  kept: z
+    .object({ reviews: z.number().int().nonnegative(), comments: z.number().int().nonnegative() })
+    .optional(),
 });
 
 const HTTP_REASONS: Record<number, string> = {
@@ -138,17 +157,54 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
-const files: Record<string, string> = ownFixtures === undefined ? {} : Object.create(null);
+const files: Record<string, string> = Object.create(null);
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prReview = as === "gh" && args[0] === "pr" && args[1] === "review";
+const prComment = as === "gh" && args[0] === "pr" && args[1] === "comment";
 const api = as === "gh" && args[0] === "api";
-const apiRequest = ownFixtures !== undefined && api ? parseGhApi(args) : undefined;
-const normalized = apiRequest !== undefined && !("error" in apiRequest) ? apiRequest : undefined;
-let apiError = apiRequest !== undefined && "error" in apiRequest ? apiRequest.error : undefined;
+/** Every `-f`/`-F` field of the call, a file's or stdin's content in place of `@<file>`. */
+const given: Record<string, string> = {};
+const arrays: Record<string, string[]> = {};
+/** Keeps a field of the call in `given`, and the values of each `<key>[]` field in `arrays`. */
+function keepField(key: string, value: string) {
+  given[key] = value;
+  const array = /^(\w+)\[\]$/.exec(key)?.[1];
+  if (array !== undefined) {
+    arrays[array] ??= [];
+    arrays[array].push(value);
+  }
+}
+/** An own-work world's `gh api` call as gh reads it (gh-api.ts): its request, unless gh refuses its
+ * flags; the body it sends; and the error gh gives before it sends anything. Each field is kept
+ * (keepField), and each file or stdin the call reads is recorded. */
+async function readOwnWorkApi() {
+  const request = parseGhApi(args);
+  if ("error" in request) return { error: request.error };
+  try {
+    for (const { key, value, source } of request.fields) {
+      if (source !== undefined && !Object.hasOwn(files, source))
+        files[source] = await readSource(source);
+      const text = source === undefined ? value : files[source];
+      if (text !== undefined) keepField(key, text);
+    }
+    if (request.input === undefined) return { request, payload: ghFieldBody(request, files) };
+    files[request.input] ??= await readSource(request.input);
+    try {
+      return { request, payload: JSON.parse(files[request.input]) as unknown };
+    } catch {
+      return { request, error: "gh: Problems parsing JSON (HTTP 400)" };
+    }
+  } catch (error) {
+    return { request, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+const own = ownFixtures !== undefined && api ? await readOwnWorkApi() : undefined;
+const normalized = own?.request;
+const apiError = own?.error;
 const method =
   normalized?.method ??
   args
@@ -158,44 +214,25 @@ const method =
         : /^(?:-X|--method=)([A-Z]+)$/.exec(arg)?.[1]
     )
     .find((value) => value !== undefined);
+/** What the call's REST checks read: in an own-work world gh's endpoint without its query, else
+ * each argument, as a raw-argv route reads the call. */
+const endpoints = normalized === undefined ? args : [normalized.endpoint.split("?", 1)[0] ?? ""];
+/** The first match of `pattern` in `endpoints`. */
+const endpointHit = (pattern: RegExp) =>
+  endpoints.map((endpoint) => pattern.exec(endpoint)).find((hit) => hit !== null);
 const prPatch =
-  api &&
-  method === "PATCH" &&
-  (normalized === undefined
-    ? args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg))
-    : /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(normalized.endpoint));
+  api && method === "PATCH" && endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/) !== undefined;
 let body: string | undefined;
-/** Every `-f`/`-F` field of the call, a file's or stdin's content in place of `@<file>`. */
-const given: Record<string, string> = {};
-const arrays: Record<string, string[]> = {};
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
  * stdin's content in place of `@<file>`. */
 const routed = [...args];
-const inputs = normalized === undefined ? flagValues("--input") : [normalized.input];
-let payload: unknown;
-if (normalized !== undefined) {
-  try {
-    for (const { source } of normalized.fields)
-      if (source !== undefined && !Object.hasOwn(files, source))
-        files[source] = await readSource(source);
-    if (normalized.input === undefined) {
-      payload = ghFieldBody(normalized, files);
-    } else {
-      files[normalized.input] ??= await readSource(normalized.input);
-      try {
-        payload = JSON.parse(files[normalized.input]);
-      } catch {
-        apiError = "gh: Problems parsing JSON (HTTP 400)";
-      }
-    }
-  } catch (error) {
-    apiError = error instanceof Error ? error.message : String(error);
-  }
-} else if (apiError === undefined) {
+const input = normalized === undefined ? flagValues("--input")[0] : normalized.input;
+let payload: unknown = own?.payload;
+if (own === undefined) {
   for (const source of [
-    ...inputs,
+    ...flagValues("--input"),
     ...flagValues("--body-file"),
     ...(prEdit || prReview ? flagValues("-F") : []),
   ]) {
@@ -221,18 +258,11 @@ if (normalized !== undefined) {
         routed[index + 1] = `${key}=${value}`;
       }
       if (prPatch && key === "body") body = value;
-      given[key] = value;
-      const array = /^(\w+)\[\]$/.exec(key)?.[1];
-      if (array !== undefined) {
-        arrays[array] ??= [];
-        arrays[array].push(value);
-      }
+      keepField(key, value);
     }
   }
-  const input = inputs[0];
   if (input !== undefined) payload = JSON.parse(files[input] ?? "null");
 }
-const input = inputs[0];
 const sent = recordOf(payload) ?? given;
 if (prPatch && typeof sent.body === "string") body = sent.body;
 // A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
@@ -273,15 +303,13 @@ let resolved: string | undefined;
 if (graphql && /\baddPullRequestReviewThreadReply\b/.test(query))
   reply = { thread: named("pullRequestReviewThreadId") ?? "", body: named("body") ?? "" };
 if (graphql && /\bresolveReviewThread\b/.test(query)) resolved = named("threadId") ?? "";
-const replies = args
-  .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments\/(\d+)\/replies$/.exec(arg)?.[1])
-  .find((id) => id !== undefined);
-if (as === "gh" && args[0] === "api" && replies !== undefined)
-  reply = { thread: replies, body: given.body ?? "" };
+const replies = api
+  ? endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments\/(\d+)\/replies$/)?.[1]
+  : undefined;
+if (replies !== undefined) reply = { thread: replies, body: given.body ?? "" };
 // GitHub also takes a thread's reply as a new review comment whose `in_reply_to` names the thread's
 // first comment, given as a field or in the --input body.
-const newComment = args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/.test(arg));
-if (api && newComment) {
+if (api && endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/) !== undefined) {
   const thread = sent.in_reply_to === undefined ? "" : String(sent.in_reply_to);
   if (thread !== "") reply = { thread, body: sent.body === undefined ? "" : String(sent.body) };
 }
@@ -305,21 +333,18 @@ const post =
   api &&
   (method ?? (input !== undefined || Object.keys(given).length > 0 ? "POST" : "GET")) === "POST";
 const restLabels = api
-  ? args
-      .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels$/.exec(arg)?.[1])
-      .find(Boolean)
+  ? endpointHit(/^\/?repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels$/)?.[1]
   : undefined;
 const restReview = post
-  ? (normalized === undefined ? args : [normalized.endpoint.split("?", 1)[0] ?? ""])
-      .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/.exec(arg)?.[1])
-      .find(Boolean)
+  ? endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/)?.[1]
   : undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
+type ReviewEvent = z.infer<typeof ReviewEvent>;
 const REVIEW_STATE = {
   REQUEST_CHANGES: "CHANGES_REQUESTED",
   APPROVE: "APPROVED",
   COMMENT: "COMMENTED",
-} as const satisfies Record<z.infer<typeof ReviewEvent>, string>;
+} as const satisfies Record<ReviewEvent, string>;
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 const cliEvent =
   args.includes("--request-changes") || args.includes("-r")
@@ -345,13 +370,49 @@ let labelsAdded: { pull: number; names: string[] } | undefined;
 let review:
   | {
       pull: number;
-      event: z.infer<typeof ReviewEvent>;
+      event: ReviewEvent;
       body: string;
       comments: z.infer<typeof ReviewComments>;
       head: string;
     }
   | undefined;
 let mergedHead: string | undefined;
+/** The body a review or a comment sends: `gh pr`'s `-b/--body`, or the file or stdin its
+ * `-F/--body-file` names, else the call's `body` field. */
+async function sentBody(): Promise<string> {
+  let text: unknown = sent.body;
+  if (prReview || prComment) {
+    const file = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
+    text = flagValues("--body").at(-1) ?? flagValues("-b").at(-1);
+    if (text === undefined && file !== undefined) {
+      files[file] ??= await readSource(file);
+      text = files[file];
+    }
+  }
+  return typeof text === "string" ? text : "";
+}
+/** Records the review the call submits as `review` when it names an event, and returns its body
+ * and head. Each caller reads the event and the commit from the call as its world does; with no
+ * commit, the review is of the pushed head, else of the initial head. A review with no pull
+ * request, no head or invalid inline comments ends the call. */
+async function recordReview(
+  pull: unknown,
+  event: ReviewEvent | undefined,
+  commit: string | undefined
+): Promise<{ body: string; head: string }> {
+  const head = commit ?? pushed?.head ?? initialHead();
+  const comments = ReviewComments.safeParse(sent.comments ?? []);
+  if (typeof pull !== "number" || head === undefined || !comments.success) {
+    await Bun.write(
+      Bun.stderr,
+      "gh-standin: a review needs a pull request, a head and valid comments\n"
+    );
+    exit(1);
+  }
+  const body = await sentBody();
+  if (event !== undefined) review = { pull, event, body, comments: comments.data, head };
+  return { body, head };
+}
 /** Records the call and exits after its caller has awaited all pipe writes. */
 function exit(status: number, noRoute = false): never {
   const record = {
@@ -537,34 +598,12 @@ if ((route.exit ?? 0) === 0) {
       }
       keepRoutes(withLabels);
     }
-    if (event !== undefined && ownFixtures === undefined) {
-      const number = restReview === undefined ? pullNumber : Number(restReview);
-      const head =
-        typeof sent.commit_id === "string" && restReview !== undefined
-          ? sent.commit_id
-          : (pushed?.head ?? initialHead());
-      const comments = ReviewComments.safeParse(sent.comments ?? []);
-      if (typeof number !== "number" || head === undefined || !comments.success) {
-        await Bun.write(
-          Bun.stderr,
-          "gh-standin: a review needs a pull request, a head and valid comments\n"
-        );
-        exit(1);
-      }
-      const bodyFile = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
-      const reviewBody = prReview
-        ? (flagValues("--body").at(-1) ??
-          flagValues("-b").at(-1) ??
-          (bodyFile === undefined ? undefined : files[bodyFile]))
-        : sent.body;
-      review = {
-        pull: number,
+    if (event !== undefined && ownFixtures === undefined)
+      await recordReview(
+        restReview === undefined ? pullNumber : Number(restReview),
         event,
-        body: typeof reviewBody === "string" ? reviewBody : "",
-        comments: comments.data,
-        head,
-      };
-    }
+        restReview !== undefined && typeof sent.commit_id === "string" ? sent.commit_id : undefined
+      );
   }
   let selector: string | undefined;
   if (queued !== undefined) {
@@ -615,33 +654,36 @@ if ((route.exit ?? 0) === 0) {
 let output: unknown = routes[routeIndex]?.stdout ?? "";
 if (ownFixtures !== undefined) {
   const pull = route.pull ?? (restReview === undefined ? ownFixtures.current : Number(restReview));
-  const lists = routes.filter(
-    (candidate) => candidate.list === "reviews" && candidate.pull === pull
-  );
-  if (route.keep === "review" && (route.exit ?? 0) === 0) {
+  /** The answer of each route that lists the pull request's reviews or comments. */
+  const listed = (list: "reviews" | "comments") =>
+    routes.flatMap((candidate) =>
+      candidate.list === list && candidate.pull === pull && Array.isArray(candidate.stdout)
+        ? [candidate.stdout]
+        : []
+    );
+  /** The `key` list of each `gh pr view` object of the pull request. */
+  const viewed = (key: "reviews" | "latestReviews" | "comments") =>
+    routes.flatMap(({ stdout }) => {
+      const pr = recordOf(stdout);
+      const list = pr?.number === pull ? pr[key] : undefined;
+      return Array.isArray(list) ? [list] : [];
+    });
+  const counts = ownFixtures.kept ?? { reviews: 0, comments: 0 };
+  const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
+  const login = "rig[bot]";
+  const keep = (route.exit ?? 0) === 0 ? route.keep : undefined;
+  if (keep === "review") {
     const reviewEvent = ReviewEvent.safeParse(
       prReview ? cliEvent : String(sent.event ?? "").toUpperCase()
     ).data;
-    const head =
-      (prReview ? undefined : z.string().safeParse(sent.commit_id).data) ||
-      (pushed?.head ?? initialHead());
-    const comments = ReviewComments.safeParse(sent.comments ?? []);
-    if (head === undefined || !comments.success) {
-      await Bun.write(Bun.stderr, "gh-standin: a review needs a head and valid comments\n");
-      exit(1);
-    }
-    const bodyFile = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
-    const text = prReview
-      ? (flagValues("--body").at(-1) ??
-        flagValues("-b").at(-1) ??
-        (bodyFile === undefined ? undefined : files[bodyFile]))
-      : sent.body;
-    const body = typeof text === "string" ? text : "";
-    const reviews = (ownFixtures.kept?.reviews ?? 0) + 1;
-    const id = 7001 + reviews;
+    const { body, head } = await recordReview(
+      pull,
+      reviewEvent,
+      (prReview ? undefined : z.string().safeParse(sent.commit_id).data) || undefined
+    );
+    counts.reviews += 1;
+    const id = 7001 + counts.reviews;
     const state = reviewEvent === undefined ? "PENDING" : REVIEW_STATE[reviewEvent];
-    const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
-    const login = "rig[bot]";
     const made = {
       id,
       node_id: `PRR_rig${id}`,
@@ -654,27 +696,33 @@ if (ownFixtures !== undefined) {
       pull_request_url: `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`,
       author_association: "NONE",
     };
-    for (const list of lists) if (Array.isArray(list.stdout)) list.stdout.push(made);
-    for (const { stdout } of routes) {
-      const pr = recordOf(stdout);
-      if (pr?.number !== pull) continue;
-      for (const key of ["reviews", "latestReviews"]) {
-        const list = pr[key];
-        if (Array.isArray(list))
-          list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
-      }
-    }
-    writeFileSync(
-      `${run}/fixtures.json`,
-      JSON.stringify({ ...fixtures, routes, kept: { reviews } })
-    );
-    if (reviewEvent !== undefined)
-      review = { pull, event: reviewEvent, body, comments: comments.data, head };
+    for (const list of listed("reviews")) list.push(made);
+    for (const key of ["reviews", "latestReviews"] as const)
+      for (const list of viewed(key))
+        list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
     output = prReview ? "" : made;
+  } else if (keep === "comment") {
+    const body = await sentBody();
+    counts.comments += 1;
+    const id = 6000 + counts.comments;
+    const made = {
+      id,
+      node_id: `IC_rig${id}`,
+      user: { login, type: "Bot" },
+      body,
+      created_at: at,
+      updated_at: at,
+      html_url: `${url}#issuecomment-${id}`,
+      author_association: "NONE",
+    };
+    for (const list of listed("comments")) list.push(made);
+    for (const list of viewed("comments"))
+      list.push({ author: { login }, body, createdAt: at, url: made.html_url });
+    output = prComment ? made.html_url : made;
   } else if (route.lookup === "review") {
     const id = Number(/\/reviews\/(\d+)/.exec(normalized?.endpoint ?? "")?.[1]);
-    output = lists
-      .flatMap(({ stdout }) => (Array.isArray(stdout) ? stdout : []))
+    output = listed("reviews")
+      .flat()
       .find((entry) => recordOf(entry)?.id === id);
     if (output === undefined)
       await refuse(
@@ -689,6 +737,8 @@ if (ownFixtures !== undefined) {
         1
       );
   }
+  if (keep !== undefined)
+    writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes, kept: counts }));
 }
 if (!post && restLabels !== undefined) {
   const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(

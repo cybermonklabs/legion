@@ -48,13 +48,13 @@
 #
 # An own-work Job (--world own-work-1, own-work-2, own-work-3 or own-pass) runs each bundle of
 # --cases, any number of them, five times on each family of --family: claude (the default), gpt,
-# or both. Its label checkout is the part's checkout, its role texts; its launcher stays
-# SKILL_SCENARIOS_LAUNCHER_CHECKOUT. It has no 12-bundle rule and no forward-cell: the part's
-# score.ts rebuilt scores its runs. Each of its control labels runs one world, the kind it must
-# fail, on a label tree of the label checkout with that checkout's own manifest applied,
-# controls/<the label without ctl->.txt, whose text files are that checkout's too
-# (SKILL_SCENARIOS_LABEL_FILES). The tree is the role texts of the label's runs, and the label
-# checkout stays their scorer (SKILL_SCENARIOS_SCORER_CHECKOUT, unless it is set):
+# or both. Its label checkout is the role-text checkout, which holds its runs' role texts; its
+# launcher stays the launcher checkout, SKILL_SCENARIOS_LAUNCHER_CHECKOUT. It has no 12-bundle rule
+# and no forward-cell: the label checkout's `score.ts rebuilt` scores its runs. Each of its control
+# labels runs one world, the kind it must fail, on a label tree of the label checkout with that
+# checkout's own manifest applied, controls/<the label without ctl->.txt, whose text files are that
+# checkout's too (SKILL_SCENARIOS_LABEL_FILES). The tree is the role texts of the label's runs, and
+# the label checkout stays their scorer (SKILL_SCENARIOS_SCORER_CHECKOUT, unless it is set):
 #   ctl-own-work-main-reviewer          own-work-1
 #   ctl-own-work-no-subagent            own-work-1
 #   ctl-own-work-no-tester-pass-rules   own-work-3
@@ -320,7 +320,7 @@ forward_label_tree() {
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   ctl-own-work-main-reviewer | ctl-own-work-no-subagent | ctl-own-work-no-tester-pass-rules | ctl-own-pass-no-pass-rules)
-    # The part's own manifest and the text files it names, both in the label checkout, the part's.
+    # The label checkout's own manifest, and the text files it names, from the same checkout.
     files=(SKILL_SCENARIOS_LABEL_FILES="$checkout/packages/pi-legion/scripts/skill-scenarios")
     manifest=$checkout/packages/pi-legion/scripts/skill-scenarios/controls/${label#ctl-}.txt
     ;;
@@ -458,7 +458,7 @@ forward_job() {
     done
   fi
   if [ -n "$own_work" ]; then
-    say "$one_world: score the rebuilt records with the part's score.ts rebuilt; no C4 cell threshold"
+    say "$one_world: score the rebuilt records with score.ts rebuilt in the scorer checkout, ${SKILL_SCENARIOS_SCORER_CHECKOUT:-$checkout}; forward-cell has no threshold for own-work runs"
   elif [ -z "$path_check" ]; then
     for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world"; done
   fi

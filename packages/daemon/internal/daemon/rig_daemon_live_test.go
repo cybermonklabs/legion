@@ -222,9 +222,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		if world.watchesPushes() {
 			syncBranch = branch
 		}
-		if err := installRigPushHook(origin, syncBranch, world.isOwnWork()); err != nil {
-			t.Fatal(err)
-		}
+		installRigPushHook(t, git, origin, syncBranch, world.isOwnWork())
 	}
 
 	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}

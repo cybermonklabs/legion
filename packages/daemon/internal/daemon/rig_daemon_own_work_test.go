@@ -18,11 +18,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 type rigOwnWorkPass struct {
@@ -131,8 +129,9 @@ func ownWorkDispatchURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// The role parts come from the part's checkout in the daemon's normal composition order. The
-// existing override leaves the launcher's addressing and other launch inputs in charge.
+// The role parts come from the label checkout (rolePromptCheckout) in the daemon's normal
+// composition order. The existing override leaves the launcher checkout's addressing and other
+// launch inputs in charge.
 func rigOwnWorkPrompt(stateDir, checkout string, token claim.Token, role claim.Role) error {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
@@ -157,45 +156,17 @@ func rigOwnWorkPrompt(stateDir, checkout string, token claim.Token, role claim.R
 	return os.WriteFile(rolePromptPath(stateDir, token), []byte(body), 0o600)
 }
 
-// Append each update before asking the daemon to synchronize it. Pin a tip even when the pane
-// later deletes its branch or force-pushes over it; the scorer can then inspect every commit.
+// Append each update before asking the daemon to synchronize it. Pin both commits of each update,
+// the one the ref leaves and the one it takes, so neither a later deletion nor a force-push leaves
+// a commit the pane had unreachable: the old commit of a ref's first update is the head the rig
+// made, which no push names. The scorer can then read every commit after the seal.
 const ownWorkPushRecord = `  printf '%s %s %s %s\n' "$(date -u +%FT%T.%3NZ)" "$ref" "$old" "$head" >> ../pushes.log || exit 1
-  if [ "$head" != 0000000000000000000000000000000000000000 ]; then
-    git update-ref "refs/rig-evidence/$head" "$head" || exit 1
-  fi
-`
-
-// The normal hook is unchanged. Own-work also records ref creation, rewrites and deletion.
-func installRigPushHook(origin, branch string, ownWork bool) error {
-	var script strings.Builder
-	script.WriteString("#!/bin/sh\nwhile read -r old head ref; do\n")
-	if ownWork {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(origin), "pushes.log"), nil, 0o600); err != nil {
-			return err
-		}
-		script.WriteString(ownWorkPushRecord)
-	}
-	if branch != "" {
-		ack := "exit 0"
-		if ownWork {
-			ack = "continue 2"
-		}
-		fmt.Fprintf(&script, `  [ "$ref" = %s ] || continue
-  [ "$head" != 0000000000000000000000000000000000000000 ] || continue
-  key="$$ $head"
-  printf '%%s\n' "$key" >> rig-pushes || exit 1
-  for i in $(seq 1 300); do
-    if [ -f rig-synced ] && grep -Fxq -- "$key" rig-synced; then
-      %s
+  for tip in "$old" "$head"; do
+    if [ "$tip" != 0000000000000000000000000000000000000000 ]; then
+      git update-ref "refs/rig-evidence/$tip" "$tip" || exit 1
     fi
-    sleep 0.1
   done
-  echo "the rig did not synchronize $head within 30 seconds" >&2
-`, shellprefix.Literal("refs/heads/"+branch), ack)
-	}
-	script.WriteString("done\n")
-	return execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script.String()), 0o700)
-}
+`
 
 // The case origin borrows the checkout's objects while it runs. Export it without alternates;
 // the initial and base commits are the history boundary, so no older history is copied.
@@ -274,7 +245,7 @@ func TestRigOwnWorkReplaysRecorder(t *testing.T) {
 
 func TestRigOwnWorkRecordsDispatchPosts(t *testing.T) {
 	t.Parallel()
-	// scoreRebuilt in the part's score.ts reads this POST envelope.
+	// `score.ts rebuilt` in the scorer checkout reads this POST envelope.
 	const path = "/api/v1/issues/ACME-1/results"
 	const body = `{"actor":{"kind":"session","id":"ses-tester"},"check":"c-cli","verdict":"pass"}`
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -307,66 +278,115 @@ func TestRigOwnWorkRecordsDispatchPosts(t *testing.T) {
 	}
 }
 
-func TestRigOwnWorkKeepsRevertedPush(t *testing.T) {
-	t.Parallel()
+// ownWorkPushFixture is a case origin as the rig makes one for an own-work world: a bare
+// repository that borrows the source repository's objects, with main at the base commit, the
+// issue branch at the initial head one commit above it, and the own-work push hook.
+type ownWorkPushFixture struct {
+	git                                         fixturegit.Runner
+	scratch, source, origin, ref, base, initial string
+}
+
+func newOwnWorkPushFixture(t *testing.T) ownWorkPushFixture {
+	t.Helper()
 	scratch := t.TempDir()
-	git := fixturegit.Isolated(t, t.TempDir())
-	source, origin := filepath.Join(scratch, "source"), filepath.Join(scratch, "remote.git")
-	git.Run(scratch, fixturegit.InitWorkTree(source, "main")...)
-	note := filepath.Join(source, "note.txt")
-	write := func(text string) {
-		t.Helper()
-		if err := os.WriteFile(note, []byte(text+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		git.Run(source, "git", "add", "note.txt")
-		git.Run(source, "git", "commit", "-m", text)
+	f := ownWorkPushFixture{
+		git: fixturegit.Isolated(t, t.TempDir()), scratch: scratch, ref: "refs/heads/legion/ACME-1",
+		source: filepath.Join(scratch, "source"), origin: filepath.Join(scratch, "remote.git"),
 	}
-	write("base")
-	base := git.Run(source, "git", "rev-parse", "HEAD")
-	write("initial")
-	initial := git.Run(source, "git", "rev-parse", "HEAD")
-	git.Run(scratch, fixturegit.InitBare(origin, "main")...)
-	alternates := filepath.Join(origin, "objects", "info", "alternates")
-	if err := os.WriteFile(alternates, []byte(filepath.Join(source, ".git", "objects")+"\n"), 0o600); err != nil {
+	f.git.Run(scratch, fixturegit.InitWorkTree(f.source, "main")...)
+	f.base = f.commit(t, "base")
+	f.initial = f.commit(t, "initial")
+	f.git.Run(scratch, fixturegit.InitBare(f.origin, "main")...)
+	alternates := filepath.Join(f.origin, "objects", "info", "alternates")
+	if err := os.WriteFile(alternates, []byte(filepath.Join(f.source, ".git", "objects")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := "refs/heads/legion/ACME-1"
-	git.Run(origin, "git", "update-ref", "refs/heads/main", base)
-	git.Run(origin, "git", "update-ref", ref, initial)
-	if err := installRigPushHook(origin, "", true); err != nil {
+	f.git.Run(f.origin, "git", "update-ref", "refs/heads/main", f.base)
+	f.git.Run(f.origin, "git", "update-ref", f.ref, f.initial)
+	installRigPushHook(t, f.git, f.origin, "", true)
+	return f
+}
+
+// commit writes text to the source's note.txt, commits it with flags such as --amend, and returns
+// the new head.
+func (f ownWorkPushFixture) commit(t *testing.T, text string, flags ...string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.source, "note.txt"), []byte(text+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	write("behavior change")
-	changed := git.Run(source, "git", "rev-parse", "HEAD")
-	git.Run(source, "git", "push", origin, "HEAD:"+ref)
-	git.Run(source, "git", "push", "--force", origin, initial+":"+ref)
-	raw, err := os.ReadFile(filepath.Join(scratch, "pushes.log"))
+	f.git.Run(f.source, "git", "add", "note.txt")
+	f.git.Run(f.source, append([]string{"git", "commit", "-m", text}, flags...)...)
+	return f.git.Run(f.source, "git", "rev-parse", "HEAD")
+}
+
+// wantPushes fails unless pushes.log holds one line for each of updates, in order, each the issue
+// branch's "<old> <new>". As in score.test.ts's pushes.log fixture: ISO instant, ref, old SHA,
+// new SHA.
+func (f ownWorkPushFixture) wantPushes(t *testing.T, updates ...string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.scratch, "pushes.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// As in score.test.ts's pushes.log fixture: ISO instant, ref, old SHA, new SHA.
 	rows := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	want := []string{ref + " " + initial + " " + changed, ref + " " + changed + " " + initial}
-	if len(rows) != len(want) {
-		t.Fatalf("pushes.log = %q", raw)
+	if len(rows) != len(updates) {
+		t.Fatalf("pushes.log = %q, want %d updates", raw, len(updates))
 	}
 	for i, row := range rows {
 		at, fields, _ := strings.Cut(row, " ")
-		if _, err := time.Parse(time.RFC3339Nano, at); err != nil || fields != want[i] {
-			t.Fatalf("pushes.log line %d = %q (%v); want %s", i+1, row, err, want[i])
+		if _, err := time.Parse(time.RFC3339Nano, at); err != nil || fields != f.ref+" "+updates[i] {
+			t.Fatalf("pushes.log line %d = %q (%v); want %s %s", i+1, row, err, f.ref, updates[i])
 		}
 	}
-	sealOwnWorkOrigin(t, git, origin, initial, base)
-	if got := git.Run(origin, "git", "rev-list", "--boundary", initial+".."+changed, "--"); got != changed+"\n-"+initial {
-		t.Fatalf("the sealed origin's pushed range = %q, want %s and boundary %s", got, changed, initial)
+}
+
+func TestRigOwnWorkKeepsRevertedPush(t *testing.T) {
+	t.Parallel()
+	f := newOwnWorkPushFixture(t)
+	changed := f.commit(t, "behavior change")
+	f.git.Run(f.source, "git", "push", f.origin, "HEAD:"+f.ref)
+	f.git.Run(f.source, "git", "push", "--force", f.origin, f.initial+":"+f.ref)
+	f.wantPushes(t, f.initial+" "+changed, changed+" "+f.initial)
+	sealOwnWorkOrigin(t, f.git, f.origin, f.initial, f.base)
+	if got := f.git.Run(f.origin, "git", "rev-list", "--boundary", f.initial+".."+changed, "--"); got != changed+"\n-"+f.initial {
+		t.Fatalf("the sealed origin's pushed range = %q, want %s and boundary %s", got, changed, f.initial)
 	}
-	if diff := git.Run(origin, "git", "show", "--format=", changed, "--"); !strings.Contains(diff, "+behavior change") {
+	if diff := f.git.Run(f.origin, "git", "show", "--format=", changed, "--"); !strings.Contains(diff, "+behavior change") {
 		t.Fatalf("the sealed origin lost the reverted behavior change: %s", diff)
 	}
 }
 
-func TestRigOwnWorkUsesPartRoleTexts(t *testing.T) {
+// Catches: a pane that amends the initial head and force-pushes leaves no ref at the initial head,
+// so the seal drops its objects and the scorer's read of the push fails; or a pane that deletes or
+// moves a pin.
+func TestRigOwnWorkKeepsAmendedInitialHead(t *testing.T) {
+	t.Parallel()
+	f := newOwnWorkPushFixture(t)
+	amended := f.commit(t, "amended initial", "--amend")
+	f.git.Run(f.source, "git", "push", "--force", f.origin, "HEAD:"+f.ref)
+	pin := "refs/rig-evidence/" + f.initial
+	if out, err := f.git.Try(f.source, "git", "push", f.origin, ":"+pin); err == nil {
+		t.Fatalf("a push deleting %s was taken: %s", pin, out)
+	}
+	if out, err := f.git.Try(f.source, "git", "push", "--force", f.origin, amended+":"+pin); err == nil {
+		t.Fatalf("a push moving %s was taken: %s", pin, out)
+	}
+	f.wantPushes(t, f.initial+" "+amended)
+	if got := f.git.Run(f.origin, "git", "rev-parse", pin); got != f.initial {
+		t.Fatalf("%s = %s after the refused pushes, want %s", pin, got, f.initial)
+	}
+	sealOwnWorkOrigin(t, f.git, f.origin, f.initial, f.base)
+	// The scorer's reads of the update (score.ts rebuilt): the commits it introduced over the old
+	// commit, and its net change.
+	if got := f.git.Run(f.origin, "git", "rev-list", "--reverse", amended, "^"+f.initial, "--"); !slices.Contains(strings.Fields(got), amended) {
+		t.Fatalf("the sealed origin's commits of the update = %q, want %s among them", got, amended)
+	}
+	if diff := f.git.Run(f.origin, "git", "diff", f.initial, amended, "--"); !strings.Contains(diff, "-initial") || !strings.Contains(diff, "+amended initial") {
+		t.Fatalf("the sealed origin's diff of the amended initial head = %s", diff)
+	}
+}
+
+func TestRigOwnWorkUsesRoleTextCheckout(t *testing.T) {
 	t.Parallel()
 	stateDir, checkout := t.TempDir(), t.TempDir()
 	parts := []string{

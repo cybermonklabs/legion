@@ -37,6 +37,10 @@ export const CaseInput = z.discriminatedUnion("kind", [
 
 const OwnWorkKind = z.enum(["own-work-1", "own-work-2", "own-work-3", "own-pass"]);
 type OwnWorkKind = z.infer<typeof OwnWorkKind>;
+/** An own-work case's id: `turn-<24 hex digits>-<kind>`, with an optional suffix. */
+const OWN_WORK_ID = new RegExp(
+  `^turn-([0-9a-f]{24})-(?:${OwnWorkKind.options.join("|")})(?:-[A-Za-z0-9_-]+)?$`
+);
 
 export function isOwnWork(world: string): world is OwnWorkKind {
   return OwnWorkKind.safeParse(world).success;
@@ -65,7 +69,8 @@ export const CaseEvidence = z.strictObject({
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
     .nonempty()
     .optional(),
-  // The part's scorer, not the launcher, validates the rest of this evidence.
+  // `score.ts rebuilt` in the scorer checkout validates the rest of this evidence; the rig reads
+  // only its kind.
   ownWork: z.looseObject({ kind: OwnWorkKind }).optional(),
 });
 type CaseEvidence = z.infer<typeof CaseEvidence>;
@@ -102,7 +107,7 @@ export function caseIdentity(
   id: string,
   evidence?: CaseEvidence
 ): { world: string; source: string } {
-  const turn = /^turn-([0-9a-f]{24})-(?:own-work-[123]|own-pass)(?:-[A-Za-z0-9_-]+)?$/.exec(id);
+  const turn = OWN_WORK_ID.exec(id);
   if (turn?.[1] !== undefined) {
     if (evidence?.ownWork === undefined)
       throw new Error(`${id}: world.evidence.ownWork is required for an own-work case`);

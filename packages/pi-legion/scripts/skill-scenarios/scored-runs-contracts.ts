@@ -191,7 +191,8 @@ export const RigErrorRow = z.strictObject({
 });
 export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
-/** A completed own-work replay. C4 records the run; the part's scorer decides its outcome. */
+/** A completed own-work replay. The rig records the run; `score.ts rebuilt` in the scorer checkout
+ * decides its outcome. */
 const RebuiltRow = z.strictObject({
   outcome: z.literal("rebuilt"),
   run: nonEmpty,

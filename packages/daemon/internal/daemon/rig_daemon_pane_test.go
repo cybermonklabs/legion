@@ -33,8 +33,9 @@ import (
 // The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi, in a file with
 // no build tag so that CI's daemon-go job runs their tests: the runtime that routes each launch by
 // its claim (rigRuntime), the intercept control's proxy (interceptReport), the request and its
-// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld) and the
-// passes the world's head needs before a pane launches (passAtHead).
+// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld), the origin's
+// push hook (installRigPushHook) and the passes the world's head needs before a pane launches
+// (passAtHead).
 
 // rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
 // claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and
@@ -539,6 +540,46 @@ type rigDaemonPush struct {
 	Main        string   `json:"main"`
 	RemergeDiff string   `json:"remergeDiff"`
 	HeadDiff    string   `json:"headDiff"`
+}
+
+// installRigPushHook makes a push of the issue branch wait for the synchronize event.
+// An immediate PR read then sees the new head, not the watcher's previous answer.
+// In an own-work world the hook first records every ref update in pushes.log and pins its commits
+// (ownWorkPushRecord), and the origin refuses any push to refs/rig-evidence, so a pane cannot
+// remove a pin.
+func installRigPushHook(t *testing.T, git fixturegit.Runner, origin, branch string, ownWork bool) {
+	t.Helper()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\nwhile read -r old head ref; do\n")
+	if ownWork {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(origin), "pushes.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git.Run(origin, "git", "config", "receive.hideRefs", "refs/rig-evidence")
+		script.WriteString(ownWorkPushRecord)
+	}
+	if branch != "" {
+		ack := "exit 0"
+		if ownWork {
+			ack = "continue 2"
+		}
+		fmt.Fprintf(&script, `  [ "$ref" = %s ] || continue
+  [ "$head" != 0000000000000000000000000000000000000000 ] || continue
+  key="$$ $head"
+  printf '%%s\n' "$key" >> rig-pushes || exit 1
+  for i in $(seq 1 300); do
+    if [ -f rig-synced ] && grep -Fxq -- "$key" rig-synced; then
+      %s
+    fi
+    sleep 0.1
+  done
+  echo "the rig did not synchronize $head within 30 seconds" >&2
+`, shellprefix.Literal("refs/heads/"+branch), ack)
+	}
+	script.WriteString("done\n")
+	if err := execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // readRigLog returns only complete lines appended after offset. An unfinished line remains

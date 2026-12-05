@@ -323,15 +323,18 @@
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
 # For own-work kinds under forward-only:
-#   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  C4's daemon checkout, separate from the label's role texts (required)
-#   SKILL_SCENARIOS_SCORER_CHECKOUT    the part's scorer checkout; defaults to the label checkout
+#   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  the launcher checkout, whose label-texts.sh daemon starts the
+#                                      daemon and its pane, apart from the label's role texts
+#                                      (required)
+#   SKILL_SCENARIOS_SCORER_CHECKOUT    the checkout whose `score.ts rebuilt` scores the runs;
+#                                      defaults to the label checkout
 #   SKILL_SCENARIOS_ROUTE_COMMIT       the model route's full SHA (required without a stand-in)
 #   SKILL_SCENARIOS_CASE_RUNS          `batch-scored` of a case set: the runs of each case on the
 #                                      family, a whole number from 1 to 999999999, 1 when unset
 #                                      (batch_case_cell)
 #   SKILL_SCENARIOS_LABEL_FILES        `label-tree`: the directory a manifest's patch and text files
 #                                      are named from, in place of this one (rig_files): an own-work
-#                                      control's is the part's skill-scenarios directory
+#                                      control's is the label checkout's skill-scenarios directory
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -2480,7 +2483,8 @@ forward_world_name() {
   printf '%s\n' "$value"
 }
 
-# Own-work label texts come from a different checkout than C4's daemon.
+# An own-work run takes its role texts from the label checkout and its daemon from the launcher
+# checkout, whose label-texts.sh daemon launches the pane.
 own_work_launcher() {
   local launcher=${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}
   [ -n "$launcher" ] || fail "an own-work case needs SKILL_SCENARIOS_LAUNCHER_CHECKOUT"
@@ -2766,23 +2770,16 @@ run_forward() {
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
-  if [ -f "$dir/rebuilt-from.json" ]; then
+  if is_own_work_world "$3"; then
     launcher=$(own_work_launcher) || return
     role_prompt_checkout=$co
     [ "$launcher" != "$co" ] || fail "own-work label texts and launcher need separate checkouts"
     scorer_checkout=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$co}
     [ -f "$scorer_checkout/packages/pi-legion/scripts/skill-scenarios/score.ts" ] ||
       fail "no score.ts in the own-work scorer checkout"
-    if [ "$scorer_checkout" = "$co" ]; then
-      role_commit=$(checkout_commit "$co") || fail "cannot read the own-work scorer commit"
-      scorer_commit=$role_commit
-    else
-      scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
-    fi
     launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the own-work launcher commit"
-    if [ "$scorer_checkout" != "$co" ]; then
-      role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
-    fi
+    role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
+    scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
     cp "$dir/rebuilt-from.json" "$R/"
     {
       printf 'launcher %s\nrole-texts %s\nscorer %s\n' "$launcher_commit" "$role_commit" "$scorer_commit"
@@ -2869,14 +2866,14 @@ rig_files=$here
 # a fresh detached worktree of COMMIT, a commit or ref of this checkout's repository, at
 # <work>/label-trees/NAME/tree, with each line of MANIFEST applied in order (label_tree_apply), as
 # the contracts' parseManifest reads it, its patch and text files named from
-# SKILL_SCENARIOS_LABEL_FILES when it is set (an own-work control's, the part's skill-scenarios
-# directory), else from this directory (rig_files). A line that does not apply fails the whole
-# tree, naming the line, and leaves no tree. Beside the tree it writes `label-tree`, the record
-# (`commit <commit>`, `manifest <sha256 of the manifest>`, and `manifest-file <file> <sha256>` for
-# each file a line names), whose manifest lines `rig.sh profile` copies into built-from;
-# `manifest`, a copy; and diff.numstat, the numstat of the tree against COMMIT. A COMMIT this
-# checkout lacks prints `UNKNOWN: <commit> not in this checkout` and exits 3: no tree, and never a
-# pass.
+# SKILL_SCENARIOS_LABEL_FILES when it is set (an own-work control's, the label checkout's
+# skill-scenarios directory), else from this directory (rig_files). A line that does not apply
+# fails the whole tree, naming the line, and leaves no tree. Beside the tree it writes
+# `label-tree`, the record (`commit <commit>`, `manifest <sha256 of the manifest>`, and
+# `manifest-file <file> <sha256>` for each file a line names), whose manifest lines `rig.sh
+# profile` copies into built-from; `manifest`, a copy; and diff.numstat, the numstat of the tree
+# against COMMIT. A COMMIT this checkout lacks prints `UNKNOWN: <commit> not in this checkout` and
+# exits 3: no tree, and never a pass.
 cmd_label_tree() {
   [ $# = 3 ] || fail "usage: rig.sh label-tree <name> <commit> <manifest>"
   local name=$1 ref=$2 manifest commit lines line dir tree files file rig_files=${SKILL_SCENARIOS_LABEL_FILES:-$rig_files}

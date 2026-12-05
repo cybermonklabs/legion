@@ -4857,7 +4857,10 @@ export function forwardCell(
   label: string,
   world: string
 ): string[] {
-  if (isOwnWork(world)) return [`${world}: use the part's score.ts rebuilt; no C4 cell threshold`];
+  if (isOwnWork(world))
+    return [
+      `${world}: score these runs with score.ts rebuilt in the scorer checkout; forward-cell has no threshold for own-work runs`,
+    ];
   const name = new RegExp(`^${escaped(scenario)}-${escaped(world)}-${escaped(label)}-(\\d+)$`);
   const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
     .flatMap((run) => {
@@ -4886,7 +4889,8 @@ export function forwardCell(
         report.push(`discarded ${run}: ${persisted.error}`);
         continue;
       }
-      if (persisted.outcome !== "scored") throw new Error("the run has no C4 score");
+      if (persisted.outcome !== "scored")
+        throw new Error("the run is a rebuilt record, which score.ts rebuilt scores");
       const rebuilt = readForwardWorld(dir);
       const row = json(path.join(dir, "forward.json"), ForwardRowFile);
       if (

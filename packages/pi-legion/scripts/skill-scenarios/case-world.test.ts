@@ -529,7 +529,8 @@ test.each([
       ],
     });
     expect(readForwardWorld(output).evidence).toEqual({ ownWork: { kind } });
-    // The other checkout's scoreRebuilt reads this manifest and score.test.ts's pushes.log shape.
+    // `score.ts rebuilt` in the scorer checkout reads this manifest, as it reads the pushes.log
+    // shape of score.test.ts.
     expect(JSON.parse(readFileSync(path.join(output, "rebuilt-from.json"), "utf8"))).toEqual({
       case: staged.id,
       issue: staged.issue,

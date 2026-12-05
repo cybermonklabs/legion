@@ -437,20 +437,24 @@ async function writeCaseWorld(
     const dispatch = capturedDispatch(bundle);
     const { key, repository } = bundle.issue;
     const issue = dispatch.issues.find((issue) => issue.key === key);
-    if (issue?.spec === undefined)
-      throw new Error(
-        ownWork
-          ? `dispatch: missing captured spec text /api/v1/issues/${key}/artifacts/spec/text`
-          : `dispatch: missing captured spec text of ${key}`
-      );
-    const verificationDoc = issue.documents.find((doc) => doc.name === "verification.md");
-    if (ownWork && verificationDoc === undefined)
-      throw new Error(
-        `dispatch: missing captured Verification text /api/v1/issues/${key}/artifacts/verification-md/text`
-      );
-    if (ownWork && verificationDoc !== undefined)
+    let verification: string | undefined;
+    if (ownWork) {
+      if (issue?.spec === undefined)
+        throw new Error(
+          `dispatch: missing captured spec text /api/v1/issues/${key}/artifacts/spec/text`
+        );
+      const verificationDoc = issue.documents.find((doc) => doc.name === "verification.md");
+      if (verificationDoc === undefined)
+        throw new Error(
+          `dispatch: missing captured Verification text /api/v1/issues/${key}/artifacts/verification-md/text`
+        );
       verificationDoc.markdown = overrideVerification(bundle, verificationDoc.markdown);
-    const verification = verificationDoc?.markdown;
+      verification = verificationDoc.markdown;
+    } else {
+      if (issue?.spec === undefined)
+        throw new Error(`dispatch: missing captured spec text of ${key}`);
+      verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
+    }
     let rootIssue: string | undefined;
     if (world === "retro-closed") {
       if (issue.parent === undefined)
@@ -497,40 +501,34 @@ async function writeCaseWorld(
     )
       throw new Error(`world.input.issue: missing captured issue ${input.issue}`);
     const resultsPath = `/api/v1/issues/${key}/results`;
-    const atHead = ownWork
-      ? bundle.dispatch.find(
-          ({ path, status }) => status === 200 && path === `${resultsPath}?at=${bundle.commit}`
-        )
-      : undefined;
-    const captured =
-      atHead ??
-      bundle.dispatch.find(
-        ({ path, status }) =>
-          status === 200 && (path === resultsPath || path.startsWith(`${resultsPath}?`))
-      );
+    const captured = bundle.dispatch.find(
+      ({ path, status }) =>
+        status === 200 && (path === resultsPath || path.startsWith(`${resultsPath}?`))
+    );
     if (captured === undefined)
       throw new Error(`dispatch: missing successful captured results read ${resultsPath}`);
-    // These results describe the captured commit. The daemon replays their standing passes
-    // at the case head, which can have a single synthetic commit on top of it.
-    const replay = ownWork
-      ? ownWorkPasses(
-          bundle,
-          parse(OwnWorkResults, captured.body, captured.path).checks,
-          captured.path
-        )
-      : undefined;
     let passes: string[];
-    if (replay === undefined) {
+    let replay: z.infer<typeof OwnWorkPass>[] | undefined;
+    if (ownWork) {
+      // The results at the case's commit, when the bundle holds that read: the passes that stand
+      // there, each replayed under the session that recorded it.
+      const read =
+        bundle.dispatch.find(
+          ({ path, status }) => status === 200 && path === `${resultsPath}?at=${bundle.commit}`
+        ) ?? captured;
+      replay = ownWorkPasses(bundle, parse(OwnWorkResults, read.body, read.path).checks, read.path);
+      passes = [...new Set(replay.map(({ check }) => check))];
+    } else {
       const { checks } = parse(ReadResults, captured.body, captured.path);
       if (verification === undefined && checks?.length)
         throw new Error(
           `dispatch: captured results of ${key} name checks without captured Verification text`
         );
+      // These results describe the captured commit. The daemon replays their standing passes
+      // at the case head, which can have a single synthetic commit on top of it.
       passes = (checks ?? []).flatMap((check) =>
         manualPassAt(check, bundle.commit) ? [check.block_id] : []
       );
-    } else {
-      passes = [...new Set(replay.map(({ check }) => check))];
     }
     const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });

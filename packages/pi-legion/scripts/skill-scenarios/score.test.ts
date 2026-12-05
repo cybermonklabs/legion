@@ -5583,7 +5583,7 @@ describe("forwardOnly", () => {
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
   });
 
-  test("an own-work forward replay leaves its score to the part's scorer", () => {
+  test("an own-work forward replay leaves its score to the label checkout's score.ts rebuilt", () => {
     const name = "forward-only-own-work-1-head-1";
     const run = stageScoredRetroDefectRun(name);
     const source = "f".repeat(24);

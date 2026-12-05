@@ -5838,6 +5838,7 @@ function labelRun(
       "label_failure_reason",
       "model_standin_up",
       "seed_forward_tree",
+      "is_own_work_world",
       "run_forward"
     ),
     assignment("model_standin"),
@@ -6334,7 +6335,7 @@ describe("a world with daemon: label", () => {
     expect(refused.stderr).toContain("set SKILL_SCENARIOS_MODEL=standin-report");
   });
 
-  test("the forward Job accepts one own-work bundle and defers scoring to the part", () => {
+  test("the forward Job accepts one own-work bundle and defers scoring to score.ts rebuilt", () => {
     const cases = freshDir("one-own-work-case");
     const launcher = freshDir("own-work-launcher");
     writeFileSync(path.join(cases, "case.json"), JSON.stringify({ id: "turn-own-pass" }));
@@ -6348,7 +6349,9 @@ describe("a world with daemon: label", () => {
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls.match(/^batch-scored forward-only 1 head$/gm)).toHaveLength(2);
     expect(job.calls).not.toContain("forward-cell");
-    expect(job.stdout).toContain("score.ts rebuilt; no C4 cell threshold");
+    expect(job.stdout).toMatch(
+      /own-pass: score the rebuilt records with score\.ts rebuilt in the scorer checkout, \/\S+; forward-cell has no threshold for own-work runs/
+    );
   });
 
   // Catches: a scripted model whose report names another issue or head than the run's, or whose
@@ -6828,8 +6831,8 @@ describe("a control cell", () => {
 });
 
 // An own-work Job (scored-job.sh --world own-work-1, own-work-2, own-work-3 or own-pass): each arm,
-// the label head or one of the part's four controls, runs each case five times on each family
-// --family names.
+// the label head or one of the label checkout's four controls, runs each case five times on each
+// family --family names.
 describe("own-work arms", () => {
   const controls = [
     ["ctl-own-work-main-reviewer", "own-work-1"],
@@ -6852,23 +6855,26 @@ describe("own-work arms", () => {
     SKILL_SCENARIOS_LAUNCHER_CHECKOUT: freshDir("own-work-launcher"),
   });
 
-  /** plantedTextsJob with the part's checkout for its label checkout: a worktree of a commit the
+  /** plantedTextsJob with a role-text checkout for its label checkout: a worktree of a commit the
    * Job's own checkout does not stand on, holding each control's manifest, the sentence it drops,
    * and the role text it drops it from. The Job's own controls/ holds, uncommitted, a manifest of
    * each control's name that drops nothing. */
-  function partJob() {
+  function roleTextsJob() {
     const job = plantedTextsJob();
-    const part = path.join(realpathSync(freshDir("own-work-part")), "part");
-    git(job.repo, "worktree", "add", "-q", "-b", "part", part);
-    mkdirSync(path.join(part, path.dirname(role)), { recursive: true });
-    mkdirSync(path.join(scenariosOf(part), "controls/drops"), { recursive: true });
+    const roleTexts = path.join(realpathSync(freshDir("own-work-role-texts")), "role-texts");
+    git(job.repo, "worktree", "add", "-q", "-b", "role-texts", roleTexts);
+    mkdirSync(path.join(roleTexts, path.dirname(role)), { recursive: true });
+    mkdirSync(path.join(scenariosOf(roleTexts), "controls/drops"), { recursive: true });
     mkdirSync(path.join(scenariosOf(job.repo), "controls"), { recursive: true });
     const sentence = (label: string) => `The sentence ${label} drops.\n`;
     for (const [label] of controls) {
       const name = label.slice(4);
-      writeFileSync(path.join(scenariosOf(part), "controls/drops", `${name}.txt`), sentence(label));
       writeFileSync(
-        path.join(scenariosOf(part), "controls", `${name}.txt`),
+        path.join(scenariosOf(roleTexts), "controls/drops", `${name}.txt`),
+        sentence(label)
+      );
+      writeFileSync(
+        path.join(scenariosOf(roleTexts), "controls", `${name}.txt`),
         `drop ${role} controls/drops/${name}.txt\n`
       );
       writeFileSync(
@@ -6883,27 +6889,28 @@ describe("own-work arms", () => {
         .filter((label) => label !== dropped)
         .map((label) => sentence(label))
         .join("")}The last line.\n`;
-    writeFileSync(path.join(part, role), roleText());
-    git(part, "add", "-A");
-    git(part, "commit", "-qm", "the part");
-    return { ...job, part, commit: git(part, "rev-parse", "HEAD").trim(), roleText };
+    writeFileSync(path.join(roleTexts, role), roleText());
+    git(roleTexts, "add", "-A");
+    git(roleTexts, "commit", "-qm", "role texts");
+    return { ...job, roleTexts, commit: git(roleTexts, "rev-parse", "HEAD").trim(), roleText };
   }
 
   // Catches: a control label whose tree takes the Job's own manifest or text files in place of the
-  // part's, whose runs' scorer is its tree, or that runs another kind than the one it must fail.
+  // label checkout's, whose runs' scorer is its tree, or that runs another kind than the one it
+  // must fail.
   test.each(controls)(
-    "own-work control %s builds its tree from the part's manifest and runs only %s",
+    "own-work control %s builds its tree from the label checkout's manifest and runs only %s",
     (label, world) => {
-      const job = partJob();
+      const job = roleTextsJob();
       const name = label.slice(4);
       const dir = path.join(job.work, "label-trees", label);
       const tree = path.join(dir, "tree");
-      const manifest = path.join(scenariosOf(job.part), "controls", `${name}.txt`);
-      const drop = path.join(scenariosOf(job.part), "controls/drops", `${name}.txt`);
+      const manifest = path.join(scenariosOf(job.roleTexts), "controls", `${name}.txt`);
+      const drop = path.join(scenariosOf(job.roleTexts), "controls/drops", `${name}.txt`);
       try {
         const result = job.run(["forward-only", label, "--world", world, "--cases", ownCases()], {
           ...ownEnv(),
-          SKILL_SCENARIOS_LABEL_CHECKOUT: job.part,
+          SKILL_SCENARIOS_LABEL_CHECKOUT: job.roleTexts,
         });
         expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
         expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
@@ -6920,13 +6927,13 @@ describe("own-work arms", () => {
           calls.indexOf(`install ${tree}`)
         );
         expect(result.calls).not.toContain("forward-cell");
-        // One batch, of its own world alone, with the part's checkout still its scorer.
+        // One batch, of its own world alone, with the label checkout still its scorer.
         expect(result.env).toBe(
-          `world=${world} family=claude runs=5 model=claude-opus-5-5 scorer=${job.part}\n`
+          `world=${world} family=claude runs=5 model=claude-opus-5-5 scorer=${job.roleTexts}\n`
         );
       } finally {
         if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
-        git(job.repo, "worktree", "remove", "--force", job.part);
+        git(job.repo, "worktree", "remove", "--force", job.roleTexts);
       }
     }
   );
