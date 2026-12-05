@@ -32,7 +32,16 @@ const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner and the set. A root owner's tree is its own issue. */
+ * first), the kind of owner, the set, and what production Dispatch served at the turn's start
+ * (`served`). A root owner's tree is its own issue.
+ *
+ * `served` is the deployment's last successful apply of Dispatch's server image that ended before
+ * the turn's start: `image`, the image that apply ran, by its digest; `commit`, the
+ * cybermonklabs/legion commit that image was built from, its source revision; and `appliedAt`, when
+ * that apply ended. A run builds the case's Dispatch parser and stages its block schema at
+ * `commit`, which its bundle names as `world.served` (rebuild.ts, owner-cases-run.ts
+ * entryDifferences). The case list document on Dispatch names each case's apply record and how its
+ * commit was read (README.md, "The served commit"). */
 export const OwnerCase = z
   .strictObject({
     case: z.string().regex(/^[a-z][a-z0-9]*$/),
@@ -42,6 +51,11 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
+    served: z.strictObject({
+      commit: commitId,
+      image: z.string().regex(/^ghcr\.io\/cybermonklabs\/legion\/envoy@sha256:[0-9a-f]{64}$/),
+      appliedAt: instant,
+    }),
   })
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
@@ -68,10 +82,10 @@ export const OwnerCases = z
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
- * dispatch-blocks.ts), which a run builds at the case's commit, the one its block schema is staged
- * from, with the form of the glue it was built with (`glue`) and the form of its docs glue
- * (`docsGlue`), and the one fact the rebuilt case changed (`world.fact`), null for a case that
- * changed none. */
+ * dispatch-blocks.ts), which a run builds at the commit production Dispatch served at the turn's
+ * start (OwnerCase `served`), the one its block schema is staged from, with the form of the glue it
+ * was built with (`glue`) and the form of its docs glue (`docsGlue`), and the one fact the rebuilt
+ * case changed (`world.fact`), null for a case that changed none. */
 export const OwnerCasesRun = z.strictObject({
   id: nonEmpty,
   issue: issueKey,

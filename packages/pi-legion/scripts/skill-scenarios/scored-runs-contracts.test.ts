@@ -1006,7 +1006,8 @@ test("the replay's read and write rows parse with and without the answered case'
 
 // Catches: a replay record missing its case's commit or either glue form; an unknown form; missing,
 // negative or fractional counts of filings or check-block writes stored unchecked; plain scenarios
-// carrying replay fields; or a case entry still accepting a separate parser commit.
+// carrying replay fields; or a case entry still accepting a separate parser commit, or one that
+// names no commit Dispatch served.
 test("a replayed run names both glue forms and counts writes stored unchecked", () => {
   const older = {
     glue: "writeHandlerError(w, err)",
@@ -1046,6 +1047,11 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
     plans: ["INFRA-5908", "INFRA-5909"],
     kind: "child",
     set: "twelve",
+    served: {
+      commit: "d".repeat(40),
+      image: `ghcr.io/cybermonklabs/legion/envoy@sha256:${"e".repeat(64)}`,
+      appliedAt: "2026-01-01T00:00:00Z",
+    },
   };
   expect(
     parsing({
@@ -1114,6 +1120,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
       "case.json missing docs form": [OwnerCasesRun, without(caseRun, "docsGlue")],
       "case.json with unknown docs form": [OwnerCasesRun, { ...caseRun, docsGlue: "unknown" }],
       "entry naming a separate parser": [OwnerCase, { ...entry, parser: "b".repeat(40) }],
+      "entry without served": [OwnerCase, without(entry, "served")],
     })
   ).toEqual([]);
 });

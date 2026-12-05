@@ -60,13 +60,15 @@
  * rule, and names none.
  *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
- * case's commit (dispatch-blocks.ts), under the case's own block schema (block-schema.ts
- * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for a bundle that
- * holds none, the schema the parser's build embeds): a write that leaves a document's text (a
- * filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was
- * written, with the blocks and the block ids Dispatch gives it, and each read of the document's
- * blocks lists them, a table with its rows, with the captured and run-written comments anchored
- * to each block; or the write is refused with the status and the body Dispatch answers, stores nothing,
+ * commit production Dispatch served at the case's time where the case names it, else from the
+ * case's commit (rebuild.ts runStagedCase, dispatch-blocks.ts), under the case's own block schema
+ * (block-schema.ts `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for
+ * a bundle that holds none, the schema the parser's build embeds): a write that leaves a
+ * document's text (a filing's spec, an upload, an edit) stores the text Dispatch stores, its
+ * rendering of what was written, with the blocks and the block ids Dispatch gives it, and each
+ * read of the document's blocks lists them, a table with its rows, with the captured and
+ * run-written comments anchored to each block; or the write is refused with the status and the
+ * body Dispatch answers, stores nothing,
  * and its outcome names that refusal (`dispatchRefusal`: its status, code and words). A read of
  * the blocks of a document the case captured and the run has not written, which the CLI makes
  * before an edit or an approval request, is answered from the capture's text of it

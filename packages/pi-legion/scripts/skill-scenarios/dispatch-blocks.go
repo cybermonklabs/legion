@@ -10,8 +10,8 @@
 // dispatch-blocks-api.go, and the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go),
 // which reach the steps those packages keep unexported. One program serves each checkout's version
-// of those packages: the replay of a case builds it at the case's commit, the commit the case's
-// block schema is staged from.
+// of those packages: the replay of a case builds it at the commit production Dispatch served at the
+// case's time, the commit the case's block schema is staged from, else at the case's commit.
 //
 // Each command but `schema` and `built` reads one JSON object on stdin and prints one on stdout.
 // Where the request names `schema`, the block schema the case's bundle holds (the answer of GET

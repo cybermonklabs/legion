@@ -3,10 +3,12 @@
  * `GET /api/v1/schema/blocks` answers them (packages/envoy/internal/dispatch/api/
  * route_api_v1_schema_blocks+get.go, pmdoc.SchemaJSON). The stage puts the case's schema in its
  * bundle as the answer of that route (rebuild.ts rebuild, `blockSchemaRead`): the case's own read
- * of the route where it holds one, else the schema file at the case's commit (BLOCK_SCHEMA_FILE),
- * which the server embeds (pmdoc/schema.go blockSchemaJSON) and seeds the store's typed blocks
- * from. So the replay needs no git at run time: the stand-in answers a run's read of the route
- * from the bundle as any read (dispatch-replay.ts), and its answered writes take the case's schema
+ * of the route where it holds one, else the schema file (BLOCK_SCHEMA_FILE) at the commit
+ * production Dispatch served at the case's time where its world names one (`world.served`), the
+ * commit its run builds its parser at, else at the case's commit, the file the server embeds
+ * (pmdoc/schema.go blockSchemaJSON) and seeds the store's typed blocks from. So the replay needs
+ * no git at run time: the stand-in answers a run's read of the route from the bundle as any read
+ * (dispatch-replay.ts), and its answered writes take the case's schema
  * from the bundle's reads (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the
  * case's parser, which installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the
  * pointer check reads (block-pointers.ts). A bundle that holds no read of the route, a test's or
@@ -21,7 +23,7 @@ import type { CapturedRead } from "./owner-cases-contracts";
 
 /** The route Dispatch serves its block schema at. */
 export const BLOCK_SCHEMA_ROUTE = "/api/v1/schema/blocks";
-/** The schema file in the repository, which a case's commit holds. */
+/** The schema file in the repository, at the commit a case's schema is staged from. */
 export const BLOCK_SCHEMA_FILE = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
 
 /** A `block[]` attribute that names its targets: its name, the block types it may point at, and

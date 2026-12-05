@@ -6,7 +6,12 @@
     "tree": "INFRA-1115",
     "plans": ["INFRA-5690"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-27T14:35:00Z"
+    }
   },
   {
     "case": "infra4570",
@@ -15,7 +20,12 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-4570"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-26T10:27:43Z"
+    }
   },
   {
     "case": "infra5908",
@@ -24,7 +34,12 @@
     "tree": "INFRA-5768",
     "plans": ["INFRA-5908", "INFRA-5909"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "e60a475c6b3505fe66d2b76b6726dea801915ffe",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2ab7046e752e56067b61e1be65c8e27f0d40c85e4f85a2efedd8cce5e24a7352",
+      "appliedAt": "2026-11-25T19:17:31Z"
+    }
   },
   {
     "case": "infra6065",
@@ -33,7 +48,12 @@
     "tree": "INFRA-1098",
     "plans": ["INFRA-6065"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-27T14:35:00Z"
+    }
   },
   {
     "case": "infra5996",
@@ -42,7 +62,12 @@
     "tree": "INFRA-1336",
     "plans": ["INFRA-5996"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-26T14:31:47Z"
+    }
   },
   {
     "case": "infra6883",
@@ -51,7 +76,12 @@
     "tree": "INFRA-6883",
     "plans": ["INFRA-6883"],
     "kind": "root",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-12-01T01:32:58Z"
+    }
   },
   {
     "case": "infra6960",
@@ -60,7 +90,12 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-6960"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-11-30T20:33:10Z"
+    }
   },
   {
     "case": "infra5518",
@@ -69,7 +104,12 @@
     "tree": "INFRA-2395",
     "plans": ["INFRA-5518"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "90ad50882409448363e47ad2dabbdcff7c44044c",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e1c1e72b4d007386409ad401013ab09e0137561ca64d457c3b5f3e1f95b83f91",
+      "appliedAt": "2026-11-30T08:44:54Z"
+    }
   },
   {
     "case": "infra5573",
@@ -78,7 +118,12 @@
     "tree": "INFRA-979",
     "plans": ["INFRA-5573"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "e60a475c6b3505fe66d2b76b6726dea801915ffe",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2ab7046e752e56067b61e1be65c8e27f0d40c85e4f85a2efedd8cce5e24a7352",
+      "appliedAt": "2026-11-25T21:59:30Z"
+    }
   },
   {
     "case": "infra3109",
@@ -87,7 +132,12 @@
     "tree": "INFRA-3118",
     "plans": ["INFRA-3109"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "1917c68c619e8ead89046ff83011df4e392d5810",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:6f7128445bf5fb5cc9ddd0a3d5345c6950803b85bdf7b0cc6c6886b863d97de1",
+      "appliedAt": "2026-11-29T17:32:02Z"
+    }
   },
   {
     "case": "infra6895",
@@ -96,7 +146,12 @@
     "tree": "INFRA-3570",
     "plans": ["INFRA-6895"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-11-30T15:50:30Z"
+    }
   },
   {
     "case": "infra6226",
@@ -105,7 +160,12 @@
     "tree": "INFRA-1196",
     "plans": ["INFRA-6226", "INFRA-6229", "INFRA-6230", "INFRA-6235"],
     "kind": "child",
-    "set": "twelve"
+    "set": "twelve",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-27T14:35:00Z"
+    }
   },
   {
     "case": "infra6161",
@@ -114,7 +174,12 @@
     "tree": "INFRA-204",
     "plans": ["INFRA-6161"],
     "kind": "child",
-    "set": "b2"
+    "set": "b2",
+    "served": {
+      "commit": "93092ac3bb707caedd773bb6f618fc1f936a962a",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2c26e1f3f8f3911e6d07e98d73877dfcda42435f89dd8b61d9efeb3054453411",
+      "appliedAt": "2026-11-28T22:05:07Z"
+    }
   },
   {
     "case": "infra6197",
@@ -123,7 +188,12 @@
     "tree": "INFRA-1196",
     "plans": ["INFRA-6197"],
     "kind": "child",
-    "set": "b2"
+    "set": "b2",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-27T14:35:00Z"
+    }
   },
   {
     "case": "infra6313",
@@ -132,7 +202,12 @@
     "tree": "INFRA-1075",
     "plans": ["INFRA-6313"],
     "kind": "child",
-    "set": "b2"
+    "set": "b2",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-28T03:42:03Z"
+    }
   },
   {
     "case": "infra6806",
@@ -141,7 +216,12 @@
     "tree": "INFRA-1075",
     "plans": ["INFRA-6806"],
     "kind": "child",
-    "set": "b2"
+    "set": "b2",
+    "served": {
+      "commit": "90ad50882409448363e47ad2dabbdcff7c44044c",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e1c1e72b4d007386409ad401013ab09e0137561ca64d457c3b5f3e1f95b83f91",
+      "appliedAt": "2026-11-30T08:44:54Z"
+    }
   },
   {
     "case": "infra7142",
@@ -150,6 +230,11 @@
     "tree": "INFRA-4896",
     "plans": ["INFRA-7142"],
     "kind": "root",
-    "set": "b2"
+    "set": "b2",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-12-01T01:32:58Z"
+    }
   }
 ]

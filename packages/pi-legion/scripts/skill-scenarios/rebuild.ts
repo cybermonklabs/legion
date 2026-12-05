@@ -140,6 +140,11 @@ const CaseWorldFields = z.strictObject({
    * absent runs the public leak check, as for every other case. Every case is held to the rule
    * bet-992 first (bet-992.ts). */
   scan: z.literal("credentials").optional(),
+  /** The cybermonklabs/legion commit production Dispatch served at the case's time, which only a
+   * planning case can name: the stage stages the case's block schema from it, and a run builds its
+   * Dispatch parser at it (runStagedCase), while the owner still works in a checkout of `commit`.
+   * Absent, both come from `commit`. */
+  served: commitId.optional(),
   github: z.array(GhRoute),
   dispatch: z
     .array(z.strictObject({ path: ReadPath, body: JsonText }))
@@ -175,7 +180,7 @@ const CaseWorldFields = z.strictObject({
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-).superRefine(({ moment, pull, anchors, filed, spareKeys, wrote, scan }, context) => {
+).superRefine(({ moment, pull, anchors, filed, spareKeys, wrote, scan, served }, context) => {
   if (spareKeys?.some((key) => filed?.includes(key))) {
     context.addIssue({
       code: "custom",
@@ -202,6 +207,13 @@ export const CaseWorld = CaseWorldFields.refine(
       code: "custom",
       path: ["scan"],
       message: "world.scan is only valid at the planning moment",
+    });
+  }
+  if (served !== undefined && moment !== "planning") {
+    context.addIssue({
+      code: "custom",
+      path: ["served"],
+      message: "world.served is only valid at the planning moment",
     });
   }
   if (moment === "planning") return;
@@ -260,8 +272,10 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
  * `runStagedCase` hands it to the launcher only when `world.task` is `stored`. `withheld` names
  * each read the stage held out of `dispatch` under the rule bet-992 (bet-992.ts withheldRead),
  * which the replay answers as uncaptured and logs as withheld. `dispatch` holds the case's block
- * schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts); a bundle staged before the
- * stage put it there holds none, and its replay takes the repository's. */
+ * schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts): the case's own read of
+ * that route, else the schema file at `world.served` where the world names it, the commit the run
+ * builds its parser at, else at `commit`; a bundle staged before the stage put it there holds
+ * none, and its replay takes the schema its parser's build embeds. */
 export const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,
@@ -459,11 +473,12 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    const baseCommit = input.world.pull?.baseCommit;
-    const commits =
-      baseCommit === undefined || baseCommit === input.commit
-        ? [input.commit]
-        : [input.commit, baseCommit];
+    // The case's commit, the pull's base and the commit Dispatch served, each where the world names
+    // it and each once.
+    const { pull, served: servedCommit } = input.world;
+    const commits = [
+      ...new Set([input.commit, pull?.baseCommit ?? input.commit, servedCommit ?? input.commit]),
+    ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
@@ -526,10 +541,15 @@ export async function rebuild(
     // The case's block schema, which the replay's answered writes are refused on and a run's read
     // of Dispatch's schema route is answered with (block-schema.ts): the case's own read of that
     // route where it holds one, which only an override can be, since the route keeps no history
-    // and the capture refuses it; else the schema file at the case's commit. The bundle holds it, so
-    // the run reads no git for it; one that holds no block schema refuses the case.
+    // and the capture refuses it; else the schema file at the commit production Dispatch served at
+    // the case's time where the world names it (`world.served`), the one the run builds its parser
+    // at, and at the case's commit where it does not. The bundle holds it, so the run reads no git
+    // for it; one that holds no block schema refuses the case.
     if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
-      dispatch = [...dispatch, blockSchemaRead(await deps.blockSchema(input.commit, repository))];
+      dispatch = [
+        ...dispatch,
+        blockSchemaRead(await deps.blockSchema(servedCommit ?? input.commit, repository)),
+      ];
     }
     stagedBlockSchema(dispatch);
     // The rule bet-992 (bet-992.ts) comes before the session store is read and before the scan: a
@@ -993,8 +1013,9 @@ async function checked(
   if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
 }
 
-/** Where a case's commit is fetched from: `origin`, GitHub's copy of the case's repository by
- * default, with git's environment `env`, the pinned `gitEnvironment` by default. */
+/** Where a case's commits are fetched from, its own and the one Dispatch served (`world.served`):
+ * `origin`, GitHub's copy of the case's repository by default, with git's environment `env`, the
+ * pinned `gitEnvironment` by default. */
 type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
 
 const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
@@ -1087,13 +1108,15 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, the case's checkout
- * at `commit`, the case's own, before its patch (runStagedCase). */
+/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, a checkout of
+ * `commit`, the commit production Dispatch served at the case's time where the case's world names
+ * it (`world.served`), in a checkout of its own, else the case's own, in the case's checkout before
+ * its patch (runStagedCase). */
 export type CaseParser = (checkout: string, commit: string) => DispatchParser;
 
 /** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
- * dispatch-blocks.go built in the case's checkout's envoy module, at the case's commit, by the
- * first run of that commit, which each later run of it opens. */
+ * dispatch-blocks.go built in the envoy module of the checkout of the parser's commit (CaseParser),
+ * at that commit, by the first run of that commit, which each later run of it opens. */
 export function keptParsers(directory: string): CaseParser {
   return (checkout, commit) =>
     keptDispatchBlocks(directory, commit, (binary) =>
@@ -1108,16 +1131,19 @@ export function keptParsers(directory: string): CaseParser {
  * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
  * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
  * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
- * answered has its Dispatch parser built from the case's commit, the one its block schema is
- * staged from, in its checkout before the patch changes it, or taken from where an earlier run of
- * that commit kept it (`parse`, keptParsers, by default in KEPT_PARSERS): a commit the program does
- * not build against, one where no form of its glue or of its docs glue matches what the commit
- * declares among them, fails the run with the build's error, and rebuilt-from.json names the
- * commit the parser was built from as `parser`, the form of its glue as `glue` and the form of its
- * docs glue as `docsGlue` (ParserBuilt), which the run answers too (undefined for a case whose
- * writes are not answered). A bundle that holds no block schema, staged before the stage put one
- * in, has the stand-in answer a read of the schema route with the schema its parser's build
- * embeds, the schema its answered writes take (block-schema.ts). */
+ * answered has its Dispatch parser built from the commit its block schema is staged from: the one
+ * production Dispatch served at the case's time where the case's world names it (`world.served`),
+ * checked out with `checkout` into a directory of its own in the run's scratch, which goes once the
+ * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
+ * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
+ * default in KEPT_PARSERS): a commit the program does not build against, one where no form of its
+ * glue or of its docs glue matches what the commit declares among them, fails the run with the
+ * build's error, and rebuilt-from.json names the commit the parser was built from as `parser`, the
+ * form of its glue as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the
+ * run answers too (undefined for a case whose writes are not answered). A bundle that holds no
+ * block schema, staged before the stage put one in, has the stand-in answer a read of the schema
+ * route with the schema its parser's build embeds, the schema its answered writes take
+ * (block-schema.ts). */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -1151,7 +1177,19 @@ export async function runStagedCase(
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
-    const parser = writes === "answered" ? parse(cwd, staged.commit) : undefined;
+    // The parser's commit is the one production Dispatch served at the case's time where the world
+    // names it, built in a checkout of its own that goes once the parser is built, so the owner's
+    // TMPDIR holds the case's checkout alone; else the case's own, in its checkout before the patch.
+    const parsedAt = staged.world.served ?? staged.commit;
+    let parser: DispatchParser | undefined;
+    if (writes === "answered" && parsedAt === staged.commit) {
+      parser = parse(cwd, parsedAt);
+    } else if (writes === "answered") {
+      const servedCheckout = path.join(scratch, "served");
+      await checkout(parsedAt, servedCheckout);
+      parser = parse(servedCheckout, parsedAt);
+      await rm(servedCheckout, { recursive: true, force: true });
+    }
     const built: ParserBuilt | undefined =
       parser === undefined
         ? undefined

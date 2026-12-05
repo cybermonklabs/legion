@@ -271,6 +271,72 @@ test("rebuild stages the case's block schema: its own read of the schema route, 
   expect(broken.uploads).toEqual([]);
 });
 
+// Catches: a case whose world names the commit production Dispatch served at the case's time
+// (world.served) staged with the block schema of its own commit, the one the owner works in, so
+// the run's parser and its schema come from two commits; the served commit not fetched, so the
+// stage reads a commit its repository does not hold, or fetched twice where it is the case's own;
+// a case that names none staged from another commit than its own; or world.served taken at a
+// moment other than planning.
+test("rebuild stages the block schema of the commit Dispatch served where the world names it, else the case's commit's", async () => {
+  const served = "d".repeat(40);
+  const schemaAt = (commit: string) =>
+    JSON.stringify({
+      version: 1,
+      types: [{ name: commit === served ? "callout" : "ask", attributes: {} }],
+    });
+  const stage = async (world: Record<string, unknown>) => {
+    const { dir, deps, objects, fetches } = fixture();
+    const asked: string[][] = [];
+    let staged: StagedCase | undefined;
+    await rebuild(
+      RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, ...world } }),
+      dir,
+      {},
+      {
+        ...deps,
+        async blockSchema(commit, directory) {
+          asked.push([commit, path.basename(directory)]);
+          return schemaAt(commit);
+        },
+        async runJobs(object) {
+          staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
+        },
+      }
+    );
+    return {
+      fetches,
+      asked,
+      served: staged?.world.served,
+      schema: textOf(staged?.dispatch.find((read) => read.path === BLOCK_SCHEMA_ROUTE)),
+    };
+  };
+  expect(await stage({ served })).toEqual({
+    fetches: [[planningKase.commit, served]],
+    asked: [[served, "repository"]],
+    served,
+    schema: schemaAt(served),
+  });
+
+  // The controls: a case that names its own commit, or none, stages its own commit's schema and
+  // fetches that commit alone.
+  expect(await stage({ served: planningKase.commit })).toEqual({
+    fetches: [[planningKase.commit]],
+    asked: [[planningKase.commit, "repository"]],
+    served: planningKase.commit,
+    schema: schemaAt(planningKase.commit),
+  });
+  expect(await stage({})).toEqual({
+    fetches: [[planningKase.commit]],
+    asked: [[planningKase.commit, "repository"]],
+    served: undefined,
+    schema: schemaAt(planningKase.commit),
+  });
+
+  expect(() => RebuildCase.parse({ ...kase, world: { ...kase.world, served } })).toThrow(
+    "world.served is only valid at the planning moment"
+  );
+});
+
 test("rebuild reads Dispatch as of the case's time", async () => {
   const { dir, deps, objects, fetches } = fixture();
   const requests: { method: string; route: string }[] = [];
@@ -2206,22 +2272,24 @@ async function agentDispatch(
  * does with `capture`, and runs it with `launch` in a checkout `caseCheckout` makes, the run given
  * `runEnv` and `launch` the requests production Dispatch has had so far; the run's record
  * directory and those requests. A case whose writes are answered gets the tests' Dispatch parser
- * (repositoryParser), or with `builtAtTheCase` the one runStagedCase builds in the case's checkout
- * at the case's commit. `world` lays its answers over the planning world's (planningDispatch). */
+ * (repositoryParser), or with `builtByTheRun` the one runStagedCase builds: at the commit Dispatch
+ * served where the case's world names it (`world.served`), in a checkout of its own `caseCheckout`
+ * makes, else in the case's checkout at the case's commit. `world` lays its answers over the
+ * planning world's (planningDispatch). */
 async function stagePlanningRun(
   launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
   {
     capture = captureDispatch,
     input = planningKase,
     runEnv = {},
-    builtAtTheCase = false,
+    builtByTheRun = false,
     caseCheckout = checkout,
     world,
   }: {
     capture?: typeof captureDispatch;
     input?: RebuildCase;
     runEnv?: Environment;
-    builtAtTheCase?: boolean;
+    builtByTheRun?: boolean;
     caseCheckout?: Checkout;
     world?: Record<string, unknown>;
   } = {}
@@ -2240,7 +2308,7 @@ async function stagePlanningRun(
         (cwd, agent) => launch(cwd, agent, production.requests),
         {
           checkout: caseCheckout,
-          parse: builtAtTheCase ? undefined : () => repositoryParser(),
+          parse: builtByTheRun ? undefined : () => repositoryParser(),
         }
       );
     },
@@ -2485,7 +2553,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
 // program cannot be built there; the control is the tests' parser, built from this repository.
 test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
   await expect(
-    stagePlanningRun(async () => {}, { input: answeredKase, builtAtTheCase: true })
+    stagePlanningRun(async () => {}, { input: answeredKase, builtByTheRun: true })
   ).rejects.toThrow(
     new RegExp(
       `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: no one form of its glue \\(.+\\) calls writeHandlerError as .*/packages/envoy/internal/dispatch/api declares it: it declares none$`
@@ -2500,21 +2568,123 @@ test("a run builds its Dispatch parser at the case's commit, fails on one it can
   });
 });
 
-/** The commits of infra5573 and infra5908 (worlds/owner-cases/cases.json), both before d25252d5b:
- * each one's docs package declares none of the names the docs glue's newer form calls
- * (SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks), and its api package
- * declares writeHandlerError without the request. */
+// Catches: a run whose world names the commit production Dispatch served at the case's time
+// (world.served) building its parser in the case's checkout or at the case's commit, so its parser
+// is not the one whose schema the stage staged; the served commit checked out into the case's
+// checkout, or left in the owner's TMPDIR once the parser is built; or rebuilt-from.json naming
+// another commit than the served one as `parser`. The controls: a world that names the case's own
+// commit, or none, builds in the case's checkout at that commit and checks out nothing else. The
+// tests' parser stands in for the build, so the served commit is this repository's.
+test("a run whose world names the commit Dispatch served builds its parser at that commit, in a checkout of its own, and names it", async () => {
+  const served = repositoryParser().commit;
+  /** A run of the planning case whose writes are answered, its world's fields `world` over the
+   * case's: each checkout it made (commit and directory), each parser it asked for (directory and
+   * commit), the launcher's cwd and whether a checkout but the case's was still there then, and
+   * the parser rebuilt-from.json names. */
+  const runOf = async (world: Record<string, unknown>) => {
+    const { dir, deps, objects } = fixture();
+    const run = path.join(dir, "run");
+    const checkouts: { commit: string; directory: string }[] = [];
+    const parses: { directory: string; commit: string }[] = [];
+    const launched: { cwd: string; othersLeft: boolean }[] = [];
+    await rebuild(
+      RebuildCase.parse({
+        ...planningKase,
+        world: { ...planningKase.world, writes: "answered", ...world },
+      }),
+      dir,
+      {},
+      {
+        ...deps,
+        async runJobs(object) {
+          await runStagedCase(
+            stagedObject(objects, object),
+            run,
+            {},
+            async (cwd) => {
+              const left = await Promise.all(
+                checkouts
+                  .filter(({ directory }) => directory !== cwd)
+                  .map(({ directory }) =>
+                    stat(directory).then(
+                      () => true,
+                      () => false
+                    )
+                  )
+              );
+              launched.push({ cwd, othersLeft: left.includes(true) });
+            },
+            {
+              checkout: async (commit, directory) => {
+                checkouts.push({ commit, directory });
+                await checkout(commit, directory);
+              },
+              parse: (directory, commit) => {
+                parses.push({ directory, commit });
+                return repositoryParser();
+              },
+            }
+          );
+        },
+      }
+    );
+    const { parser } = JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"));
+    return { checkouts, parses, launched, parser };
+  };
+
+  const named = await runOf({ served });
+  const own = named.checkouts[0]?.directory;
+  const servedCheckout = named.checkouts[1]?.directory;
+  expect(named.checkouts).toEqual([
+    { commit: planningKase.commit, directory: expect.any(String) },
+    { commit: served, directory: expect.any(String) },
+  ]);
+  expect(servedCheckout).not.toBe(own);
+  expect(named.parses).toEqual([{ directory: servedCheckout, commit: served }]);
+  expect(named.launched).toEqual([{ cwd: own, othersLeft: false }]);
+  expect(named.parser).toBe(served);
+
+  for (const world of [{ served: planningKase.commit }, {}]) {
+    const control = await runOf(world);
+    const cwd = control.checkouts[0]?.directory;
+    expect({ world, checkouts: control.checkouts, parses: control.parses }).toEqual({
+      world,
+      checkouts: [{ commit: planningKase.commit, directory: expect.any(String) }],
+      parses: [{ directory: cwd, commit: planningKase.commit }],
+    });
+  }
+});
+
+/** The commit production Dispatch served at the turns of infra5573 and infra5908
+ * (worlds/owner-cases/cases.json `served`), before d25252d5b: its docs package declares none of the
+ * names the docs glue's newer form calls (SeedRendering, ReplacementRendering, refuseCICheckText,
+ * introducedCIChecks), and its api package declares writeHandlerError without the request. */
+const OLDER_DOCS_SERVED = "e60a475c6b3505fe66d2b76b6726dea801915ffe";
+/** infra5573 and infra5908: each case's own commit, the one its owner works in, and the commit
+ * Dispatch served at its turn, OLDER_DOCS_SERVED for both. */
 const OLDER_DOCS_CASES = [
-  { name: "infra5573", commit: "a18c9c02d65f10f277af47df9aad359571661581" },
-  { name: "infra5908", commit: "7083559792a0aeafd67ac5556ac64ca3a52344be" },
+  {
+    name: "infra5573",
+    commit: "a18c9c02d65f10f277af47df9aad359571661581",
+    served: OLDER_DOCS_SERVED,
+  },
+  {
+    name: "infra5908",
+    commit: "7083559792a0aeafd67ac5556ac64ca3a52344be",
+    served: OLDER_DOCS_SERVED,
+  },
 ] as const;
-/** This repository, which holds both commits where it is a full clone, and not where it is a
+/** Each commit the rows below fetch: the cases' own and the one Dispatch served. */
+const OLDER_DOCS_COMMITS = [
+  ...new Set(OLDER_DOCS_CASES.flatMap(({ commit, served }) => [commit, served])),
+];
+/** This repository, which holds those commits where it is a full clone, and not where it is a
  * shallow one, as CI's checkout is (fetch-depth 1). */
 const REPOSITORY_ROOT = path.resolve(ENVOY_MODULE, "../..");
 const OLDER_DOCS_BUILD =
-  "a run of a case before d25252d5b builds its Dispatch parser at its own commit with the docs glue's form for such a commit";
-const holdsOlderDocsCases = OLDER_DOCS_CASES.every(
-  ({ commit }) =>
+  "a run of a case Dispatch served a commit before d25252d5b checks out the case's commit and builds its Dispatch parser at the served commit with the docs glue's form for such a commit";
+const holdsOlderDocsCases = OLDER_DOCS_COMMITS.every(
+  (commit) =>
     Bun.spawnSync(["git", "cat-file", "-e", `${commit}^{commit}`], {
       cwd: REPOSITORY_ROOT,
       env: gitEnvironment,
@@ -2525,7 +2695,7 @@ const holdsOlderDocsCases = OLDER_DOCS_CASES.every(
 );
 if (!holdsOlderDocsCases) {
   console.warn(
-    `Skipped "${OLDER_DOCS_BUILD}" and the replacement of infra5573's call 25 in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold ${OLDER_DOCS_CASES.map(({ commit }) => commit).join(" and ")}, so the run cannot fetch them from it. Run it in a full clone.`
+    `Skipped "${OLDER_DOCS_BUILD}" and the replacement of infra5573's call 25 in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold each of ${OLDER_DOCS_COMMITS.join(", ")}, so the run cannot fetch them from it. Run it in a full clone.`
   );
 }
 /** A checkout of a commit fetched from this repository, read with the file protocol. */
@@ -2533,33 +2703,45 @@ const fromRepository = checkoutFrom({
   origin: REPOSITORY_ROOT,
   env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
 });
-/** The run's fetch of the case's commit from this repository, its checkout and the build of the
+/** The run's fetch of the served commit from this repository, its checkout and the build of the
  * program there by the rig's own build (keptParsers), from an empty Go cache; or its opening of
  * that build kept by an earlier run (KEPT_PARSERS), which a run of this commit and digest shares. */
 const OLDER_DOCS_PARSER_BUILD: Wait = {
-  part: "the build of Dispatch's parser at a case's commit before d25252d5b",
+  part: "the build of Dispatch's parser at the commit Dispatch served a case, before d25252d5b",
   boundMs: 900_000,
 };
 
-// Catches: the rig's own build of a real case's parser at its own commit before d25252d5b failing,
-// as one that takes the docs glue's form for a commit that declares SeedRendering does there; one
-// built at another commit than the case's; or a record that names another form of the glue or of
-// the docs glue than the ones that commit declares. This repository is the origin of the case's
-// checkout, read with the file protocol. Where it does not hold both commits, each row is skipped,
-// naming why, and never passes.
-for (const { name, commit } of OLDER_DOCS_CASES) {
+// Catches: the rig's own build of a real case's parser at the commit Dispatch served its turn,
+// before d25252d5b, failing, as one that takes the docs glue's form for a commit that declares
+// SeedRendering does there; one built at another commit than the served one, the case's own among
+// them; the owner's checkout made at another commit than the case's; or a record that names
+// another form of the glue or of the docs glue than the ones the served commit declares. This
+// repository is the origin of both checkouts, read with the file protocol. Where it does not hold
+// each commit, each row is skipped, naming why, and never passes.
+for (const { name, commit, served } of OLDER_DOCS_CASES) {
   test.skipIf(!holdsOlderDocsCases)(
     `${OLDER_DOCS_BUILD}: ${name}`,
     async () => {
-      const { run } = await stagePlanningRun(async () => {}, {
-        input: RebuildCase.parse({ ...answeredKase, commit }),
-        caseCheckout: fromRepository,
-        builtAtTheCase: true,
-      });
+      let head: string | undefined;
+      const { run } = await stagePlanningRun(
+        async (cwd) => {
+          head = patchFixtureGit(cwd, "rev-parse", "HEAD").trim();
+        },
+        {
+          input: RebuildCase.parse({
+            ...answeredKase,
+            commit,
+            world: { ...answeredKase.world, served },
+          }),
+          caseCheckout: fromRepository,
+          builtByTheRun: true,
+        }
+      );
+      expect(head).toBe(commit);
       expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject(
         {
           commit,
-          parser: commit,
+          parser: served,
           glue: "writeHandlerError(w, err)",
           docsGlue: "SeedText's and ReplaceText's steps",
         }
@@ -2570,9 +2752,9 @@ for (const { name, commit } of OLDER_DOCS_CASES) {
 }
 
 /** infra5573's plan as its owner's call 25 sent it, `dispatch artifact --content-file -`, which
- * Dispatch at the case's time stored under another spelling: the CLI's round trip refused the
- * upload, "Dispatch stores this text under another spelling: line 18 ends after character 137,
- * where Dispatch goes on with the space". */
+ * Dispatch at the case's time, the build of its served commit, stored under another spelling: the
+ * CLI's round trip refused the upload, "Dispatch stores this text under another spelling: line 18
+ * ends after character 137, where Dispatch goes on with the space". */
 const INFRA5573_CALL_25 = path.join(import.meta.dir, "testdata", "infra5573-call-25-plan.md");
 
 /** The first line at which `stored` differs from `sent`, counted from 1: 0 where none does. */
@@ -2581,21 +2763,21 @@ function firstDifferingLine(sent: string, stored: string): number {
   return sent.split("\n").findIndex((line, index) => storedLines[index] !== line) + 1;
 }
 
-// Catches: infra5573's call 25 plan answered otherwise than Dispatch at its commit answered it,
-// so the run stores a plan its real owner's CLI never uploaded: the stand-in's round trip answering
-// the text as given rather than through the route's own handler built at the case's commit, which
-// the CLI then uploads; the docs glue's form for a commit before d25252d5b answering the most
-// permissive replacement with the text as it came, as the round trip does a text it refuses, or
-// refusing it; or the file round trip, which that commit serves no route of, answered as though it
-// did. Where this repository does not hold the commit, the row is skipped, naming why, and never
-// passes.
+// Catches: infra5573's call 25 plan answered otherwise than Dispatch at its turn answered it, the
+// build of the commit it served then, so the run stores a plan its real owner's CLI never uploaded:
+// the stand-in's round trip answering the text as given rather than through the route's own handler
+// built at the served commit, which the CLI then uploads; the docs glue's form for a commit before
+// d25252d5b answering the most permissive replacement with the text as it came, as the round trip
+// does a text it refuses, or refusing it; or the file round trip, which that commit serves no route
+// of, answered as though it did. Where this repository does not hold the commit, the row is
+// skipped, naming why, and never passes.
 test.skipIf(!holdsOlderDocsCases)(
-  "at infra5573's commit, the stand-in's round trip and the replacement answer its call 25 plan under another spelling at line 18, as Dispatch did",
+  "at the commit Dispatch served infra5573's turn, the stand-in's round trip and the replacement answer its call 25 plan under another spelling at line 18, as Dispatch did",
   async () => {
-    const [{ commit }] = OLDER_DOCS_CASES;
+    const [{ served }] = OLDER_DOCS_CASES;
     const at = path.join(fresh(), "checkout");
-    await fromRepository(commit, at);
-    const parser = keptParsers(KEPT_PARSERS)(at, commit);
+    await fromRepository(served, at);
+    const parser = keptParsers(KEPT_PARSERS)(at, served);
     expect(parser.docsGlue).toBe("SeedText's and ReplaceText's steps");
     const sent = await readFile(INFRA5573_CALL_25, "utf8");
     const sentLines = sent.split("\n");

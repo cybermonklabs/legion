@@ -7,9 +7,10 @@
  * is how it reaches the steps Dispatch keeps internal. The Dispatch replay stand-in
  * (replay-writes.ts) asks it for every read and write of a document's blocks rather than restating
  * Dispatch's parser, so the stand-in answers as the build it is compiled from answers. A run builds
- * it at the case's commit, the commit the case's block schema is staged from, so the case's schema
- * and its parser come from one commit (rebuild.ts runStagedCase); the tests build it from this
- * repository's packages/envoy, at this repository's commit (dispatch-fixtures.ts
+ * it at the commit the case's block schema is staged from, the one production Dispatch served at
+ * the case's time where the case's world names it (`world.served`), else the case's own, so the
+ * case's schema and its parser come from one commit (rebuild.ts runStagedCase); the tests build it
+ * from this repository's packages/envoy, at this repository's commit (dispatch-fixtures.ts
  * repositoryParser). A build is kept, one per commit and per digest of the program's sources
  * (keptDispatchBlocks), so the runs of one commit and the test processes of one commit share one
  * build.

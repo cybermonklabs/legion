@@ -9,14 +9,15 @@
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
 //     the case list (run-names.ts OWNER_CASES) as JSON. The rebuild builds the replay's Dispatch
-//     parser at the case's commit. It reads the bundle and removes it before anything else, and
-//     refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked) or that
-//     gives other facts than the entry (entryDifferences). Once the session ends it writes
-//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts
-//     capturedReads), which the run's agent so never sees.
-//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
-//     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
-//     pod's own copy.
+//     parser at the commit production Dispatch served at the turn's start, the entry's
+//     `served.commit`, which the bundle names as `world.served`. It reads the bundle and removes it
+//     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
+//     needs (optInsLacked) or that gives other facts than the entry (entryDifferences). Once the
+//     session ends it writes <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json
+//     (planning-capture.ts capturedReads), which the run's agent so never sees.
+//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit and its
+//     served commit are fetched from in place of github.com/cybermonklabs/legion, runStagedCase's
+//     own: a test's or a pod's own copy.
 //     SKILL_SCENARIOS_PARSERS, when set, is where the replay's Dispatch parser (dispatch-blocks.ts)
 //     is kept, one per commit, for every run of its commit (rebuild.ts keptParsers): rig.sh's work
 //     directory's `parsers` (owner-cases.sh run_owner_cases).
@@ -104,26 +105,39 @@ function optInsLacked(bundle: StagedCase): string[] {
 
 /** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
  * owner's issue and the planned issues in order (the bundle's keys, planning-capture.ts caseKeys),
- * which the capture follows while the claim and the scorer take the entry's; and each planned issue
- * the bundle can neither serve nor file: one it holds no issue read of and that its turn did not
- * file (`world.filed`, `filed`), whose plan the run could not write. */
+ * which the capture follows while the claim and the scorer take the entry's; the commit production
+ * Dispatch served at the turn's start (`world.served`, the entry's `served.commit`), which the run
+ * builds its parser at and the stage staged its block schema from, a bundle that names none among
+ * them; an entry whose served image's apply did not end before the turn's start (`at`, read by
+ * `instant`), so it was not what Dispatch served then; and each planned issue the bundle can
+ * neither serve nor file: one it holds no issue read of and that its turn did not file
+ * (`world.filed`, `filed`), whose plan the run could not write. */
 function entryDifferences(
   kase: OwnerCase,
   bundle: StagedCase,
   { owner, planned: plans }: { readonly owner: string; readonly planned: readonly string[] },
-  filed: ReadonlySet<string>
+  filed: ReadonlySet<string>,
+  instant: (text: string) => bigint | undefined
 ): string[] {
   const unserved = kase.plans.filter(
     (key) =>
       !filed.has(key) &&
       !bundle.dispatch.some((read) => read.path === `/api/v1/issues/${key}` && read.status === 200)
   );
+  const applied = instant(kase.served.appliedAt);
+  const start = instant(bundle.at);
   return [
     ...(bundle.issue.key === kase.issue ? [] : [`issue ${bundle.issue.key}, not ${kase.issue}`]),
     ...(owner === kase.owner ? [] : [`owner ${owner}, not ${kase.owner}`]),
     ...(plans.join(" ") === kase.plans.join(" ")
       ? []
       : [`plans ${plans.join(" ")}, not ${kase.plans.join(" ")}`]),
+    ...(bundle.world.served === kase.served.commit
+      ? []
+      : [`world.served ${bundle.world.served ?? "(none)"}, not ${kase.served.commit}`]),
+    ...(applied !== undefined && start !== undefined && applied < start
+      ? []
+      : [`served.appliedAt ${kase.served.appliedAt}, not before at ${bundle.at}`]),
     ...(unserved.length === 0
       ? []
       : [
@@ -174,17 +188,19 @@ async function runCase(
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
     { openDispatchBlocks },
+    { parseInstant },
   ] = await Promise.all([
     import("./rebuild"),
     import("./planning-capture"),
     import("./case-patch"),
     import("./dispatch-blocks"),
+    import("./production-dispatch"),
   ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
   if (lacked.length > 0)
     throw new Refusal(`the staged case of ${kase.case} lacks ${lacked.join(", and ")}`);
-  const differ = entryDifferences(kase, bundle, caseKeys(bundle), filedPlans(bundle));
+  const differ = entryDifferences(kase, bundle, caseKeys(bundle), filedPlans(bundle), parseInstant);
   if (differ.length > 0)
     throw new Refusal(
       `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`

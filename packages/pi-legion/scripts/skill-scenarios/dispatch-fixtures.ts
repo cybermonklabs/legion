@@ -21,12 +21,12 @@ let repository: DispatchParser | undefined;
  * writes blocks answers them with, and which a test hands a process it starts as
  * SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's parser where the test's
  * own process has it, else dispatch-blocks.go built from this repository's packages/envoy at this
- * repository's commit, in place of a case's commit. A checkout whose packages/envoy and the
- * program's sources (SOURCE_FILES) git holds as committed keeps the build in KEPT_PARSERS
- * (keptDispatchBlocks), so the --parallel workers of a run, and the runs after it, share one build
- * of the commit; one that holds a change git has not committed builds in a directory of its own,
- * which goes with the process, so no test opens a build of other sources than the ones it runs
- * on. */
+ * repository's commit, in place of the commit a case's parser is built at. A checkout whose
+ * packages/envoy and the program's sources (SOURCE_FILES) git holds as committed keeps the build in
+ * KEPT_PARSERS (keptDispatchBlocks), so the --parallel workers of a run, and the runs after it,
+ * share one build of the commit; one that holds a change git has not committed builds in a
+ * directory of its own, which goes with the process, so no test opens a build of other sources
+ * than the ones it runs on. */
 export function repositoryParser(): DispatchParser {
   if (repository !== undefined) return repository;
   const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;

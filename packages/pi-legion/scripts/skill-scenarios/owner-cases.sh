@@ -29,8 +29,8 @@ owner_cases_case() {
 
 # owner_cases_entry CASE prints the case CASE's entry of the case list, the file
 # SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
-# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set},
-# and fails when the list holds none.
+# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set,
+# served}, and fails when the list holds none.
 owner_cases_entry() {
   local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
   jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||

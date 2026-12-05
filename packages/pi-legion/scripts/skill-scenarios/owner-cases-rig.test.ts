@@ -108,6 +108,13 @@ const QUESTION =
 /** infra6680 of the tests' case list: a child's owner, INFRA-5535, in the tree of INFRA-4896, who
  * planned INFRA-6680. */
 const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
+/** infra6680's entry of the case list as owner-cases-run.ts takes it, with SERVED as the commit
+ * production Dispatch served: a run whose bundle names the case's commit there builds its parser
+ * in the case's checkout, a repository the test makes. */
+function childEntry(served: string): string {
+  if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+  return JSON.stringify({ ...CHILD, served: { ...CHILD.served, commit: served } });
+}
 const AT = "2026-11-20T10:00:00Z";
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
 /** The session id a case's replay hands the owner's session (rebuild.ts runStagedCase). */
@@ -151,7 +158,8 @@ const CAPTURED = [
 const QUOTED = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10].map((index) => CAPTURED[index]);
 
 /** infra6680's staged bundle (rebuild.ts StagedCase) at COMMIT, its world's fields WORLD over a
- * planning case's whose owner gets the stored task and whose writes are answered. */
+ * planning case's whose owner gets the stored task, whose writes are answered, and whose served
+ * commit is its entry's. */
 function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   return JSON.stringify({
     version: 1,
@@ -170,6 +178,7 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
       writes: "answered",
       owner: "INFRA-5535",
       plans: ["INFRA-6680"],
+      served: CHILD?.served.commit,
       ...world,
     },
   });
@@ -338,14 +347,22 @@ describe("run_owner_cases", () => {
 
   // Catches: a bundle held to its entry by its issue alone, so one staged with another owner,
   // fewer plans, or a planned issue it can neither serve nor file runs a claim and is scored on
-  // plans that are not the ones it captured. A bundle that files its planned issue in place of
-  // reading it (world.filed) is accepted: the whole run below is one.
-  test("an owner-cases run refuses a bundle whose issue, owner, plans or reads differ from its entry of cases.json, naming each", () => {
+  // plans that are not the ones it captured; one staged with another served commit than its
+  // entry's, or none, whose schema and parser are then not those production Dispatch served at
+  // the turn's start; and one whose turn started before its entry's apply of that image ended, or
+  // at that moment, when Dispatch did not serve it yet. A bundle that files its planned issue in
+  // place of reading it (world.filed) is accepted: the whole run below is one, and so is a bundle
+  // that names its entry's served commit and starts after the apply (`launch` below).
+  test("an owner-cases run refuses a bundle whose issue, owner, plans, served commit or reads differ from its entry of cases.json, or whose turn started before its served image's apply ended, naming each", () => {
+    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+    const { commit: served, appliedAt } = CHILD.served;
     const unread = (world: Record<string, unknown>) => {
       const bundle = JSON.parse(bundleOf("c".repeat(40), world));
       bundle.dispatch = CAPTURED.filter((read) => read?.path !== "/api/v1/issues/INFRA-6680");
       return JSON.stringify(bundle);
     };
+    const startingAt = (at: string) =>
+      JSON.stringify({ ...JSON.parse(bundleOf("c".repeat(40))), at });
     const otherIssue = JSON.parse(bundleOf("c".repeat(40)));
     otherIssue.issue.key = "INFRA-7000";
     for (const [bundle, said] of [
@@ -357,6 +374,16 @@ describe("run_owner_cases", () => {
       ],
       [JSON.stringify(otherIssue), "issue INFRA-7000, not INFRA-6680"],
       [unread({}), "no issue read of the planned INFRA-6680, and none of it in world.filed"],
+      [
+        bundleOf("c".repeat(40), { served: "d".repeat(40) }),
+        `world.served ${"d".repeat(40)}, not ${served}`,
+      ],
+      [bundleOf("c".repeat(40), { served: undefined }), `world.served (none), not ${served}`],
+      [startingAt(appliedAt), `served.appliedAt ${appliedAt}, not before at ${appliedAt}`],
+      [
+        startingAt("2026-11-20T08:00:00Z"),
+        `served.appliedAt ${appliedAt}, not before at 2026-11-20T08:00:00Z`,
+      ],
     ] as const) {
       const refused = runCase("infra6680-n-claude", {
         SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(bundle),
@@ -723,7 +750,11 @@ describe("owner-cases-run.ts", () => {
       const R = fresh("run");
       const scratch = fresh("tmp");
       const bundle = path.join(fresh("bundle"), "infra6680.json");
-      writeFileSync(bundle, bundleOf(origin.commit, world), { mode: 0o600 });
+      // The entry and the bundle name the case's commit as the one Dispatch served, so the run
+      // builds its parser in the case's checkout, of the one commit the origin holds.
+      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
+        mode: 0o600,
+      });
       const observed = path.join(seen, `seen-${readdirSync(seen).length}`);
       const result = run(
         { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
@@ -733,7 +764,7 @@ describe("owner-cases-run.ts", () => {
           "run",
           bundle,
           R,
-          JSON.stringify(CHILD),
+          childEntry(origin.commit),
           "h",
           "claude",
           "--",
@@ -1294,6 +1325,9 @@ echo exit=0 >>"$R/out.txt"
           owner: OWNER,
           plans: [PLANNED],
           filed: [PLANNED],
+          // The entry names the same commit (childEntry), so the run builds its parser in the
+          // case's checkout, of the one commit the origin holds.
+          served: origin.commit,
           ...world,
         },
       }),
@@ -1307,7 +1341,7 @@ echo exit=0 >>"$R/out.txt"
         "run",
         bundle,
         R,
-        JSON.stringify(CHILD),
+        childEntry(origin.commit),
         "h",
         "claude",
         "--",
