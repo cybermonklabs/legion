@@ -143,6 +143,24 @@ export const THREADS_WORDS = freeze({
     message_to: "Message to",
     text: "Comment on text",
   },
+  /** The row's states beside the card's own (content ROW-2, GONE-1 and TEXT-4). How an ask was
+   *  closed is `refs/actor.ts`'s `ASK_RESOLUTION_WORDS` and an open ask's urgency is
+   *  `inbox/ask-urgency.ts`'s `URGENCY_LABELS`, which the row reads as the card does: the page
+   *  declares each of those once, and "Retracted" is a check state's word that only
+   *  `NODE_STATE_WORDS` may say. */
+  row_states: {
+    open: "Open",
+    answered: "Answered",
+    waiting: "Waiting on you",
+    approved: "Approved",
+    changes: "Changes requested",
+    deleted: "On deleted text",
+    changed: "Text changed",
+  },
+  row_reply: "reply",
+  row_replies: "replies",
+  row_in: "in",
+  row_spec: "spec",
   /** The Legion daemon's name, which the page draws for its session `legion-daemon:<PROJECT>`,
    *  with the project's key after it (R7). */
   daemon: "Legion daemon",

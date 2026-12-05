@@ -27,6 +27,7 @@ import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
+import { useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
@@ -843,6 +844,7 @@ export function ThreadList({
   const names = useRowNames(issue.project);
   const column = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const rowBox = useOneLineBox(column);
 
   // A new page starts at the list's top (content PG-6): in the split its own column scrolls to it,
   // and alone the page scrolls back to the list's head where the reader stands below it.
@@ -938,11 +940,14 @@ export function ThreadList({
       <ol className="min-w-0" onKeyDown={moveFocus}>
         {rows.map((record) => (
           <ThreadRow
+            artifacts={issue.artifacts ?? undefined}
+            box={rowBox}
             current={record.id === current}
             href={buildIssuePath({ ...route, record: record.id })}
             issueKey={issue.key}
             key={record.id}
             mark={marks === undefined ? undefined : recordMark(record, marks)}
+            reader={lists.reader}
             record={record}
             text={threadRow(record, names)}
           />
