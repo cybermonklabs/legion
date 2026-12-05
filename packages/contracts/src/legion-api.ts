@@ -3353,7 +3353,9 @@ export const LegionTaskStopRequest = z.strictObject({
   task: nonEmptyString,
 });
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
- * issue's phase for a fieldless `handoff_complete`; a named check report reads no record.
+ * issue's phase for a fieldless `handoff_complete`, and, for it and for `ready_for_update`, each
+ * task's agent, state, wait, branch and phase, from which `stepCopy`
+ * (`pi-shared/src/handoff-record.ts`) finds the claim's step; a named check report reads no record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's

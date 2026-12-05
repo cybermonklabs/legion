@@ -2221,8 +2221,9 @@ test("ready_for_update signals without a head when the branch-head lookup fails,
   ).resolves.toEqual({
     note:
       "The daemon has your ready_for_update signal. The signal reports no branch head, because " +
-      "the branch-head lookup failed. The daemon checks no head, so your signal counts without " +
-      `one. Repair what the lookup's message names before your next jj command. The lookup said: ${failure}`,
+      "the branch-head lookup (the issue's record, your step's working copy and branch, then jj) " +
+      "failed. The daemon checks no head, so your signal counts without one. Repair what the " +
+      `lookup's message names before your next jj command. The lookup said: ${failure}`,
   });
   expect(posted).toEqual([
     { route: "/legion/v1/issues/LEGION-208/record", body: undefined },

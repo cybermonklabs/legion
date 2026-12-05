@@ -25,8 +25,9 @@ import { staleGitLockNote } from "./git-lock";
  * here is the newest of the phase that this pane's own session wrote (`paneLatestOwnHandoff`): the
  * author the daemon holds a completion's record to.
  *
- * The phase a completion is of is the issue's (from its record) when the session's role works
- * it, and otherwise the phase the role left (`completedPhase`), where the daemon records a
+ * The phase a completion is of is its step's (`stepCopy`, which is the issue's own phase where no
+ * task of the plan is the claim's) when the session's role works it, and otherwise the phase the
+ * role left (`completedPhase`), where the daemon records a
  * completion that arrives once the issue moved on: the reviewer's, whose review moves the issue
  * on before it completes, is one. A file-backed phase of the role's own (`FILE_BACKED`) ends with
  * a handoff record on the issue, which the worker writes with `dispatch handoff-write`; its
@@ -118,9 +119,10 @@ export interface HandoffReport {
 }
 
 export interface HandoffReportInput {
-  /** The issue's phase, from its record (`read_record`'s `phase`). */
+  /** The phase the completion's step stands at: the step's (`StepCopy.phase`) where one is given,
+   * and the issue's own (`read_record`'s `phase`) for a session that knows no step. */
   readonly phase: LegionPhase;
-  /** The task's phase, working copy and bookmark when invoked by the Legion tool. */
+  /** The claim's step, its phase, working copy and branch, when the Legion tool found it. */
   readonly step?: StepCopy;
   /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
@@ -407,8 +409,8 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
   return { commit: await jj(STANDING, stepWorkspace(input.env, input.step, FOR_HANDOFF)) };
 }
 
-/** What a completion by `role` reports while the issue stands at `phase`: the report of the phase
- * the completion is of (`completedPhase`). */
+/** What a completion by `role` reports while its step stands at its phase (`step.phase`, else
+ * `phase`): the report of the phase the completion is of (`completedPhase`). */
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env } = input;
   const jj = input.jj ?? pathJj;

@@ -509,18 +509,19 @@ export interface PhaseOpRuntime {
   readonly env?: NodeJS.ProcessEnv;
   /** What a completion by `role` reports beside its summary for the claim's step `step`
    * (`stepCopy`), at the step's phase (`findHandoffReport` with the pane's environment and
-   * Dispatch): the newest record this session wrote of the phase the role works or, once the issue
-   * has moved on, of the phase it left, or
-   * `@-` alone where this session wrote none of that left phase or the implementer's left record
-   * names no head. Throws naming the remedy when this session wrote no handoff record of the phase
-   * the role works, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
+   * Dispatch): the newest record this session wrote of the phase the role works or, once the step
+   * has moved on, of the phase it left, or `@-` alone where this session wrote none of that left
+   * phase or the implementer's left record names no head. Throws naming the remedy when this
+   * session wrote no handoff record of the phase the role works, Dispatch does not answer, or,
+   * while the step stands in implementing, the implementer's record names no head, the commit its
+   * working copy stands on is not pushed to the step's branch, or its record's head is not that
+   * pushed commit. */
   readonly handoffReport: (role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
   /** The head of the step's branch at origin the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
-   * throw leaves the head out of the signal, which is still sent, and the throw's message goes
-   * to the agent in the answer's `note`. */
+   * throw, like a failure to read the issue's record or to find the step's working copy before it
+   * (`claimStep`), leaves the head out of the signal, which is still sent, and the message goes to
+   * the agent in the answer's `note`. */
   readonly branchHead: (step: StepCopy) => Promise<string>;
   /** How `handoff_complete` waits out a daemon restart (`retryWhileDaemonRestarts`): the host's
    * sentence to the agent, and a test's clock. */
@@ -750,11 +751,13 @@ export async function executePhaseOp(
       // The claim authenticates the signal, as it does `claims/ready`: no grant is minted. The
       // round is the agent's own word, read from the update message it answers, and the daemon
       // takes the answer for that round alone — an answer for a round its claim has left is
-      // refused naming both. The head is the plugin's to resolve, and a branch not yet on the
-      // remote is left out. A workspace whose jj cannot answer leaves it out too, and is told so:
-      // the round ends before its bound only once every claim of the pod has answered, no turn
-      // runs and no claim's activity report holds it (the daemon's `roundEnd.holding`), so a
-      // worker whose lookup fails must still be able to answer. The daemon verifies no head, so
+      // refused naming both. The head is the plugin's to resolve: the head at origin of the branch
+      // of the claim's step, which the issue's record names (`claimStep`), and a branch not yet on
+      // the remote is left out. A record the daemon does not answer, a step whose working copy
+      // cannot be found, and a workspace whose jj cannot answer leave it out too, and the worker
+      // is told so: the round ends before its bound only once every claim of the pod has answered,
+      // no turn runs and no claim's activity report holds it (the daemon's `roundEnd.holding`), so
+      // a worker whose lookup fails must still be able to answer. The daemon verifies no head, so
       // the missing one costs the record a line and the round nothing.
       let head = "";
       let failure: string | undefined;
@@ -779,7 +782,8 @@ export async function executePhaseOp(
         : {
             note:
               "The daemon has your ready_for_update signal. The signal reports no branch head, " +
-              "because the branch-head lookup failed. The daemon checks no head, so your signal " +
+              "because the branch-head lookup (the issue's record, your step's working copy and " +
+              "branch, then jj) failed. The daemon checks no head, so your signal " +
               "counts without one. Repair what the lookup's message names before your next jj " +
               `command. The lookup said: ${failure}`,
           };

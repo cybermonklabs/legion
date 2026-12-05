@@ -886,16 +886,9 @@ export function createLegionTool(deps: {
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
   readonly env?: PhaseOpRuntime["env"];
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport`): for a file-backed phase the role works or, once the issue has moved
-   * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
-   * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`;
-   * otherwise, and for a left phase with no record or an implementer's left record naming no head,
-   * the commit the workspace stands on, alone. Throws
-   * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
-   * in implementing, the implementer's record names no head, the commit its workspace stands on
-   * is not pushed, or its record's head is not that pushed commit. */
+  /** What a completion by `role` reports beside its summary for the claim's step, at the step's
+   * phase and on its branch (`findHandoffReport` with the pane's environment and Dispatch), as
+   * `PhaseOpRuntime.handoffReport` says. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
   readonly branchHead: PhaseOpRuntime["branchHead"];

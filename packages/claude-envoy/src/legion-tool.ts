@@ -42,13 +42,9 @@ export interface LegionToolRuntime {
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
+  /** What a completion by `role` reports beside its summary for the claim's step, at the step's
+   * phase and on its branch (`findHandoffReport` with the pane's environment and Dispatch), as
+   * `PhaseOpRuntime.handoffReport` says. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
   readonly branchHead: PhaseOpRuntime["branchHead"]
