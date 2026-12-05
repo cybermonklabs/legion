@@ -191,7 +191,8 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 		return 0, false, fmt.Errorf("read the issue keys for priority_members: %w", err)
 	}
 
-	finished := len(keys) == 0
+	// PLANTED FAULT R18: off by one, a page no longer than the batch reads as the last one, so the fill records itself done after its first batch.
+	finished := len(keys) <= batchSize
 	nextCursor := cursor
 	if len(keys) > 0 {
 		if _, err := tx.Exec(ctx, `select public.priority_members_recompute($1::text[], null, false)`, keys); err != nil {
