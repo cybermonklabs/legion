@@ -115,8 +115,7 @@ type tsState struct {
 	decorDepth     int  // 1 + the bracket depth of the decorators read before a class or member, or 0
 	decorExpr      bool // those decorators were read where an operand goes
 	operandAngle   int  // 1 + the bracket depth of a "<" read where an operand goes, or 0
-	memberStar     int  // end of the * that starts a generator member, or 0
-	memberWord     int  // end of the name or modifier that starts a member, or of the ? after the name, or 0
+	memberWord     int  // end of the name, modifier or generator's * that starts a member, or of the ? after the name, or 0
 	fnHead         bool // a function's head is read, up to its parameters' "("
 	fnExpr         bool // that function is an expression
 	fnBody         bool // a function expression's parameters are read, and its body's "{" is not

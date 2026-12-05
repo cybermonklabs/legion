@@ -154,30 +154,22 @@ func TestScanSpecifiersSourceOrder(t *testing.T) {
 func TestScanSpecifiersKeywordNames(t *testing.T) {
 	rows := []struct {
 		name string
-		path string
 		src  string
 	}{
-		{"object_keys_ts", "src/a.ts", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
-		{"object_keys_js", "src/a.js", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
-		{"object_method", "src/a.ts", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
-		{"class_field", "src/a.ts", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
-		{"object_method_js", "src/a.js", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
-		{"class_field_js", "src/a.js", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
-		{"function_object_key_ts", "src/a.ts", `const o = { function: a < b, b: () => import("./real") };` + "\n"},
-		{"function_object_key_js", "src/a.js", `const o = { function: a < b, b: () => import("./real") };` + "\n"},
-		{"function_object_method_ts", "src/a.ts", `const o = { function() { return a < b }, b: import("./real") };` + "\n"},
-		{"function_object_method_js", "src/a.js", `const o = { function() { return a < b }, b: import("./real") };` + "\n"},
-		{"function_class_field_ts", "src/a.ts", `class C { function = a < b; m() { return import("./real") } }` + "\n"},
-		{"function_class_field_js", "src/a.js", `class C { function = a < b; m() { return import("./real") } }` + "\n"},
-		{"async_function_object_method_ts", "src/a.ts", `const o = { async function() { return a < b }, b: import("./real") };` + "\n"},
-		{"async_function_object_method_js", "src/a.js", `const o = { async function() { return a < b }, b: import("./real") };` + "\n"},
-		{"async_function_class_method_ts", "src/a.ts", `class C { async function() { return a < b } m() { return import("./real") } }` + "\n"},
-		{"async_function_class_method_js", "src/a.js", `class C { async function() { return a < b } m() { return import("./real") } }` + "\n"},
-		{"function_method_after_field_ts", "src/a.ts", "class C { x\n  function() { return a < b } m() { return import(\"./real\") } }\n"},
-		{"function_method_after_field_js", "src/a.js", "class C { x\n  function() { return a < b } m() { return import(\"./real\") } }\n"},
+		{"object_keys", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
+		{"object_method", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
+		{"class_field", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
+		{"function_object_key", `const o = { function: a < b, b: () => import("./real") };` + "\n"},
+		{"function_object_method", `const o = { function() { return a < b }, b: import("./real") };` + "\n"},
+		{"function_class_field", `class C { function = a < b; m() { return import("./real") } }` + "\n"},
+		{"async_function_object_method", `const o = { async function() { return a < b }, b: import("./real") };` + "\n"},
+		{"async_function_class_method", `class C { async function() { return a < b } m() { return import("./real") } }` + "\n"},
+		{"function_method_after_field", "class C { x\n  function() { return a < b } m() { return import(\"./real\") } }\n"},
 	}
 	for _, tc := range rows {
-		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, tc.path, tc.src, transform.FormImportCall) })
+		for _, path := range []string{"src/a.ts", "src/a.js"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) { requireOneSpecifier(t, path, tc.src, transform.FormImportCall) })
+		}
 	}
 }
 
@@ -203,6 +195,42 @@ func TestScanSpecifiersFunctionValues(t *testing.T) {
 		for _, path := range []string{"src/a.js", "src/a.tsx"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) { requireOneSpecifier(t, path, tc.src, transform.FormImportCall) })
 		}
+	}
+}
+
+// TestScanSpecifiersTypeAcrossFieldLineBreak reads a class field whose type of an as or satisfies
+// expression is still open at the end of its line, after as, satisfies or keyof: the type goes on
+// with the name on the next line, which starts no member, so the "?" after that name is a
+// ternary's and the import after it is a call.
+func TestScanSpecifiersTypeAcrossFieldLineBreak(t *testing.T) {
+	rows := []struct {
+		name string
+		src  string
+	}{
+		{"as", "class C { x = y as\n  T ? import(\"./real\") : 0 }\n"},
+		{"satisfies", "class C { x = y satisfies\n  T ? import(\"./real\") : 0 }\n"},
+		{"keyof", "class C { x = y as keyof\n  T ? import(\"./real\") : 0 }\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
+	}
+}
+
+// TestScanSpecifiersAsInBraces reads an as in an object literal and in a JSX expression outside
+// every other bracket: it starts a type there, as everywhere but in an import's or an export's
+// braces, so the import on the line after it is an import type.
+func TestScanSpecifiersAsInBraces(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{"object_literal", "src/a.ts", "const o = { k: y as\n  import(\"./real\") };\n"},
+		{"export_default_object_literal", "src/a.ts", "export default { k: y satisfies\n  import(\"./real\") };\n"},
+		{"jsx_expression", "src/a.tsx", "const e = <div>{y as\n  import(\"./real\")}</div>;\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, tc.path, tc.src, transform.FormImportType) })
 	}
 }
 

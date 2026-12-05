@@ -46,7 +46,13 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.greaterThan()
 	case tokSemi:
 		s.semicolon()
-	case tokBang, tokPlusPlus, tokMinusMinus:
+	case tokBang:
+		// The definite "!" of a declared name (let v!: T) ends the declaration but for its type.
+		s.stmtStart = s.isDeclaredName(prev, prevPrev)
+		if s.stmtStart {
+			s.regexAllowed = true
+		}
+	case tokPlusPlus, tokMinusMinus:
 		s.stmtStart = false
 	case tokStar:
 		s.star(tok, prev)
@@ -352,7 +358,7 @@ func (s *tsScanner) semicolon() {
 func (s *tsScanner) star(tok, prev tsToken) {
 	// The * of a generator member, whose name may come before type parameters.
 	if s.startsMember(prev, tok) {
-		s.memberStar = tok.end
+		s.memberWord = tok.end
 	}
 	s.regexAllowed = true
 	s.stmtStart = false
@@ -373,6 +379,12 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 	word := string(s.src[tok.start:tok.end])
 	regexAllowed := isExpressionKeyword(word)
 	stmtStart := word == "else" || word == "do" || word == "try" || word == "finally" || word == "export"
+	if s.isDeclaredName(tok, prev) {
+		// No operator goes on with a declared name: the declaration ends after it but for its
+		// definite "!", its type, its initializer or the next name, and what a line break puts
+		// after it starts a statement.
+		regexAllowed, stmtStart = true, true
+	}
 	switch word {
 	case "async":
 		// The modifier of a function on its line: the function is read where async is.
@@ -402,13 +414,17 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 		}
 	case "as", "satisfies":
 		// It starts a type, also after the type of an as or satisfies before it.
-		if (!s.inType || (s.atTypeLevel() && completesType(s.src, prev))) && prev.kind != tokStar && !s.isImportExportAs() {
+		if (!s.inType || (s.atTypeLevel() && completesType(s.src, prev))) && prev.kind != tokStar && !s.isImportExportAs(prevPrev) {
 			s.enterType(true)
 		}
 	case "extends":
-		// At a type's level it starts a conditional type. In a conditional type's extends
-		// clause, that of an infer is the infer's constraint (infer U extends B); elsewhere
-		// TypeScript reads it as a conditional type's.
+		// A class's extends takes an expression, which a regular expression can start. At a
+		// type's level it starts a conditional type. In a conditional type's extends clause,
+		// that of an infer is the infer's constraint (infer U extends B); elsewhere TypeScript
+		// reads it as a conditional type's.
+		if s.classHead && s.typeAngleDepth == 0 {
+			regexAllowed = true
+		}
 		if s.atTypeLevel() && (s.condPending == 0 || !prevPrev.isWord(s.src, "infer")) {
 			s.condPending++
 		}
@@ -582,7 +598,7 @@ func (s *tsScanner) startsMember(before, tok tsToken) bool {
 	case tokSemi, tokRBrace:
 		return classBody
 	case tokStar:
-		if before.end == s.memberStar {
+		if before.end == s.memberWord {
 			return true
 		}
 	case tokIdent:
@@ -612,10 +628,13 @@ func isModifier(word string) bool {
 // before is part of, where TypeScript inserts a semicolon: after the member's name, its modifier
 // or the ? that marks it optional, with no type or initializer after it, after a type, which the
 // line break ends, and after an operand that tok cannot go on with, as a name cannot and a "*"
-// can. After "=", a ternary's "?", ":", "=>", an operator or a keyword that takes an operand,
-// the operand is on the next line.
+// can. A type the line break does not end, as after as, satisfies or keyof, goes on on the next
+// line, which starts no member; so does the operand after "=", a ternary's "?", ":", "=>", an
+// operator or a keyword that takes an operand.
 func (s *tsScanner) lineBreakEndsMember(before, tok tsToken) bool {
 	switch {
+	case s.inAnyType():
+		return false
 	case before.end == s.memberWord, s.stmtStart:
 		return true
 	case s.regexAllowed:
@@ -651,8 +670,26 @@ func (s *tsScanner) isForOf(prev tsToken) bool {
 	return false
 }
 
-func (s *tsScanner) isImportExportAs() bool {
-	return len(s.stack) == 1 && s.stack[0].open == '{' && !s.stack[0].braceBlock
+// isImportExportAs reports whether an as renames a binding in the braces of an import or export
+// declaration: its name, after which the as comes, follows the "{" or a "," of a brace outside
+// every other bracket that opens no block and no JSX expression, or the type of a binding that
+// names only a type (import { type a as b }); prevPrev is the token before that name. In an
+// object literal an as follows an operand after a key's ":", and starts a type.
+func (s *tsScanner) isImportExportAs(prevPrev tsToken) bool {
+	if len(s.stack) != 1 {
+		return false
+	}
+	top := s.stack[0]
+	return top.open == '{' && !top.braceBlock && !top.isJSXExpr &&
+		(prevPrev.kind == tokLBrace || prevPrev.kind == tokComma || prevPrev.isWord(s.src, "type"))
+}
+
+// isDeclaredName reports whether name, read after before, is the first name a let, const or var
+// declaration declares, on the keyword's line. The const of as const, and that before a type
+// parameter, declares none.
+func (s *tsScanner) isDeclaredName(name, before tsToken) bool {
+	return name.kind == tokIdent && !name.newLine && !s.inAnyType() &&
+		(before.isWord(s.src, "let") || before.isWord(s.src, "const") || before.isWord(s.src, "var"))
 }
 
 func isExpressionKeyword(word string) bool {

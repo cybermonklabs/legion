@@ -916,6 +916,31 @@ func tsHazards() []tsRow {
 			`  i = c ? 0 :`,
 			`  class K { } / 2 + import("../shell/roving") / 3 // "`,
 			`}`)),
+		// A type still open at the end of a class field's line, after as, satisfies or keyof,
+		// goes on with the name on the next line, which starts no member: the "?" after that name
+		// is a ternary's, and the method after the field reads a < b as a comparison and /'/ as a
+		// regular expression.
+		moved("regex_after_as_field_line_break", ".ts", tsLines(
+			`class C {`,
+			`  x = y as`,
+			`    T ? a < b : c`,
+			`  m() { return a < b || c > /'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`  }`,
+			`}`)),
+		moved("regex_after_satisfies_field_line_break", ".ts", tsLines(
+			`class C {`,
+			`  x = y satisfies`,
+			`    T ? a < b : c`,
+			`  m() { return a < b || c > /'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`  }`,
+			`}`)),
+		moved("regex_after_keyof_field_line_break", ".ts", tsLines(
+			`class C {`,
+			`  x = y as keyof`,
+			`    T ? a < b : c`,
+			`  m() { return a < b || c > /'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`  }`,
+			`}`)),
 		// U+200B and U+0085 are white space, as in TypeScript, not part of a name.
 		moved("unicode_space_after_keyword", ".ts",
 			"import\u200b(\"../shell/roving\");\nconst r = require\u0085(\"../shell/roving\");\n"),
@@ -955,6 +980,17 @@ func tsHazards() []tsRow {
 		moved("regex_after_declarations", ".ts", tsLines(
 			`let v!: string`, regexLine,
 			`let a: string, b: number`, regexLine)),
+		// A declared name with no type or initializer, and its definite "!", end the declaration
+		// at a line break, so a regular expression can start the next line.
+		moved("regex_after_declared_name", ".ts", tsLines(
+			`let v`, regexLine,
+			`let w!`, regexLine,
+			`var x`, regexLine)),
+		// A class's extends takes an expression, which a regular expression can start, also on
+		// the next line.
+		moved("regex_after_class_extends", ".ts", tsLines(
+			`class K extends /'/.constructor {}`, regexLine,
+			`const k = class extends`, `  /'/.constructor {};`, regexLine)),
 		moved("regex_after_labeled_function", ".ts", tsLines(
 			`label: function lf() {}`, regexLine,
 			`switch (v) {`, `  case 1: function cf() {}`, `  `+regexLine, `}`)),
