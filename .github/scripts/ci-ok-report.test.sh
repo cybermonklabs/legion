@@ -21,7 +21,7 @@
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
 # are ci-ok.test.sh's four and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
 # the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# case reads the real ci.yaml, and one reads the hold step out of its merge group's verdict.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -789,23 +789,36 @@ check "an age that is no number of seconds: fails the step" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_AGE_SECONDS is not a whole number of seconds: 30m")"
 
-echo "case: the real ci.yaml's ci-ok job holds a failing verdict of a merge group's first attempt"
-# The hold is the step right after the verdict and keys on the verdict step's own outcome, so a
-# passing verdict never waits, whatever a later step does: had it keyed on failure(), a reconcile
-# step that failed after a passing verdict would have started it. On a re-run attempt the refusal
-# is the verdict of a tree the queue no longer waits on. The reconcile step is skipped in exactly
-# the case the hold runs, so the hold ends the job, whose check run concludes as soon as the hold
-# ends. It reads the group's base, head and branches from the merge_group event; its age leaves
-# the last pause, the last read's three attempts and the job's end under the queue's 180-minute
-# check timeout, and fits in the step's own limit.
+echo "case: V4, the real ci.yaml's merge group's verdict holds a failing verdict of a merge group's first attempt"
+# The merge group's verdict, ci-ok-merge-group, carries the hold: ci-ok runs on no merge group.
+# Its steps run in the order a merge-group run needs them: the refusal of a re-run attempt, the
+# wait, the upload of merge-group-work, then the verdict. The hold is the step right after the
+# verdict and keys on the verdict step's own outcome, so a passing verdict never waits, whatever a
+# later step does: had it keyed on failure(), a reconcile step that failed after a passing verdict
+# would have started it. On a re-run attempt the refusal is the verdict of a tree the queue no
+# longer waits on. The reconcile step is skipped in exactly the case the hold runs, so the hold
+# ends the job, whose check run concludes as soon as the hold ends. The step runs
+# `ci-ok-merge-group.sh hold`, which reads the group's base, head and branches from the merge_group
+# event and gives ci-ok-hold.sh today's age and run bounds: here a copy of it runs beside a
+# ci-ok-hold.sh that prints the env it was given. Its age leaves the last pause, the last read's
+# three attempts and the job's end under the queue's 180-minute check timeout, and fits in the
+# step's own limit. The classes are still ci-ok's to read, in the step before its verdict.
+mg_job=$(yq -o=json '.jobs["ci-ok-merge-group"]' "$script_dir/../workflows/ci.yaml")
 ci_ok_job=$(yq -o=json '.jobs["ci-ok"]' "$script_dir/../workflows/ci.yaml")
-step_index() { jq --arg name "$1" '[.steps[].name] | index($name)' <<<"$ci_ok_job"; }
-hold_at=$(step_index 'Hold a failing verdict until this group is the front of the queue')
-hold=$(jq --argjson i "$hold_at" '.steps[$i]' <<<"$ci_ok_job")
+step_index() { jq --arg name "$1" '[.steps[].name] | index($name)' <<<"${2:-$mg_job}"; }
+id_index() { jq --arg id "$1" '[.steps[].id] | index($id)' <<<"$mg_job"; }
+refuse_at=$(step_index 'Refuse a re-run attempt of a merge-group run')
+wait_at=$(id_index wait)
+upload_at=$(id_index upload_work)
 verdict_at=$(step_index 'Judge every job of this run')
-hold_term="steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
+hold_at=$(step_index 'Hold a failing verdict until this group is the front of the queue')
+hold=$(jq --argjson i "${hold_at:-0}" '.steps[$i]' <<<"$mg_job")
+hold_term="steps.verdict.outcome == 'failure' && github.run_attempt == '1'"
+check "the refusal, the wait and the upload come before the verdict, in that order" \
+  "$(is "$(jq -n --argjson r "$refuse_at" --argjson w "$wait_at" --argjson u "$upload_at" --argjson v "$verdict_at" \
+    '$r < $w and $w < $u and $u < $v' 2>/dev/null)" true)"
 check "the verdict step carries the id the hold reads" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].id' <<<"$ci_ok_job")" verdict)"
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].id' <<<"$mg_job")" verdict)"
 check "is the step right after the verdict" "$(is "$hold_at" "$((verdict_at + 1))")"
 check "runs only on the verdict step's own failure, on a merge group's first attempt" \
   "$(is "$(jq -r .if <<<"$hold")" "\${{ !cancelled() && $hold_term }}")"
@@ -813,25 +826,38 @@ check "so no failure() a later step's failure could make true starts it" \
   "$(is "$(contains "$(jq -r .if <<<"$hold")" 'failure()')" false)"
 check "and every step after it is skipped in exactly that case" \
   "$(is "$(jq -r --argjson i "$hold_at" --arg term "!($hold_term) }}" \
-    '[.steps[$i + 1:][] | .if // "" | endswith($term)] | all' <<<"$ci_ok_job")" true)"
-check "runs ci-ok-hold.sh" "$(is "$(jq -r .run <<<"$hold")" .github/scripts/ci-ok-hold.sh)"
-check "with the group's base, head and branches" \
-  "$(is "$(jq -r '[.env.BASE_SHA, .env.BASE_REF, .env.HEAD_SHA, .env.HEAD_REF] | join(" ")' <<<"$hold")" \
-    "\${{ github.event.merge_group.base_sha }} \${{ github.event.merge_group.base_ref }} \${{ github.event.merge_group.head_sha }} \${{ github.event.merge_group.head_ref }}")"
-check "and a job that may read its run's creation" \
-  "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
-classes_at=$(step_index "Read ci-ok's classes off each job's condition")
-check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
+    '[.steps[$i + 1:][] | .if // "" | endswith($term)] | all' <<<"$mg_job")" true)"
+check "runs ci-ok-merge-group.sh hold" "$(is "$(jq -r .run <<<"$hold")" '.github/scripts/ci-ok-merge-group.sh hold')"
+check "in a job whose scopes cover the read of its run's creation" \
+  "$(is "$(jq -r '.permissions.actions' <<<"$mg_job")" write)"
+mkdir "$work/mg"
+cp "$script_dir/ci-ok-merge-group.sh" "$script_dir/gh-read.sh" "$work/mg/"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'printf "%s=%s\n" BASE_SHA "$BASE_SHA" BASE_REF "$BASE_REF" HEAD_SHA "$HEAD_SHA" HEAD_REF "$HEAD_REF" \' \
+  '  CI_OK_HOLD_AGE_SECONDS "$CI_OK_HOLD_AGE_SECONDS" CI_OK_HOLD_RUN_SECONDS "$CI_OK_HOLD_RUN_SECONDS" \' \
+  '  GH_READ_DEADLINE "${GH_READ_DEADLINE-unset}"' > "$work/mg/ci-ok-hold.sh"
+chmod +x "$work/mg/ci-ok-hold.sh"
+jq -n '{merge_group: {base_sha: "base123", base_ref: "refs/heads/main", head_sha: "abc123",
+  head_ref: "refs/heads/gh-readonly-queue/main/pr-1-base123"}, head_sha: "top-level", head_ref: "top-level"}' > "$work/event.json"
+hold_env=$(env -u BASE_SHA -u BASE_REF -u HEAD_SHA -u HEAD_REF GH_READ_DEADLINE=1 GITHUB_EVENT_PATH="$work/event.json" \
+  "$work/mg/ci-ok-merge-group.sh" hold 2>&1)
+check "which hands ci-ok-hold.sh the group's base, head and branches, read under the event's merge_group, today's bounds and no deadline" \
+  "$(is "$hold_env" "$(printf '%s\n' BASE_SHA=base123 BASE_REF=refs/heads/main HEAD_SHA=abc123 \
+    HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123 CI_OK_HOLD_AGE_SECONDS=10200 CI_OK_HOLD_RUN_SECONDS=3330 \
+    GH_READ_DEADLINE=unset)")"
+classes_at=$(step_index "Read ci-ok's classes off each job's condition" "$ci_ok_job")
+ci_ok_verdict_at=$(step_index 'Judge every job of this run' "$ci_ok_job")
+check "ci-ok's step before its verdict reads ci-ok's classes off ci.yaml's jobs" \
   "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
-    "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
+    "$((ci_ok_verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
 check "and the verdict takes each class from it" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
+  "$(is "$(jq -r --argjson i "$ci_ok_verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
     "\${{ steps.classes.outputs.selected_by }} \${{ steps.classes.outputs.pull_request_only }} \${{ steps.classes.outputs.always_run }}")"
 check "and ci.yaml's env writes no list of them" \
   "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
 check "and --outputs writes the three classes as step outputs, one line each" \
   "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only always_run unclassified ')"
-age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
+age=$(sed -n 's/^CI_OK_HOLD_AGE_SECONDS=//p' <<<"$hold_env")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.
 check "an age that ends the hold inside the queue's 180-minute check timeout" \
@@ -839,7 +865,7 @@ check "an age that ends the hold inside the queue's 180-minute check timeout" \
 check "and a step limit that a hold of a run created moments before it can use whole" \
   "$(is "$((age + 30 + 3 * 30 + 30 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
 remote base123:abc123
-run_hold "$age"
+run_s=$(sed -n 's/^CI_OK_HOLD_RUN_SECONDS=//p' <<<"$hold_env") run_hold "$age"
 check "a hold with that age lets the front group's verdict go up" \
   "$(is "$status $(contains "$out" "$front_line")" '0 true')"
 

@@ -470,6 +470,52 @@ check "and one whose step sets no timeout-minutes at all" \
 check "says why the two must be one number" "$(contains "$out" "gh-read.sh waits for a spent API budget within")"
 check "refuses those five and nothing else" "$(contains "$out" '^5 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
+echo "case: V12, the two verdict jobs of the repository's ci.yaml set each limit name to its limit, through their aliases"
+# The two verdict jobs of the repository's own ci.yaml, cut out of it below a header that names no
+# other job (ci-ok's needs: are no matter to this check): ci-ok's JOB_TIMEOUT_MINUTES 189, and
+# ci-ok-merge-group's 359 and the STEP_TIMEOUT_MINUTES of its wait, verdict, hold and reconcile
+# steps, 170, 180, 175 and 10, the last in the env its reconcile step takes from ci-ok's through an
+# alias, which this check reads as that step's own.
+verdicts_file() {
+  {
+    printf 'name: CI\non: [pull_request, merge_group]\njobs:\n'
+    sed -n '/^  ci-ok:$/,$p' "$script_dir/../workflows/ci.yaml"
+  } > "$1/.github/workflows/ci.yaml"
+}
+root=$(fixture timeout-verdicts)
+verdicts_file "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "over both jobs, each limit name beside its limit" \
+  "$(is "$(python3 -c 'import json, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+print(json.dumps([[j["timeout-minutes"], j["env"]["JOB_TIMEOUT_MINUTES"]] + [[s["timeout-minutes"], s["env"]["STEP_TIMEOUT_MINUTES"]]
+  for s in j["steps"] if "STEP_TIMEOUT_MINUTES" in (s.get("env") or {})] for j in (jobs["ci-ok"], jobs["ci-ok-merge-group"])],
+  separators=(",", ":")))' "$root/.github/workflows/ci.yaml")" \
+    '[[189,189,[10,10],[10,10]],[359,359,[170,170],[180,180],[175,175],[10,10]]]')"
+root=$(fixture timeout-verdicts-job)
+verdicts_file "$root"
+sed -i 's/^    timeout-minutes: 359$/    timeout-minutes: 358/' "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "the merge group's verdict's own limit apart from its JOB_TIMEOUT_MINUTES: exits 1" "$(is "$status" 1)"
+check "names the job and both values" \
+  "$(contains "$out" "job ci-ok-merge-group sets JOB_TIMEOUT_MINUTES to 359, but its timeout-minutes is 358 ")"
+root=$(fixture timeout-verdicts-wait)
+verdicts_file "$root"
+sed -i 's/^          STEP_TIMEOUT_MINUTES: 170$/          STEP_TIMEOUT_MINUTES: 171/' "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "the wait step's STEP_TIMEOUT_MINUTES apart from its limit: exits 1" "$(is "$status" 1)"
+check "names the step, the job and both values" \
+  "$(contains "$out" "step 3 of job ci-ok-merge-group sets STEP_TIMEOUT_MINUTES to 171, but its timeout-minutes is 170 ")"
+root=$(fixture timeout-verdicts-alias)
+verdicts_file "$root"
+last=$(grep -n '^        timeout-minutes: 10$' "$root/.github/workflows/ci.yaml" | tail -n 1 | cut -d: -f1)
+sed -i "${last}s/10\$/12/" "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "the merge group's reconcile step's limit apart from the env it takes through the alias: exits 1" "$(is "$status" 1)"
+check "names that step, of that job, and not ci-ok's" \
+  "$(is "$(contains "$out" "step 7 of job ci-ok-merge-group sets STEP_TIMEOUT_MINUTES to 10, but its timeout-minutes is 12 ") $(contains "$out" 'of job ci-ok sets')" 'true false')"
+
 echo "case: a misplaced limit name, and a step with its own limit that reaches gh-read.sh without passing it, are refused"
 # gh-read.sh, a script that sources it, a script that only names it in a comment, and an action
 # that runs the first script: the reach follows a run or a source, never a mention.
@@ -1218,6 +1264,52 @@ for drift in widened merge-group-only; do
     "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
+
+echo "case: V11, the merge group's verdict, named for ci-ok on a merge group alone, sets no condition for the jobs beside it"
+# verdicts_shape <root> <the merge-group verdict's name condition> <its if:>: ci.yaml's shape, the
+# pull-request verdict and the merge group's, which runs on every attempt of a group and needs no
+# job, beside jobs that wait for nothing and run on other events.
+verdicts_shape() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    if: \${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  notes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo notes
+  ci-ok:
+    name: \${{ github.event_name == 'workflow_dispatch' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    needs: [changes, notes]
+    if: \${{ always() && github.event_name != 'merge_group' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo verdict
+  ci-ok-merge-group:
+    name: \${{ $2 && 'ci-ok' || 'ci-ok (not run)' }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo wait
+YAML
+}
+root=$(fixture verdicts-shape)
+verdicts_shape "$root" "github.event_name == 'merge_group'" "github.event_name == 'merge_group'"
+run_check "$root"
+check "exits 0: the jobs beside it write conditions of their own" "$(is "$status" 0)"
+root=$(fixture verdicts-shape-control)
+verdicts_shape "$root" "github.event_name == 'pull_request'" "github.event_name == 'pull_request'"
+run_check "$root"
+check "the same job named for a pull request's condition: exits 1" "$(is "$status" 1)"
+check "names the job beside it that writes another condition" \
+  "$(has_text "$out" "job 'changes' waits for no job and writes \`!github.event.pull_request.draft\` where job 'ci-ok-merge-group', which a required check is named for, writes \`github.event_name == 'pull_request'\`")"
+check "and not the job that writes the same one" "$(is "$(contains "$out" "job 'notes'")" false)"
 
 echo "case: a job of another workflow that can carry the private-names name"
 posting_file() {

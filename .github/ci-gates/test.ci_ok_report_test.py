@@ -16,4 +16,11 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-report.sh#$script_dir/ci-ok-classes.sh` reads the classes "
                                     "through it, and the harness's class cases run it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it"),
+    (f"{SCRIPTS}/ci-ok-merge-group.sh", "the V4 case runs a copy of it as the hold step of the merge group's verdict "
+                                        "runs it, beside a ci-ok-hold.sh that prints the env it was given"),
+    (f"{SCRIPTS}/ci-ok-judged.jq", "ci-ok-merge-group.sh runs it"),
+    (f"{SCRIPTS}/ci-ok-ended.jq", "ci-ok-merge-group.sh runs it"),
+    (f"{SCRIPTS}/ci-ok-reconcile.sh", "ci-ok-merge-group.sh runs it"),
+    (".github/workflows/ci.yaml", "two cases read the repository's own ci.yaml: its map of ci-ok's classes, and the "
+                                  "steps of its merge group's verdict and of ci-ok"),
 ])

@@ -28,7 +28,8 @@ It sits beside that engine (and workflow_paths.py, the path model) in the reposi
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
 the repository root, the checks
 main's ruleset requires, the reader of a job's `uses:` and the three
-helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
+helpers that read an `if:`, the reader of the names a job's `name:` can evaluate to, the
+comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
 readers of what surrounds a step (its directory, its env, the steps before it), the path
 model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
@@ -62,6 +63,7 @@ from ci_filter_coverage import (
     job_up_to,
     load_repository_yaml,
     pin_difference,
+    quoted_names,
     read_repository_text,
     script_lines,
     squash,
@@ -107,12 +109,14 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The six rules that walk the directory - the push-condition rule (through
+    in path order. The seven rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
     ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
-    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
-    read this one answer, the filter-input rule and the report rule as main() hands it to them:
-    parsing each file for each of them is a second read of every workflow in the repository."""
+    ci_report_rule, rule 26), the results-workflow rule (check_ci_results_workflow, rule 27) and
+    the ci-ok rule (check_ci_ok of ci_filter_coverage, rule 7, which reads each workflow that calls
+    ci.yaml) - read this one answer, the filter-input rule, the report rule and the ci-ok rule as
+    main() hands it to them: parsing each file for each of them is a second read of every workflow
+    in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -196,6 +200,10 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# Such a job is read by the name it can carry, not by its id: its `name:`, or its id where it has
+# none, as a plain word or each name quoted in an expression (quoted_names). So ci-ok-merge-group,
+# whose name is ci-ok on a merge group, the one event it runs on, is held as ci-ok is, though its
+# `if:` admits a merge group alone.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
 # expression that is the required check only where a group's first attempt runs it
 # (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
@@ -209,12 +217,12 @@ ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
 
 
 def check_rerun_guard(document: dict, problems: list) -> None:
-    """Each job of ci.yaml but the REQUIRED_CHECKS ones and those that run only on pull requests
-    must hold, in its own `if:`, the term that skips it on a re-run attempt of a merge-group run:
-    the disjunction RERUN_GUARD names, or, for a merge-group-only job, `github.run_attempt == '1'`.
-    A job named for a required check must hold neither, for the reason above: its skip is a passing
-    required check. Read off the if: text, as check_push_conditions is: the same test written
-    another way is the review's to catch.
+    """Each job of ci.yaml but those that can carry a REQUIRED_CHECKS name and those that run only
+    on pull requests must hold, in its own `if:`, the term that skips it on a re-run attempt of a
+    merge-group run: the disjunction RERUN_GUARD names, or, for a merge-group-only job,
+    `github.run_attempt == '1'`. A job that can carry a required check's name must hold neither,
+    for the reason above: its skip is a passing required check. Read off the if: text, as
+    check_push_conditions is: the same test written another way is the review's to catch.
 
     It reads ci.yaml alone, and no workflow ci.yaml calls: the `if:` this rule is about is the
     caller job's, which stays in ci.yaml whatever file holds that job's steps, and a called
@@ -222,13 +230,15 @@ def check_rerun_guard(document: dict, problems: list) -> None:
     wanted, found = RERUN_GUARD
     for job_id, job in (document.get("jobs") or {}).items():
         condition = str((job or {}).get("if", ""))
-        if job_id in REQUIRED_CHECKS and job_id not in MERGE_GROUP_CHECKS:
+        named = str((job or {}).get("name", job_id)).strip()
+        checks = (({named} if "${{" not in named else quoted_names(named)) & set(REQUIRED_CHECKS)) - set(MERGE_GROUP_CHECKS)
+        if checks:
             if found.search(condition) or ATTEMPT_ONE.search(condition):
                 problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "
                                                 f"requires and its if: holds a term that skips it on a re-run attempt of a "
                                                 f"merge-group run: a skipped job's check run is a passing required check, so that "
-                                                f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
-                                                f"the attempt in a step of the job instead"))
+                                                f"attempt would merge on {', '.join(sorted(checks))} concluded by nothing; drop "
+                                                f"the term and refuse the attempt in a step of the job instead"))
             continue
         if PULL_REQUEST_ONLY.fullmatch(condition.strip()):
             continue

@@ -90,6 +90,13 @@
 # row whose time runs to the end of the job holds it to the sleeps, the latencies, the calls of the
 # script, the cuts and those steps' own fake times.
 #
+# R40 and the rows of the plan's table "How each end of the wait reaches the queue" run the job as
+# GitHub's runner runs it (job_by_ifs): each step of the repository's own ci.yaml's ci-ok-merge-group
+# job in its order, started where its if: holds, read with ci_router_outputs.Evaluator over the
+# steps' outcomes and GitHub's implicit success(), each running the subcommand its run: names. R50
+# runs the step of main-bypass-check.yaml that reads a merge group's ci-ok on a push to main, its
+# run: text as the workflow holds it, with the real gh against the same stand-in GitHub.
+#
 # The file runs under an outer real limit, so a request nothing cuts fails the file rather than
 # hanging the job, and each run of a step under a real limit of its own; the outer limit expiring
 # is always a failure of the harness. It is 20 minutes, and 40 for the file in series (the parts'
@@ -2542,6 +2549,348 @@ check "R11f: the call runs from 0 to 40 across the job's end at 2, the poll due 
     && [ "$(r11f_held 41.000)" = true ] && echo true || echo false)"
 fi
 
+# --- The job's steps as the repository's ci.yaml starts them: R40, the queue's table, R50 ---
+# The steps of the repository's own ci.yaml's ci-ok-merge-group job, in their order, the two
+# aliases resolved as the YAML loader resolves them (yq reads them so), and `starts <step or job>
+# <context>`, which prints {"runs": <bool>, "env": {...}}: whether GitHub's runner starts that step
+# (or a job of ci.yaml), its `if:` read with ci_router_outputs.Evaluator over the context it starts
+# in, with GitHub's implicit success() in front of a condition that names no status function and
+# success() alone where it has no `if:`, and, where it starts, its env as the runner evaluates it
+# there. The context is a merge group's: the run's attempt and commit, the job's status, which a
+# failed step makes failure, its check run, and each step's outcome, conclusion and outputs (null
+# and empty for a step not started yet). cancelled() is false: the runner starts no step of a run it
+# stopped, so a row of a force-cancel asks no `if:` at all.
+real_ci=$repo/.github/workflows/ci.yaml
+mg_steps=$(yq -o=json -I0 '.jobs["ci-ok-merge-group"].steps' "$real_ci")
+read -r -d '' starts_py <<'PY' || true
+import json
+import re
+import sys
+
+from ci_router_outputs import Evaluator, expression_of, interpolate, text_of, truthy
+
+holder, state = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+failed = state["failed"]
+STATUS = re.compile(r"\b(?:success|failure|cancelled|always)\s*\(", re.I)
+
+
+class Runner(Evaluator):
+    def __init__(self):
+        super().__init__({"steps": {i: {"outputs": s.get("outputs") or {}} for i, s in state["steps"].items()}})
+        known = {"github.event_name": "merge_group", "github.run_attempt": state["attempt"], "github.sha": state["sha"],
+                 "github.token": "t", "github.event.pull_request.head.sha": None,
+                 "job.status": "failure" if failed else "success", "job.check_run_id": state["check_run_id"]}
+        for step_id, step in state["steps"].items():
+            known[f"steps.{step_id}.outcome"] = step.get("outcome")
+            known[f"steps.{step_id}.conclusion"] = step.get("conclusion")
+        self.known = {path.lower(): value for path, value in known.items()}
+
+    def primary(self):
+        kind, value = self.items[self.at]
+        following = self.items[self.at + 1][1] if self.at + 1 < len(self.items) else None
+        if kind == "name" and following != "(" and value.lower() in self.known:
+            self.at += 1
+            return self.known[value.lower()]
+        return super().primary()
+
+    def call(self, function):
+        name = function.lower()
+        if name in ("success", "failure", "cancelled", "always"):
+            self.take("(")
+            self.take(")")
+            return {"success": not failed, "failure": failed, "cancelled": False, "always": True}[name]
+        return super().call(function)
+
+
+condition = holder.get("if", "success()")
+if isinstance(condition, bool):
+    runs = condition
+else:
+    text = str(condition).strip()
+    inner = expression_of(text)
+    expression = text if inner is None else inner
+    if not STATUS.search(expression):
+        expression = f"success() && ({expression})"
+    runs = truthy(Runner().evaluate(expression))
+env = {str(k): text_of(interpolate(v, Runner())) for k, v in (holder.get("env") or {}).items()} if runs else {}
+print(json.dumps({"runs": runs, "env": env}))
+PY
+starts() { PYTHONPATH=$script_dir python3 -c "$starts_py" "$1" "$2"; }
+# step_context <outcomes> <attempt> <failed>: the context `starts` reads, each step id of the job
+# with what <outcomes> (a JSON object by step id) holds of it.
+step_context() {
+  jq -n -c --argjson steps "$mg_steps" --argjson o "$1" --arg a "$2" --argjson f "$3" --arg sha "$head" --arg c "$own_check_run" \
+    '{steps: ([$steps[] | .id // empty | {(.): ($o[.] // {})}] | add), attempt: $a, failed: $f, sha: $sha, check_run_id: $c}'
+}
+
+# job_by_ifs [--attempt <n>] [--upload <s>:<outcome>] [--limit <subcommand>=<s>]... [--wait-env
+# <VAR=value>]... [--cancel-in <subcommand>] <name> [<VAR=value>...]: <name>'s ci-ok-merge-group
+# job as GitHub's runner runs it on a merge group's attempt <n> (1 by default), in a fresh
+# RUNNER_TEMP: each step of the repository's ci.yaml in its order, started where `starts` says.
+# The checkout is done; a step whose run: is `.github/scripts/ci-ok-merge-group.sh <subcommand>`
+# runs that subcommand through run_step from $chain, with its env as `starts` evaluated it (but its
+# limit names, which run_step's steps run without, and GH_TOKEN, the stand-in GitHub's), the row's
+# <VAR=value>s, for the wait its --wait-env too, and under a real limit of --limit's seconds where
+# one is given, a step cut there being one the runner killed at its timeout-minutes, a failure; the
+# upload of merge-group-work is made as job_after_wait makes it, <s> fake seconds (8 by default)
+# ending <outcome> (success by default; continue-on-error, so its failure is a success of the job).
+# A step whose conclusion is failure makes the job's status failure for every step after it.
+# --cancel-in names the step during which the run is force-cancelled, as cancel-started-act.sh
+# stops it through /force-cancel: that step runs under a real limit of 3 s and is cancelled, and no
+# step after it starts, whatever its `if:` says. Sets steps_seen, what became of each step (refuse,
+# wait, upload, verdict, hold and reconcile: success, failure, skipped, cancelled or unstarted)
+# and then the job's conclusion, on one line; mg, the state directory; and refuse_out, wait_out,
+# verdict_out, hold_out and reconcile_out.
+job_by_ifs() {
+  local attempt=1 upload=8:success cancel='' cancelled='' failed=false outcomes='{}' conclusion name rt index count
+  local step plan run_line label st outputs id
+  local -a wait_env=() env_args=() opts=()
+  local -A limit=() seen=()
+  while :; do
+    case $1 in
+      --attempt) attempt=$2; shift 2 ;;
+      --upload) upload=$2; shift 2 ;;
+      --limit) limit[${2%%=*}]=${2#*=}; shift 2 ;;
+      --wait-env) wait_env+=("$2"); shift 2 ;;
+      --cancel-in) cancel=$2; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  name=$1
+  shift
+  rt=$work/runs/$name
+  rm -rf -- "$rt"
+  mkdir -p "$rt"
+  mg=$rt/ci-ok-merge-group
+  refuse_out='' wait_out='' verdict_out='' hold_out='' reconcile_out=''
+  count=$(jq length <<<"$mg_steps")
+  for ((index = 0; index < count; index++)); do
+    step=$(jq -c ".[$index]" <<<"$mg_steps")
+    run_line=$(jq -r '.run // ""' <<<"$step")
+    case $run_line in
+      ".github/scripts/ci-ok-merge-group.sh "*) label=${run_line##* } ;;
+      *) label=checkout; [[ $(jq -r '.uses // ""' <<<"$step") != actions/upload-artifact@* ]] || label=upload ;;
+    esac
+    if [ -n "$cancelled" ]; then
+      seen[$label]=unstarted
+      continue
+    fi
+    plan=$(starts "$step" "$(step_context "$outcomes" "$attempt" "$failed")")
+    st=skipped outputs='{}'
+    if [ "$(jq -r .runs <<<"$plan")" = true ]; then
+      case $label in
+        checkout) st=success ;;
+        upload)
+          step_gap "${upload%%:*}" "the upload of merge-group-work"
+          st=${upload#*:}
+          ;;
+        *)
+          mapfile -t env_args < <(jq -r '.env | to_entries[]
+            | select(.key | IN("STEP_TIMEOUT_MINUTES", "JOB_TIMEOUT_MINUTES", "GH_TOKEN") | not) | "\(.key)=\(.value)"' <<<"$plan")
+          [ "$label" != wait ] || env_args+=("${wait_env[@]}")
+          opts=()
+          [ -z "${limit[$label]:-}" ] || opts=(--limit "${limit[$label]}")
+          [ "$label" != "$cancel" ] || opts=(--limit 3)
+          run_step "${opts[@]}" "$name" "$label" "GITHUB_RUN_ATTEMPT=$attempt" "${env_args[@]}" "$@"
+          st=$([ "$step_status" = 0 ] && echo success || echo failure)
+          case $label in
+            refuse) refuse_out=$step_out ;;
+            wait) wait_out=$step_out ;;
+            verdict) verdict_out=$step_out ;;
+            hold) hold_out=$step_out ;;
+            reconcile) reconcile_out=$step_out ;;
+          esac
+          if [ "$label" = "$cancel" ]; then
+            st=cancelled cancelled=yes
+          elif [ "$label" = wait ]; then
+            outputs=$({ cat "$rt/github-output" 2> /dev/null || true; } \
+              | jq -R -s -c '[split("\n")[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}] | add // {}')
+          fi
+          ;;
+      esac
+    fi
+    conclusion=$st
+    [ "$st" != failure ] || [ "$(jq -r '."continue-on-error" // false' <<<"$step")" != true ] || conclusion=success
+    [ "$conclusion" != failure ] || failed=true
+    id=$(jq -r '.id // empty' <<<"$step")
+    [ -z "$id" ] || outcomes=$(jq -c --arg id "$id" --arg o "$st" --arg c "$conclusion" --argjson out "$outputs" \
+      '.[$id] = {outcome: $o, conclusion: $c, outputs: $out}' <<<"$outcomes")
+    seen[$label]=$st
+  done
+  conclusion=success
+  [ "$failed" = false ] || conclusion=failure
+  [ -z "$cancelled" ] || conclusion=cancelled
+  steps_seen="${seen[refuse]} ${seen[wait]} ${seen[upload]} ${seen[verdict]} ${seen[hold]} ${seen[reconcile]} $conclusion"
+}
+# front_of_queue: the remote the hold's git ls-remote reads holds the group of run 47066326538's
+# event at the front of the queue, so a hold that runs ends at its first read.
+front_of_queue() { printf '%s %s\n' 8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e "$head" > "$srv/remote"; }
+
+if case_; then
+echo "case R40: a re-run attempt of a merge group: a selective re-run selects no verdict, and attempt 2's steps start as ci.yaml's if:s say"
+# GitHub re-runs a job with every job that needs it, through needs: alone. A re-run of changes
+# selects ci-ok, which needs it, and ci-ok's if: skips it on a merge group, so its check run
+# carries its name expression's text and no new ci-ok; ci-ok-merge-group needs no job, so no
+# re-run of another job selects it, and attempt 1's verdict stands. A re-run of every job, of the
+# failed jobs where the verdict failed, or of ci-ok-merge-group itself starts its steps on attempt
+# 2: the refusal fails with today's text, the wait and the upload are skipped (success() is false
+# after it), the verdict step fails at once with no request, the hold is skipped, and the reconcile
+# step runs ci-ok-reconcile.sh with no deadline in the state, CONCLUSION=failure and no timeout
+# around it.
+jobs_json=$(yq -o=json -I0 '.jobs' "$real_ci")
+selected=$(jq -c '(map_values((.needs // []) | if type == "string" then [.] else . end)) as $needs
+  | def closure($s): ([$needs | to_entries[] | select(any(.value[]; . as $n | $s | index($n))) | .key] + $s | unique) as $t
+      | if $t == $s then $s else closure($t) end;
+    closure(["changes"])' <<<"$jobs_json")
+check "R40: ci-ok-merge-group needs no job, and a re-run of changes selects ci-ok and not ci-ok-merge-group" \
+  "$(is "$(jq -c '.["ci-ok-merge-group"].needs' <<<"$jobs_json") $(jq -c '[index("ci-ok") != null, index("ci-ok-merge-group") != null]' <<<"$selected")" \
+    'null [true,false]')"
+check "R40: on that attempt ci-ok's if: skips it, and its name is an expression, so its check run is named by the expression's text, never ci-ok" \
+  "$(is "$(starts "$(jq -c '.["ci-ok"]' <<<"$jobs_json")" "$(step_context '{}' 2 false)" | jq -r .runs) $(jq -r '.["ci-ok"].name | test("^\\$\\{\\{")' <<<"$jobs_json")" \
+    'false true')"
+gh_row r40 "$T0"
+serve_run 'last(-10; -5)'
+job_by_ifs --attempt 2 r40
+check "R40: the refusal fails, the wait and the upload are skipped, the verdict fails, the hold is skipped, the reconcile runs, and the job fails" \
+  "$(is "$steps_seen" 'failure skipped skipped failure skipped success failure')"
+check "R40: the refusal prints today's text, naming attempt 2" \
+  "$(is "$refuse_out" "::error::ci-ok is failure on attempt 2 of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on.")"
+check "R40: the verdict step fails at once, reading nothing and running no ci-ok.sh" \
+  "$(grep -q '^::error::this is attempt 2 of this merge-group run, not its first' <<<"$verdict_out" && [ ! -s "$srv/ci-ok-calls" ] \
+    && [ -z "$(awk -F'\t' '$3 !~ /check-runs/' "$srv/log")" ] && echo true || echo false)"
+check "R40: the reconcile step runs ci-ok-reconcile.sh once, with CONCLUSION=failure, no GH_READ_DEADLINE and no timeout around it" \
+  "$([ "$(spied ci-ok-reconcile 'length == 1 and .[0].env.CONCLUSION == "failure" and .[0].env.GH_READ_DEADLINE == null')" = true ] \
+    && [ ! -s "$srv/timeouts" ] && [ ! -e "$mg/deadline" ] && echo true || echo false)"
+fi
+
+# queue_row <row> <steps_seen wanted> <the row's own facts, true or false>: one row of the plan's
+# table "How each end of the wait reaches the queue": each step's fate and the job's conclusion as
+# the repository's ci.yaml starts the steps, and what the row says beside them.
+queue_row() {
+  check "the queue's table, $1: $2" "$([ "$steps_seen" = "$2" ] && [ "$3" = true ] && echo true || echo false)"
+  [ "$steps_seen" = "$2" ] || echo "      the steps went: $steps_seen"
+}
+if case_; then
+echo "case: the queue's table, the rows on run 47066326538: each end of the wait, and the steps ci.yaml's if:s start after it"
+# Each row runs the job with job_by_ifs, so the steps the repository's ci.yaml's if:s start after
+# each end of the wait are the steps that run, each the subcommand its run: names, which decides
+# the rest inside the step. A step's fate reads refuse, wait, upload, verdict, hold, reconcile, then
+# the job's conclusion. The rows of a replacement and of the verdict step killed are on run
+# 47251097814, below.
+gh_row qt-green "$T0"
+serve_run 'last(-10; -5)'
+job_by_ifs qt-green
+queue_row "every judged job succeeded or was skipped, no replacement" 'skipped success skipped success skipped success success' \
+  "$([ -s "$mg/needs" ] && [ ! -e "$mg/upload_dir" ] && [ ! -e "$mg/refused" ] && echo true || echo false)"
+gh_row qt-failed "$T0"
+serve_run 'last(-10; -5) | edit("lint / lint"; .conclusion = "failure")'
+front_of_queue
+job_by_ifs qt-failed
+queue_row "a judged job failed, attempt 1, no replacement: the hold, and failure once the group is the front" \
+  'skipped success skipped failure success skipped failure' \
+  "$([ "$(needs_is '.lint.result == "failure"')" = true ] && grep -q '^This group is the front of the queue after 0 s' <<<"$hold_out" && echo true || echo false)"
+gh_row qt-refused "$T0"
+serve_run 'last(-10; -5)'
+rules '[{route: "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$", answer: "502"}]'
+front_of_queue
+job_by_ifs qt-refused
+queue_row "an authoritative read refused at every attempt: needs unread, and failure" 'skipped success skipped failure success skipped failure' \
+  "$([ "$(needs_is 'all(.[]; .result == "unread")')" = true ] && [ -s "$mg/refused" ] && echo true || echo false)"
+r16c_data
+behind_front
+job_by_ifs qt-bound
+queue_row "the run's 170-minute bound reached in the wait: no call of ci-ok.sh, and the hold ends at once on its age bound" \
+  'skipped success skipped failure success skipped failure' \
+  "$(grep -q "170-minute bound" "$mg/refused" && [ ! -s "$srv/ci-ok-calls" ] \
+    && grep -q '^::warning::This group still stands behind the front of the queue after 0 s, at its deadline' <<<"$hold_out" && echo true || echo false)"
+gh_row qt-crash "$T0"
+serve_run 'last(-10; -5)'
+front_of_queue
+job_by_ifs --wait-env CI_OK_WORKFLOW="$work/no-such-dir/ci.yaml" qt-crash
+queue_row "the wait crashes before it writes its state: ci-ok.sh fails on an empty NEEDS, and the hold runs" \
+  'skipped failure skipped failure success skipped failure' \
+  "$([ ! -e "$mg/needs" ] && [ ! -e "$mg/refused" ] && [ "$(spied ci-ok 'length == 1 and .[0].env.NEEDS == ""')" = true ] \
+    && echo true || echo false)"
+r26_data
+job_by_ifs qt-reconcile-refused
+queue_row "every judged job succeeded and the reconcile step's read refused at every attempt: a warning, and success" \
+  'skipped success skipped success skipped success success' \
+  "$(grep -q "^::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made" <<<"$reconcile_out" && echo true || echo false)"
+gh_row qt-attempt-2 "$T0"
+serve_run 'last(-10; -5)'
+job_by_ifs --attempt 2 qt-attempt-2
+queue_row "attempt 2: the refusal, the verdict at once, the reconcile with no deadline, and failure" \
+  'failure skipped skipped failure skipped success failure' \
+  "$([ "$(spied ci-ok-reconcile 'length == 1 and .[0].env.CONCLUSION == "failure" and .[0].env.GH_READ_DEADLINE == null')" = true ] \
+    && echo true || echo false)"
+gh_row qt-force-cancel "$T0"
+serve_run 'last(-10; -5)'
+rules '[{route: "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$", answer: "hold", until: null}]'
+job_by_ifs --cancel-in wait qt-force-cancel
+queue_row "the group removed, the run force-cancelled during the wait: no step after it starts, and cancelled" \
+  'skipped cancelled unstarted unstarted unstarted unstarted cancelled' \
+  "$([ ! -s "$srv/ci-ok-calls" ] && [ ! -s "$srv/ci-ok-hold-calls" ] && [ ! -s "$srv/ci-ok-reconcile-calls" ] && echo true || echo false)"
+fi
+
+# R50: main-bypass-check.yaml's step, the reader of a merge group's ci-ok on main's push, read from
+# that workflow with yq and run as its `shell: bash` runs it, from the repository's root, with the
+# real gh against the stand-in GitHub at 08:52:00Z, after every job of run 47066326538 ended. gh run
+# list finds the merge-group run of the head, success, through ci.yaml's workflow; the commit's
+# check runs, which the stand-in filters by check_name as GitHub does, hold that run's ci-ok,
+# success (on a merge group the check run of ci-ok-merge-group), beside the skipped twin's, named by
+# ci-ok's name expression's text, as GitHub names a job it skips.
+bypass_text=$(yq -r '.jobs["bypass-check"].steps[] | select(.name == "Start ci.yaml when this push'"'"'s head was never tested") | .run' \
+  "$repo/.github/workflows/main-bypass-check.yaml")
+r50_data() {
+  gh_row "$1" "$(date -u -d 2026-12-03T08:52:00Z +%s)"
+  serve_run
+  jq --arg branch "gh-readonly-queue/main/pr-6838-ab9c434a19de6d9bbae0a01fe60678d23fe9adab" \
+    '[. + {name: "CI", path: ".github/workflows/ci.yaml", workflow_id: 397779729, head_branch: $branch, status: "completed", conclusion: "success"}]' \
+    "$data/run-$run_id.json" > "$srv/workflow-runs.json"
+  jq -n --arg name "$(yq -r '.jobs["ci-ok"].name' "$real_ci")" --arg head "$head" '[{id: 144126999999, name: $name, head_sha: $head,
+    status: "completed", conclusion: "skipped", check_suite: {id: 127289822707}, app: {id: 15368, slug: "github-actions"}}]' \
+    > "$srv/check-runs-extra.json"
+}
+# r50_run <name> <the step's run: text>: that text run as the step's shell runs it, in the env the
+# step gives it; sets r50_status and r50_out (its stdout and stderr, the reasoning among them).
+r50_run() {
+  local rt=$work/runs/$1
+  rm -rf -- "$rt"
+  mkdir -p "$rt"
+  set +e
+  (cd "$repo" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GITHUB_TOKEN \
+    PATH="$fake:$PATH" GH_HOST=github.localhost GH_TOKEN=t GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 \
+    GH_PROMPT_DISABLED=1 HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
+    GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REF_NAME=main RUNNER_TEMP="$rt" GITHUB_STEP_SUMMARY="$rt/summary" \
+    HEAD_SHA="$head" HEAD_MESSAGE="Merge pull request 6838 through the queue" BASE_SHA=8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e \
+    "$real_timeout" -k 5 120 bash --noprofile --norc -eo pipefail -c "$2") > "$rt/out" 2>&1
+  r50_status=$?
+  set -e
+  r50_out=$(<"$rt/out")
+}
+# r50_held: the step read the check runs by check_name=ci-ok, found the head the head of one passing
+# merge-group run and its one ci-ok passing, decided the push needs no run, and started none.
+r50_held() {
+  [ "$r50_status" = 0 ] && grep -qF "commit $head (Merge pull request 6838 through the queue): it is the head of 1 ci.yaml merge-group run(s) (CI success) and its 1 ci-ok check run(s) concluded success: tested" <<<"$r50_out" \
+    && grep -qF "this push's head was tested on the merge queue: no run is started" <<<"$r50_out" \
+    && [ -z "$(awk -F'\t' '$2 != "GET"' "$srv/log")" ] && echo true || echo false
+}
+if case_; then
+echo "case R50 (+NC): main-bypass-check.yaml's step reads the merge group's ci-ok by name, beside its skipped twin"
+r50_data r50
+r50_run r50 "$bypass_text"
+check "R50: gh run list reads ci.yaml's workflow and its merge-group runs at the head, and gh api the check runs named ci-ok, every one" \
+  "$([ "$(requests "^GET /repos/cybermonklabs/legion/actions/workflows/ci.yaml\$" | wc -l)" = 1 ] \
+    && [ "$(requests "^GET /repos/cybermonklabs/legion/actions/workflows/397779729/runs\\?.*event=merge_group.*head_sha=$head" | wc -l)" = 1 ] \
+    && [ "$(requests "^GET /repos/cybermonklabs/legion/commits/$head/check-runs\\?check_name=ci-ok&filter=all&per_page=100\$" | wc -l)" = 1 ] \
+    && echo true || echo false)"
+check "R50: CI_OK holds the one passing ci-ok, and the step decides the push needs no run" "$(r50_held)"
+r50_data r50-nc
+r50_run r50-nc "${bypass_text/check_name=ci-ok&/check_name=wrong&}"
+check "R50 NC: the same text with check_name=wrong gets an empty list and does not decide that the push needs no run" \
+  "$([ "$(fails_there "$(r50_held)")" = true ] && grep -qF "it carries no ci-ok check run: not tested" <<<"$r50_out" && echo true || echo false)"
+fi
+
 # --- The replacement path: rows on merge-group run 47251097814 ---
 # The rows below read run 47251097814, whose test / test (job 144773559520) was cancelled from
 # outside its run (step 74 cancelled at 02:55:53Z, the job listed completed at 02:56:01Z), through
@@ -2858,6 +3207,44 @@ check "R8: the first read, at 8, hands the cancel, GitHub refuses the dispatch, 
 check "S8, R8: an ::error:: names the job and the cause, the verdict fails, and the hold runs" \
   "$(grep -q '^::error::test / test is a failure of this group: GitHub refused the dispatch: 422 Unprocessable Entity: Workflow does not have workflow_dispatch trigger$' <<<"$wait_out" \
     && [ "$verdict_status" = 1 ] && [ "$hold_status" = 0 ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
+fi
+
+if case_; then
+echo "case: the queue's table, the rows on run 47251097814: a replacement, its upload, no-replacement, and the verdict step killed"
+# As the rows on run 47066326538 above: each runs the job with job_by_ifs. The column wait2 of the
+# table is the first part of the verdict step, which resumes the wait after the upload.
+r6_data qt-replaced success
+job_by_ifs qt-replaced
+queue_row "the first replacement, its upload and the replacement pass: wait2 judges it, and success" \
+  'skipped success success success skipped success success' \
+  "$([ "$(<"$work/runs/qt-replaced/github-output")" = "upload_dir=$mg/merge-group-work" ] && [ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = success ] \
+    && [ "$(needs_is '.test.result == "success"')" = true ] && echo true || echo false)"
+r6_data qt-replacement-fails failure
+job_by_ifs qt-replacement-fails
+queue_row "the first replacement, its upload passes and the replacement fails: the hold, and failure" \
+  'skipped success success failure success skipped failure' \
+  "$([ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = success ] && [ "$(needs_is '.test.result == "failure"')" = true ] && echo true || echo false)"
+r6_data qt-upload-fails success
+job_by_ifs --upload 8:failure qt-upload-fails
+queue_row "the first replacement and its upload fails: wait2 gets no-replacement, the hold, and failure" \
+  'skipped success failure failure success skipped failure' \
+  "$([ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = failure ] && [ ! -s "$srv/replace-dispatches" ] \
+    && grep -q '^::error::test / test is a failure of this group: the upload of merge-group-work failed$' <<<"$verdict_out" && echo true || echo false)"
+gh_row qt-no-replacement $((T0 + 8))
+serve_recovery 'upto(200)'
+plan '{initial: {uploaded: true}, works: {test: [{run: 47500000031, refuse: "422 Unprocessable Entity: Workflow does not have workflow_dispatch trigger"}]}}'
+at_front
+job_by_ifs qt-no-replacement
+queue_row "no-replacement while other jobs still run: the hold on that read, and failure" \
+  'skipped success skipped failure success skipped failure' \
+  "$([ "$(needs_is '.test.result == "failure" and any(.[]; .result == "in_progress")')" = true ] && echo true || echo false)"
+r6_data qt-verdict-killed success
+rules '[{route: "/actions/runs/47251097814/jobs\\?", from: ($t0 + 38), answer: "hold", until: null}]'
+job_by_ifs --limit verdict=5 qt-verdict-killed
+queue_row "the runner kills the verdict step, wait2 held past its limit: the hold, and failure" \
+  'skipped success success failure success skipped failure' \
+  "$([ "$(<"$work/runs/qt-verdict-killed/github-output")" = "upload_dir=$mg/merge-group-work" ] && [ ! -e "$mg/needs" ] \
+    && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
 fi
 
 r9_data() {

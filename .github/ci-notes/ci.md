@@ -4549,6 +4549,16 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
 
+The job's `timeout-minutes`, 189, is the one it had while it held the hold step as well:
+the verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not),
+with four over for the checkout, the two refusals and the classes' read.
+That step and the refusal of a re-run attempt went to `ci-ok-merge-group` with the merge group,
+and the pull-request verdict keeps its limit as it was.
+Its `JOB_TIMEOUT_MINUTES` is that `timeout-minutes`, and the `STEP_TIMEOUT_MINUTES` of its verdict and reconcile steps is each step's own,
+the numbers .github/scripts/gh-read.sh waits for a spent API budget within;
+rule 6 of .github/scripts/check-workflow-files.sh holds each equal to the limit it stands for.
+Its runner is arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,

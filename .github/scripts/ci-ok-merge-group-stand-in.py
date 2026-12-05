@@ -44,12 +44,15 @@ The data, by run id <id>, artifact id <a> and check-run id <c>:
   jobs-<id>-attempt1.json  the listing of the run's attempt 1, as jobs-<id>.json is written:
                        `actions/runs/<id>/attempts/1/jobs` answers it, or jobs-<id>.json where it
                        is absent, as the jobs route answers its listing.
-  workflow-runs.json   a JSON array of run objects: `actions/workflows/ci.yaml/runs` lists those
-                       whose `event` and `head_branch` are its `event` and `branch` (each where it
-                       names one), listed while the clock is at or after their `listed_from` (taken
-                       off), each as the run route answers a run, newest `created_at` first as
-                       GitHub lists them, `per_page` (default 30, at most 100) a page with
-                       GitHub's `Link` header, `{total_count, workflow_runs}`.
+  workflow-runs.json   a JSON array of run objects: `actions/workflows/ci.yaml/runs`, and the same
+                       route by ci.yaml's workflow id (CI_WORKFLOW, which `actions/workflows/ci.yaml`
+                       answers, as `gh run list --workflow ci.yaml` reads it before it lists the
+                       runs by that id), lists those whose `event`, `head_branch` and `head_sha` are
+                       its `event`, `branch` and `head_sha` (each where it names one), listed while
+                       the clock is at or after their `listed_from` (taken off), each as the run
+                       route answers a run, newest `created_at` first as GitHub lists them,
+                       `per_page` (default 30, at most 100) a page with GitHub's `Link` header,
+                       `{total_count, workflow_runs}`.
   jobs-<id>.json       the run's whole listing, every job with its own times: the jobs route
                        answers it as of the clock (the as-of transform), `per_page` (default 30, at
                        most 100) jobs a page with GitHub's `Link` header, `{total_count, jobs}`.
@@ -467,6 +470,12 @@ class Stand:
 
 STAND: Stand
 
+# ci.yaml's workflow, as `actions/workflows/ci.yaml` answers it: `gh run list --workflow ci.yaml`
+# reads its id there and lists the runs of `actions/workflows/<id>/runs`. The id is ci.yaml's own,
+# the workflow_id of the run of testdata/ci-ok-merge-group/wfruns-dispatch-completed.json.
+CI_WORKFLOW = {"id": 397779729, "name": "CI", "path": ".github/workflows/ci.yaml", "state": "active",
+               "url": f"{API}/repos/cybermonklabs/legion/actions/workflows/397779729"}
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, status: int, body: bytes, content_type: str, headers: list[tuple[str, str]]) -> None:
@@ -588,11 +597,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kept = {k: v for k, v in params.items() if k != "page"}
             link = link_header(path, kept, number, last)
             return self.json_answer(200, {"total_count": len(jobs), "jobs": page}, [("Link", link)] if link else [])
-        if rest == "actions/workflows/ci.yaml/runs":
+        if rest == "actions/workflows/ci.yaml":
+            return self.json_answer(200, CI_WORKFLOW)
+        if rest in ("actions/workflows/ci.yaml/runs", f"actions/workflows/{CI_WORKFLOW['id']}/runs"):
             listed = sorted((run_as_of(r, now) for r in STAND.json("workflow-runs.json", [])
                              if ("listed_from" not in r or parse_time(r["listed_from"]) <= now)
                              and ("event" not in params or r.get("event") == params["event"])
-                             and ("branch" not in params or r.get("head_branch") == params["branch"])),
+                             and ("branch" not in params or r.get("head_branch") == params["branch"])
+                             and ("head_sha" not in params or r.get("head_sha") == params["head_sha"])),
                             key=lambda r: (parse_time(r["created_at"]), r["id"]), reverse=True)
             page, number, last = paged(listed, params, 30, 100)
             kept = {k: v for k, v in params.items() if k != "page"}
