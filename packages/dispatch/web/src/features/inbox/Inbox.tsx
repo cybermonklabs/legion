@@ -3874,14 +3874,7 @@ function InboxBody({
           mode === "columns"
             ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
             : phonePage
-              ? // The first row's mark hangs its 48 px press square 10 px above the row
-                // (`styles.css`'s `label.ds-control:has(> input…)::after`), where the shell's
-                // Open navigation keeps a 44 px press square of its own: the square ran from
-                // 34 px, inside the navigation's, and a press in what they shared opened the
-                // navigation instead of marking the row (the 390 px press-square audit). The
-                // list starts 10 px lower, so the mark's square begins at the navigation
-                // square's own foot and the two meet without overlapping.
-                "pt-2.5"
+              ? undefined
               : "pb-[var(--inbox-selection-bar-top,0px)]"
         }
         data-testid="inbox-list"

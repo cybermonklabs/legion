@@ -704,8 +704,12 @@ html:has([data-issue-page]) {
 /* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
    16 px mark's own box, and the press square around it is its `::after` at every pointer: the
    short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
-   little takes the mark rather than the row. The square is 48 px, so a press up to 22 px from
-   the mark's centre lands on it whatever fraction of a pixel the row stands at. */
+   little takes the mark rather than the row. The square is the design language's own 44 px touch
+   target (Part 3, 15.1), so a press up to 22 px from the mark's centre lands on it. A 48 px
+   square reached 10 px above the row, into the press square the shell's Open navigation keeps
+   over the phone list's first row, and a press in the band they shared opened the navigation
+   (the 390 px press-square audit; the list's own words must stay within 56 px of the window's
+   top, `table-controls.ts`'s `PHONE_WORDS_TOP`, so the list cannot start lower instead). */
 label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) {
   position: relative;
 }
@@ -715,8 +719,8 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   transform: translate(-50%, -50%);
 }
 

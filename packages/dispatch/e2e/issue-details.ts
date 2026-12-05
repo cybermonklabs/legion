@@ -28,13 +28,18 @@ export function issueDetailsButton(page: Page): Locator {
  *  where the page carries no fold. Answers the box the groups stand in. */
 export async function openIssueDetails(page: Page): Promise<Locator> {
   const sidebar = issueSidebar(page);
-  // Whether the groups stand drawn is the width's own answer, settled before this is called:
-  // the page draws them folded from 761 to 1279 px and open at every other width.
-  if (await sidebar.isVisible()) return sidebar;
   const fold = sidebarFold(page);
-  // The fold is that same width's control, drawn with the page and by no read of this one's.
-  if ((await fold.count()) > 0) await fold.click();
-  else await page.keyboard.press("Shift+M");
+  // The fold is read by its own state, never by whether the groups are drawn in the frame this
+  // is called in: a caller that has just resized the window finds the page still drawing what it
+  // drew at the width before, and a press made on that reading would shut the fold rather than
+  // open it. A probe of 2026-12-05 read the fold at 1024x768 `aria-expanded="false"` with its
+  // groups hidden before the press and `"true"` with them drawn after it, and at 390 px no fold
+  // at all, with the groups drawn.
+  if ((await fold.count()) > 0) {
+    if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  } else if (!(await sidebar.isVisible())) {
+    await page.keyboard.press("Shift+M");
+  }
   await expect(sidebar, "the sidebar's groups did not open").toBeVisible();
   return sidebar;
 }

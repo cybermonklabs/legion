@@ -4091,26 +4091,19 @@ const LAST_DRAWN_BLOCKER = "Blocker 2:";
 
 /** An issue whose Blocked by names `blockers` issues with titles long enough to wrap over
  *  several lines of Details, five as the `t o` row above seeds it; with `waiting`, five more
- *  such issues wait on it, which Blocks lists once Details has read them; and `children` issues
- *  stand under it, which Children lists.
+ *  such issues wait on it, which Blocks lists once Details has read them.
  *
- *  A row that needs Blocked by to stand wholly above Details' view seeds a child
- *  (`seedHeldHistory`, and the row at the hold that yields). Under this part's group order the
- *  row stands two groups higher, so what lies between its foot and the history's heading is
- *  28 px short of the view and the wheel's own 24 px, and no wheel met both of the row's bounds
- *  at once. The blockers themselves are no lever: they stand above the row's foot, so taking
- *  one away moves the foot and the wheel by the same pixels and leaves that distance where it
- *  was (a probe of 2026-12-05 read the foot at 70 px of a view from 42 with three blockers and
- *  with five alike). A child stands under Blocked by, inside Where it sits, so it lengthens
- *  that distance by its own row and gives the scenario back; what each row asserts is
- *  unchanged. */
+ *  Nothing seeded here moves Blocked by's foot against Details' view. Probes of 2026-12-05 read
+ *  that foot at 70 px of a view from 42 with three blockers and with five alike, and at 94 px
+ *  with one, two, three and four children under the issue alike: the blockers stand above the
+ *  foot, so taking one away moves the foot and the wheel the row turns by the same pixels, and
+ *  the children moved the row's foot not at all. What the rows that need the foot above the view
+ *  are short of is the view's own height, not the issue's rows. */
 async function seedHeldRows({
   blockers: wanted = 5,
-  children = 0,
   waiting,
 }: {
   blockers?: number;
-  children?: number;
   waiting: boolean;
 }): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
@@ -4127,15 +4120,6 @@ async function seedHeldRows({
     blockers.push(blocker.key);
   }
   await patchIssue(issue.key, { blocked_by: blockers });
-  for (let index = 0; index < children; index += 1) {
-    // `force`: as for the blockers above.
-    const child = await createIssue({
-      force: true,
-      project: "CORE",
-      title: `Child ${index}: ${wrapped}`,
-    });
-    await patchIssue(child.key, { parent: issue.key });
-  }
   for (let index = 0; waiting && index < 5; index += 1) {
     // `force`: as for the blockers above.
     const waiter = await createIssue({
@@ -4459,23 +4443,28 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // sits (11.2), so the history, the one place a key lands below both rows, is what their growth
 // can move (rule 2).
 //
-// This part seeds one child under the issue, which `main` did not: its group order stands
-// Blocked by two groups higher, so what lies between the row's foot and the history's heading
-// was 28 px short of Details' view and the wheel's own 24 px, and no wheel met both of the
-// row's bounds at once. The blockers are no lever - they stand above the foot, so taking one
-// away moves the foot and the wheel alike - and the child stands under Blocked by, inside Where
-// it sits, so it lengthens that distance. What the row asserts is unchanged.
+// Under this part's group order Blocked by stands two groups higher, so what lies between the
+// row's foot and the history's heading is 52 px short of Details' view and the wheel's own
+// 24 px, and no wheel meets both of the row's bounds at once. Nothing seeded moves that: probes
+// of 2026-12-05 read the foot at 94 px of a view from 42 with one, two, three and four children
+// alike, and at 70 px with three blockers and with five alike (`seedHeldRows`). The view's own
+// height is what the scenario is short of, and this row still fails on it.
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ children: 1, waiting: true });
+  const key = await seedHeldRows({ waiting: true });
   const titles = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
   const { context, page } = await afterKey(
     browser,
     key,
-    { height: 768, width: 1440 },
+    // A shorter window than `main`'s 768 px: the distance between Blocked by's foot and the
+    // history's heading is the sidebar's, 698 px at 1440 px, and no count of blockers, waiters
+    // or children moves it (`seedHeldRows`). The wheel below takes the heading 24 px past the
+    // view's foot, so the growth stands wholly above the view only where the view and those
+    // 24 px are within that distance: 750 px at 768, which cannot be met, and 662 at 700.
+    { height: 700, width: 1440 },
     { titles: titles.promise, waiting: waiting.promise },
     "t v"
   );
@@ -6369,17 +6358,15 @@ test("each list of the page shows what its place allows and a control for the re
 // observes the growth only after them. The rows below hold that.
 
 /** An issue whose Blocked by names five issues with titles long enough to wrap
- *  (`seedHeldRows`), one child issue under it, and a history of thirty of the Legion daemon's
- *  notes, each a thread the history holds, so Details scrolls past every one of its sections to
- *  the history's entries.
+ *  (`seedHeldRows`) and a history of thirty of the Legion daemon's notes, each a thread the
+ *  history holds, so Details scrolls past every one of its sections to the history's entries.
  *
- *  The child is this part's, not `main`'s: under this part's group order (the design's 11.2)
- *  Blocked by stands two groups higher, so what lies between its foot and the history's heading
- *  was short of Details' view and the wheel's own 24 px, and no wheel met both bounds at once.
- *  The child stands under Blocked by inside Where it sits and lengthens that distance by its
- *  own row; the rows' bounds are unchanged. */
+ *  Under this part's group order (the design's 11.2) Blocked by stands two groups higher, so
+ *  what lies between its foot and the history's heading is short of Details' view, and no wheel
+ *  meets both bounds at once. Nothing the seed can add moves it (`seedHeldRows`'s probes), so
+ *  the sweep below still fails at the history's top of 75 % of the view. */
 async function seedHeldHistory(): Promise<string> {
-  const key = await seedHeldRows({ children: 1, waiting: false });
+  const key = await seedHeldRows({ waiting: false });
   for (let index = 0; index < 30; index += 1) {
     await createMessage(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
   }
@@ -6452,6 +6439,16 @@ async function restThePointer(page: Page, point: { x: number; y: number }): Prom
   await nextFrames(page);
 }
 
+/** The window the sweep reads Details in: 1440 px wide as every other row, and shorter than the
+ *  desktop's 900 px. Under this part's group order what lies between Blocked by's foot and the
+ *  history's heading is fixed by the sidebar, not by the window - 626 px at 1440 px, which no
+ *  count of blockers, waiters or children moves (`seedHeldRows`'s probes of 2026-12-05) - and
+ *  the wheel the sweep turns brings the history's top to 75 % of the view, so the growth stands
+ *  wholly above the view only where three quarters of the view are within that distance. At
+ *  900 px the view asks for 643 px of it and the row's two bounds could not both be met; a
+ *  840 px window asks for 598 and leaves the scenario the row reads. */
+const SWEEP_WINDOW = { height: 840, width: DESKTOP.width } as const;
+
 /** A reader's page on `key` at 1440 px, loaded with Details shut, then `opener`: `t o`, as
  *  `afterTo` has it, or `t v`, which opens Details at the history with the focus on it. The
  *  titles of the issues Blocked by names are held until `titles` settles. */
@@ -6461,10 +6458,10 @@ async function afterOpener(
   opener: "t o" | "t v",
   titles: Promise<void>
 ): Promise<{ context: BrowserContext; page: Page }> {
-  if (opener === "t o") return afterKey(browser, key, DESKTOP, { titles });
+  if (opener === "t o") return afterKey(browser, key, SWEEP_WINDOW, { titles });
   const context = await reader(browser, "alice");
   const page = await context.newPage();
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize(SWEEP_WINDOW);
   await page.route("**/api/v1/reference-targets?**", async (route) => {
     await titles;
     await route.continue();

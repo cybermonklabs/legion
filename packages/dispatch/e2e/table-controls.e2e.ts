@@ -96,15 +96,7 @@ import {
   inboxSearchBox,
   pickAssignee,
 } from "./inbox-filter";
-import {
-  askCard,
-  inboxList,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  readingView,
-  readingViewOf,
-} from "./inbox-pane";
+import { askCard, inboxList, inboxPane, inboxRow, paneScroller, readingView } from "./inbox-pane";
 import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
@@ -1311,7 +1303,14 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   };
   await ask.focus();
   await page.keyboard.press("Enter");
-  await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
+  // At 1440 px the open item is the reading column beside the list (`inbox-pane`): the reading
+  // view that stands in the list's place is the phone layout's (`inbox-phone.e2e.ts`). The
+  // column says which row it shows by the card it draws for it.
+  const openItem = inboxPane(page);
+  await expect(
+    openItem.getByTestId(`ask-${ledger.id}`),
+    "the Enter key, which opens the row"
+  ).toBeVisible();
   await expect(
     paneScroller(page),
     "the Enter key, which leaves the focus on the view"
@@ -1323,24 +1322,21 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeFocused();
   await escapeToRow(ask, "the Escape key, back to the row");
   await page.keyboard.press("h");
-  await expect(
-    readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
-    "the h key"
-  ).toBeFocused();
+  await expect(openItem.locator("[data-inbox-snooze]"), "the h key").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
     .toContain(ledger.issueKey ?? "");
-  await expect(readingViewOf(page, ledger.id), "the y key opens the row").toBeVisible();
+  await expect(openItem.getByTestId(`ask-${ledger.id}`), "the y key opens the row").toBeVisible();
   await escapeToRow(ask);
   const decisionRow = seeded((row) => row.type === "decision");
   const decision = rowOf(decisionRow.id);
   await decision.focus();
   await page.keyboard.press("1");
   await expect(
-    readingViewOf(page, decisionRow.id).locator("[data-ask-option]").first(),
+    openItem.getByTestId(`ask-${decisionRow.id}`).locator("[data-ask-option]").first(),
     "the 1 key"
   ).toBeChecked();
   await escapeToRow(decision);

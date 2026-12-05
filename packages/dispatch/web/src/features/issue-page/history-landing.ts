@@ -71,17 +71,32 @@ function landEntry(
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
+/** Brings `element` to the top of the band the page places content in, which is under the band
+ *  that stays at the top of the screen (`placingPort`, `scroll-padding-top` in `styles.css`), so
+ *  what lands there is read and not covered. Nothing to do where the element has left the page. */
+function bringToThePort(element: HTMLElement): void {
+  if (element.getClientRects().length === 0) return;
+  moveTheBox(null, element.getBoundingClientRect().top - placingPort(null).top);
+}
+
 /** Brings the heading to the top of the box Details scrolls in, and says it has landed
  *  (`HISTORY_HEADING_LANDED_EVENT`). Only the box Details scrolls in moves, never the page under
  *  it; the reader's own scroll after that is theirs. Where no box of its own scrolls the
  *  history, the page is that box - the sidebar holds the history in the page's flow (the
- *  design's 11.2) - and the heading comes to the top of the band the page places content in,
- *  which is under the band that stays at the top of the screen (`placingPort`,
- *  `scroll-padding-top` in `styles.css`), so the heading is read and not covered. */
+ *  design's 11.2) - and the heading comes to the top of that band.
+ *
+ *  The band that stays is slim once the page has scrolled: the key and the title go on one line
+ *  and the tree is left out (the design's 11.1, `IssueHeader.tsx`'s `condensed`), 26 px less than
+ *  the whole band. The page publishes that height as its own `scroll-padding-top`, so the band
+ *  this lands in starts higher than it did when the scroll was made, and one pass would leave
+ *  the heading 26 px under it (`/activity read cold`, `e2e/issue-page-m.e2e.ts`). So the landing
+ *  is made again two frames on, once the band has drawn its new height; a pass that has nothing
+ *  left to move moves nothing (`moveTheBox`). */
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
   if (box === null) {
-    moveTheBox(null, element.getBoundingClientRect().top - placingPort(null).top);
+    bringToThePort(element);
+    requestAnimationFrame(() => requestAnimationFrame(() => bringToThePort(element)));
   } else {
     scrollElementToTop(element, box);
   }
