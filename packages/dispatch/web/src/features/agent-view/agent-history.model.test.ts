@@ -16,103 +16,104 @@ const {
 } = reducer;
 
 type HistoryPageRead = reducer.HistoryPageRead;
-type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 type Transcript = Parameters<typeof acceptHistoryReplay>[0];
+type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 
-/** Mulberry32, as in stored-reading.test.ts. */
-function seededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+// One chain, six append-only turns, two host types, and at most seven events after mounting.
+// A replay can fit the ring or only its newest turn. Each host has a fixed page size.
+// An outage event includes 0–2 offline writes before the next (separate) connection.
+// Reads settle in one event; auto and manual reads race for the same slot as in the hook.
+const MAX_TURNS = 6;
+const MAX_EVENTS = 7;
+const turns: Turn[] = Array.from({ length: MAX_TURNS }, (_, index) => {
+  const at = index + 1;
+  const id = `t${at}`;
+  return {
+    kind: "message",
+    message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
+    seq: at,
+    v: 1,
   };
+});
+const bit = (turn: number) => 1 << (turn - 1);
+const has = (mask: number, turn: number) => (mask & bit(turn)) !== 0;
+
+interface Host {
+  readonly pageable: boolean;
+  readonly pageSize: number;
+  readonly count: number;
+  readonly epoch: number;
+  readonly ringStart: number;
 }
 
-/** Only the host can interpret a cursor. An empty failed restore signs the current tail,
- * not a position inferred from the view. The tail bound is resolved when the page is read. */
-class Host {
-  readonly turns: Turn[] = [];
-  readonly #tokens = new Map<string, { epoch: number; upper: number | "tail" }>();
-  readonly #epochTokens = new Map<number | "tail", string>();
-  #epoch = 1;
-  #ringStart = 0;
-
-  constructor(readonly pageable: boolean) {}
-
-  write(): Turn {
-    const at = this.turns.length + 1;
-    const id = `t${at}`;
-    const turn: Turn = {
-      kind: "message",
-      message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
-      seq: at,
-      v: 1,
-    };
-    this.turns.push(turn);
-    return turn;
-  }
-
-  restart(): void {
-    this.#epoch += 1;
-    this.#epochTokens.clear();
-    this.#ringStart = this.turns.length;
-  }
-
-  restore(): void {
-    this.#ringStart = 0;
-  }
-
-  #token(upper: number | "tail"): string {
-    // Deterministic within one host epoch, just as the publisher signs a boundary.
-    const existing = this.#epochTokens.get(upper);
-    if (existing !== undefined) return existing;
-    const token = `host-${this.#epoch}-cursor-${this.#tokens.size + 1}`;
-    this.#epochTokens.set(upper, token);
-    this.#tokens.set(token, { epoch: this.#epoch, upper });
-    return token;
-  }
-
-  replay(limit: number) {
-    const start = Math.max(this.#ringStart, this.turns.length - limit);
-    const frames = this.turns.slice(start);
-    const earlier = !this.pageable
-      ? undefined
-      : start === 0
-        ? null
-        : this.#token(frames.length === 0 ? "tail" : start);
-    return { earlier, frames };
-  }
-
-  page(token: string, limit: number, fail: boolean) {
-    if (!this.pageable) return { kind: "unsupported" } as const;
-    const cursor = this.#tokens.get(token);
-    if (cursor?.epoch !== this.#epoch) return { kind: "expired" } as const;
-    // A later page can read the transcript even if the earlier restore did not read it.
-    if (fail) return { kind: "transient" } as const;
-    const end = cursor.upper === "tail" ? this.turns.length : cursor.upper;
-    const start = Math.max(0, end - limit);
-    return {
-      earlier: start === 0 ? undefined : this.#token(start),
-      frames: this.turns.slice(start, end),
-      kind: "page",
-    } as const;
-  }
+// Only the host translates these tokens. A tail cursor has no fixed position; a restart
+// invalidates both kinds. The reducer gets the token and frames, not the ordinal boundary.
+const cursor = (host: Host, end: number | "tail") => `${host.epoch}:${end}`;
+function page(host: Host, before: string, transient: boolean) {
+  const [epoch, upper] = before.split(":");
+  if (Number(epoch) !== host.epoch) return { kind: "expired" } as const;
+  if (transient) return { kind: "transient" } as const;
+  const end = upper === "tail" ? host.count : Number(upper);
+  const start = Math.max(0, end - host.pageSize);
+  return {
+    earlier: start === 0 ? undefined : cursor(host, start),
+    end,
+    frames: turns.slice(start, end),
+    kind: "page",
+    start,
+    upperEdge: upper === "tail" ? undefined : end + 1,
+  } as const;
 }
 
-// Translate exactly the top and gap controls that useAgentStream exposes. Only this side reads
-// reducer state. The oracle uses the host transcript and which frames reached this mount.
-function controls({ history }: Transcript, connected: boolean) {
+type Link = "down" | "waiting" | "live";
+type Target = "top" | `t${number}`;
+interface Mount {
+  readonly actual: Transcript;
+  readonly replays: number;
+  readonly link: Link;
+  readonly delivered: number;
+  /** Bit 1 proves the start; each later bit proves adjacency to the preceding turn. */
+  readonly proof: number;
+  readonly lastStreamed: number;
+  readonly expired: readonly Target[];
+}
+interface State {
+  readonly host: Host;
+  readonly mount: Mount | undefined;
+}
+const freshMount: Mount = {
+  actual: { conversation: EMPTY_CONVERSATION, history: EMPTY_HISTORY },
+  delivered: 0,
+  expired: [],
+  lastStreamed: 0,
+  link: "down",
+  proof: 0,
+  replays: 0,
+};
+
+type PageControl = { disabled: boolean; error: boolean; read: HistoryPageRead };
+interface Controls {
+  readonly gaps: readonly (
+    | { id: string; kind: "unavailable" | "waiting" }
+    | ({ id: string; kind: "gap" } & PageControl)
+  )[];
+  readonly top:
+    | ({ kind: "page" } & PageControl)
+    | { kind: "waiting"; disabled: true }
+    | { kind: "unavailable" }
+    | undefined;
+}
+
+// Adapter: read exactly the controls the hook exposes. The fallback is the reviewed hook's
+// top selector, so running this file at that revision tests behavior, not export availability.
+function controls({ actual: { conversation, history }, link }: Mount): Controls {
   const disabled =
-    !connected ||
+    link !== "live" ||
     history.beforeReplay !== undefined ||
     history.top.kind === "loading" ||
     history.loadingGap !== undefined ||
     history.top.kind === "probe";
-  // Both negative-control revisions predate the selector. Read their actual top state
-  // so the same test fails on the rendered controls rather than on a missing export.
-  const legacyTop = () => {
+  function legacyTop() {
     const top = history.top.kind === "loading" ? history.top.page : history.top;
     if (top.kind === "page" || top.kind === "error") {
       return {
@@ -124,13 +125,14 @@ function controls({ history }: Transcript, connected: boolean) {
     if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
       return { kind: "unavailable" as const };
     }
-  };
+  }
   const top =
-    reducer.historyTopControl === undefined ? legacyTop() : reducer.historyTopControl(history);
-  const control = top?.kind === "page" ? { ...top, disabled } : top;
+    reducer.historyTopControl === undefined
+      ? legacyTop()
+      : reducer.historyTopControl(history, conversation.messages.length > 0);
   const gaps = history.gaps.map((gap) => ({
-    beforeMessageId: gap.newer.id,
-    ...(gap.kind === "unavailable"
+    id: gap.newer.id,
+    ...(gap.kind !== "gap"
       ? { kind: gap.kind }
       : {
           disabled,
@@ -139,408 +141,572 @@ function controls({ history }: Transcript, connected: boolean) {
           read: { cursor: gap, kind: "gap" } satisfies HistoryPageRead,
         }),
   }));
-  return { control, gaps };
+  return { gaps, top: top?.kind === "page" ? { ...top, disabled } : top };
 }
 
-interface MountedView {
-  actual: Transcript;
-  readonly delivered: Set<string>;
-  replays: number;
+const select = (view: Controls, target: Target) =>
+  target === "top" ? view.top : view.gaps.find(({ id }) => id === target);
+
+// Oracle: only host order, delivered frames and continuity demonstrated on the wire.
+// It never takes a replay count, cursor learned by the reducer, or expected gap from the view.
+function oracle({ host, mount }: State, view: Controls): string | undefined {
+  if (mount === undefined) return;
+  const { delivered, proof } = mount;
+  const shown = mount.actual.conversation.messages;
+  let size = 0;
+  let previous: number | undefined;
+  const marks = new Map(view.gaps.map((gap) => [gap.id, gap]));
+  if (marks.size !== view.gaps.length) return "duplicate inline line";
+  for (let at = 1; at <= host.count; at += 1) {
+    if (!has(delivered, at)) continue;
+    const id = `t${at}`;
+    if (shown[size]?.id !== id) return `expected retained turn ${id} at index ${size}`;
+    size += 1;
+    const mark = marks.get(id);
+    marks.delete(id);
+    if (previous !== undefined && previous !== at - 1) {
+      if (mark === undefined)
+        return `actual hole between t${previous} and ${id} has no inline line`;
+      // Every answered replay on the pageable host supplies a cursor if its suffix leaves a hole.
+      if (mount.link === "live") {
+        if (host.pageable && (mark.kind !== "gap" || mark.disabled)) {
+          return `actual hole before ${id} has no enabled inline control after the replay`;
+        }
+        if (!host.pageable && mark.kind !== "unavailable") {
+          return `actual hole before ${id} has no unavailable notice from the cursorless host`;
+        }
+      }
+    }
+    if (mark !== undefined && (previous === undefined || has(proof, at))) {
+      return `inline line before ${id} remains after continuity was proved`;
+    }
+    if (previous === undefined) {
+      if (at > 1 && view.top === undefined)
+        return `older turns exist before ${id}, but no top line`;
+      if (at > 1 && mount.link === "live" && host.pageable && view.top?.kind !== "page") {
+        return `older turns exist before ${id}, but the host's replay left no top control`;
+      }
+      if (at === 1 && has(proof, 1) && view.top !== undefined) {
+        return "top control at the proven first turn";
+      }
+    }
+    previous = at;
+  }
+  if (shown.length !== size) return "extra or duplicate turn";
+  if (marks.size !== 0) return `inline line not attached to a delivered turn: ${[...marks.keys()]}`;
 }
 
-function generateSequence(seed: number, exercised: Set<string>): string {
-  const random = seededRandom(seed);
-  const int = (min: number, max: number) => min + Math.floor(random() * (max - min + 1));
-  const variant = seed % 6;
-  const host = new Host(variant !== 2);
-  const trace: string[] = [];
-  let view: MountedView | undefined;
-  let connected = false;
-  let waiting = true;
-  let lastReplayLimit = 0;
+function record(
+  mount: Mount,
+  start: number,
+  end: number,
+  startProved: boolean,
+  upperEdge?: number
+): Mount {
+  let { delivered, proof } = mount;
+  for (let at = start + 1; at <= end; at += 1) {
+    delivered |= bit(at);
+    if (at > start + 1 || (at === 1 && startProved)) proof |= bit(at);
+  }
+  if (end > start && upperEdge !== undefined) proof |= bit(upperEdge);
+  return { ...mount, delivered, proof };
+}
 
-  function failure(detail: string): Error {
-    const steps = trace.map((step, i) => `${i + 1}. ${step}`).join("\n");
-    return new Error(`R1 seed=${seed}: ${detail}\n${steps}`);
+type Replay = "tail" | "ring" | "restore" | "restore-tail";
+type Action =
+  | { kind: "write" | "sleep" | "wake" }
+  | { kind: "drop"; count: number }
+  | { kind: "restart"; restored: boolean }
+  | { kind: "connect"; replay: Replay | "none" }
+  | { kind: "answer"; replay: Replay }
+  | { kind: "read"; source: "press" | "auto"; target: Target; transient: boolean };
+
+function* actions({ host, mount }: State, view: Controls | undefined): Iterable<Action> {
+  if (host.count < MAX_TURNS) yield { kind: "write" };
+  if (mount === undefined) {
+    yield { kind: "wake" };
+    return;
   }
-  function mounted(): MountedView {
-    if (view === undefined) throw failure("generator needs a mounted view");
-    return view;
+  yield { kind: "sleep" };
+  yield { kind: "restart", restored: false };
+  if (host.pageable) yield { kind: "restart", restored: true };
+  if (mount.link === "down") yield { kind: "connect", replay: "none" };
+  if (mount.link !== "live") {
+    const replays: Replay[] = ["tail", "ring"];
+    if (host.pageable && host.ringStart > 0) replays.push("restore", "restore-tail");
+    for (const replay of replays) {
+      yield mount.link === "down" ? { kind: "connect", replay } : { kind: "answer", replay };
+    }
   }
-  function shown() {
-    return host.turns.filter(({ message }) => view?.delivered.has(message.id));
+  if (mount.link !== "down") {
+    for (let count = 0; count <= 2 && host.count + count <= MAX_TURNS; count += 1) {
+      yield { count, kind: "drop" };
+    }
   }
-  function missing() {
-    const gaps: Turn[] = [];
-    let seen = false;
-    let skipped = false;
-    for (const turn of host.turns) {
-      if (view?.delivered.has(turn.message.id)) {
-        if (skipped) gaps.push(turn);
-        seen = true;
-        skipped = false;
-      } else if (seen) {
-        skipped = true;
+  if (view === undefined) return;
+  const auto = view.gaps.find((gap) => gap.kind === "gap" && !gap.disabled && !gap.error);
+  if (auto !== undefined) {
+    yield { kind: "read", source: "auto", target: auto.id as Target, transient: false };
+    if (auto.kind === "gap" && auto.read.cursor.before.startsWith(`${host.epoch}:`)) {
+      yield { kind: "read", source: "auto", target: auto.id as Target, transient: true };
+    }
+  }
+  for (const target of ["top", ...view.gaps.map(({ id }) => id)] as Target[]) {
+    const control = select(view, target);
+    if (control?.kind !== "page" && control?.kind !== "gap") continue;
+    if (control.disabled) continue;
+    yield { kind: "read", source: "press", target, transient: false };
+    // An expired cursor cannot also suffer a transient failure in this host.
+    if (control.read.cursor.before.startsWith(`${host.epoch}:`)) {
+      yield { kind: "read", source: "press", target, transient: true };
+    }
+  }
+}
+
+const actionName = (action: Action): string => {
+  switch (action.kind) {
+    case "answer":
+    case "connect":
+      return `${action.kind} ${action.replay}`;
+    case "drop":
+      return `drop +${action.count}`;
+    case "restart":
+      return action.restored ? "restart restored" : "restart empty";
+    case "read":
+      return `${action.source} ${action.target}${action.transient ? " transient" : ""}`;
+    default:
+      return action.kind;
+  }
+};
+
+interface Run {
+  readonly coverage: Set<string>;
+  readonly fail: (reason: string) => never;
+}
+function step(state: State, action: Action, view: Controls | undefined, run: Run): State {
+  let { host, mount } = state;
+  switch (action.kind) {
+    case "sleep":
+      return { host, mount: undefined };
+    case "wake":
+      run.coverage.add("sleep/wake");
+      return { host, mount: freshMount };
+    case "write": {
+      host = { ...host, count: host.count + 1 };
+      if (mount === undefined || mount.link === "down") {
+        run.coverage.add("offline turn");
+        return { host, mount };
       }
+      const at = host.count;
+      const conversation = applyFrame(mount.actual.conversation, turns[at - 1]);
+      run.coverage.add("live turn");
+      return {
+        host,
+        mount: {
+          ...mount,
+          actual: { conversation, history: anchorPendingGap(mount.actual.history, conversation) },
+          delivered: mount.delivered | bit(at),
+          lastStreamed: at,
+          proof: at > 1 && mount.lastStreamed === at - 1 ? mount.proof | bit(at) : mount.proof,
+        },
+      };
     }
-    return gaps;
+    default:
+      if (mount === undefined) return run.fail("event requires a mount");
   }
-  function topLine() {
-    // The responder alone supplies no initial replay or cursor to act on.
-    const first = host.turns[0];
-    if (view === undefined || view.replays === 0 || first === undefined) return undefined;
-    if (!host.pageable) return "unavailable";
-    return view.delivered.has(first.message.id) ? undefined : "page";
-  }
-  function check(label: string): void {
-    trace.push(label);
-    if (view === undefined) return;
-    const ids = view.actual.conversation.messages.map(({ id }) => id);
-    const expected = shown().map(({ message }) => message.id);
-    // This also checks deduplication, retention within one mount, and delivery of new turns.
-    if (ids.join() !== expected.join()) {
-      throw failure(`shown turns should be [${expected}], got [${ids}]`);
-    }
-    const { control, gaps } = controls(view.actual, connected);
-    const expectedGaps = missing().map(({ message }) => message.id);
-    const actualGaps = gaps.map(({ beforeMessageId }) => beforeMessageId).sort();
-    if (actualGaps.join() !== expectedGaps.sort().join()) {
-      throw failure(`inline lines should be before [${expectedGaps}], got [${actualGaps}]`);
-    }
-    const gapKind = host.pageable ? "gap" : "unavailable";
-    for (const gap of gaps) {
-      if (gap.kind !== gapKind) {
-        throw failure(`inline line before ${gap.beforeMessageId} should be ${gapKind}`);
+  switch (action.kind) {
+    case "drop":
+      run.coverage.add(action.count === 0 ? "outage without offline turns" : "offline turn");
+      return {
+        host: { ...host, count: host.count + action.count },
+        mount: {
+          ...mount,
+          actual: { ...mount.actual, history: pauseHistory(mount.actual, true) },
+          lastStreamed: 0,
+          link: "down",
+        },
+      };
+    case "restart":
+      if (mount.link === "live") run.coverage.add(actionName(action));
+      // The new publisher does not push a replay to an already open subscription.
+      return {
+        host: {
+          ...host,
+          epoch: host.epoch + 1,
+          ringStart: action.restored ? 0 : host.count,
+        },
+        mount,
+      };
+    case "connect":
+    case "answer": {
+      const actual =
+        action.kind === "connect"
+          ? { ...mount.actual, history: pauseHistory(mount.actual) }
+          : mount.actual;
+      if (action.replay === "none") {
+        run.coverage.add("no replay");
+        return { host, mount: { ...mount, actual, link: "waiting" } };
       }
-      if (gap.kind === "gap" && gap.disabled !== waiting) {
-        throw failure(
-          `inline paging before ${gap.beforeMessageId} should be ${waiting ? "disabled" : "enabled"}`
+      if (action.replay.startsWith("restore")) host = { ...host, ringStart: 0 };
+      const limited = action.replay === "tail" || action.replay === "restore-tail";
+      const start = Math.max(host.ringStart, limited ? host.count - 1 : 0);
+      const frames = turns.slice(start, host.count);
+      const earlier = !host.pageable
+        ? undefined
+        : start === 0
+          ? null
+          : cursor(host, frames.length === 0 ? "tail" : start);
+      const shape = `${frames.length === 0 ? "empty" : "nonempty"} ${earlier === null ? "null" : earlier === undefined ? "absent" : "cursor"}`;
+      run.coverage.add(shape);
+      const replays = mount.replays + 1;
+      const next = acceptHistoryReplay(actual, frames, earlier, replays, true, undefined);
+      const replayed = record(
+        {
+          ...mount,
+          actual:
+            earlier === undefined
+              ? { ...next, history: finishHistoryProbe(next.history, host.pageable) }
+              : next,
+          expired: [],
+          lastStreamed: frames.length === 0 ? 0 : host.count,
+          link: "live",
+          replays,
+        },
+        start,
+        host.count,
+        earlier === null
+      );
+      if (mount.expired.length > 0) {
+        const replied = controls(replayed);
+        for (const target of mount.expired) {
+          const control = select(replied, target);
+          if (
+            (control?.kind === "page" || control?.kind === "gap") &&
+            !control.read.cursor.before.startsWith(`${host.epoch}:`)
+          ) {
+            run.fail(`${target} still uses an expired cursor after the new host answered`);
+          }
+        }
+        run.coverage.add("expired request answered by fresh host");
+      }
+      return { host, mount: replayed };
+    }
+    case "read": {
+      if (view === undefined) return run.fail("read requires controls");
+      const { target, source } = action;
+      const control = select(view, target);
+      if ((control?.kind !== "page" && control?.kind !== "gap") || control.disabled) {
+        return run.fail(`no enabled control at ${target}`);
+      }
+      const { read } = control;
+      const { actual, delivered, proof, replays } = mount;
+      const busy = { ...actual, history: beginHistoryPage(actual.history, read) };
+      const loading = controls({ ...mount, actual: busy });
+      if (
+        (loading.top?.kind === "page" && !loading.top.disabled) ||
+        loading.gaps.some((gap) => gap.kind === "gap" && !gap.disabled)
+      ) {
+        run.fail("a second history read is enabled while the first is loading");
+      }
+      const response = page(host, read.cursor.before, action.transient);
+      let resubscribe = false;
+      let provedEmpty = false;
+      if (response.kind === "page") {
+        const { earlier, end, frames, start, upperEdge } = response;
+        mount = record(
+          { ...mount, actual: acceptHistoryPage(busy, read, frames, earlier, replays) },
+          start,
+          end,
+          start === 0,
+          upperEdge
+        );
+        if (mount.expired.includes(target)) {
+          mount = { ...mount, expired: mount.expired.filter((expired) => expired !== target) };
+        }
+        // The requested interval can already be empty. A successful reply that proves it
+        // empty must clear its line rather than leave a permanent "Could not load" error.
+        const gap = read.kind === "gap" ? read.cursor.newer.id : target;
+        const edge = gap === "top" ? 1 : Number(gap.slice(1));
+        provedEmpty = !has(proof, edge) && has(mount.proof, edge) && has(mount.delivered, edge);
+      } else {
+        const rejected = rejectHistoryPage(
+          actual.history,
+          read,
+          response.kind === "expired",
+          replays
+        );
+        resubscribe = rejected.resubscribe;
+        mount = {
+          ...mount,
+          actual: {
+            ...actual,
+            history: anchorPendingGap(rejected.history, actual.conversation),
+          },
+        };
+      }
+      const outcome =
+        response.kind !== "page"
+          ? response.kind
+          : delivered !== mount.delivered
+            ? "page"
+            : "duplicate";
+      run.coverage.add(`${source} ${target === "top" ? "top" : "inline"} ${outcome}`);
+      if (provedEmpty && outcome === "duplicate") run.coverage.add(`${source} proved adjacency`);
+      const after = select(controls(mount), target);
+      if (
+        delivered === mount.delivered &&
+        !provedEmpty &&
+        !(after && "error" in after && after.error)
+      ) {
+        run.fail(
+          `${outcome} at ${target} neither added turns, proved the interval empty, nor showed an error`
         );
       }
-    }
-    const line = topLine();
-    if (control?.kind !== line) {
-      throw failure(`top line should be ${line ?? "absent"}, got ${control?.kind ?? "absent"}`);
-    }
-    if (control?.kind === "page" && control.disabled !== waiting) {
-      throw failure(`top paging should be ${waiting ? "disabled" : "enabled"}`);
-    }
-  }
-  function mount(label: string): void {
-    view = {
-      actual: { conversation: EMPTY_CONVERSATION, history: EMPTY_HISTORY },
-      delivered: new Set(),
-      replays: 0,
-    };
-    check(label);
-  }
-  function disconnect(label: string): void {
-    connected = false;
-    waiting = true;
-    if (view !== undefined) view.actual = { ...view.actual, history: pauseHistory(view.actual) };
-    check(label);
-  }
-  function write(count: number): void {
-    for (let i = 0; i < count; i += 1) {
-      const frame = host.write();
-      if (connected && view !== undefined) {
-        const conversation = applyFrame(view.actual.conversation, frame);
-        view.actual = {
-          conversation,
-          history: anchorPendingGap(view.actual.history, conversation),
+      if (response.kind === "expired") {
+        if (read.kind === "top") {
+          // The client cannot read the epoch from an opaque token. Try a different candidate
+          // once; without a new replay, a second expired answer must request one.
+          const triedReplacement = mount.expired.includes("top");
+          if (
+            !resubscribe &&
+            (triedReplacement ||
+              after?.kind !== "page" ||
+              after.read.cursor.before === read.cursor.before)
+          ) {
+            run.fail("expired top neither tried a different cursor nor requested a fresh replay");
+          }
+          if (triedReplacement) run.coverage.add("expired replacement requested replay");
+        }
+        if (!mount.expired.includes(target))
+          mount = { ...mount, expired: [...mount.expired, target] };
+      }
+      if (resubscribe) {
+        mount = {
+          ...mount,
+          actual: { ...mount.actual, history: pauseHistory(mount.actual) },
+          lastStreamed: 0,
+          link: "waiting",
         };
-        view.delivered.add(frame.message.id);
-        exercised.add(view.replays === 0 ? "turn before first replay" : "live turn");
-      } else {
-        exercised.add("offline turn");
       }
-      check(`write ${frame.message.id} ${connected ? "on stream" : "offline"}`);
+      return { host, mount };
     }
   }
-  function delivered(current: MountedView, frames: readonly Turn[]): void {
-    for (const { message } of frames) current.delivered.add(message.id);
-  }
-  function replay(limit: number): void {
-    const current = mounted();
-    lastReplayLimit = limit;
-    connected = true;
-    waiting = false;
-    current.actual = { ...current.actual, history: pauseHistory(current.actual) };
-    const { earlier, frames } = host.replay(limit);
-    current.replays += 1;
-    current.actual = acceptHistoryReplay(
-      current.actual,
-      frames,
-      earlier,
-      current.replays,
-      true,
-      undefined
-    );
-    if (earlier === undefined) {
-      current.actual = {
-        ...current.actual,
-        history: finishHistoryProbe(current.actual.history, host.pageable),
-      };
-      if (!host.pageable) exercised.add("unsupported probe");
-    }
-    delivered(current, frames);
-    const cursor = earlier === null ? "null" : earlier === undefined ? "absent" : "cursor";
-    const shape = `${frames.length === 0 ? "empty" : "frames"} replay ${cursor}`;
-    exercised.add(shape);
-    check(`${shape} [${frames.map(({ message }) => message.id)}] earlier=${earlier}`);
-  }
-  function restart(restore: boolean): void {
-    disconnect("Claude restart");
-    host.restart();
-    if (restore) host.restore();
-    if (host.pageable) exercised.add(restore ? "restore succeeds" : "restore fails");
-    replay(Math.max(1, host.turns.length));
-  }
-  function press(target: string, limit: number, transient = false): void {
-    const current = mounted();
-    const before = controls(current.actual, connected);
-    const requested =
-      target === "top" ? before.control : before.gaps.find((gap) => gap.beforeMessageId === target);
-    if (requested === undefined || requested.kind === "unavailable" || requested.disabled) {
-      throw failure(`no enabled paging control at ${target}`);
-    }
-    const { read } = requested;
-    const history = current.actual.history;
-    const beforeCount = current.delivered.size;
-    current.actual = { ...current.actual, history: beginHistoryPage(history, read) };
-    const busy = controls(current.actual, connected);
-    if (
-      (busy.control?.kind === "page" && !busy.control.disabled) ||
-      busy.gaps.some((gap) => gap.kind === "gap" && !gap.disabled)
-    ) {
-      throw failure(`only one history request can run while ${target} is loading`);
-    }
-    const reply = host.page(read.cursor.before, limit, transient);
-    exercised.add(reply.kind);
-    trace.push(`press ${target} before=${read.cursor.before} limit=${limit}: ${reply.kind}`);
-    let resubscribe = false;
-    if (reply.kind === "page") {
-      current.actual = acceptHistoryPage(
-        current.actual,
-        read,
-        reply.frames,
-        reply.earlier,
-        current.replays
-      );
-      delivered(current, reply.frames);
-      if (current.delivered.size === beforeCount) exercised.add("duplicate page");
-    } else {
-      const rejected = rejectHistoryPage(
-        history,
-        read,
-        reply.kind !== "transient",
-        current.replays
-      );
-      current.actual = {
-        ...current.actual,
-        history: anchorPendingGap(rejected.history, current.actual.conversation),
-      };
-      resubscribe = rejected.resubscribe;
-    }
-    const after = controls(current.actual, connected);
-    const result =
-      target === "top" ? after.control : after.gaps.find((gap) => gap.beforeMessageId === target);
-    if (current.delivered.size === beforeCount && !(result && "error" in result && result.error)) {
-      throw failure(`completed press at ${target} must add a turn or show an error`);
-    }
-    check(
-      reply.kind === "page"
-        ? `page [${reply.frames.map(({ message }) => message.id)}] earlier=${reply.earlier}`
-        : "page failure"
-    );
-    if (resubscribe) {
-      // The publisher can still fail its restore on this watch. Repeat the same host replay,
-      // rather than synthesizing a cursor from the rejected control.
-      replay(lastReplayLimit);
-    }
-  }
-  function outage(replayLimit?: number): void {
-    disconnect("socket drops");
-    const appended = int(3, 5);
-    write(appended);
-    replay(replayLimit ?? int(1, appended - 1));
-    exercised.add("reconnect");
-  }
-
-  if (variant !== 3) {
-    const initialTurns = int(6, 9);
-    write(seed === 0 ? 2 : initialTurns);
-  }
-  mount("mount empty view");
-  switch (variant) {
-    case 0: {
-      // The responder answers, but the initial replay never arrives. A later replay is
-      // disjoint from the first live turn, so both ways into the same gap must be usable.
-      connected = true;
-      mounted().actual = { ...mounted().actual, history: pauseHistory(mounted().actual) };
-      check("responder without first replay");
-      const firstLive = host.turns.length;
-      write(1);
-      disconnect("socket drops before its first replay");
-      const appended = int(3, 5);
-      const tail = int(1, appended - 1);
-      write(seed === 0 ? 3 : appended);
-      replay(seed === 0 ? 2 : Math.min(tail, appended - 2));
-      exercised.add("reconnect");
-      if (seed !== 0) {
-        // Leave at least one missing turn, then take the next page from the top
-        // instead of restarting the gap's original cursor.
-        const edge = missing()[0];
-        press(edge.message.id, 1);
-        if (missing()[0] !== host.turns[host.turns.indexOf(edge) - 1]) {
-          throw failure("partial page did not move the gap to the first fetched turn");
-        }
-        exercised.add("gap-first partial page");
-      }
-      press("top", host.turns.indexOf(missing()[0]) - firstLive);
-      exercised.add("top walks the gap");
-      if (missing().length !== 0 || shown()[0] !== host.turns[firstLive]) {
-        throw failure("top press did not finish the gap at the held turn");
-      }
-      press("top", host.turns.length);
-      if (shown().length !== host.turns.length) throw failure("top walk stopped before the start");
-      break;
-    }
-    case 1:
-      restart(false);
-      host.restore();
-      replay(2);
-      // Same host, but a normal replay gives an earlier top that is still not the first turn.
-      replay(4);
-      press("top", 2, true);
-      press("top", 2);
-      break;
-    case 2:
-      // A legacy publisher has no transcript reader. Its new ring is empty, but the host
-      // transcript still contains the turns from before it restarted.
-      restart(false);
-      write(1);
-      outage();
-      break;
-    case 3:
-      replay(1);
-      write(1);
-      break;
-    case 4: {
-      replay(2);
-      outage(1);
-      // This page shrinks the inline gap without closing it.
-      press(missing()[0].message.id, 1);
-      outage();
-      const targets = missing().map(({ message }) => message.id);
-      restart(false);
-      // Both old gap cursors expire even though the new host has already sent its empty replay.
-      for (const target of targets) press(target, host.turns.length);
-      replay(lastReplayLimit);
-      // The new tail is shared. One contiguous page can fill both gaps and reach the start.
-      press(targets[1], host.turns.length);
-      write(1);
-      break;
-    }
-    case 5:
-      replay(2);
-      restart(false);
-      restart(false);
-      press("top", 1);
-      press("top", 1);
-      press("top", host.turns.length);
-      write(1);
-      break;
-  }
-
-  const order: string[] = [];
-  for (let i = 0; i < 18; i += 1) {
-    const actions = ["live", "outage", "reconnect", "sleep/wake"];
-    const gaps = missing();
-    const canPageTop = topLine() === "page";
-    if (host.pageable && gaps.length === 0) actions.push("restart");
-    if (host.pageable && (gaps.length > 0 || canPageTop)) actions.push("page", "page");
-    const action = actions[int(0, actions.length - 1)];
-    order.push(action);
-    switch (action) {
-      case "live":
-        write(int(1, 3));
-        break;
-      case "outage":
-        outage();
-        break;
-      case "reconnect":
-        disconnect("socket refresh");
-        if (host.pageable) host.restore();
-        replay(host.pageable ? host.turns.length : host.turns.length - 1);
-        exercised.add("reconnect");
-        break;
-      case "sleep/wake":
-        // MountedLiveViews removes a sleeping view instead of keeping its reducer around.
-        view = undefined;
-        connected = false;
-        waiting = true;
-        check("sleep unmounts view");
-        write(int(1, 3));
-        mount("wake mounts empty view");
-        if (host.pageable) host.restore();
-        replay(int(1, host.turns.length - (host.pageable ? 0 : 1)));
-        exercised.add("sleep/wake");
-        break;
-      case "restart":
-        if (random() < 0.5) {
-          // A successful restore fills the ring before the relay asks.
-          restart(true);
-        } else {
-          disconnect("socket drops before Claude restart");
-          write(int(1, 3));
-          restart(false);
-          // A new live turn gives the retained history and failed restore's empty tail a gap.
-          write(1);
-        }
-        break;
-      case "page": {
-        const slots = [...(canPageTop ? ["top"] : []), ...gaps.map(({ message }) => message.id)];
-        const target = slots[int(0, slots.length - 1)];
-        // Inline bridge pages overlap the retained side. With no overlap, an opaque cursor
-        // cannot tell the view whether just one more turn or a whole interval is missing.
-        const limit = gaps.length > 0 ? host.turns.length : int(1, 4);
-        press(target, limit, random() < 0.25);
-        break;
-      }
-    }
-  }
-  return order.join();
+  return run.fail("unknown event");
 }
 
-test("seeded live history sequences preserve the transcript and keep missing turns reachable (R1)", () => {
-  const seeds = Array.from({ length: 25 }, (_, i) => i);
-  const exercised = new Set<string>();
-  const orders = new Set(seeds.map((seed) => generateSequence(seed, exercised)));
-  const coverage = `R1 coverage for seed=${seeds.join(",")}`;
-  expect(orders.size, coverage).toBe(seeds.length);
-  expect([...exercised].sort(), coverage).toEqual(
-    [
-      "duplicate page",
-      "empty replay absent",
-      "empty replay cursor",
-      "empty replay null",
-      "expired",
-      "frames replay absent",
-      "frames replay cursor",
-      "frames replay null",
-      "gap-first partial page",
-      "live turn",
-      "offline turn",
-      "page",
-      "reconnect",
-      "restore fails",
-      "restore succeeds",
-      "sleep/wake",
-      "transient",
-      "turn before first replay",
-      "top walks the gap",
-      "unsupported probe",
-    ].sort()
+// Each fixed trace must also be reached by the exhaustive walk for that host.
+const witnesses = [
+  {
+    events: "connect tail,drop +0,restart empty,connect ring,press top,press top,press top",
+    name: "R4 expired top, empty tail already delivered",
+    outcome: "press top page",
+    pageSize: 1,
+  },
+  {
+    events: "connect tail,restart empty,press top,answer ring,press top",
+    name: "R4 expired top, watch supplies empty tail",
+    outcome: "expired request answered by fresh host",
+    pageSize: 1,
+  },
+  {
+    events:
+      "connect tail,drop +2,connect tail,auto t4 transient,restart empty,press t4,answer ring",
+    name: "R4 expired inline walk renews its cursor on an empty reply",
+    outcome: "expired request answered by fresh host",
+    pageSize: 1,
+  },
+  {
+    events: "restart empty,connect ring,drop +0,connect restore",
+    name: "R4 empty tail replaced by the first turn",
+    outcome: "nonempty null",
+    pageSize: MAX_TURNS,
+  },
+  {
+    events: "restart empty,connect ring,drop +0,connect restore-tail,press top",
+    name: "R4 empty tail replaced by a bounded replay",
+    outcome: "press top page",
+    pageSize: 1,
+  },
+  {
+    events: "connect none,write,drop +2,connect tail,press top",
+    name: "R4 missing first replay, then an actual hole",
+    outcome: "press top page",
+    pageSize: 1,
+  },
+  {
+    events: "connect tail,drop +2,restart empty,connect ring,press top,press top",
+    name: "R5 tail read through the top anchors the missing interval",
+    outcome: "press top page",
+    pageSize: 1,
+  },
+  {
+    events: "connect ring,drop +0,restart empty,connect ring,write,auto t3",
+    name: "R5 duplicate automatic read proves adjacency",
+    outcome: "auto proved adjacency",
+    pageSize: MAX_TURNS,
+  },
+  {
+    events:
+      "connect tail,drop +2,connect tail,auto t4 transient,restart restored,press top,answer tail",
+    name: "R5 expired top with a failed inline gap",
+    outcome: "expired request answered by fresh host",
+    pageSize: 1,
+  },
+  {
+    events: "connect none,write",
+    name: "R5 older turns before any replay",
+    outcome: "live turn",
+    pageSize: 1,
+  },
+  {
+    events: "connect ring,drop +1,connect none,write,answer tail,auto t4",
+    name: "a live turn after a replay timeout marks the retained gap and later fills it",
+    outcome: "auto inline page",
+    pageSize: MAX_TURNS,
+    waitingBefore: "t4",
+  },
+  {
+    events: "write,connect none,write,restart empty,drop +0,connect tail,press top",
+    name: "a duplicate pending tail keeps its continuation and a visible error",
+    outcome: "press top duplicate",
+    pageSize: 1,
+  },
+  {
+    events: "connect tail,write,drop +0,connect tail,restart empty,press top,press top",
+    name: "both opaque top candidates expired, so the second failure requests replay",
+    outcome: "expired replacement requested replay",
+    pageSize: 1,
+  },
+  {
+    events: "connect tail,drop +1,connect none,write,drop +0",
+    initialTurns: 0,
+    name: "the first live turn after an empty replay and an outage has a waiting top",
+    outcome: "live turn",
+    pageSize: MAX_TURNS,
+    waitingTop: true,
+  },
+] as const;
+
+function start(pageable: boolean, pageSize: number, count: number): State {
+  return { host: { count, epoch: 1, pageable, pageSize, ringStart: 0 }, mount: freshMount };
+}
+
+function newRun(trace: string[]): Run {
+  return {
+    coverage: new Set<string>(),
+    fail: (reason) => {
+      throw new Error(`${reason}\n${trace.map((event, i) => `${i + 1}. ${event}`).join("\n")}`);
+    },
+  };
+}
+
+function inspect(state: State, run: Run): Controls | undefined {
+  if (state.mount === undefined) return;
+  const view = controls(state.mount);
+  const failure = oracle(state, view);
+  if (failure !== undefined) run.fail(failure);
+  return view;
+}
+
+for (const witness of witnesses) {
+  test(witness.name, () => {
+    const trace: string[] = [];
+    const run = newRun(trace);
+    let state = start(true, witness.pageSize, "initialTurns" in witness ? witness.initialTurns : 2);
+    let view = inspect(state, run);
+    for (const event of witness.events.split(",")) {
+      trace.push(event);
+      const action = [...actions(state, view)].find((candidate) => actionName(candidate) === event);
+      if (action === undefined) return run.fail(`witness event not enabled: ${event}`);
+      state = step(state, action, view, run);
+      view = inspect(state, run);
+      if ("waitingBefore" in witness && event === "write") {
+        expect(view?.gaps).toContainEqual({ id: witness.waitingBefore, kind: "waiting" });
+      }
+    }
+    if ("waitingTop" in witness) expect(view?.top).toEqual({ disabled: true, kind: "waiting" });
+    expect(run.coverage).toContain(witness.outcome);
+  });
+}
+
+// Exact product-state reuse only: include all reducer data (including Sets), independent host
+// and wire facts, and remaining depth. Prefixes matching a witness are always expanded.
+function key(state: State, remaining: number): string {
+  return JSON.stringify([remaining, state], (_key, value: unknown) =>
+    value instanceof Set ? [...value] : value
   );
-});
+}
+
+for (const [pageable, pageSize, count] of [
+  [true, 1, 2],
+  [true, MAX_TURNS, 2],
+  [true, MAX_TURNS, 0],
+  [false, 1, 2],
+  [false, 1, 0],
+] as const) {
+  test(`exhaustive history up to ${MAX_EVENTS} events (pageable=${pageable}, page size=${pageSize}, initial turns=${count})`, () => {
+    const trace: string[] = [];
+    const run = newRun(trace);
+    const { coverage } = run;
+    const reached = new Set<string>();
+    const seen = new Set<string>();
+    const required = pageable
+      ? witnesses
+          .filter(
+            (witness) =>
+              witness.pageSize === pageSize &&
+              ("initialTurns" in witness ? witness.initialTurns : 2) === count
+          )
+          .map(({ name, events }) => ({ name, path: events.split(",") }))
+      : [];
+    function walk(state: State, remaining: number, candidates: typeof required): void {
+      const view = inspect(state, run);
+      if (remaining === 0) return;
+      if (candidates.length === 0) {
+        const id = key(state, remaining);
+        if (seen.has(id)) return;
+        seen.add(id);
+      }
+      for (const action of actions(state, view)) {
+        const event = actionName(action);
+        const next =
+          candidates.length === 0
+            ? candidates
+            : candidates.filter(({ path }) => path[trace.length] === event);
+        trace.push(event);
+        const updated = step(state, action, view, run);
+        for (const witness of next) {
+          if (witness.path.length === trace.length) reached.add(witness.name);
+        }
+        walk(updated, remaining - 1, next);
+        trace.pop();
+      }
+    }
+    walk(start(pageable, pageSize, count), MAX_EVENTS, required);
+    expect([...reached].sort()).toEqual(required.map(({ name }) => name).sort());
+    expect(coverage).toContain(pageable ? "nonempty cursor" : "nonempty absent");
+    expect(coverage).toContain(pageable ? "nonempty null" : "empty absent");
+    expect(coverage).toContain("no replay");
+    expect(coverage).toContain("sleep/wake");
+    expect(coverage).toContain("offline turn");
+    expect(coverage).toContain("live turn");
+    expect(coverage).toContain("outage without offline turns");
+    if (pageable && count === 0) expect(coverage).toContain("empty null");
+    if (pageable && count === 2 && pageSize === MAX_TURNS) {
+      expect(coverage).toContain("auto proved adjacency");
+    }
+    if (pageable && count === 2 && pageSize === 1) {
+      expect(coverage).toContain("empty cursor");
+      expect(coverage).toContain("restart restored");
+      expect(coverage).toContain("restart empty");
+      expect(coverage).toContain("expired request answered by fresh host");
+      for (const control of ["top", "inline"]) {
+        for (const outcome of ["page", "duplicate", "transient", "expired"]) {
+          expect(coverage).toContain(`press ${control} ${outcome}`);
+        }
+      }
+      expect(coverage).toContain("auto inline page");
+      expect(coverage).toContain("auto inline transient");
+    }
+  });
+}

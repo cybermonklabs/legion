@@ -456,7 +456,7 @@ test("a replay reaching the first turn retires an established top", () => {
 test.each([
   { earlier: undefined, name: "at the start" },
   { earlier: "new before t3", name: "with more pages" },
-])("a duplicate-only top page $name shows an error rather than progress", ({ earlier }) => {
+])("a duplicate-only top page $name follows the host's continuation", ({ earlier }) => {
   const initial = acceptHistoryReplay(
     empty,
     [turn(3), turn(4)],
@@ -482,24 +482,26 @@ test.each([
     2
   );
   expect(duplicates.conversation.messages).toBe(restored.conversation.messages);
-  const next = duplicates.history.top;
-  if (next.kind !== "error")
-    throw new Error("expected a visible error after a duplicate-only page");
-  expect(next.before).toBe(earlier ?? "restored tail");
   const live = applyFrame(duplicates.conversation, turn(5));
   expect(anchorPendingGap(duplicates.history, live).gaps).toEqual([]);
-
-  if (earlier !== undefined) {
-    const filled = acceptHistoryPage(
-      duplicates,
-      { cursor: next, kind: "top" },
-      [turn(1), turn(2)],
-      undefined,
-      2
-    );
-    expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
-    expect(filled.history.top).toEqual({ kind: "start" });
+  if (earlier === undefined) {
+    expect(historyTopControl(duplicates.history)).toBeUndefined();
+    return;
   }
+
+  const next = duplicates.history.top;
+  if (next.kind !== "error")
+    throw new Error("expected a visible error when a duplicate page has a continuation");
+  expect(next.before).toBe(earlier);
+  const filled = acceptHistoryPage(
+    duplicates,
+    { cursor: next, kind: "top" },
+    [turn(1), turn(2)],
+    undefined,
+    2
+  );
+  expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
+  expect(filled.history.top).toEqual({ kind: "start" });
 });
 
 test("a repeated empty replay does not rewind a walk that has started recovering the tail", () => {
@@ -886,7 +888,14 @@ test("a refreshed inline walk preserves gaps when its tail page is newer than bo
 });
 
 test("an expired top still requests replay with a pending gap and accepts proof of the start", () => {
-  const initial = acceptHistoryReplay(empty, [turn(5), turn(6)], "old before t5", 1, true, undefined);
+  const initial = acceptHistoryReplay(
+    empty,
+    [turn(5), turn(6)],
+    "old before t5",
+    1,
+    true,
+    undefined
+  );
   const pending = acceptHistoryReplay(initial, [], undefined, 2, true, undefined);
   expect(pending.history.pendingGap).toMatchObject({ older: { id: "t6" } });
   const expired = rejectHistoryPage(pending.history, readAtTop(pending.history), true, 2);

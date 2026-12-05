@@ -57,7 +57,7 @@ export type EarlierTurns =
     };
 
 export type GapControl =
-  | { kind: "unavailable"; readonly beforeMessageId: string }
+  | { kind: "unavailable" | "waiting"; readonly beforeMessageId: string }
   | {
       kind: "gap";
       /** The stream ID of the first turn on the newer side of the gap. */
@@ -296,7 +296,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (scope.live.state().state !== "reconnecting") return;
       stopRead();
       update((previous) => {
-        const history = pauseHistory(previous);
+        const history = pauseHistory(previous, true);
         return history === previous.history ? previous : { ...previous, history };
       });
     });
@@ -409,14 +409,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     for (const gap of history.gaps) {
       const beforeMessageId = gap.newer.id;
       controls.push(
-        gap.kind === "unavailable"
-          ? { beforeMessageId, kind: "unavailable" }
+        gap.kind !== "gap"
+          ? { beforeMessageId, kind: gap.kind }
           : { beforeMessageId, disabled, error: gap.error, kind: "gap", load: () => loadGap(gap) }
       );
     }
     return controls;
   }, [disabled, history.gaps, loadGap]);
-  const target = historyTopControl(history, replays === 0 && heard.conversation.messages.length > 0);
+  const target = historyTopControl(history, heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
       ? {
