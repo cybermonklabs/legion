@@ -474,15 +474,11 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			// A gone process does not heartbeat back into Live: its heartbeat ticks on a clock
-			// nothing moves. A live one's ticks on the real clock every HeartbeatInterval, which no
-			// run reaches, so it beats in none: the stamp its registration wrote keeps it live by
-			// the database's now() for LiveWindow, past any run.
-			var peerClock clock.Clock
-			if c.stale {
-				peerClock = clocktest.New(time.Now())
-			}
-			peer := mustRegisterHolding(t, database, "c1", c.peer, peerClock)
+			// Neither peer beats during the run: each one's heartbeat ticks on the real clock every
+			// HeartbeatInterval, which no run reaches. So the stamp a live peer's registration wrote
+			// keeps it live by the database's now() for LiveWindow, past any run, and a gone peer,
+			// its stamp aged past LiveWindow, does not heartbeat back into Live.
+			peer := mustRegister(t, database, "c1", c.peer)
 			if c.stale {
 				ageHeartbeat(t, database, peer.ID, LiveWindow+time.Second)
 			}
@@ -690,9 +686,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 // step of LiveWindow would find the peer lapsed and admit the newcomer. So the test sets
 // LiveWindow to a day and HeartbeatInterval to six hours, which no run's step reaches. The last
 // reads judge the peer's row by its own last beat, so no real time the test takes after the
-// refusal moves their result. On the real clock, with LiveWindow shortened to a second, a runner
-// loaded beside other work stalled the peer's heartbeat past that second, and the newcomer was
-// admitted, as Register admits beside a peer that is not live (INFRA-7445).
+// refusal moves their result.
 func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T) {
 	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
 	// which every registration reads.
@@ -960,26 +954,25 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 // A live row's heartbeat stamps it and checks nothing: the keys were checked when the process
 // registered, and every process registered since checked its own against them. A peer that
 // disagrees, written past Register's check, refuses nothing while this process's row stays live.
+// Each beat judges the row by the database's now(), a real clock, so the test sets LiveWindow to a
+// day: a beat that came LiveWindow of real time after the one before would find the row lapsed,
+// and its rejoin would check the peer and be refused.
 func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
+	// Not parallel: it writes the package variables HeartbeatInterval and LiveWindow (setInterval),
+	// which every registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
+	setInterval(t, &LiveWindow, 24*time.Hour)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K1 K0")
 	underRegistryLock(t, database, func(tx pgx.Tx) { livePeer(t, tx, "K9") })
 
 	// Three heartbeats stamped after the peer was written.
 	last := heartbeatAt(t, database, registration.ID)
-	deadline := time.Now().Add(10 * time.Second)
-	for stamped := 0; stamped < 3; {
-		if time.Now().After(deadline) {
-			t.Fatalf("the live process's heartbeat stamped its row %d times in 10 s, want 3", stamped)
-		}
-		if at := heartbeatAt(t, database, registration.ID); at.After(last) {
-			last = at
-			stamped++
-		}
-		time.Sleep(10 * time.Millisecond)
+	for stamped := range 3 {
+		last = testwait.Until(t, fmt.Sprintf("beat %d after the peer was written to stamp the row", stamped+1), func() (time.Time, bool) {
+			at := heartbeatAt(t, database, registration.ID)
+			return at, at.After(last)
+		})
 	}
 	requireNotLost(t, registration, "a live process beside a disagreeing peer")
 }
