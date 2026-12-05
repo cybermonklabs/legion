@@ -408,8 +408,10 @@ function useAskCardMark(
 
 /**
  * The reads a card makes as it mounts through its form (`useAskAnswerForm`), which reads the
- * ask's thread, and its read mark (`useAskCardMark`), made by an element that draws nothing, for a
- * card whose page's code is still on its way (`features/conversation/ConversationTabReads.tsx`):
+ * ask's thread and the names in the line its writes are named by (`questionReads`, mounted here
+ * as the card mounts it), and its read mark (`useAskCardMark`), made by an element that draws
+ * nothing, for a card whose page's code is still on its way
+ * (`features/conversation/ConversationTabReads.tsx`, `features/margin/MarginCardReads.tsx`):
  * handed what that page hands the card, which takes the real writes and opens no change of
  * answer, it reads what the card reads that way, under the same keys, so the card mounted later
  * finds each answered or still out and sends none of its own.
@@ -419,7 +421,7 @@ export function AskCardReads({
   initialThread,
   initialThreadUpdatedAt,
   markRead = false,
-}: Pick<AskCardProps, "ask" | "initialThread" | "initialThreadUpdatedAt" | "markRead">): null {
+}: Pick<AskCardProps, "ask" | "initialThread" | "initialThreadUpdatedAt" | "markRead">): ReactNode {
   const form = useAskAnswerForm({
     answer: answerAsk,
     ask,
@@ -429,5 +431,5 @@ export function AskCardReads({
     initialThreadUpdatedAt,
   });
   useAskCardMark(form, markRead);
-  return null;
+  return form.questionReads;
 }

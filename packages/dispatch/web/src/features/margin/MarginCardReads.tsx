@@ -1,34 +1,31 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
-import { inboxQuery, listOwnerOf, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
+import { inboxQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { getAskThread } from "../ask-body/ask-writes";
+import { AskCardReads } from "../inbox/AskCard";
 import { askSubscribersQuery } from "../inbox/AskRecipients";
-import { useQuestionLabel } from "../inbox/question-label";
-import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { PostPreviewNames } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
 import { useMargin } from "./margin-context";
 import {
-  composerOwner,
   drawsRootPreview,
   listsDocument,
+  marginListOwner,
   marginThreads,
+  NO_HOLDS,
   needsYouAsks,
   ownerAsksOn,
   threadResolved,
   useMarginArtifact,
   useMarginOwner,
+  useMarginRoutes,
 } from "./margin-lists";
 import type { ThreadComment } from "./useMarginItems";
 import { useMarginLayout } from "./useMarginLayout";
-
-/** No thread's reply holds a send placed before the margin first draws its list. */
-const NO_HOLDS: ReadonlyMap<string, boolean> = new Map();
 
 /**
  * The reads the margin's cards make as they mount, started while the margin's own code is still
@@ -50,10 +47,11 @@ const NO_HOLDS: ReadonlyMap<string, boolean> = new Map();
  */
 export function MarginCardReads({ collapsed }: { collapsed?: boolean }): ReactNode {
   const { railShown, sheetShown } = useMarginLayout({ collapsed });
-  const owner = useMarginOwner();
-  const { artifact } = useMarginArtifact(owner);
+  const routes = useMarginRoutes();
+  const owner = useMarginOwner(routes);
+  const { artifact } = useMarginArtifact(owner, routes);
   const { blockFilterId } = useMargin();
-  const listOwner = owner === undefined ? undefined : listOwnerOf(composerOwner(owner));
+  const listOwner = marginListOwner(owner);
   const inbox = useQuery({ ...inboxQuery(), enabled: false }).data;
   const asks = useQuery({ ...ownerAsksQuery(listOwner), enabled: false }).data;
   const comments = useQuery({ ...ownerCommentsQuery(listOwner), enabled: false });
@@ -84,20 +82,19 @@ export function MarginCardReads({ collapsed }: { collapsed?: boolean }): ReactNo
   );
 }
 
-/** What the margin's card of an open ask reads as it mounts (`MarginAskCard`, `AskCard`): the
- *  ask's thread (`useAskThreadRead`, through `useAskAnswerForm`), the line its writes are named by
- *  (`useQuestionLabel`), the subscribers its recipients count (`askSubscribersQuery`), and the
+/** What the margin's card of an open ask reads as it mounts (`MarginAskCard`, `AskCard`): what
+ *  its form and its read mark read (`AskCardReads`, the mark on, as the margin's card has it),
+ *  which is the ask's thread, the line its writes are named by and, once the thread has a reply,
+ *  the owner's unread set; the subscribers its recipients count (`askSubscribersQuery`); and the
  *  names of what its question and its options cite, drawn by `AskBody` and `AskOptionRow`. The
  *  form's own Other option cites nothing. */
 function OpenAskCardReads({ ask }: { ask: AskWithTrees }): ReactNode {
-  useAskThreadRead({ ask, getAskThread });
   const human = useIsHuman();
   useQuery(askSubscribersQuery(ask, human));
-  const question = useQuestionLabel(ask);
   const source = textSourceOf("ask", ask.id, ask.issue_key);
   return (
     <>
-      {question.reads}
+      <AskCardReads ask={ask} markRead />
       <MarkdownBodyNames markdown={ask.question} source={source} tree={ask.question_tree} />
       {(ask.options ?? []).map((option) => (
         <Fragment key={option.label}>

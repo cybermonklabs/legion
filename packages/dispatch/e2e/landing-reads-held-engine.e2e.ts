@@ -22,14 +22,14 @@
  * load on a slow link. A reply that writes the bare key (`It is CORE-1.`, as the landing row's
  * do) drew in two waves in the same pod with the chunk held, so the replies here cite the spec.
  *
- * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are: a GET whose path
- * begins `/api/` or `/auth/`; a wave is a group of reads none of which starts after the first
- * response of that group arrives. Each landing's window runs from the navigation until every
- * locator its `content` names is visible: the reply's link to the cited spec drawn with the
- * issue's title, or the document's first block beside each margin item drawn with the names the
- * names read gives it.
+ * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
+ * (`e2e/landing-waves.ts`): a GET whose path begins `/api/` or `/auth/`; a wave is a group of
+ * reads none of which starts after the first response of that group arrives. Each landing's
+ * window runs from the navigation until every locator its `content` names is visible: the reply's
+ * link to the cited spec drawn with the issue's title, or the document's first block beside each
+ * margin item drawn with the names the names read gives it.
  */
-import type { Locator, Page, Request } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import type { Message } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
@@ -45,18 +45,15 @@ import {
   createProjectDocument,
   replyToMessageDelivery,
 } from "./api";
-import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
 import { asSession, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { namedInMargin, type Read, recordReads, WAVE_BOUND, wavesOf } from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 /** How long the Markdown engine's chunk is held after the page asks for it. */
 const ENGINE_HOLD_MS = 400;
-
-/** The bound R9 of dispatch://INFRA-6276 sets on every landing. */
-const WAVE_BOUND = 2;
 
 /** The pages this row drives, in its order. The assertion names the same list, so a landing
  *  dropped from the row fails it rather than quietly shrinking what it covers. */
@@ -68,62 +65,12 @@ const PAGES = [
   "document page holding an ask, a comment and Referenced by rows",
 ] as const;
 
-interface Read {
-  readonly path: string;
-  respondedAt: number;
-  readonly startedAt: number;
-}
-
 interface Landing {
   readonly address: string;
   /** What must be on the screen before the window closes; the window closes once all are. */
   readonly content: (page: Page) => readonly Locator[];
   readonly name: (typeof PAGES)[number];
   readonly reader: string;
-}
-
-/** Every read the page sends, timed from `from`, as `e2e/landing-reads.e2e.ts` records them. */
-function recordReads(page: Page, from: number): Read[] {
-  const reads: Read[] = [];
-  const pending = new Map<Request, Read>();
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (request.method() !== "GET") return;
-    if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/auth/")) return;
-    const read = {
-      path: url.pathname + url.search,
-      respondedAt: Number.POSITIVE_INFINITY,
-      startedAt: performance.now() - from,
-    };
-    reads.push(read);
-    pending.set(request, read);
-  });
-  page.on("response", (response) => {
-    const read = pending.get(response.request());
-    if (read === undefined) return;
-    read.respondedAt = performance.now() - from;
-    pending.delete(response.request());
-  });
-  return reads;
-}
-
-/** The waves of `reads`, by the rule of `wavesOf` in `e2e/landing-reads.e2e.ts`. */
-function wavesOf(reads: readonly Read[]): Read[][] {
-  const ordered = [...reads].sort((left, right) => left.startedAt - right.startedAt);
-  const waves: Read[][] = [];
-  let wave: Read[] = [];
-  let firstAnswer = Number.POSITIVE_INFINITY;
-  for (const read of ordered) {
-    if (wave.length > 0 && read.startedAt >= firstAnswer) {
-      waves.push(wave);
-      wave = [];
-      firstAnswer = Number.POSITIVE_INFINITY;
-    }
-    wave.push(read);
-    firstAnswer = Math.min(firstAnswer, read.respondedAt);
-  }
-  if (wave.length > 0) waves.push(wave);
-  return waves;
 }
 
 function waterfall(waves: readonly Read[][]): string {
@@ -157,15 +104,6 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
     inboxPane(page)
       .locator(`[data-inbox-thread-turn="${reply}"]`)
       .locator(`a[href="${spec}"]`, { hasText: cited.title });
-  // A margin item of the document page, beside the document's first block, with the cited issue
-  // named in it (the landing row's `documentWith` and `namedIssue`).
-  const namedInMargin = (page: Page, item: string): Locator =>
-    page
-      .locator("body")
-      .filter({ has: documentEditor(page).locator("[data-block-id]") })
-      .getByTestId("margin-sheet")
-      .locator(`[data-margin-item="${item}"]`)
-      .getByRole("link", { exact: true, name: citedName });
 
   const commentRoot = await createComment(
     host.key,
@@ -259,7 +197,7 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
     },
     {
       address: `/projects/HELD/documents/${remarks.artifact.slug}`,
-      content: (page) => [namedInMargin(page, remark.id)],
+      content: (page) => [namedInMargin(page, remark.id, citedName)],
       name: "document page holding a comment that cites an issue",
       reader: "alice",
     },
@@ -269,8 +207,8 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
       // both spokes drawn with their filenames, which the names read gives the addresses the
       // row's words cite; until it answers each link stands as the address written.
       content: (page) => [
-        namedInMargin(page, hubAsk.id),
-        namedInMargin(page, hubComment.id),
+        namedInMargin(page, hubAsk.id, citedName),
+        namedInMargin(page, hubComment.id, citedName),
         ...spokes.map((spoke) =>
           page.locator(`a[data-dispatch-ref="dispatch://HELD/artifact/${spoke.artifact.slug}"]`, {
             hasText: new RegExp(`^${spoke.artifact.slug.replace(/-md$/, "")}\\.md$`),

@@ -33,8 +33,6 @@
  * prints the ask card's thread read with its start after the landing's answer - the gap the race
  * control of check `3376056c` records - and the cited issue's summary as carried by the landing.
  */
-import type { Locator, Page } from "@playwright/test";
-
 import {
   createArtifactAsk,
   createArtifactComment,
@@ -43,18 +41,23 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
-import { documentEditor } from "./editor";
 import { asSession } from "./inbox-threads";
-import { type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
+import { isLanding } from "./landing";
+import {
+  namedInMargin,
+  type Read,
+  recordReads,
+  stamp,
+  WAVE_BOUND,
+  waterfall,
+  wavesOf,
+} from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 /** How long after the landing's answer the margin's chunk is held. */
 const MARGIN_HOLD_MS = 400;
-
-/** The bound R9 of dispatch://INFRA-6276 sets on every landing. */
-const WAVE_BOUND = 2;
 
 /** The page this row drives. */
 const PAGE = "document page holding an ask, a comment and Referenced by rows";
@@ -113,14 +116,6 @@ test("a document page whose margin's chunk comes after the landing draws in at m
   // both: the landing carries it (`page.document.cited`) and the page's one name lookup takes it
   // from there, so no card reads it.
   const carriedReads = [`/api/v1/issues/${cited.key}/summary`];
-  // A margin item beside the document's first block, with the cited issue named in it.
-  const namedInMargin = (page: Page, item: string): Locator =>
-    page
-      .locator("body")
-      .filter({ has: documentEditor(page).locator("[data-block-id]") })
-      .getByTestId("margin-sheet")
-      .locator(`[data-margin-item="${item}"]`)
-      .getByRole("link", { exact: true, name: citedName });
 
   const context = await asUser(browser, "alice");
   const faults: string[] = [];
@@ -141,7 +136,7 @@ test("a document page whose margin's chunk comes after the landing draws in at m
     });
     const page = await context.newPage();
     page.on("response", (response) => {
-      if (new URL(response.url()).pathname === "/api/v1/landing") {
+      if (isLanding(new URL(response.url()))) {
         landed.resolve(performance.now() - from);
       }
     });
@@ -153,8 +148,8 @@ test("a document page whose margin's chunk comes after the landing draws in at m
     // gives the addresses the row's words cite; until it answers each link stands as the address
     // written.
     for (const shown of [
-      namedInMargin(page, hubAsk.id),
-      namedInMargin(page, hubComment.id),
+      namedInMargin(page, hubAsk.id, citedName),
+      namedInMargin(page, hubComment.id, citedName),
       ...spokes.map((spoke) =>
         page.locator(
           `a[data-dispatch-ref="dispatch://${PROJECT}/artifact/${spoke.artifact.slug}"]`,
@@ -177,7 +172,7 @@ test("a document page whose margin's chunk comes after the landing draws in at m
         return `  card read  GET ${path}  never sent`;
       }
       return (
-        `  card read  GET ${path}  started ${(read.startedAt - landingAnswered).toFixed(1)} ms ` +
+        `  card read  GET ${path}  started ${stamp(read.startedAt - landingAnswered)} ` +
         "after the landing answered"
       );
     });
@@ -192,7 +187,7 @@ test("a document page whose margin's chunk comes after the landing draws in at m
       );
       return (
         `  carried    GET ${path}  by the landing (page.document.cited), yet sent ` +
-        `${(read.startedAt - landingAnswered).toFixed(1)} ms after the landing answered`
+        `${stamp(read.startedAt - landingAnswered)} after the landing answered`
       );
     });
     if (margin.asked === undefined) {

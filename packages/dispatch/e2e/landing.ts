@@ -139,10 +139,10 @@ export function issuePageWithout(
       if (document !== null) {
         document[part.slice(DOCUMENT_PART.length) as keyof LandingIssueDocument] = null;
       }
-    } else if (leftOut(part as IssuePageMember)) {
-      delete issue[part as keyof typeof LEFT_OUT];
     } else {
-      issue[part as NullableMember] = null;
+      const member = part as IssuePageMember;
+      if (leftOut(member)) delete issue[member];
+      else issue[member] = null;
     }
   }
   return { ...answer, page: { ...answer.page, issue: { ...issue, document } } };

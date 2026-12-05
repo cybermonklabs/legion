@@ -44,7 +44,7 @@ import { baseUrl } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { isLanding } from "./landing";
 import { type Landing, landingsOf, openLanding, PAGES, seedWorld } from "./landing-reads-seed";
-import { type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
+import { isServerPath, type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
 import {
   type Browser,
   type BrowserContext,
@@ -119,12 +119,6 @@ async function entryOf(browser: Browser, origin: string): Promise<Entry> {
  *  the entry does not name. The hold and the quiet both read it, so they agree on what is held. */
 function isLazyChunk(pathname: string, entry: Entry): boolean {
   return pathname.startsWith("/assets/") && pathname.endsWith(".js") && !entry.paths.has(pathname);
-}
-
-/** Whether `pathname` is the server's: under `/api/` or `/auth/`, the prefixes a read is a GET
- *  of. The route of `holdWrites` and `isWrite` both read it, so the route sees every write. */
-function isServerPath(pathname: string): boolean {
-  return pathname.startsWith("/api/") || pathname.startsWith("/auth/");
 }
 
 /** Whether `request` is a write: a request to the server that is no GET. */
@@ -339,9 +333,9 @@ interface FreeLoad {
 /** Loads `landing` with every chunk free and records what it sends. */
 async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
   const { context, tab } = await openLanding(browser, landing, { withHold: false });
-  let held: HeldWrites | undefined;
+  let holding: HeldWrites | undefined;
   try {
-    held = await holdWrites(context);
+    holding = await holdWrites(context);
     const network = watchQuiet(context, isWrite);
     const from = performance.now();
     const reads = recordReads(tab, from);
@@ -355,12 +349,12 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
     // that came after the close comes after every read of the window started, so it cuts no wave.
     const waves = wavesOf(reads.filter((read) => read.startedAt <= until)).slice(0, 2);
     const sent = [...reads];
-    const unrefused = await held.close(tab);
-    return { quiet, sent, unrefused, waves, writes: [...held.writes] };
+    const unrefused = await holding.close(tab);
+    return { quiet, sent, unrefused, waves, writes: [...holding.writes] };
   } finally {
     // The hold closes the context once no write can get through (`holdWrites`); it answers the
     // same here where the load closed it above.
-    await (held === undefined ? context.close() : held.close(tab));
+    await (holding === undefined ? context.close() : holding.close(tab));
   }
 }
 
@@ -421,7 +415,7 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
     // Nothing the page asks for has started for `QUIET_MS`, so these are every read it sent
     // before any chunk came, and no read its chunks start is among them.
     const sent = [...reads];
-    const held = [...chunks];
+    const heldChunks = [...chunks];
     const releasedAt = performance.now() - from;
     release.resolve();
     await expect(
@@ -430,7 +424,7 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
     ).toBeVisible();
     const unrefused = await holding.close(tab);
     return {
-      chunks: held,
+      chunks: heldChunks,
       landedAt,
       quiet,
       releasedAt,

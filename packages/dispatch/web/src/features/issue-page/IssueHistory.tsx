@@ -13,6 +13,7 @@ import {
   issueMessagesQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueUnreadBoundaryQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
 } from "../../api/queries";
@@ -39,7 +40,7 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
+import { historyLogKey } from "./history-log";
 import {
   addressedPlace,
   buildHistory,

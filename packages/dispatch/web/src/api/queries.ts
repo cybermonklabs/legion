@@ -409,7 +409,10 @@ export const handoffsQuery = (key: string) =>
 /** The first event of one issue's log after `lastReadSeq`, the reader's read mark
  *  (`GET /api/v1/issues/{key}/events?after=&limit=1`): the moment the reader's unread starts,
  *  which the Conversation marks its unread conversations from
- *  (`features/conversation/ConversationTab.tsx`). */
+ *  (`features/conversation/ConversationTab.tsx`). The issue's history
+ *  (`features/issue-page/IssueHistory.tsx`) reads the same key, so the cache is shared: its time
+ *  tells whether a thread is new, since the history's filtered log leaves out the events that
+ *  write a post, and so the event of every thread's first turn. */
 export const issueUnreadBoundaryQuery = (key: string, lastReadSeq: number) =>
   queryOptions({
     queryKey: ["events", key, "unread-boundary", lastReadSeq],
@@ -483,6 +486,12 @@ function freshLiveText(client: QueryClient, artifactId: string): Promise<Artifac
   return client.fetchQuery({ ...liveTextQueryOptions(artifactId), staleTime: 0 });
 }
 
+/** The cache entry of the document's live text, found by its key's hash, as the cache files it
+ *  (the app sets no `queryKeyHashFn`), and not by a scan of the whole cache. */
+function liveTextEntry(client: QueryClient, artifactId: string): CacheEntry | undefined {
+  return client.getQueryCache().get(hashKey(liveTextQueryOptions(artifactId).queryKey));
+}
+
 /** Whether the editor's admission of `artifactId` may take `early` as its own read: at the
  *  address the read was started at, while the cache still holds the entry that read wrote - the
  *  entry a change of sign-in empties, and that nobody reading the text for the cache's whole
@@ -492,9 +501,7 @@ function takesEarlyAdmission(
   artifactId: string,
   early: EarlyAdmission
 ): boolean {
-  const entry = client
-    .getQueryCache()
-    .find({ exact: true, queryKey: liveTextQueryOptions(artifactId).queryKey });
+  const entry = liveTextEntry(client, artifactId);
   return (
     early.pathname === window.location.pathname &&
     entry !== undefined &&
@@ -520,9 +527,7 @@ export function startAdmissionRead(client: QueryClient, artifactId: string): voi
   read.catch(() => undefined);
   earlyAdmissions.set(artifactId, {
     pathname: window.location.pathname,
-    query: client
-      .getQueryCache()
-      .find({ exact: true, queryKey: liveTextQueryOptions(artifactId).queryKey }),
+    query: liveTextEntry(client, artifactId),
     read,
   });
 }
@@ -756,9 +761,11 @@ function heldReferenceTargets(
  *  names read, or the summary a landing seeded for it (`heldReferenceTargets`) - is answered from
  *  there, and only the rest are asked for, so a page whose landing carried every name it draws
  *  sends no names read at all (dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96,
- *  condition 2). The cache is read once the task that started the read is over: an event's
- *  refresh marks every read it reaches in one pass before any of them reads again
- *  (`refreshQueries`), so an answer the same event reaches is never taken as held.
+ *  condition 2). The cache is read after the code that started the read has run to its end: an
+ *  event's refresh (`refreshQueries`) marks and starts each read it reaches in turn, in one
+ *  synchronous loop, and the `await Promise.resolve()` at the query's start puts its read of the
+ *  cache past that loop, so an answer the same event reaches after this read has started is
+ *  marked already and never taken as held.
  *
  *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every
  *  address named in exactly one of them, so a page naming more references than one request

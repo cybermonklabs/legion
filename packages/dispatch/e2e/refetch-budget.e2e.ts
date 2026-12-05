@@ -439,7 +439,8 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
  *  (`tagTimedPolls`), whatever the message cites: its landing (`GET /api/v1/landing`) and its
  *  issue's first event past the reader's read mark and its newest. Of the 19 reads the page and
  *  its shell sent at `main`'s `ea1a15a6` besides the 50 summaries, the landing carries all but
- *  those two events, and it carries the 50 summaries too (`page.issue.cited`). */
+ *  those two events, and it carries the 50 summaries too (`page.issue.cited`). Measured at
+ *  `55c4807a`. */
 const COLD_LOAD_GETS = 3;
 
 /** GETs under `/api/` the citing page sends when the reader reaches it in the app from the
@@ -449,25 +450,27 @@ const COLD_LOAD_GETS = 3;
  *  without, its comments, messages, handoffs and subscribers, and its first event past the
  *  reader's read mark and its newest. The shell's reads, the reader's state and the project's
  *  architecture sources are the project's issues' own, which their landing carried, and are not
- *  read again. */
+ *  read again. Measured at `55c4807a`. */
 const IN_APP_LOAD_GETS = 59;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
-// summary its name is read from: one summary read of each cited issue, and as many reads as before
-// the mark. A cold load's landing now carries the summary of each issue the page's texts cite
+// summary its name is read from: one summary read of each cited issue, and none for its mark. A
+// cold load's landing now carries the summary of each issue the page's texts cite
 // (`page.issue.cited`, at most `landingCitedMax`, 64, in
 // `packages/envoy/internal/dispatch/api/landing_names.go`), so the claim is held where no landing
 // seeds the page: the page reached in the app from the project's issues, which cite none of the 50,
-// where each of its reads is its own route's. The cold load makes the same claim over the request
-// it now sends: no summary read at all, and its count. The two loads are two documents of one page,
-// one after the other, so one seed serves both and neither load's cache holds what the other read.
+// where each of its reads is its own route's, with its count of reads as measured
+// (`IN_APP_LOAD_GETS`). The cold load makes the same claim over the request it now sends: no
+// summary read at all, and its count (`COLD_LOAD_GETS`). The two loads are two documents of one
+// page, one after the other, so one seed serves both and neither load's cache holds what the other
+// read.
 // A tick of the credential list's or the agent registry's 15 s poll is no read of either load: the
 // page's clock is installed and the polls' reads tagged in each document, as the status writes row
 // does, so a load that takes past 15 s counts the same.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references twice - loaded cold, and reached
 // in the app from the project's issues, where each reference reads its target - each load waited
 // out to half a second of quiet traffic.
-test("first load: a page citing 50 issues, reached in the app, sends one summary read of each and as many reads as before the status mark; loaded cold, it sends none of the 50, which its landing carries", async ({
+test(`first load: a page citing 50 issues, reached in the app, sends one summary read of each, so the status mark adds no read, and ${IN_APP_LOAD_GETS} reads in all; loaded cold, it sends none of the 50, which its landing carries, and ${COLD_LOAD_GETS} reads in all`, async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);

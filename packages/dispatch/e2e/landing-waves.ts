@@ -1,12 +1,18 @@
 /**
- * The reads a cold landing sends and the waves they fall in, for the landing rows that measure a
- * page while they hold its chunks (`e2e/landing-reads-held-margin.e2e.ts`,
- * `e2e/landing-reads-held-chunks.e2e.ts`). What a READ and a WAVE are is what
- * `e2e/landing-reads.e2e.ts` says they are: a GET whose path begins `/api/` or `/auth/`; a wave is
- * a group of reads none of which starts after the first response of that group arrives. `wavesOf`
- * below is that row's rule, written once here for the rows that read it.
+ * The reads a cold landing sends and the waves they fall in, for every landing row: the landing
+ * row (`e2e/landing-reads.e2e.ts`) and the rows that measure a page while they hold its chunks
+ * (`e2e/landing-reads-arrived-chunks.e2e.ts`, `e2e/landing-reads-held-engine.e2e.ts`,
+ * `e2e/landing-reads-held-margin.e2e.ts`, `e2e/landing-reads-held-chunks.e2e.ts`). What a READ and
+ * a WAVE are is what `e2e/landing-reads.e2e.ts` says they are: a GET whose path begins `/api/` or
+ * `/auth/`; a wave is a group of reads none of which starts after the first response of that
+ * group arrives. `wavesOf` below is that rule, written once here for the rows that read it.
  */
-import type { Page, Request } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
+
+import { documentEditor } from "./editor";
+
+/** The bound R9 of dispatch://INFRA-6276 sets on every landing: at most this many waves. */
+export const WAVE_BOUND = 2;
 
 /** One read of the page, timed in milliseconds from the moment its row's window opened. */
 export interface Read {
@@ -19,6 +25,13 @@ export interface Read {
   readonly startedAt: number;
 }
 
+/** Whether `pathname` is the server's: under `/api/` or `/auth/`, the prefixes a read is a GET
+ *  of. `recordReads` reads it, and so does the route that holds a load's writes
+ *  (`e2e/landing-reads-held-chunks.e2e.ts`), so the route sees every write. */
+export function isServerPath(pathname: string): boolean {
+  return pathname.startsWith("/api/") || pathname.startsWith("/auth/");
+}
+
 /** Every read `page` sends from now on, timed from `from` (a `performance.now()` reading taken
  *  just before the navigation), each answered once its response arrives. */
 export function recordReads(page: Page, from: number): Read[] {
@@ -27,7 +40,7 @@ export function recordReads(page: Page, from: number): Read[] {
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET") return;
-    if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/auth/")) return;
+    if (!isServerPath(url.pathname)) return;
     const read = {
       path: url.pathname + url.search,
       pathname: url.pathname,
@@ -47,15 +60,25 @@ export function recordReads(page: Page, from: number): Read[] {
 }
 
 /**
- * Groups `reads` into waves. Walking the reads in start order, a wave collects reads while each
- * of them started before the earliest response the wave has seen so far; the first read that
- * starts at or after that response opens the next wave, since it is the first one that could have
- * been sent because of an answer.
+ * Groups `reads` into waves, and nothing more.
+ *
+ * Walking the reads in start order, a wave collects reads while each of them started before the
+ * earliest response the wave has seen so far; the first read that starts at or after that
+ * response opens the next wave, since it is the first one that could have been sent because of an
+ * answer. The earliest response of a wave only ever falls as the wave grows, and a read is only
+ * ever added while it starts before the earliest response so far, so every read of a wave did
+ * start before the wave's own first response - which is the property a wave is defined by.
+ *
+ * It is pure, and it is the only place the definition lives, so a reader can take the waterfall a
+ * row prints and redo the grouping with a pencil. It reads each read's two times alone, so each
+ * row hands it the reads as it records them.
  */
-export function wavesOf(reads: readonly Read[]): Read[][] {
+export function wavesOf<R extends Pick<Read, "respondedAt" | "startedAt">>(
+  reads: readonly R[]
+): R[][] {
   const ordered = [...reads].sort((left, right) => left.startedAt - right.startedAt);
-  const waves: Read[][] = [];
-  let wave: Read[] = [];
+  const waves: R[][] = [];
+  let wave: R[] = [];
   let firstAnswer = Number.POSITIVE_INFINITY;
   for (const read of ordered) {
     if (wave.length > 0 && read.startedAt >= firstAnswer) {
@@ -68,6 +91,18 @@ export function wavesOf(reads: readonly Read[]): Read[][] {
   }
   if (wave.length > 0) waves.push(wave);
   return waves;
+}
+
+/** A margin item of a document page, beside the document's first block, with `name` - the name
+ *  of the issue it cites - drawn as a link in it (the landing row's `documentWith` and
+ *  `namedIssue`). */
+export function namedInMargin(page: Page, item: string, name: string): Locator {
+  return page
+    .locator("body")
+    .filter({ has: documentEditor(page).locator("[data-block-id]") })
+    .getByTestId("margin-sheet")
+    .locator(`[data-margin-item="${item}"]`)
+    .getByRole("link", { exact: true, name });
 }
 
 /** A time as the waterfall prints it, in tenths of a millisecond. */

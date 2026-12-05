@@ -96,11 +96,12 @@ export function useMarginSheet(): MarginSheetModel {
   const queryClient = useQueryClient();
   const { hash, key: locationKey, pathname, search } = useLocation();
   // The owner's rule (`useMarginOwner`): today's page knows no address of the new page alone.
-  const { document: documentRoute, issue: issueRoute } = useMarginRoutes();
-  const owner = useMarginOwner();
+  const routes = useMarginRoutes();
+  const { document: documentRoute, issue: issueRoute } = routes;
+  const owner = useMarginOwner(routes);
   // The new issue page's Details, where the shell draws that page's frame; undefined elsewhere.
   const drawer = useMarginDrawer();
-  const { artifact: visibleArtifact, issue } = useMarginArtifact(owner);
+  const { artifact: visibleArtifact, issue } = useMarginArtifact(owner, routes);
   const queryItem = itemFromSearch(search);
   // In Details the item the address names, and whether the margin is its landing, are the new
   // page's rule (`MarginDrawer.page.routeItem`): an item stands beside the document the address

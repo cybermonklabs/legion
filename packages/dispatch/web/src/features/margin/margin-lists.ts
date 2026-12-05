@@ -3,14 +3,20 @@ import { useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueQuery, type ListOwner } from "../../api/queries";
+import { issueQuery, type ListOwner, listOwnerOf } from "../../api/queries";
 import type { Anchor, Ask, Comment } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import {
+  type IssueRoute,
+  type ProjectDocumentRoute,
+  parseIssuePath,
+  parseProjectPath,
+  unknownToShell,
+} from "../refs/page-routes";
 import type { MarginOwner, Thread, ThreadComment } from "./useMarginItems";
 
 /*
@@ -22,10 +28,18 @@ import type { MarginOwner, Thread, ThreadComment } from "./useMarginItems";
  * anything, so the margin's chunk keeps every card.
  */
 
-/** The addresses the margin reads its owner and its document from: an issue's, unless it is an
- *  address of the new issue page alone where the reader draws today's page, and a project
- *  document's. */
-export function useMarginRoutes() {
+/** The addresses the margin reads its owner and its document from. */
+export interface MarginRoutes {
+  /** A project document's, on that document's page. */
+  readonly document: ProjectDocumentRoute | undefined;
+  /** An issue's, unless it is an address of the new issue page alone where the reader draws
+   *  today's page. */
+  readonly issue: IssueRoute | undefined;
+}
+
+/** The margin's addresses on this route. Each caller reads them once and hands them to
+ *  `useMarginOwner` and `useMarginArtifact`. */
+export function useMarginRoutes(): MarginRoutes {
   const { pathname, search } = useLocation();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
   // so the margin has no owner there, as on `main` (`unknownToShell`).
@@ -37,8 +51,7 @@ export function useMarginRoutes() {
 
 /** The margin's owner, stable while the route and its artifact are: a fresh object here gave
  *  every `owner`-keyed memo, callback and effect in the margin a new identity each render. */
-export function useMarginOwner(): MarginOwner | undefined {
-  const { document, issue } = useMarginRoutes();
+export function useMarginOwner({ document, issue }: MarginRoutes): MarginOwner | undefined {
   const artifact = useProjectArtifact(document);
   const issueKey = issue?.key;
   const artifactId = artifact.data?.id;
@@ -63,10 +76,19 @@ export function composerOwner(owner: MarginOwner): Exclude<ComposerOwner, { kind
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
 }
 
+/** The margin's owner's lists - its comments, its asks - under the keys every other reader of
+ *  them reads them by: the issue's, or the project document's own. With no owner yet there is no
+ *  list to read. */
+export function marginListOwner(owner: MarginOwner | undefined): ListOwner | undefined {
+  return owner === undefined ? undefined : listOwnerOf(composerOwner(owner));
+}
+
 /** The document the margin stands beside: a project's document page's own, else the issue's
  *  artifact the address names, else the issue's spec; and the issue read it is taken from. */
-export function useMarginArtifact(owner: MarginOwner | undefined) {
-  const { document, issue: issueRoute } = useMarginRoutes();
+export function useMarginArtifact(
+  owner: MarginOwner | undefined,
+  { document, issue: issueRoute }: MarginRoutes
+) {
   const documentArtifact = useProjectArtifact(document);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
@@ -224,6 +246,10 @@ export function marginThreads(
 export function threadResolved(thread: Thread, placement: ReadonlyMap<string, boolean>): boolean {
   return placement.get(thread.key) ?? thread.resolved;
 }
+
+/** No thread's reply holds a send: the placement `threadResolved` reads before any hold begins,
+ *  and the one the margin's cards are read by before the margin first draws its list. */
+export const NO_HOLDS: ReadonlyMap<string, boolean> = new Map();
 
 /** Whether a collapsed thread card draws its root's words (`ThreadCard`): every root but a
  *  suggestion on an anchor that says nothing beyond it, whose card draws the diff alone. */

@@ -13,7 +13,7 @@ import {
   ownerSubscribersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { Ask, Comment } from "../../api/types";
+import type { Ask, AskRead, Comment } from "../../api/types";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
@@ -26,6 +26,7 @@ import {
   anchoredAsk,
   comment,
   DESKTOP_WIDTH,
+  emptyAskThread,
   issue,
   PHONE_WIDTH,
   stubViewport,
@@ -49,19 +50,13 @@ afterEach(() => {
   restoreViewport = () => {};
 });
 
-/** The ask's thread and each issue's summary, answered, so each read can be counted. */
-function answerCardReads() {
+/** The ask's thread, holding `replies`, and each issue's summary, answered, so each read can be
+ *  counted. */
+function answerCardReads(replies: AskRead["replies"] = []) {
   const getAsk = spyOn(api, "getAsk").mockImplementation(async (id: string) => ({
-    answers: [],
+    ...emptyAskThread,
     ask: { ...openAsk, id },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
+    replies,
   }));
   const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
     documents: [],
@@ -170,6 +165,39 @@ test.each([
     }
   }
 );
+
+// The margin's card of an open ask marks its thread read once the reader has seen its newest
+// reply, and so reads its owner's unread set as it mounts where the thread has one
+// (`AskCard`'s `useAskCardMark`). Drawn in the margin's place while the margin's code is on its
+// way, that read goes out then, beside the thread's, and does not wait for the margin's chunk.
+test("with the margin's code held, an open ask whose thread has a reply has its owner's unread set read", async () => {
+  const reply: Comment = {
+    ...comment,
+    anchor: null,
+    ask_id: openAsk.id,
+    created_at: "2026-09-10T00:00:00Z",
+    id: "reply-1",
+  };
+  const reads = answerCardReads([reply]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-09-10T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  try {
+    const view = drawn(landedClient([openAsk], []), {}, <MarginCardReads />);
+    await waitFor(() =>
+      expect(listMyReplies).toHaveBeenCalledWith({ issue: "CORE-1", limit: 200 })
+    );
+    expect(reads.getAsk).toHaveBeenCalledTimes(1);
+    view.unmount();
+  } finally {
+    reads.restore();
+    listMyReplies.mockRestore();
+  }
+});
 
 // Where the margin draws no card as it lands, nothing is read for one: a route with no margin, a
 // margin collapsed to its rail, the new issue page's Details, whose cards that page's fill draws,

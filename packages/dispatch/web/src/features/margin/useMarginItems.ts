@@ -5,7 +5,6 @@ import { api, type WriteBounds } from "../../api/client";
 import {
   inboxQuery,
   issueDecisionsQuery,
-  listOwnerOf,
   ownerCommentsQuery,
   userStateQuery,
 } from "../../api/queries";
@@ -32,9 +31,10 @@ import {
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import {
-  composerOwner,
   isInBlock,
+  marginListOwner,
   marginThreads,
+  NO_HOLDS,
   needsYouAsks,
   threadResolved,
 } from "./margin-lists";
@@ -219,7 +219,6 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
 }
 
 const NO_THREADS: ReadonlySet<string> = new Set();
-const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
 export function useMarginItems(
   owner: MarginOwner | undefined,
@@ -249,9 +248,9 @@ export function useMarginItems(
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   // The owner's lists - its comments here, its asks in `useAnsweredAsks` - under the keys every
-  // other reader of them reads them by: the issue's, or the project document's own. With no
-  // owner yet there is no list to read, and each read's `enabled` holds it.
-  const listOwner = owner === undefined ? undefined : listOwnerOf(composerOwner(owner));
+  // other reader of them reads them by (`marginListOwner`). With no owner yet there is no list to
+  // read, and each read's `enabled` holds it.
+  const listOwner = marginListOwner(owner);
   const commentsQuery = ownerCommentsQuery(listOwner);
   const commentsQueryKey = commentsQuery.queryKey;
   const asks = useQuery(inboxQuery());
@@ -352,7 +351,7 @@ export function useMarginItems(
   // Whether each held thread sits with the resolved ones: where it was when its hold began. Kept
   // across renders, and set during render (React's pattern for state derived from props), so the
   // render that first holds a thread already places it.
-  const [heldPlacement, setHeldPlacement] = useState(NO_PLACEMENTS);
+  const [heldPlacement, setHeldPlacement] = useState(NO_HOLDS);
   const placement = useMemo(() => {
     const next = new Map<string, boolean>();
     for (const thread of sortedThreads) {

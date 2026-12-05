@@ -630,25 +630,28 @@ test("a document and an inbox landing seed the summaries of what their texts cit
     ],
     ["/", { inbox: { cited, dismissed: null, opened: null, opened_reads: null, threads } }],
   ];
-  for (const [address, page] of pages) {
-    const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing(page));
-    const client = dashboardClient();
-    try {
-      await client.fetchQuery({
-        ...whoAmIQuery(),
-        queryFn: ({ client: on }) => readLanding(on, address),
-      });
-      expect(await client.fetchQuery(issueSummaryQuery("CORE-2"))).toEqual(citedIssue);
-      expect(await client.fetchQuery(documentSummaryQuery("CORE", "rollout-md"))).toEqual(
-        citedDocument
-      );
-      expect(summaries.filter((read) => read.mock.calls.length > 0)).toEqual([]);
-    } finally {
-      getLanding.mockRestore();
-      client.clear();
+  try {
+    for (const [address, page] of pages) {
+      const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing(page));
+      const client = dashboardClient();
+      try {
+        await client.fetchQuery({
+          ...whoAmIQuery(),
+          queryFn: ({ client: on }) => readLanding(on, address),
+        });
+        expect(await client.fetchQuery(issueSummaryQuery("CORE-2"))).toEqual(citedIssue);
+        expect(await client.fetchQuery(documentSummaryQuery("CORE", "rollout-md"))).toEqual(
+          citedDocument
+        );
+        expect(summaries.filter((read) => read.mock.calls.length > 0)).toEqual([]);
+      } finally {
+        getLanding.mockRestore();
+        client.clear();
+      }
     }
+  } finally {
+    for (const read of summaries) read.mockRestore();
   }
-  for (const read of summaries) read.mockRestore();
 });
 
 /** The issue's plan, which a landing at its Plan tab carries as the tab's document. */

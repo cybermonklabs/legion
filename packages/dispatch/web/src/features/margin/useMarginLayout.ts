@@ -16,7 +16,6 @@ export interface MarginLayout {
   /** The new issue page's Details drawer, where the shell draws that page's frame; undefined on
    *  every other page, where the margin is the column it has always been. */
   drawer: MarginDrawer | undefined;
-  hasMargin: boolean;
   isCompactViewport: boolean;
   /** Whether the margin is collapsed to its rail. Collapsed, it stays mounted under the rail,
    *  hidden: an open composer's unsent draft is still there when the margin comes back. A drawer
@@ -54,7 +53,6 @@ export function useMarginLayout({
   return {
     columnShown: hasMargin && !collapsed,
     drawer,
-    hasMargin,
     isCompactViewport,
     railShown: desktopMargin && collapsed,
     sheetShown: drawer === undefined && (isCompactViewport || hasMargin),

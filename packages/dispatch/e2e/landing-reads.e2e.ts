@@ -25,8 +25,9 @@
  * reads that were all in flight together - every one of them started before any of them was
  * answered - are one wave, and the next wave opens at the first read that starts once the
  * current wave's earliest response has come back, because that read could have been waiting for
- * it. `wavesOf` below is that rule and nothing else, written as a pure function over the
- * (start, response) pairs so that a reader can check it against the printed waterfall by hand.
+ * it. `wavesOf` (`e2e/landing-waves.ts`, where every landing row reads it) is that rule and
+ * nothing else, written as a pure function over the (start, response) pairs so that a reader can
+ * check it against the printed waterfall by hand.
  * A page drawn from one wave asks for everything at once; a page drawn from five asks four
  * questions whose answers it already had the means to ask for.
  *
@@ -110,10 +111,8 @@ import {
   type Read,
   seedWorld,
 } from "./landing-reads-seed";
+import { WAVE_BOUND, wavesOf } from "./landing-waves";
 import { type Browser, expect, type Page, type Request, test } from "./test";
-
-/** The bound on every landing: at most this many waves. */
-const WAVE_BOUND = 2;
 
 /** The bound on every one of the landings: the reads the shell sends before the page's own
  *  data can start are one wave, never a chain of them. */
@@ -134,37 +133,6 @@ interface Measurement {
    *  and the path it was asked at, so the report names the chunk's file; undefined when it never
    *  was before the landing ended, and for a page that has none. */
   readonly routeChunk: { readonly at: number; readonly path: string } | undefined;
-}
-
-/**
- * Groups `reads` into waves - what a WAVE is, at the top of this file - and nothing more.
- *
- * Walking the reads in start order, a wave collects reads while each of them started before the
- * earliest response the wave has seen so far; the first read that starts at or after that
- * response opens the next wave, since it is the first one that could have been sent because of an
- * answer. The earliest response of a wave only ever falls as the wave grows, and a read is only
- * ever added while it starts before the earliest response so far, so every read of a wave did
- * start before the wave's own first response - which is the property a wave is defined by.
- *
- * It is pure, and it is the only place the definition lives, so a reader can take the waterfall
- * this row prints and redo the grouping with a pencil.
- */
-function wavesOf(reads: readonly Read[]): Read[][] {
-  const ordered = [...reads].sort((left, right) => left.startedAt - right.startedAt);
-  const waves: Read[][] = [];
-  let wave: Read[] = [];
-  let firstAnswer = Number.POSITIVE_INFINITY;
-  for (const read of ordered) {
-    if (wave.length > 0 && read.startedAt >= firstAnswer) {
-      waves.push(wave);
-      wave = [];
-      firstAnswer = Number.POSITIVE_INFINITY;
-    }
-    wave.push(read);
-    firstAnswer = Math.min(firstAnswer, read.respondedAt);
-  }
-  if (wave.length > 0) waves.push(wave);
-  return waves;
 }
 
 /**

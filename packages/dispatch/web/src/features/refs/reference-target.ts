@@ -70,19 +70,23 @@ import { referenceTargetKind } from "./target-id";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
 /**
- * The queries behind a `dispatch://` reference's target, shared by every surface that resolves
+ * The reads behind a `dispatch://` reference's target, shared by every surface that resolves
  * one: the inline `RefLink` inside a rendered body, the `Unfurl` card under a bare-reference
- * body, and the `RefPreview` hover card. One module, so they all draw from one fetch path and
- * one cache key per record.
+ * body, and the `RefPreview` hover card. They all draw from one fetch path and one cache key per
+ * record.
  *
  * A reference to an issue or a document reads what it shows through a summary read, never the
  * full issue: an issue and its documents share `issueSummaryQuery`, a project document has
- * `documentSummaryQuery`. A reference to a block of a document reads the block's graph read
- * (`blockQuery`), which carries the block's text. A page can link a hundred of them, so a healthy
- * summary or block read is fetched again only by an event that can change it (`staleTime:
- * Infinity`); the event refresh rules name these keys. Only a read in error is fetched again on
- * window focus (`refetchFailedOnFocus`). An ask, comment or message reference reads its own
- * record alone.
+ * `documentSummaryQuery`. A message or comment reference reads its own record alone
+ * (`messageQuery`, `commentQuery`). Those reads live in `api/queries.ts`, beside the landing
+ * seeds that write them. What stays here: the hooks every surface resolves a reference through,
+ * and the reference's other reads - a block's graph read (`blockQuery`), which carries the
+ * block's text, an ask's own record (`askQuery`), a document's text at a version or live
+ * (`artifactTextQuery`, the live one under `liveTextQueryOptions`'s key), a body's questions
+ * (`questionsQuery`), an agent's artifacts and a project's architecture. A page can link a
+ * hundred references, so a healthy summary or block read is fetched again only by an event that
+ * can change it (`staleTime: Infinity`); the event refresh rules name these keys. Only a read in
+ * error is fetched again on window focus (`refetchFailedOnFocus`).
  */
 
 /**
