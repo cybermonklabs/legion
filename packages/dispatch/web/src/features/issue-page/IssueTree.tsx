@@ -12,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
+import { containsWithPanels } from "../../components/panel-nesting";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -94,9 +95,9 @@ import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
  * `useTreeKeymap.ts`'s. A press on a row opens its body once the press is over, so nothing moves
  * under the pointer while it is held, and a press on another control of the page keeps the body
  * the focus opened drawn until that press has ended and its click has landed
- * (`useReleaseFocus`), so nothing moves under a press on that control either; the focus leaving
- * by Tab or a script lets the row go at once. A key that has nowhere to go says so at the row it
- * was pressed on, until the reader's next key or move.
+ * (`useReleaseFocus`), so nothing moves under a press on that control either. Focus leaving
+ * the tree and its owned panels by Tab or a script lets the row go at once. A key that has
+ * nowhere to go says so at the row it was pressed on, until the reader's next key or move.
  *
  * The page opens with the focus on the first open question that waits on the reader, its path
  * unfolded and its row in the viewport, whatever reads failed: the issue's own read brings its
@@ -228,8 +229,8 @@ export function IssueTree({
   rootRow: boolean;
 }): ReactNode {
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
-  // The row whose body the focus opened: the row that holds the focus, or the one a press on
-  // another control of the page took it from, until that press has ended (`useReleaseFocus`).
+  // The row whose body the focus opened: focus stays in the tree or its owned panels, or a
+  // press elsewhere keeps the row until that press ends (`useReleaseFocus`).
   const [focused, setFocused] = useState<string | undefined>(undefined);
   // Where the tree's one tab stop rests, which outlives the focus leaving it: Shift+Tab comes
   // back to the row the reader left, not to the first row.
@@ -486,8 +487,8 @@ export function IssueTree({
     ({ row }) =>
       body.current?.querySelector(rowSelectorOf(row))?.contains(document.activeElement) === true
   );
-  // The focus leaving the tree lets go of the row it left: its body, its focused look and its
-  // own placing on screen, the opening's row and what a key reported. By Tab or a script it goes
+  // Focus leaving the tree and its owned panels lets go of the row: its body, its focused look,
+  // its own placing on screen, the opening's row and what a key reported. By Tab or a script it goes
   // at once, and for a press on something else of the page once that press has ended and its
   // click has landed (`useReleaseFocus`, which keeps them while a row is being edited, until the
   // editing ends with the focus out of the tree, and through a press outside the tree, so nothing
@@ -1605,15 +1606,19 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * look, what a key reported at it and its own placing on screen go together, since nothing is
  * open at a row the reader has left, and a report lasts until the next key, which Tab is.
  *
+ * An open panel whose anchor is in the tree, and that panel's registered descendants, still
+ * belong to the tree (`containsWithPanels`). Their focus keeps the row and its facts. Escape
+ * remains the panel's own, so its trigger stays mounted for the panel to return the focus to.
+ *
  * The focus leaving it for a press on something else of the page lets go of the row one task
  * after that press ends, once its click has landed. A press focuses what it lands on as it goes
  * down, before the press ends: the body closing then shortened the page under the pointer, a
  * control below the row rose by the body's height, and the click that ends the press landed on
  * something else or on nothing, so the control never fired. A press that leaves the focus on no
  * control is such a leave too: Safari focuses no button a press lands on. The press ends as the
- * tree's own press does (`press-focus.ts`'s `trackPress`). Escape anywhere on the page lets go
- * of the row at once while a press keeps it, and the focus back in the tree by the time the
- * press has ended keeps it.
+ * tree's own press does (`press-focus.ts`'s `trackPress`). Escape outside the tree and its panels
+ * lets go of the row at once while a press keeps it. Focus back in the tree or its panels by
+ * the time the press ends keeps it.
  *
  * A row the reader is editing in keeps its body (`editing`): the document's editor moves into
  * it, which drops the focus for a frame as it leaves the page, and that is no reader leaving the
@@ -1621,13 +1626,13 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * Tab, or by a press once it is over (`useNodeEditing.ts`) - is them gone, and lets go of the row
  * then, as a blur to where the focus is would have.
  *
- * The panel goes back to the issue's own facts whenever the focus leaves the tree, except for
- * Details, or the control that opens it: Details is where a reader reads the node's facts, and
- * the next row focused replaces them. Nor does it while the focus is in the box at the page's
- * foot (`FOOT_BOX`), which Tab reaches from a row before Details where Details stands beside the
- * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
- * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
- * else but the tree, whose row the focus comes back to sets its own facts.
+ * The panel goes back to the issue's own facts whenever the focus leaves the tree and its own
+ * panels, except for Details, or the control that opens it: Details is where a reader reads
+ * the node's facts, and the next row focused replaces them. Nor does it while the focus is in
+ * the box at the page's foot (`FOOT_BOX`). Tab reaches it from a row before Details where
+ * Details stands beside the outline, so its controls for the row stay reachable by Tab
+ * (decision 570). Focus leaving the box follows the same rule: Details keeps the facts,
+ * anywhere else releases them, and a row the focus returns to sets its own facts.
  */
 export function useReleaseFocus({
   editing,
@@ -1640,11 +1645,15 @@ export function useReleaseFocus({
   readonly onLeave: () => void;
 }): (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void {
   const setFocusedNode = useSetFocusedNode();
-  // The tree the focus left while a press was under way, whose row that keeps until the task
-  // after the press ends, and the latest `onLeave`, which that task calls, or an Escape anywhere
-  // on the page before it. The Escape is read in the capture phase, so a handler that answers
-  // the key and stops it - a menu closing, a dialog closing - still lets the row go.
-  const left = useRef<HTMLElement | null>(null);
+  // A physical departure from the tree: into an owned panel, which keeps both row and facts,
+  // or outside during a press, whose end releases only the row because the blur read its facts.
+  // Keep the panel departure until focus returns or leaves. Pointer dismissal can remove the
+  // focused portal without another blur, so the press's end must still read that departure.
+  const left = useRef<{
+    readonly tree: HTMLElement;
+    readonly reason: "panel" | "press";
+  } | null>(null);
+  // The latest callback, read by native focus events and the task after a press ends.
   const leave = useRef(onLeave);
   leave.current = onLeave;
   // The tree a blur left while a row of it was being edited, which let go of nothing then: the
@@ -1657,32 +1666,12 @@ export function useReleaseFocus({
   // The watch on the box at the page's foot while the focus the tree let go of is in it, which
   // ends as the focus leaves the box, as the tree lets go of another row, or as the tree goes.
   const inBox = useRef<AbortController | undefined>(undefined);
-  useEffect(() => {
-    // Lets go of the row a press kept, unless the focus has come back to its tree, whose row
-    // that took it is the focused one now.
-    const release = () => {
-      const tree = left.current;
-      if (tree === null) return;
-      left.current = null;
-      if (!tree.contains(document.activeElement)) leave.current();
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") release();
-    };
-    const listening = new AbortController();
-    window.addEventListener("keydown", closeOnEscape, { capture: true, signal: listening.signal });
-    press.current = trackPress({ onEnd: release, signal: listening.signal, starts: ["mousedown"] });
-    return () => {
-      listening.abort();
-      inBox.current?.abort();
-    };
-  }, []);
   // Keeps the facts of the node the focus left `tree` for `to` in the panel, or lets go of them,
   // by the rule above.
   const keepFacts = useCallback(
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
-      if (to instanceof Node && tree.contains(to)) return;
+      if (containsWithPanels(tree, to)) return;
       if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
       const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
       if (box === null) {
@@ -1705,17 +1694,58 @@ export function useReleaseFocus({
   // Lets go of the row of `tree`, which the focus left for `to`, by the rule above.
   const letGo = useCallback(
     (tree: HTMLElement, to: EventTarget | null) => {
-      if (to instanceof Node && tree.contains(to)) return;
+      if (to instanceof Node && tree.contains(to)) {
+        left.current = null;
+        return;
+      }
+      if (containsWithPanels(tree, to)) {
+        left.current = { tree, reason: "panel" };
+        return;
+      }
       if (press.current?.pressing !== true) {
         left.current = null;
-        onLeave();
+        leave.current();
       } else {
-        left.current = tree;
+        left.current = { tree, reason: "press" };
       }
       keepFacts(tree, to);
     },
-    [keepFacts, onLeave]
+    [keepFacts]
   );
+  useEffect(() => {
+    const release = () => {
+      const pending = left.current;
+      if (pending === null) return;
+      const { tree, reason } = pending;
+      const to = document.activeElement;
+      if (containsWithPanels(tree, to)) {
+        if (tree.contains(to)) left.current = null;
+        return;
+      }
+      left.current = null;
+      // A removed portal can lose focus without a blur or a later focusin on the body.
+      if (reason === "panel") keepFacts(tree, to);
+      leave.current();
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") release();
+    };
+    // A removed portal sends no blur when the next control takes focus. Read that move before
+    // the new control's own focus handlers set its facts. Native departures still use onBlur.
+    const followPanelFocus = (event: FocusEvent) => {
+      const pending = left.current;
+      if (pending?.reason === "panel") letGo(pending.tree, event.target);
+    };
+    const listening = new AbortController();
+    const options = { capture: true, signal: listening.signal };
+    window.addEventListener("keydown", closeOnEscape, options);
+    window.addEventListener("focusin", followPanelFocus, options);
+    press.current = trackPress({ onEnd: release, signal: listening.signal, starts: ["mousedown"] });
+    return () => {
+      listening.abort();
+      inBox.current?.abort();
+    };
+  }, [keepFacts, letGo]);
   useEffect(() => {
     const tree = leftEditing.current;
     if (editing || tree === null) return;

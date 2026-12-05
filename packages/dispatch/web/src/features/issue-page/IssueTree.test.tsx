@@ -981,9 +981,7 @@ test("list help keeps its decision Change form and draft while focus is in the p
   await user.click(trigger);
   // The portal blur clears facts synchronously, before a press's deferred body release.
   // Read them without polling so a body still waiting to close cannot pass this assertion.
-  expect(view.focusedNode()?.id, "list help released the decision's facts").toBe(
-    "decisions#b-d1"
-  );
+  expect(view.focusedNode()?.id, "list help released the decision's facts").toBe("decisions#b-d1");
   const help = view.getByRole("dialog", { name: "List keyboard help" });
   expect(view.container.contains(help)).toBe(false);
   expect(document.activeElement).toBe(help);
