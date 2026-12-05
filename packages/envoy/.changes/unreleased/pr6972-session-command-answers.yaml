@@ -4,6 +4,7 @@ body: |-
   This includes lines with no command name.
   The session can report a terminal outcome with its existing reply, including a follow-up after a waiting notice.
   Dispatch records the first outcome on the accepted attempt and recognizes known reply formats when an older client omits it.
+  A lost Claude Code mod acknowledgment remains not_known, even when the legacy reply says the command was not run.
   Failed-only accepted commands are listed only when a reader opts in with `command_outcomes=true`; other readers keep the previous item set.
   The migration adds outcome columns without scanning stored rows.
   Other answers are unchanged.

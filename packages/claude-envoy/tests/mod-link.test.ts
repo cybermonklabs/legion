@@ -1,8 +1,11 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { createServer, type Server } from "node:net"
 import { dirname, join } from "node:path"
+import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -19,6 +22,8 @@ import {
 } from "../hooks/mod-protocol"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import { createUserTurnRouter } from "../src/user-turn-router"
+import { userTurnState } from "../src/user-turn-state"
 
 /** Where the socket homes are made. A mod socket is `<home>/claude-envoy/ce-<hash>.sock`, and that
  *  whole path has 100 bytes to fit in (`MOD_SOCKET_PATH_MAX_BYTES`): under `tmpdir()` a deep
@@ -568,3 +573,165 @@ test("no card is answered as delivered while no mod has ever connected", async (
   })
   expect(await model).toBe("claude-opus-5")
 })
+
+/** Accept a real rendered Send or Aside, then drive its command over the real mod socket. Only
+ *  Dispatch is a stand-in: it gives the stored body and records the replies the person reads. */
+async function commandRouterOn(link: ModLink, dir: string, body: string, mode: "aside" | "steer") {
+  const acceptingSessionId = "ses_command"
+  let liveSessionId = acceptingSessionId
+  const messageId = "33333333-3333-4333-8333-333333333333"
+  const topic = `notifications.agent.${acceptingSessionId}`
+  const replies: { result: DeliveryReplyArgs; sessionId: string | undefined }[] = []
+  const router = createUserTurnRouter({
+    session: modSession({ link, warn: () => undefined }),
+    sessionId: () => liveSessionId,
+    state: userTurnState(join(dir, "turns.json"), { handled: [], commands: [], rows: [] }),
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => ({ message_id: messageId, body, delivery: mode }),
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result, sessionId) => {
+      replies.push({ result, sessionId })
+    },
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    warn: () => undefined,
+  })
+  const rendered = renderInbound(
+    JSON.stringify({
+      event_id: "evt-command",
+      source: "dispatch",
+      source_event_id: "src-command",
+      topic,
+      dedupe_key: `agent.${acceptingSessionId}.${messageId}:${mode}`,
+      issued_at: 1_760_000_000_000,
+      payload_summary: body,
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "alice", kind: "user" },
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            author: { id: "alice", kind: "user" },
+            body,
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            id: messageId,
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${acceptingSessionId}`,
+          },
+        },
+        delivery: { attempt: 1, mode },
+      }),
+      trace_id: "trace-command",
+    }),
+    acceptingSessionId,
+    topic,
+  )
+  const prepared = await router.prepare(
+    rendered,
+    () => undefined,
+    () => undefined,
+  )
+  if (prepared?.acceptedKind !== "command") throw new Error("Dispatch did not accept the command")
+  return {
+    handoff: prepared.handoff,
+    replies,
+    move: () => {
+      liveSessionId = "ses_after_command"
+    },
+  }
+}
+
+for (const [mode, label] of [
+  ["steer", "Send"],
+  ["aside", "Aside"],
+] as const) {
+  for (const [body, callName, args, timeoutMs] of [
+    ["/effort high", "set-effort", { effort: "high" }, 30_000],
+    ["/model dummy", "config.set", { key: "model", value: "dummy" }, 30_000],
+    ["/compact", "command.run", { command: "compact" }, 86_400_000],
+  ] as const) {
+    for (const ending of ["timeout", "close", "mod refusal", "model refusal"] as const) {
+      if (ending === "model refusal" && callName !== "config.set") continue
+      const refused = ending === "mod refusal" || ending === "model refusal"
+      const report = refused ? "refused" : "no outcome"
+      test(`a command ${label} reports ${report} for ${body} on ${ending}`, async () => {
+        jest.useFakeTimers()
+        let link: ModLink | undefined
+        try {
+          const dir = await directory()
+          link = await start(dir, "ses_command")
+          await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [] })
+          const routed = await commandRouterOn(link, dir, body, mode)
+          expect(routed.replies).toEqual([])
+          await routed.handoff()
+          const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+          expect(requests).toHaveLength(1)
+          const asked = requests[0]
+          if (asked === undefined) throw new Error("the command was handed over as no request")
+          expect(asked).toMatchObject({ call: callName, args })
+          routed.move()
+
+          // Advance only after handoff, so the host can have applied the request before the
+          // acknowledgment is lost. Real socket and file I/O never race a shortened timeout.
+          jest.advanceTimersByTime(10_000)
+          await turnsUntil(() => routed.replies.length === 1, "the command's waiting reply")
+          expect(routed.replies[0]?.result).toMatchObject({
+            body: expect.stringContaining(`${body.split(" ")[0]} is still running`),
+            followUp: false,
+          })
+          expect(routed.replies[0]?.result).not.toHaveProperty("command_outcome")
+          expect(routed.replies[0]?.sessionId).toBeUndefined()
+
+          let error: string
+          switch (ending) {
+            case "timeout":
+              jest.advanceTimersByTime(timeoutMs - 10_000)
+              error = `the mod did not answer ${callName} within ${timeoutMs} ms`
+              break
+            case "close":
+              await link.close()
+              error = "the mod link closed before the mod answered"
+              break
+            case "mod refusal":
+              await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+                results: [{ id: asked.id, ok: false, error: "host refused the request" }],
+              })
+              error = `the mod could not ${callName}: host refused the request`
+              break
+            case "model refusal":
+              await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+                results: [{ id: asked.id, ok: true, value: { deny: "model unavailable" } }],
+              })
+              error = "the session refused the model: model unavailable"
+              break
+          }
+          await turnsUntil(() => routed.replies.length === 2, "the command's final reply")
+          expect(routed.replies[1]?.result).toMatchObject({
+            body: `${body.split(" ")[0]} was not run: ${error}`,
+            followUp: true,
+          })
+          expect(routed.replies[1]?.sessionId).toBe("ses_command")
+          if (refused) expect(routed.replies[1]?.result.command_outcome).toBe("refused")
+          else expect(routed.replies[1]?.result).not.toHaveProperty("command_outcome")
+          if (ending === "timeout") {
+            // A late result cannot turn the already unanswered request into a terminal report.
+            await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+              results: [{ id: asked.id, ok: true, value: {} }],
+            })
+            await turn()
+            expect(routed.replies).toHaveLength(2)
+          }
+        } finally {
+          try {
+            await link?.close()
+          } finally {
+            jest.useRealTimers()
+          }
+        }
+      })
+    }
+  }
+}

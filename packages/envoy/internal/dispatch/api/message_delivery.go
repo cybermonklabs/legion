@@ -1285,17 +1285,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
-	columns := messageDeliveryColumns
-	var command bool
-	var extra []any
-	if input.CommandOutcome != nil {
-		columns += `, (select (` + model.CommandHeadSQL("body") + `) is not null from messages where id = $1)`
-		extra = append(extra, &command)
-	}
 	attempt, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-		select `+columns+`
+		select `+messageDeliveryColumns+`
 		from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, message.ID, input.Attempt), extra...)
+	`, message.ID, input.Attempt))
 	if err != nil {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
@@ -1308,6 +1301,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
+	command := input.CommandOutcome != nil && (strings.HasPrefix(message.Body, "/") || strings.HasPrefix(message.Body, "!"))
 	// Acceptance proves the message was the person's own direct message to this session.
 	// Unlike the reply itself, its command outcome cannot come from a replacement session.
 	if input.CommandOutcome != nil && (!command || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {

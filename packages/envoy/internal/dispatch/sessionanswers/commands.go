@@ -21,11 +21,15 @@ const (
 // to their command; the output rejection says that Dispatch refused the output, not the run.
 // A nameless slash needs Claude's command.run-specific refusal: Oh My Pi can refuse the same
 // line as a model prompt, which proves no command outcome.
+// A lost mod acknowledgment is not a refusal, despite the older host's "was not run" wrapper.
 const legacyReplyOutcome = `case
 	when r.body in ('` + stoppedBeforeCommand + `', 'The message was not sent: this session is no longer the one open here.') then ` + notSent + `
 	when r.body like 'Your command ran, and Dispatch refused its output: _%' then ` + ran + `
 	when cmd.head = '!' then (` + legacyShellOutcome + `)
 	when cmd.head = '/' and r.body = 'This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command''s name without the slash)' then ` + refused + `
+	when starts_with(r.body, cmd.head || ' was not run: the mod did not answer ')
+		or r.body in (cmd.head || ' was not run: the mod link closed before the mod answered',
+			cmd.head || ' was not run: the mod link is closed') then null
 	when r.body = cmd.head || ' runs only in the session''s own terminal; nothing was sent.'
 		or (starts_with(r.body, cmd.head || ' was not run: ') and r.body <> cmd.head || ' was not run: ') then ` + refused + `
 	when r.body = cmd.head || ' ran in this session and printed nothing.' then ` + ran + `

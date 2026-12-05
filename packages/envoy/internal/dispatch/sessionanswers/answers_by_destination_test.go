@@ -338,9 +338,9 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 	return answered, nil
 }
 
-// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the answers read (query) to
-// reading, of events, only the reader's deliveries in the window, through destinationsIndex. The
-// plans are the generic plan that a prepared statement settles on
+// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads (query
+// and commandQuery) to reading only the reader's deliveries in the window through destinationsIndex.
+// The plans are the generic plan that a prepared statement settles on
 // (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read, both run and
 // measured, with sequential scans off and no other setting (explaintest.GenericPlan).
 //
@@ -352,6 +352,7 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // in the window, none of the 4,000 events delivered to other sessions in the window, and none of
 // the reader's 300 deliveries before it. No scan of the plan may read a relation without an index
 // condition (explaintest.ScansWithoutIndexCond).
+// Only commandQuery reads failed receipts: each plan must scan that window once; query must not.
 //
 // The control is main's text, which reads events_person_words_with_declines and filters the
 // array on its rows: the check of the read of events, run on it, must fail under each plan, and
@@ -380,11 +381,13 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
 
 	texts := []struct {
-		name, statement string
-		control         bool
+		name, statement    string
+		control            bool
+		failedReceiptScans int
 	}{
-		{"the answers read", query, false},
-		{"main's answers read", mainQuery, true},
+		{"the legacy answers read", query, false, 0},
+		{"the command-capable answers read", commandQuery, false, 1},
+		{"main's answers read", mainQuery, true, 0},
 	}
 	for number, text := range texts {
 		plans := []struct {
@@ -409,8 +412,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 					failedReceiptScans++
 				}
 			}
-			if failedReceiptScans != 1 {
-				t.Errorf("%s reads the session's failed receipt window %d times, want once:\n%s", subject, failedReceiptScans, plan.plan)
+			if failedReceiptScans != text.failedReceiptScans {
+				t.Errorf("%s reads the session's failed receipt window %d times, want %d:\n%s",
+					subject, failedReceiptScans, text.failedReceiptScans, plan.plan)
 			}
 			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 				if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
