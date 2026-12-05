@@ -247,10 +247,11 @@ func shuffle(random *rand.Rand, values []int) {
 
 // writeDeliveries writes the events that deliver a person's words to agent sessions, which the
 // agents' answers read (sessionanswers.List) lists: the five types of deliveryTypes, by the
-// seed's person, each on the item it carries (planDeliveries). It writes events only, and the ask
-// rows an answer and a decline leave: no comment_deliveries or message_deliveries row, which the
-// listener's own sends write, and no delivered_to tuple, which the outbox's record of a send
-// appends and no measured read takes.
+// seed's person, each on the item it carries (planDeliveries). It writes the events, and what an
+// answer and a decline leave on the ask, as the routes leave it: the answer state on the ask's node
+// and the asks row that projects it (asks.Settle), and the ask's parts indexed again. It writes no
+// comment_deliveries or message_deliveries row, which the listener's own sends write, and no
+// delivered_to tuple, which the outbox's record of a send appends and no measured read takes.
 //
 // Each event is the one Dispatch's own writer appends for its item (deliveryPayload), owned by the
 // item's owner and dated at the item's own time. Its seq follows the highest its owner carries,
@@ -263,12 +264,13 @@ func shuffle(random *rand.Rand, values []int) {
 // nothing of it.
 //
 // Each batch takes the owner lock of every ask it answers or declines before any other statement,
-// in one store.LockOwners call, as writeAsks takes its asks' owners (seedRun.askOwner). An answer
-// indexes the ask's parts again, and the window write that ends that index takes the ask's owner
-// lock (indexAskParts, refs.WriteItemWindows); the store's lock order has the owner lock first, so
-// a batch that left it to the window write would take it while it already holds the asks row and
-// the index rows the answer wrote. A decline takes it too, as the decline route takes it before it
-// reads the ask (api's transitionAskTx). A batch that answers and declines no ask takes no lock.
+// in one store.LockOwners call, as writeAsks takes its asks' owners (seedRun.askOwner), and as the
+// answer and decline routes take it before they read the ask (api's transitionAskTx). An answer and
+// a decline both index the ask's parts again, and the window write that ends that index takes the
+// ask's owner lock (indexAskParts, refs.WriteItemWindows); the store's lock order has the owner
+// lock first, so a batch that left it to the window write would take it while it already holds the
+// asks row, the ask's node and the index rows the transition wrote. A batch that answers and
+// declines no ask takes no lock.
 func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	deliveries := r.planDeliveries()
 	if len(deliveries) == 0 {
@@ -540,20 +542,21 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // document is read or written.
 //
 // An answer is the seed's person's, choosing the ask's first option where it offers any, with
-// the planned words as its text, at the planned time. A decline records
-// model.AskResolutionDeclined with the planned words as the person's note, the words Dispatch
-// writes for the asking agent (model.DeclineDispatchWords), the person and the planned time, as
-// docs.WriteAskResolution records one. Each is written by the one writer of an ask's answer state
-// (asks.Settle), as the routes write it: the ask's row names its node (writeAsks), so Settle
-// states the answer or the decline on the node, made by the seed's person at the planned time and
-// at the sentinel, as every write of the seed's is, and then writes the row from it. Its update
-// writes the answer column on both, which owes the ask its index (asks_item_blocks_owed), so both
-// index the ask's parts again, as the routes index them after either transition (api's
-// closeAskTx): an answer at its own time (refs.AskPartsAt), since it is a part of the ask, and a
-// decline, which adds no part, at the decline's time, where the route reads its clock. The payload
-// is the ask as the transition left it, with the logins with a Replies row on its thread read
-// after the write (events.ThreadLogins): model.AskAnsweredEventPayload for an answer, with no
-// answer replaced, and model.AskEventPayload for a decline.
+// the planned words as its text, at the planned time, written by the one writer of an ask's answer
+// state (asks.Settle), as the answer route writes it. A decline is written by the decline route's
+// own writer (docs.WriteAskResolutionAt, which docs.WriteAskResolution calls at the server's
+// clock): model.AskResolutionDeclined with the planned words as the person's note, the words
+// Dispatch writes for the asking agent (model.DeclineDispatchWords), the person and the planned
+// time, through the same one writer. The ask's row names its node (writeAsks), so each states the
+// answer or the decline on the node, made by the seed's person at the planned time and at the
+// sentinel, as every write of the seed's is, and then writes the row from it. That update writes
+// the answer column on both, which owes the ask its index (asks_item_blocks_owed), so both index
+// the ask's parts again, as the routes index them after either transition (api's closeAskTx): an
+// answer at its own time (refs.AskPartsAt), since it is a part of the ask, and a decline, which
+// adds no part, at the decline's time, where the route reads its clock. The payload is the ask as
+// the transition left it, with the logins with a Replies row on its thread read after the write
+// (events.ThreadLogins): model.AskAnsweredEventPayload for an answer, with no answer replaced, and
+// model.AskEventPayload for a decline.
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
 	var project, slug, name *string
 	var primary *bool
@@ -601,16 +604,10 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		}
 		return payload, nil
 	case "ask.resolved":
-		change := asks.Resolved(model.AskResolution{
-			Kind: model.AskResolutionDeclined, Reason: planned.words, DispatchWords: model.DeclineDispatchWords,
-			Actor: seedAuthor, At: planned.at,
-		})
-		change.Who, change.At, change.Event = seedAuthor, planned.at, graphstore.NoEvent
-		settled, err := asks.Settle(ctx, tx, id, change)
+		ask, err = docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionDeclined, planned.words, seedAuthor, planned.at, nil)
 		if err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
-		ask.State, ask.Resolution = settled.State, settled.Resolution
 		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {
 			return nil, err
 		}

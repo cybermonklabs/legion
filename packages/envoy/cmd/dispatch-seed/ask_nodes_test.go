@@ -119,7 +119,12 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			if err != nil {
 				t.Fatalf("read the resolution of ask %s: %v", ask.id, err)
 			}
-			if node, row := resolutionText(t, stated), resolutionText(t, ask.resolution); node != row {
+			node := "unreadable " + stated
+			var decoded model.AskResolution
+			if json.Unmarshal([]byte(stated), &decoded) == nil {
+				node = resolutionText(t, decoded)
+			}
+			if row := resolutionText(t, *ask.resolution); node != row {
 				wrong = append(wrong, fmt.Sprintf("ask %s's node holds the resolution %s, its row %s", ask.id, node, row))
 			}
 		}
@@ -152,35 +157,26 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	}
 }
 
-// resolutionText is a resolution as a reader of it decodes it, encoded again, so a resolution the
-// node states as a value and one a row holds as jsonb, which keeps its keys in its own order, read
-// as one text where they hold one resolution. stored is the node's value, or the row's decoded
-// resolution.
-func resolutionText(t *testing.T, stored any) string {
+// resolutionText is resolution as the one writer of an ask's answer state states it on the ask's
+// node (asks.ResolutionValue), so the node's value, decoded, and the row's jsonb, which keeps its
+// keys in its own order, read as one text where they hold one resolution.
+func resolutionText(t *testing.T, resolution model.AskResolution) string {
 	t.Helper()
-	var resolution model.AskResolution
-	switch value := stored.(type) {
-	case string:
-		if err := json.Unmarshal([]byte(value), &resolution); err != nil {
-			return "unreadable " + value
-		}
-	case *model.AskResolution:
-		resolution = *value
-	}
-	encoded, err := json.Marshal(resolution)
+	encoded, err := asks.ResolutionValue(resolution)
 	if err != nil {
 		t.Fatalf("encode a resolution: %v", err)
 	}
-	return string(encoded)
+	return encoded
 }
 
 // assertSettleRefusesAnUnmarkedAsk holds the seed's settle step (settleOwedWork) to refusing a data
 // set on which a server's boot would run the asks backfill. It runs the step once on run's database
 // as the seed left it, where it passes, then clears the node columns of one ask, as a writer of the
 // seed that left an ask without its node would leave it, and runs it again: it must refuse, and
-// name the probe it asked (graphcensus.AsksOwed). The database is run's own, and the step's other
-// writes - the document_search fill and the search table's drain - write what they wrote the first
-// time.
+// name the probe it asked (graphcensus.AsksOwed). The database is run's own, which the seed's own
+// run of the step settled, so the step's other writes find nothing left to write: the
+// document_search fill reads its record done (store.FillDocumentSearch), and the search table's
+// drain finds its queue empty, since 20261201082432's trigger on asks names no node column.
 func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()

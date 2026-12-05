@@ -14,10 +14,12 @@ import (
 // TestTheSeedsFollowerWriteTakesTheStoreLockOrder holds writeFollowerNodes, the write of the
 // session nodes of the followers one ask batch copies, to the lock order written on
 // api/inbox_read.go's markInboxReadThreads, against a real Postgres. It takes no owner row and
-// appends no event, and it writes node rows alone, in one graphstore.Write: it must take them in
-// ascending (kind, id) whatever order the batch lists them in. The two nodes are new, so each is
-// held as a row another transaction inserted and has not committed, and they are listed with the
-// higher one first.
+// appends no event, and it writes its node rows in one graphstore.Write: it must take them in
+// ascending (kind, id) whatever order the batch lists them in. writeAsks also hands it each
+// follower row's followed_by, which that write appends after the node rows to graph_tuples, a
+// table with no foreign key into graph_nodes, so the relations lock no node row and the test hands
+// it none. The two nodes are new, so each is held as a row another transaction inserted and has
+// not committed, and they are listed with the higher one first.
 func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

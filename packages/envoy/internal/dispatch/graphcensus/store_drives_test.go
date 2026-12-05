@@ -329,16 +329,18 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 // at seedScale with --no-migrate, storetest's database being migrated already.
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
-// (writeDocument), then its asks with the session nodes of their followers (writeFollowerNodes),
-// then its comments (writeComments). Before the run starts the test holds the asks and the
-// comments tables in share mode, which no read and no row lock conflicts with and every insert
-// does, so the seed writes its documents and queues at its first insert into asks: what it
-// appended by then is writeDocument's. Let go, it writes its asks and their followers' nodes and
-// queues at its first insert into comments, whose batch's store write comes before that insert
-// and has not committed: what it appended by then is writeFollowerNodes'. Let go of that hold, it
-// writes its comments and the rest of its data set, which no other listed site writes, and exits:
-// what it appended since is writeComments'. A scale too small to reach one of the three would
-// leave that drive appending none of what its Counts say it does, and the test fails on it.
+// (writeDocument), then its asks, with what each states and the session nodes of their followers
+// (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
+// test holds the asks and the comments tables in share mode, which no read and no row lock
+// conflicts with and every insert does, so the seed writes its documents and queues at its first
+// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
+// their followers' nodes and queues at its first insert into comments, whose batch's store write
+// comes before that insert and has not committed: what it appended by then is writeAsks' and
+// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
+// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
+// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
+// the three would leave that drive appending none of what its Counts say it does, and the test
+// fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -459,7 +461,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: seedCommentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_items.go#writeComments", "cmd/dispatch-seed/write_items.go#writeMessages",
-			"graphstore/write.go#Write"},
+			"asks/settle.go#Queue", "graphstore/write.go#Write"},
 		Drive: func(t *testing.T) {
 			t.Helper()
 			if err := comments.Rollback(ctx); err != nil {

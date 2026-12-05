@@ -57,9 +57,10 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
 	// batches the indexed items are written in.
 	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
-		// Every ask of the batch is drawn first, in plan order, with the same draws in the same
-		// order as when each was drawn beside its row: its node states the answer or the
-		// resolution its row holds, and the node goes in before the row.
+		// Every ask of the batch is drawn first, in plan order (drawAsk takes all of one ask's
+		// draws, so every run at one scale draws the same values and writes the same rows): its
+		// node states the answer or the resolution its row holds, and the node goes in before the
+		// row.
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
