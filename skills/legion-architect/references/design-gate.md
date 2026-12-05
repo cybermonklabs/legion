@@ -5,47 +5,44 @@ Read this before you write a root spec or edit an approved one, and on `design-a
 
 ## Writing the root spec
 
-- Leave no gap in the spec or its Verification document that breaks the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`: a bare `unknown` or `not measured`, with no reason why its data cannot be recovered, is such a gap.
+- Leave no gap in the spec or its Verification document breaking the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`, such as a bare `unknown` or `not measured` with no reason its data cannot be recovered.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
-  place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
-  replaces a whole document. Each point the person decides is an ask block.
+  place with `dispatch doc-edit`. Never post a second spec: `dispatch artifact --force` replaces a
+  whole document. Each point the person decides is an ask block.
 - Upload `verification.md` beside it (`--force` from its second version). Each clause of a check's
   `negative_control` names the test row or run that drives it. A requirement over every member of
   a class iterates the class's list, never a sample.
-- Your `Production check` line says whether this project checks production after a merge. When it
-  names a role, write one `after_merge` check in the Verification document, with the spec, while
-  the issue is open: a closed issue refuses every new document. Under `Production check: off`,
-  write none.
+- When your `Production check` line names a role, write one `after_merge` check in the
+  Verification document, with the spec, while the issue is open: a closed issue refuses every new
+  document. Under `off`, write none.
 - Where a real recorded input exists (a stored record, a captured log, a real service's answer),
   hold at least one read-only check against it, or say in an ask block why none can be
-  written. A requirement of the form "try X and see" is accepted by an observed real run.
+  written. A "try X and see" requirement is accepted by an observed real run.
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
 
 ## A check CI proves
 
 A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`): it names
-the check run that proves it at the head, takes no `run`, its `when` is `before_merge`, and no
-role runs or records it. Where a CI job already makes a check's proof, write the check as
-`ci_check`, not a command. A `run` that names tests names specific tests or files; a whole
-suite is the CI job that runs it.
+the check run proving it at the head, takes no `run`, its `when` is `before_merge`, and no role
+runs or records it. Where a CI job already proves a check, write it as `ci_check`, not a command.
+A `run` that names tests names specific tests or files; a whole suite is the CI job that runs it.
 
-1. Name the check run of the job that runs the proof, never a roll-up. On cybermonklabs/legion
+1. Name the check run of the job that runs the proof, never a roll-up, and on cybermonklabs/legion
    never `ci-ok`, which passes when jobs it did not select were skipped
    (`.github/scripts/ci-ok.sh`).
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow (`test / test`).
-3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
-   its label (on cybermonklabs/legion `lane:<output>`) reruns it on every push;
-   without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
-   its own selection, against its base, picks it; on cybermonklabs/legion ci-ok's
-   `not run at this head:` line names each held-back job a pull request's paths select and it did
-   not run.
-   On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
-   pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
-   `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue needs the
-   full browser lane. Name only one browser lane's checks per issue.
-4. Write in `negative_control` the case in that job that fails when the property breaks: a
-   step with `continue-on-error` keeps its job green.
+3. Name a held-back job only when a test only it runs is the proof: while a check names it, its
+   label (on cybermonklabs/legion `lane:<output>`) reruns it on every push; without the label the
+   check reads `absent` or `skipped`. The merge queue runs a slow suite when its own selection
+   against its base picks it; on cybermonklabs/legion ci-ok's `not run at this head:` line names
+   each held-back job the paths select that did not run.
+   On cybermonklabs/legion, `dispatch-browser-pr / <job>` reads `absent` only while the run
+   selects the full browser lane, which runs the `@pr` rows instead. Name
+   `dispatch-browser / <job>` for them only when another check needs that lane. Name only one
+   browser lane's checks per issue.
+4. In `negative_control`, write the job's case that fails when the property breaks: a step with
+   `continue-on-error` keeps its job green.
 
 ## Which steps are gated
 
@@ -65,7 +62,7 @@ For each gated step, once every child is filed:
 
 1. Edit the document in place: `dispatch doc-edit --issue <root> --ops-json-file -`.
 2. Settle every ask block (`skill://dispatch-writing-specs`, "Approval").
-3. Where the spec is large, or changed in a way you cannot check alone,
+3. Where the spec is large or changed past what you can check alone,
    `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
    document is a spec, can check its factual claims; `wait` for each result.
 4. Request approval only once the person has agreed to every point; a new point gets its own
@@ -85,7 +82,7 @@ For each gated step, once every child is filed:
    legion({ op: "register_gate", issue: "<root>", step: "spec", artifactId: "<UUID>", version: <N> })
    ```
 
-6. End your turn. The person's review brings your next task (the `design-approved` row of
+6. End your turn. The person's review brings your next task (`design-approved` in
    `skill://legion-architect/references/wake-routing.md`).
 
 - A version you write moves the request to your turn, out of their sight: once they agree,
@@ -98,7 +95,7 @@ For each gated step, once every child is filed:
   approval takes steps 4 to 6.
 - Refusals record nothing: `VERSION_NOT_IN_DISPATCH` (register the latest version),
   `GATE_STEP_REQUIRED` (name the step),
-  `GATE_STEP_NOT_CONFIGURED` (register only gated steps, and `criteria` where the line names `spec` and not `criteria`),
+  `GATE_STEP_NOT_CONFIGURED` (register only gated steps, and `criteria` where the line names `spec` alone),
   `GATE_STEP_DOCUMENT_MISMATCH` (register that step's own document).
 - Never open a `dispatch ask` with an `Approve` option: the daemon ignores its answer.
 
@@ -115,10 +112,10 @@ the close withdrew open again. Dispatch records an `approved` review and the dae
 A close's own version keeps none: the approval is stale until the reopen's.
 
 Edit an approved spec only where its Summary, a requirement, a check, the scope or a settled
-decision changes: put the problem to the person as an ask block at the end of the section it
-changes. When their answer changes text outside the block, rewrite it and repeat steps 4 and 5,
-with a `--summary` sentence naming what changed. Work in flight goes on; release no further child
-until the next `design-approved`.
+decision changes: put the problem to the person as an ask block ending the section it changes.
+When their answer changes text outside the block, rewrite it and repeat steps 4 and 5, with a
+`--summary` sentence naming what changed. Work in flight goes on; release no further child until
+the next `design-approved`.
 
 A change to none of those five goes in the plan (`plan.md`), never the spec. A plan overturns a
 settled decision only with evidence the person did not weigh, put to them as an ask block. A
