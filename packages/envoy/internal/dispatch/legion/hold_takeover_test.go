@@ -634,7 +634,13 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 //     daemon, or waited behind one, is not finished by then;
 //   - the later message logged no hand-back, so it was acknowledged at its first delivery, and was
 //     logged as dropped (forgottenLine) before the owed read it calls for called the new daemon:
-//     it neither made that read nor waited behind it.
+//     it neither made that read nor waited behind it;
+//   - once that owed read had called the new daemon, two markers queued on the project's runner
+//     one after the other (delivery.HeldDurable.Queue) had run, and the intake had deferred no
+//     call (Intake.after), the new daemon had served that one read alone: the first marker runs
+//     once the call that made the read has returned, a read that call made again included, and
+//     the second once whatever that call queued on the runner has run, so a message that calls
+//     for more than the one read has made the next by then.
 //
 // At 3e6a6784 the old message's redelivery waits on the project's runner behind the write's
 // starting read of the new daemon, then makes the new daemon's read owed for retry
@@ -736,6 +742,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	before := named.served()
+	deferredBefore, madeBefore := rig.clock.deferrals()
 	rig.publish("INFRA", change(laterSeq, "INFRA-1", moved("phase", "testing")))
 	later := rig.lastStreamSeq()
 	rig.waitFor(time.Minute, rig.finishedThrough(later), func() string {
@@ -747,8 +754,24 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	if !reads()[before].dropped {
 		t.Errorf("the later message of the old daemon's store was not logged as dropped (%q) when the owed read it calls for called the daemon the setting names: it made that read, or waited behind it", forgottenLine)
 	}
-	if testwait.Holds(readWindow+2*time.Second, 25*time.Millisecond, func() bool { return named.served() > before+1 }) {
-		t.Errorf("the daemon the setting names served %d reads after the later message of the old daemon's store, want %d at the most: that message called for more than the one owed read", named.served(), before+1)
+	// awaitRunner queues a marker on INFRA's runner and waits for it to run: it runs once every
+	// call queued there ahead of it has returned.
+	awaitRunner := func(what string) {
+		t.Helper()
+		ran := make(chan struct{})
+		if !rig.intake.durable.Queue("INFRA", func(context.Context) { close(ran) }) {
+			t.Fatalf("the intake took no work on INFRA's runner, so nothing shows %s", what)
+		}
+		testwait.Receive(t, what, ran)
+	}
+	awaitRunner("the call that made the owed read to return on INFRA's runner")
+	awaitRunner("whatever that call queued on INFRA's runner to run")
+	if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {
+		t.Errorf("the intake deferred %d calls and made %d of them by then, want %d and %d, as before the later message of the old daemon's store: a deferred call makes a read of its own",
+			deferred, made, deferredBefore, madeBefore)
+	}
+	if served := named.served(); served != before+1 {
+		t.Errorf("the daemon the setting names served %d reads once INFRA's runner had run every call queued behind the owed read the later message of the old daemon's store calls for, want %d: that message called for more than the one owed read", served, before+1)
 	}
 	for _, line := range rig.logRecords(heldLine) {
 		if line["streamSeq"] == float64(later) {

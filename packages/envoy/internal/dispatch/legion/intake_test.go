@@ -47,7 +47,8 @@ type intakeRig struct {
 	logs      *logtest.Buffer
 	logger    *slog.Logger
 	// stateOptions are the options each intake the rig starts calls its daemons with
-	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
+	// (Intake.stateOptions): none unless a test adds some before it starts an intake, such as a
+	// window for the daemons' answers (windowed) or a transport that holds their calls.
 	stateOptions []Option
 	// run is the daemon run the rig's messages name unless a test names another.
 	run string
