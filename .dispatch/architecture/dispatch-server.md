@@ -37,6 +37,12 @@ The README's “Roles” and “Background loops” sections list the jobs and s
 GitHub rate reading (`runRateReading`) runs without a lease on `api` or `worker` when the App's private key is configured.
 It logs each installation's permissions and counters every ten minutes and in the last minute before each known counter reset, counting calls by caller kind on the process's shared `githubrate.Counter`.
 
+On `api`, when configured with the live agent stream relay, the server sends stops through `agentstream.NATS` on core NATS.
+The request's reply subject is scoped to the destination session, as for replay.
+The listener does not relay the request and JetStream does not retain it.
+The server writes one `dispatch: agent stop` line per relay call, with the registered plugin and version when available.
+The elapsed field ends at the session reply or timeout, before any withdrawal writes and registry lookup.
+
 `cmd/dispatch` starts the merge window only on `worker`, only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
 It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
 With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
