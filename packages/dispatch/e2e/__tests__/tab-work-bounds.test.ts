@@ -704,6 +704,7 @@ describe("sign-in", () => {
   test("pass: at most one /auth/whoami of each tab for each change, and none of the settled signed-out tabs", () => {
     expect(
       judgeSignIn({
+        acceptedConfirms: [],
         changes: changes([
           [1, 1],
           [1, 1],
@@ -717,6 +718,7 @@ describe("sign-in", () => {
 
   test("breach: two of one tab for a change, and one of a settled signed-out tab", () => {
     const verdict = judgeSignIn({
+      acceptedConfirms: [],
       changes: changes([
         [2, 1],
         [1, 1],
@@ -733,6 +735,7 @@ describe("sign-in", () => {
 
   test("UNKNOWN: neither tab sent a /auth/whoami for a change", () => {
     const verdict = judgeSignIn({
+      acceptedConfirms: [],
       changes: changes([
         [0, 0],
         [1, 1],
@@ -746,11 +749,43 @@ describe("sign-in", () => {
     ]);
   });
 
+  // The page asks before it signs out where another tab does not answer in 300 ms, and the step,
+  // whose act is a reader who signs out, accepts: the question is the run's to show, beside the
+  // counts, and is no breach and no UNKNOWN.
+  test("listed apart: each confirm the step accepted, with its tab, change and message; none, no entry", () => {
+    const counts = changes([
+      [1, 1],
+      [1, 1],
+      [1, 1],
+    ]);
+    const message = "Sign out and discard any unsent changes in your other Dispatch tabs?";
+    const verdict = judgeSignIn({
+      acceptedConfirms: [{ change: "alice signs out", message, tab: 1 }],
+      changes: counts,
+      settledSignedOutWhoami: [0, 0],
+      ...whole,
+    });
+    expect(verdict.listedApart).toEqual([
+      `tab 1 when alice signs out: the page asked to sign out with another tab unanswered (window.confirm), and the step accepted: ${message}`,
+    ]);
+    expect(verdict.breaches).toEqual([]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(
+      judgeSignIn({
+        acceptedConfirms: [],
+        changes: counts,
+        settledSignedOutWhoami: [0, 0],
+        ...whole,
+      }).listedApart
+    ).toEqual([]);
+  });
+
   // The run of the signed-out clock stops early at the cap or at its real-time bound, so that a
   // tab that asks without a pause cannot keep the measure from writing its verdict.
 
   test("a whole run: each settled tab's count is a breach of that count, as before", () => {
     const verdict = judgeSignIn({
+      acceptedConfirms: [],
       changes: changes([
         [1, 1],
         [1, 1],
@@ -768,6 +803,7 @@ describe("sign-in", () => {
 
   test("a run stopped at the cap: each count is a breach of at least that count, naming where the clock stopped and why", () => {
     const verdict = judgeSignIn({
+      acceptedConfirms: [],
       changes: changes([
         [1, 1],
         [1, 1],
@@ -792,6 +828,7 @@ describe("sign-in", () => {
 
   test("a run stopped by real time: a tab that sent none is UNKNOWN, and one that sent some is a breach of at least its count", () => {
     const verdict = judgeSignIn({
+      acceptedConfirms: [],
       changes: changes([
         [1, 1],
         [1, 1],

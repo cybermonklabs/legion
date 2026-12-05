@@ -890,10 +890,22 @@ const SIGNED_OUT_STOPS: Readonly<Record<SignedOutStop, string>> = {
   "real time": "the real-time bound",
 };
 
+/** A `window.confirm` the sign-in step accepted: the page asks before it signs out where another
+ *  tab does not answer in 300 ms, and the step's act is a reader who signs out. */
+export interface AcceptedConfirm {
+  /** The tab that asked, as `whoamiByTab` counts them. */
+  readonly tab: 1 | 2;
+  /** The change whose act the page asked in. */
+  readonly change: string;
+  readonly message: string;
+}
+
 /** The sign-in step's counts: in a context of two tabs at `/`, the `/auth/whoami` requests of each
  *  tab for each change of sign-in; then the requests of two settled signed-out tabs while a third
  *  opens and the clocks run 5 minutes, or until the run stops early. */
 export interface SignInSteps {
+  /** Each confirm the step accepted, in the order the pages asked. */
+  readonly acceptedConfirms: readonly AcceptedConfirm[];
   readonly changes: readonly { readonly change: string; readonly whoamiByTab: readonly number[] }[];
   /** Each settled signed-out tab's requests since the third tab opened, counted when the run of
    *  the clock stopped, or once its 5 minutes ran. */
@@ -910,7 +922,8 @@ export interface SignInSteps {
  *  run of the signed-out clock that stopped early is no UNKNOWN where a tab counted requests: the
  *  bound is 0, so that tab's count is a breach of at least that count, which names where the clock
  *  stopped and why. A tab that counted none in a run that stopped early is UNKNOWN, since its 5
- *  minutes were not observed and nothing broke its bound. */
+ *  minutes were not observed and nothing broke its bound. Each confirm the step accepted is listed
+ *  apart, and is no breach and no UNKNOWN: it is the reader's act, not a count. */
 export function judgeSignIn(steps: SignInSteps): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -950,7 +963,11 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
       breaches.push(breach("sign-in", null, why, count));
     }
   });
-  return verdict("sign-in", breaches, unknowns);
+  const listedApart = steps.acceptedConfirms.map(
+    ({ change, message, tab }) =>
+      `tab ${tab} when ${change}: the page asked to sign out with another tab unanswered (window.confirm), and the step accepted: ${message}`
+  );
+  return verdict("sign-in", breaches, unknowns, listedApart);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -43,6 +43,7 @@ import { DISPATCH_ASKS_HEADER, type EventType } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
+  type Dialog,
   expect,
   type Page,
   type Request,
@@ -58,6 +59,7 @@ import { railAgentRow } from "./rail";
 import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
 import {
+  type AcceptedConfirm,
   broadRuleLines,
   type CrashWhere,
   crashWords,
@@ -523,10 +525,16 @@ async function runSignedOutClock(
 
 /** The sign-in step, in contexts of its own: two tabs of the reader at `/` across three changes,
  *  then two settled signed-out tabs while a third opens and their clocks run 5 minutes, or until
- *  every settled tab is past `SIGNED_OUT_WHOAMI_CAP` or the run's real time is spent. */
-async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInSteps> {
+ *  every settled tab is past `SIGNED_OUT_WHOAMI_CAP` or the run's real time is spent. `diagnose`
+ *  names each dialog the sign-out's page opens, and what the step answered. */
+async function signInStep(
+  browser: Browser,
+  subjects: Subjects,
+  diagnose: (line: string) => void
+): Promise<SignInSteps> {
   const tracker = signInTracker();
   const changes: { change: string; whoamiByTab: number[] }[] = [];
+  const acceptedConfirms: AcceptedConfirm[] = [];
   const signedIn = await asUser(browser, subjects.reader, {
     viewport: { height: 900, width: TAB_WORK_WIDTH },
   });
@@ -550,14 +558,47 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
         ],
       });
     };
-    await watch(`${subjects.reader} signs out`, async () => {
-      await first.getByRole("button", { name: "Sign out" }).click();
-      // A large shape's signed-in page can take minutes to let go of its reads before the
-      // signed-out page draws (production-10x on the base build, 2026-12-05), so the wait is the
-      // load's.
-      await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
-        timeout: LOAD_TIMEOUT_MS,
-      });
+    const signsOut = `${subjects.reader} signs out`;
+    await watch(signsOut, async () => {
+      // The step's act is a reader who signs out, so while the act runs it accepts the one
+      // `window.confirm` the page may ask first (below), which the `sign-in` group lists apart
+      // (`judgeSignIn`). Any other dialog, and a second confirm, it dismisses, as Playwright does
+      // a dialog no listener handles, so the step fails on it as it would with no listener; once
+      // the act is over, no dialog of the page is answered unseen.
+      let asked = false;
+      const answer = (dialog: Dialog) => {
+        if (dialog.type() === "confirm" && !asked) {
+          asked = true;
+          // `first` is tab 1 of `whoamiByTab`.
+          acceptedConfirms.push({ change: signsOut, message: dialog.message(), tab: 1 });
+          diagnose(`the sign-out asked "${dialog.message()}" (confirm); the step accepts`);
+          void dialog.accept();
+        } else {
+          diagnose(
+            `the sign-out's page opened a ${dialog.type()} "${dialog.message()}"; the step dismisses it`
+          );
+          void dialog.dismiss();
+        }
+      };
+      first.on("dialog", answer);
+      try {
+        await first.getByRole("button", { name: "Sign out" }).click();
+        // Before it signs out, the page asks the other tabs what the sign-out would discard there
+        // (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of real time
+        // (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader with
+        // `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel keeps the
+        // reader signed in. At production-10x the second tab is busy drawing and does not answer in
+        // time. This comment used to say that a large shape's signed-in page can take minutes to let
+        // go of its reads before the signed-out page draws (production-10x on the base build): the
+        // run at 648aad39 shows that was this question, since after this wait its page still said
+        // "Signed in as alice" and the server logged no `POST /auth/logout`. The wait stays the
+        // load's, as every wait on a tab after the load is.
+        await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
+          timeout: LOAD_TIMEOUT_MS,
+        });
+      } finally {
+        first.off("dialog", answer);
+      }
     });
     await watch(`${subjects.reader} signs in`, async () => {
       await first.goto(api.devSignInPath(subjects.reader));
@@ -600,6 +641,7 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
     const atStop = run.stop === null ? null : counted();
     await tracker.quietWithin(10_000);
     return {
+      acceptedConfirms,
       changes,
       settledSignedOutWhoami: atStop ?? counted(),
       signedOutClockMs: run.clockMs,
@@ -1741,7 +1783,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   });
 
   // The sign-in step, the last of the browser, in contexts of its own.
-  const signIn = steps.signIn ? await signInStep(browser, subjects) : null;
+  const signIn = steps.signIn ? await signInStep(browser, subjects, diagnose) : null;
   if (signIn !== null) phase("the sign-in step");
 
   // Each loss of a tab, judged: the breach that names a crash, and an UNKNOWN of each class window
