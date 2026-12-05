@@ -48,15 +48,6 @@ const (
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptLeaseHoldTimeout bounds acquiring the three background leases when a pass is in
-	// flight.
-	excerptLeaseHoldTimeout = 60 * time.Second
-	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and forms
-	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
-	// both timer loops (block-index and refs-forms) have room to fire and index a 2,001-block
-	// document under CI load.
-	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
-
 	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
 	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
 	// api/block_index_deferral_test.go.
@@ -173,9 +164,14 @@ func hasTable(t *testing.T, database *store.Store, table string) bool {
 	return exists
 }
 
-func processOutputs(processes ...*dispatchProcess) string {
+// processOutputs is the output of each of its processes, a nil one skipped, read when it is
+// printed: a wait that returns it in its reading (readWith) prints it when it gives up, and no
+// attempt of the wait copies it.
+type processOutputs []*dispatchProcess
+
+func (o processOutputs) String() string {
 	var out strings.Builder
-	for i, p := range processes {
+	for i, p := range o {
 		if p == nil {
 			continue
 		}
@@ -205,36 +201,30 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
 	}
 	leases := []string{docs.ReferenceExcerptLease, docs.BlockIndexLease, docs.RefsFormsLease}
-	// abandon gives back the leases taken before a failure, or the connection as it is where none
-	// was taken.
+	// taken is the leases the session holds so far. A failure before it holds every one, a read's
+	// or the wait's give-up, ends this goroutine through t.Fatalf, which runs the deferred call
+	// below: it gives back the leases taken, or the connection as it is where none was taken.
 	var taken []string
-	abandon := func() {
+	defer func() {
+		if len(taken) == len(leases) {
+			return
+		}
 		if len(taken) == 0 {
 			conn.Release()
 			return
 		}
 		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
-	}
-	deadline := time.Now().Add(excerptLeaseHoldTimeout)
+	}()
 	for _, name := range leases {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
 			var held bool
 			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
 				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				abandon()
 				t.Fatalf("%s: take the %q lease: %v", label, name, err)
 			}
-			if held {
-				taken = append(taken, name)
-				break
-			}
-			if time.Now().After(deadline) {
-				abandon()
-				t.Fatalf("%s: the %q lease stayed held for more than %s:\n%s",
-					label, name, excerptLeaseHoldTimeout, processOutputs(processes...))
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
+		})
+		taken = append(taken, name)
 	}
 	var once sync.Once
 	release := func() {
@@ -248,7 +238,8 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 	return release
 }
 
-// waitForExcerptSettlement waits up to excerptSettlementTimeout for database to settle:
+// waitForExcerptSettlement waits (testwait.Until) for database to settle, and its give-up prints
+// the last state it read and the processes' output:
 //   - refs.DriftedExcerptsAt lists no document;
 //   - each document in docIDs has its document_block_versions row at its latest version;
 //   - no refs_forms_owed row names any document in docIDs (where the table exists).
@@ -256,9 +247,7 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 	t.Helper()
 	ctx := context.Background()
 	checkForms := hasTable(t, database, "refs_forms_owed")
-	deadline := time.Now().Add(excerptSettlementTimeout)
-	var lastState string
-	for {
+	testwait.Until(t, label+": the database to settle (no drifted excerpt, each document indexed at its latest version, no refs_forms_owed row for them)", func() (withOutput[string], bool) {
 		drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 100, nil)
 		if err != nil {
 			t.Fatalf("%s: read DriftedExcerptsAt: %v", label, err)
@@ -286,15 +275,10 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 			}
 		}
 		if len(drifted) == 0 && len(unindexed) == 0 && formsOwedCount == 0 {
-			return
+			return withOutput[string]{}, true
 		}
-		lastState = fmt.Sprintf("drifted=%+v unindexed=%v refs_forms_owed=%d", drifted, unindexed, formsOwedCount)
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: database did not settle within %s (%s):\n%s",
-				label, excerptSettlementTimeout, lastState, processOutputs(processes...))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("drifted=%+v unindexed=%v refs_forms_owed=%d", drifted, unindexed, formsOwedCount), processOutputs(processes)), false
+	})
 }
 
 // uploadedExcerptDoc is the artifact metadata returned by POST /api/v1/issues/{key}/artifacts.
@@ -1358,8 +1342,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	prev.start(t)
 	curr.start(t)
-	prev.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
-	curr.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1724,13 +1708,13 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	stop(t, curr)
 	twin.stop(t)
 	twin.start(t)
-	twin.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	twin.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	prev = builds.startPrevious(t, referenceEnv())
-	prev.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr = builds.startCurrent(t, referenceEnv())
-	curr.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	curr.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string
