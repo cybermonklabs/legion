@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // liveRepo is the repository every issue a live proof and the idle rig seed is on.
@@ -26,17 +27,21 @@ const liveRepo = "acme/widgets"
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
 // answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top) and Dispatch's /api/v1 detail of an issue, and 404s an issue it does
-// not hold, records every status and message
-// the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
+// Dispatch chain to the top) and the read of its children for a close (dispatch.Client's
+// IssueChildren) with no child, and Dispatch's /api/v1 detail of an issue, and 404s an issue it
+// does not hold, records every status and message the daemon posted, so a step can read back what
+// the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, and takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
-// does, keeping nothing of it. Anything else is a call a live proof does not expect, and fails the
-// test as workflowConfig's stand-in does.
+// does, keeping nothing of it. It keeps no document: the read of close-wait.md's token answers a
+// missing document's 404, an upload of close-wait.md answers the slug Dispatch files it under,
+// keeping nothing (takeCloseWait), and the results read answers an issue with no Verification
+// document, so no check, with or without ?at=. Anything else is a call a live proof does not
+// expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -241,6 +246,25 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the issue's row with its children (dispatch.Client's IssueChildren), its path and
+	// its query exactly, for the same reason.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the token of an issue's close-wait.md before the close_wait_publish row writes it
+	// (dispatch.Client's ArtifactToken). This board keeps no document, so it answers as Dispatch
+	// answers for a document never written, and the row's write names no token.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"document \"`+record.CloseWaitDocumentSlug+`\" not found by slug"}`)
+	// The read of an issue's checks for its close (dispatch.Client's IssueResults and
+	// IssueResultsAt): this board holds no Verification document, so the issue has no check, as
+	// Dispatch answers for such an issue.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/results":
+		if err := json.NewEncoder(w).Encode(map[string]any{"checks": []any{}, "issue": key, "verification_artifact_id": ""}); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the Dispatch results of %s: %v", key, err)
+		}
+	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
+		b.takeCloseWait(key, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
@@ -313,8 +337,35 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
-	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
+	body := b.issueBody(key)
+	// The issue's detail lists the issue's direct children, as its read of the children does
+	// (include=children), which a listing does not carry. This board places no child under an
+	// issue for the close's read.
+	body["children"] = []any{}
+	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
+	}
+}
+
+// takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's
+// UploadArtifactOver) as Dispatch answers a document upload: 201 with the artifact and its slug.
+// The board keeps nothing of it, and an upload of any other document fails the test, as a call a
+// live proof does not expect.
+func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.ResponseWriter) {
+	var upload struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&upload); err != nil || upload.Name != record.CloseWaitDocumentName {
+		b.t.Errorf("Dispatch upload of %s = %q (%v), want %s", key, upload.Name, err, record.CloseWaitDocumentName)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"artifact": map[string]any{"slug": record.CloseWaitDocumentSlug, "name": record.CloseWaitDocumentName, "kind": "doc", "issue_key": key},
+		"version":  map[string]any{"number": 1},
+	}); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch upload of %s: %v", key, err)
 	}
 }
 
