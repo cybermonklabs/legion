@@ -19,7 +19,7 @@ import {
   uploadOf,
 } from "./owner-cases";
 import { OWNER_CASES, runFields } from "./run-names";
-import { type DispatchWriteLine, OwnerCase, OwnerCases } from "./scored-runs-contracts";
+import { OwnerCase, OwnerCases, type ReplayWriteLine } from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI rows run owner-cases.ts as a bun process of its own: each test gets the limit
@@ -175,8 +175,8 @@ describe("the plan's write", () => {
    * answered with the stand-in's 403. */
   async function recorded(
     upload: (client: DispatchClient) => Promise<unknown>
-  ): Promise<DispatchWriteLine[]> {
-    const rows: DispatchWriteLine[] = [];
+  ): Promise<ReplayWriteLine[]> {
+    const rows: ReplayWriteLine[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request =
         input instanceof Request ? new Request(input, init) : new Request(String(input), init);
@@ -248,7 +248,7 @@ describe("the program's items", () => {
     if (found?.rule === undefined) throw new Error(`no program item ${id}`);
     return found.rule;
   };
-  const write = (markdown: string, name = "plan.md"): DispatchWriteLine => ({
+  const write = (markdown: string, name = "plan.md"): ReplayWriteLine => ({
     at: "2026-11-27T21:20:00.000Z",
     method: "POST",
     path: "/api/v1/issues/INFRA-5690/artifacts",

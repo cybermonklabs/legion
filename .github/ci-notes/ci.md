@@ -2773,6 +2773,10 @@ conclusion into `conclusion` beside summary.md, and the post step posts failure 
 missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
 check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
+The quality report reads the guide checker and its tests through
+`scripts/tsconfig.guide-layout.json`.
+The guide layout step in `tooling-checks` still runs the tests with Bun.
+
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in
 .github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality
@@ -4213,9 +4217,10 @@ among them, which the fixture CI job's suite builds beside the CI-result stack's
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the
 Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
-four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
-the same directory, so each starts the two binaries and builds nothing. A link in each suite
-would share the processors with rows that read real clocks, as a compile does.
+four stall suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and
+the step "Role takeover smoke" name the same directory, so each starts the two binaries and builds
+nothing. A link in each suite would share the processors with rows that read real clocks, as a
+compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

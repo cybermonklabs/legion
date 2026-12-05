@@ -53,7 +53,7 @@ export function notCapturedRead(service: string): Response {
 }
 
 /** Keeps `request`, a write to a replay stand-in of `service` that it does not answer as its
- * service would, in `log`, `<service>-writes.jsonl` (DispatchWriteLine with no `answered`): its
+ * service would, in `log`, `<service>-writes.jsonl` (ReplayWriteLine with no `answered`): its
  * method, its path with the query, and `body`, its body as text. It answers the write 403
  * REBUILD_WRITE_RECORDED. */
 export async function keptWrite(

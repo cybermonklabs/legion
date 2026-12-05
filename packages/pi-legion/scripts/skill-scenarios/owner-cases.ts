@@ -41,13 +41,13 @@ import { OWNER_CASES, runFields } from "./run-names";
 import {
   type CapturedRead,
   type DispatchReadLine,
-  type DispatchWriteLine,
   DocumentText,
   FAMILIES,
   OWNER_CASES_ARMS,
   type OwnerCase,
   type OwnerCasesArm,
   type OwnerCasesSet,
+  type ReplayWriteLine,
 } from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
@@ -288,7 +288,7 @@ export interface PlanWrite {
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   reads: readonly DispatchReadLine[];
-  writes: readonly DispatchWriteLine[];
+  writes: readonly ReplayWriteLine[];
   answer: string | undefined;
   families: readonly Family[];
 }

@@ -36,7 +36,7 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 
 /** The scored scenarios (`rig.sh batch-scored`): score.ts scores each run of one alone (`score.ts
  * runs <runs dir> --run <name>`), through scored-runs.ts. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "owner-cases"];
+export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "owner-cases", "controller-p0"];
 
 /** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
 export const ASKGATE_CASES = [
@@ -77,6 +77,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
   "owner-cases": OWNER_CASES_CASES,
+  "controller-p0": FAMILIES,
 };
 
 /** A run's name read into its fields. */

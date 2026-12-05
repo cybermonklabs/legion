@@ -355,7 +355,7 @@ describe("owner_cases_session", () => {
         "owner_daemon",
         "owner_cases_arm",
         "owner_cases_entry",
-        "route_run_model",
+        "route_scored_model",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
