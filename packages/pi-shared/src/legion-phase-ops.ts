@@ -165,6 +165,10 @@ const returnTo = z
   .int({ error: RETURN_TO_REFUSAL })
   .min(1, { error: RETURN_TO_REFUSAL });
 
+/** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
+const BACKWARD_TASK_REFUSAL =
+  "request_backward_move's task must be the non-blank id of a task of the issue's plan";
+
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
  * tool refuses an unknown field in, a phase op's and pi-legion's own operations' alike. */
@@ -259,6 +263,14 @@ export const PhaseOpArguments = z.discriminatedUnion(
             : "request_backward_move requires to",
       }),
       reason: requiredString("request_backward_move", "reason"),
+      // The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
+      // architect names the task it returns from accepting where two or more stand there, and a
+      // phase worker may name the task of its own step. The daemon judges it (TASK_REQUIRED,
+      // TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
+      task: z
+        .string({ error: BACKWARD_TASK_REFUSAL })
+        .refine((value) => value.trim() !== "", { error: BACKWARD_TASK_REFUSAL })
+        .optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
@@ -341,8 +353,8 @@ export const PHASE_OP_SENTENCES = {
     "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
+    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `task`). A phase worker moves its own issue. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more stand at accepting. " +
     "That move counts no review round: only a review that requests changes counts one. ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
@@ -429,7 +441,13 @@ export function legionToolDescription(host: {
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on `legion/<issue>` and none recorded " +
-    "merged (HANDOFF_NO_PULL_REQUEST: open it; one naming a closed pull request is the architect's to decide); a refused completion changed " +
+    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it; for one at another head, which " +
+    'the refusal names: when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +
+    "legion/<issue>@origin`, write the handoff with `head` set to it and complete again; when your commit is newer, GitHub did not " +
+    'move the pull request onto your push, so carry it with an empty commit of your own (`jj -R "$LEGION_WORKSPACE" new --no-edit ' +
+    "--insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), push it and complete at that new `@-` with a " +
+    "handoff that names it; one naming a closed pull request is the architect's to decide); " +
+    "a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
@@ -712,6 +730,7 @@ export async function executePhaseOp(
         to: args.to,
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
+        ...(args.task === undefined ? {} : { task: args.task.trim() }),
       });
       return {};
     }

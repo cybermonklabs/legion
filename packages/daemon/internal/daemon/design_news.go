@@ -545,9 +545,9 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role, Generation: start.Issue.Generation, News: true}
 			if start.Role != claim.RoleArchitect {
-				request.Phase = start.Issue.Phase
+				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}
-			queue, err := record.NewOutboxRow(start.Issue.Key, request, now)
+			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
 				return err
 			}
